@@ -1096,6 +1096,7 @@ def profile_page_statements() -> list[str]:
     return statements
 
 
+# psycopg treats "%" as a placeholder, so each literal percent in this body is "%%".
 _OPEN_ENTITY_SQL_FN = """
 CREATE OR REPLACE FUNCTION entity_access.open_entity_sql(
   p_open_sql text,
@@ -1135,12 +1136,12 @@ BEGIN
     use_open := false;
   ELSE
     FOREACH v IN ARRAY p_views LOOP
-      IF v IS NULL OR v !~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN
+      IF v IS NULL OR v !~ '^[A-Za-z_][A-Za-z0-9_]*%%$' THEN
         RAISE EXCEPTION 'profile view name is not an identifier' USING ERRCODE = '22023';
       END IF;
       barrier_oid := pg_catalog.to_regclass('entity_access.' || pg_catalog.quote_ident(v));
       IF barrier_oid IS NULL THEN
-        RAISE EXCEPTION 'profile view % does not exist', v USING ERRCODE = '42P01';
+        RAISE EXCEPTION 'profile view %% does not exist', v USING ERRCODE = '42P01';
       END IF;
       SELECT c.relkind, n.nspname, r.rolname
         INTO kind, nsp, rel_owner
