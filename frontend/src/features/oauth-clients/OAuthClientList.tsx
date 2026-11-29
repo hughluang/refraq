@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Group, Select, Table, Text } from "@mantine/core";
+import { Badge, Group, Table, Text } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useState } from "react";
 
@@ -10,7 +10,7 @@ import { ListToolbar } from "@/components/display/ListToolbar";
 import { RecordReference } from "@/components/display/RecordReference";
 import { RowActions, type RowActionVerb } from "@/components/display/RowActions";
 import { StatusBadge } from "@/components/display/StatusBadge";
-import { presentIdentityProviderEnabled } from "@/components/display/statusTone";
+import { presentOAuthClientEnabled } from "@/components/display/statusTone";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { PageChrome } from "@/components/layout/PageChrome";
@@ -22,7 +22,10 @@ import type { IdentityProvider } from "@/features/identity-providers/types";
 import {
   deleteOAuthClient,
   listOAuthClients,
+  patchOAuthClient,
+  rotateOAuthClientSecret,
 } from "@/features/oauth-clients/api";
+import { OneTimeCredentialModal } from "@/features/oauth-clients/CopyableValue";
 import type { OAuthClient } from "@/features/oauth-clients/types";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useConsolePagedList } from "@/hooks/useConsolePagedList";
@@ -31,6 +34,7 @@ import { useListQuery } from "@/hooks/useListQuery";
 import type { PageQuery } from "@/lib/pagination";
 
 const PAGE_SIZE = 50;
+const GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 export function OAuthClientList() {
   const t = useTranslate();
@@ -47,10 +51,14 @@ export function OAuthClientList() {
   });
 
   const [providers, setProviders] = useState<IdentityProvider[]>([]);
-  const [providerFilter, setProviderFilter] = useState<string>("all");
-  const [enabledFilter, setEnabledFilter] = useState<string>("all");
-  const [deleting, setDeleting] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [revealed, setRevealed] = useState<{
+    clientId: string;
+    secret: string;
+  } | null>(null);
   const deleteConfirm = useConfirmAction<OAuthClient>();
+  const rotateConfirm = useConfirmAction<OAuthClient>();
+  const disableConfirm = useConfirmAction<OAuthClient>();
 
   useEffect(() => {
     let active = true;
@@ -66,11 +74,18 @@ export function OAuthClientList() {
     };
   }, [t]);
 
-  const query = useListQuery();
+  const query = useListQuery({
+    filters: [
+      { key: "provider", type: "select", defaultValue: "" },
+      { key: "status", type: "select", defaultValue: "" },
+    ],
+  });
+  const providerFilter = query.select("provider");
+  const statusFilter = query.select("status");
   const enabledParam =
-    enabledFilter === "enabled"
+    statusFilter === "enabled"
       ? true
-      : enabledFilter === "disabled"
+      : statusFilter === "disabled"
         ? false
         : undefined;
 
@@ -79,7 +94,7 @@ export function OAuthClientList() {
       listOAuthClients({
         ...page,
         q: query.search || undefined,
-        provider_id: providerFilter !== "all" ? providerFilter : undefined,
+        provider_id: providerFilter || undefined,
         enabled: enabledParam,
       }),
     [query.search, providerFilter, enabledParam],
@@ -88,19 +103,64 @@ export function OAuthClientList() {
   const list = useConsolePagedList({
     pageSize: PAGE_SIZE,
     fetch: fetchPage,
-    resetDeps: [query.search, providerFilter, enabledFilter],
-    filtered:
-      query.isFiltered || providerFilter !== "all" || enabledFilter !== "all",
+    resetDeps: [query.search, providerFilter, statusFilter],
+    filtered: query.isFiltered,
     page: query.page,
     onPageChange: query.setPage,
   });
 
   const showActions = Boolean(canEdit?.can || canDelete?.can);
 
+  async function handleEnable(item: OAuthClient) {
+    try {
+      await patchOAuthClient(item.id, { enabled: true });
+      open?.({ type: "success", message: t("oauthClients.enabledNotice") });
+      await list.reload();
+    } catch (err: unknown) {
+      presentProblemNotification(t, err);
+    }
+  }
+
+  async function handleConfirmDisable() {
+    const target = disableConfirm.pending;
+    if (!target || mutating) return;
+    setMutating(true);
+    try {
+      await patchOAuthClient(target.id, { enabled: false });
+      open?.({ type: "success", message: t("oauthClients.disabledNotice") });
+      disableConfirm.close();
+      await list.reload();
+    } catch (err: unknown) {
+      presentProblemNotification(t, err);
+    } finally {
+      setMutating(false);
+    }
+  }
+
+  async function handleConfirmRotate() {
+    const target = rotateConfirm.pending;
+    if (!target || mutating) return;
+    setMutating(true);
+    try {
+      const res = await rotateOAuthClientSecret(target.id);
+      rotateConfirm.close();
+      setRevealed({
+        clientId: res.oauth_client.client_id,
+        secret: res.client_secret,
+      });
+      open?.({ type: "success", message: t("oauthClients.secretRotated") });
+      await list.reload();
+    } catch (err: unknown) {
+      presentProblemNotification(t, err);
+    } finally {
+      setMutating(false);
+    }
+  }
+
   async function handleConfirmDelete() {
     const target = deleteConfirm.pending;
-    if (!target || deleting) return;
-    setDeleting(true);
+    if (!target || mutating) return;
+    setMutating(true);
     try {
       await deleteOAuthClient(target.id);
       open?.({ type: "success", message: t("oauthClients.deleted") });
@@ -109,7 +169,7 @@ export function OAuthClientList() {
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
-      setDeleting(false);
+      setMutating(false);
     }
   }
 
@@ -131,49 +191,30 @@ export function OAuthClientList() {
         <ListToolbar
           query={query}
           searchPlaceholder={t("oauthClients.search")}
-          extra={
-            <Group gap="xs">
-              <Select
-                aria-label={t("oauthClients.fields.provider")}
-                value={providerFilter}
-                onChange={(val) => {
-                  setProviderFilter(val ?? "all");
-                  query.setPage(1);
-                }}
-                data={[
-                  {
-                    value: "all",
-                    label: t("oauthClients.filters.allProviders"),
-                  },
-                  ...providers.map((p) => ({
-                    value: p.id,
-                    label: p.display_name,
-                  })),
-                ]}
-                w={200}
-              />
-              <Select
-                aria-label={t("oauthClients.fields.status")}
-                value={enabledFilter}
-                onChange={(val) => {
-                  setEnabledFilter(val ?? "all");
-                  query.setPage(1);
-                }}
-                data={[
-                  { value: "all", label: t("oauthClients.filters.all") },
-                  {
-                    value: "enabled",
-                    label: t("oauthClients.filters.enabled"),
-                  },
-                  {
-                    value: "disabled",
-                    label: t("oauthClients.filters.disabled"),
-                  },
-                ]}
-                w={140}
-              />
-            </Group>
-          }
+          filters={[
+            {
+              key: "provider",
+              label: t("oauthClients.fields.provider"),
+              options: providers.map((p) => ({
+                value: p.id,
+                label: p.display_name,
+              })),
+            },
+            {
+              key: "status",
+              label: t("oauthClients.fields.status"),
+              options: [
+                {
+                  value: "enabled",
+                  label: t("oauthClients.filters.enabled"),
+                },
+                {
+                  value: "disabled",
+                  label: t("oauthClients.filters.disabled"),
+                },
+              ],
+            },
+          ]}
         />
       }
     >
@@ -183,17 +224,13 @@ export function OAuthClientList() {
         emptyMessage={t("oauthClients.empty")}
         emptyAction={createAction}
         noMatchMessage={t("oauthClients.noMatch")}
-        onClearFilters={() => {
-          setProviderFilter("all");
-          setEnabledFilter("all");
-          query.clear();
-        }}
+        onClearFilters={query.clear}
         head={
           <Table.Tr>
             <Table.Th>{t("oauthClients.fields.name")}</Table.Th>
             <Table.Th>{t("oauthClients.fields.provider")}</Table.Th>
             <Table.Th>{t("oauthClients.fields.surfaces")}</Table.Th>
-            <Table.Th>{t("oauthClients.fields.authMethod")}</Table.Th>
+            <Table.Th>{t("oauthClients.fields.authAndGrants")}</Table.Th>
             <Table.Th>{t("oauthClients.fields.lastUsed")}</Table.Th>
             <Table.Th>{t("oauthClients.fields.status")}</Table.Th>
             {showActions ? (
@@ -211,13 +248,35 @@ export function OAuthClientList() {
               safety: "immediate",
               onClick: () => nav.push(`/console/oauth-clients/${item.id}/edit`),
             });
+            if (item.token_endpoint_auth_method !== "private_key_jwt") {
+              verbs.push({
+                key: "rotate",
+                label: t("oauthClients.rotateSecret"),
+                safety: "confirm",
+                onClick: () => rotateConfirm.open(item),
+              });
+            }
+            verbs.push({
+              key: "toggle",
+              label: item.enabled
+                ? t("oauthClients.disable")
+                : t("oauthClients.enable"),
+              safety: item.enabled ? "confirm" : "immediate",
+              onClick: () => {
+                if (item.enabled) {
+                  disableConfirm.open(item);
+                } else {
+                  void handleEnable(item);
+                }
+              },
+            });
           }
           if (canDelete?.can) {
             verbs.push({
               key: "delete",
               label: t("actions.delete"),
               color: "red",
-              safety: "immediate",
+              safety: "confirm",
               onClick: () => deleteConfirm.open(item),
             });
           }
@@ -238,25 +297,38 @@ export function OAuthClientList() {
                 </ConsoleLink>
               </Table.Td>
               <Table.Td>
-                <Group gap={4}>
+                <Group gap={4} wrap="wrap">
                   {item.allowed_surfaces.map((surface) => (
                     <Badge key={surface} variant="light" size="sm">
-                      {t(`oauthClients.surfaces.${surface}`, surface)}
+                      {t(`oauthClients.surfaces.${surface}.short`, surface)}
+                    </Badge>
+                  ))}
+                  <Text size="xs" c="dimmed">
+                    {t("oauthClients.scopeCount", {
+                      count: item.allowed_scopes.length,
+                    })}
+                  </Text>
+                </Group>
+              </Table.Td>
+              <Table.Td>
+                <Group gap={4} wrap="wrap">
+                  <Badge variant="outline" color="gray" size="sm">
+                    {item.token_endpoint_auth_method === "private_key_jwt"
+                      ? t("oauthClients.authBadges.jwks")
+                      : t("oauthClients.authBadges.secret")}
+                  </Badge>
+                  {item.allowed_grant_types.map((grant) => (
+                    <Badge key={grant} variant="light" color="blue" size="sm">
+                      {grant === GRANT_TOKEN_EXCHANGE
+                        ? t("oauthClients.grantBadges.tokenExchange")
+                        : t("oauthClients.grantBadges.idJag")}
                     </Badge>
                   ))}
                 </Group>
               </Table.Td>
-              <Table.Td>
-                <Text size="sm">
-                  {t(
-                    `oauthClients.authMethods.${item.token_endpoint_auth_method}`,
-                    item.token_endpoint_auth_method,
-                  )}
-                </Text>
-              </Table.Td>
               <Table.Td>{showInstant(item.last_used_at)}</Table.Td>
               <Table.Td>
-                <StatusBadge {...presentIdentityProviderEnabled(item.enabled)} />
+                <StatusBadge {...presentOAuthClientEnabled(item.enabled)} />
               </Table.Td>
               {showActions ? (
                 <Table.Td>
@@ -267,6 +339,64 @@ export function OAuthClientList() {
           );
         })}
       </ListTable>
+
+      <OneTimeCredentialModal
+        opened={revealed !== null}
+        title={t("oauthClients.secretOnceTitle")}
+        warning={t("oauthClients.secretOnceWarning")}
+        hint={t("oauthClients.secretOnceHint")}
+        fields={
+          revealed
+            ? [
+                {
+                  label: t("oauthClients.fields.clientId"),
+                  value: revealed.clientId,
+                },
+                {
+                  label: t("oauthClients.fields.clientSecret"),
+                  value: revealed.secret,
+                  isSecret: true,
+                },
+              ]
+            : []
+        }
+        doneLabel={t("actions.done")}
+        onClose={() => setRevealed(null)}
+      />
+
+      <ConfirmActionModal
+        opened={rotateConfirm.opened}
+        onClose={rotateConfirm.close}
+        title={t("oauthClients.rotateConfirmTitle")}
+        body={
+          rotateConfirm.pending
+            ? t("oauthClients.rotateConfirmBody", {
+                name: rotateConfirm.pending.name,
+              })
+            : null
+        }
+        confirmLabel={t("oauthClients.rotateSecret")}
+        confirmColor="orange"
+        loading={mutating}
+        onConfirm={() => void handleConfirmRotate()}
+      />
+
+      <ConfirmActionModal
+        opened={disableConfirm.opened}
+        onClose={disableConfirm.close}
+        title={t("oauthClients.disableConfirmTitle")}
+        body={
+          disableConfirm.pending
+            ? t("oauthClients.disableConfirmBody", {
+                name: disableConfirm.pending.name,
+              })
+            : null
+        }
+        confirmLabel={t("oauthClients.disable")}
+        confirmColor="orange"
+        loading={mutating}
+        onConfirm={() => void handleConfirmDisable()}
+      />
 
       <ConfirmActionModal
         opened={deleteConfirm.opened}
@@ -281,7 +411,7 @@ export function OAuthClientList() {
         }
         confirmLabel={t("actions.delete")}
         confirmColor="red"
-        loading={deleting}
+        loading={mutating}
         onConfirm={() => void handleConfirmDelete()}
       />
     </PageChrome>

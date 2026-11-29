@@ -151,6 +151,12 @@ export function presentIdentityProviderEnabled(enabled: boolean): StatusTone {
     : { tone: "neutral", labelKey: "identityProviders.status.disabled" };
 }
 
+export function presentOAuthClientEnabled(enabled: boolean): StatusTone {
+  return enabled
+    ? { tone: "success", labelKey: "oauthClients.status.enabled" }
+    : { tone: "neutral", labelKey: "oauthClients.status.disabled" };
+}
+
 export function presentModelServiceUse(inUse: boolean): StatusTone {
   return inUse
     ? { tone: "success", labelKey: "modelServices.status.inUse" }

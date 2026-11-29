@@ -1,11 +1,21 @@
 "use client";
 
-import { Button, Code, Group, Stack, Table, Text, TextInput } from "@mantine/core";
+import {
+  Button,
+  Code,
+  Group,
+  Paper,
+  SimpleGrid,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useCallback, useState } from "react";
 
+import { DisplayField } from "@/components/display/DisplayField";
 import { ListTable } from "@/components/display/ListTable";
-import { Callout } from "@/components/feedback/Callout";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { SectionHeader } from "@/components/layout/SectionHeader";
@@ -19,17 +29,24 @@ import type {
   IdentityProvider,
   ScimToken,
 } from "@/features/identity-providers/types";
+import {
+  CopyableValue,
+  OneTimeCredentialModal,
+} from "@/features/oauth-clients/CopyableValue";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useShowInstant } from "@/hooks/useFormatInstant";
 import { usePagedList } from "@/hooks/usePagedList";
-import { copyText } from "@/lib/copy-text";
 
 const PAGE_SIZE = 20;
 
 export function ScimTokensPanel({
   provider,
+  onEditMatchRule,
+  onTokensChanged,
 }: {
   provider: IdentityProvider;
+  onEditMatchRule?: () => void;
+  onTokensChanged?: () => void;
 }) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -71,6 +88,7 @@ export function ScimTokensPanel({
       setRevealedToken(res.token);
       setName("");
       await list.reload();
+      onTokensChanged?.();
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
@@ -87,6 +105,7 @@ export function ScimTokensPanel({
       open?.({ type: "success", message: t("identityProviders.scim.revoked") });
       revokeConfirm.close();
       await list.reload();
+      onTokensChanged?.();
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
@@ -100,111 +119,134 @@ export function ScimTokensPanel({
       : "/api/scim/v2";
 
   const editable = Boolean(canWrite?.can);
+  const subjectMatchLabel =
+    provider.scim_subject_source === "external_id"
+      ? t("identityProviders.scimSubjectSources.externalId")
+      : t("identityProviders.scimSubjectSources.userName");
 
   return (
-    <Stack gap="md">
-      <Callout tone="info" title={t("identityProviders.scim.endpoint")}>
-        <Stack gap="xs">
-          <Text size="sm">{t("identityProviders.scim.endpointHint")}</Text>
-          <Group gap="xs" wrap="wrap">
-            <Code>{scimEndpoint}</Code>
+    <Stack gap="lg">
+      <Paper withBorder p="md">
+        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+          <Stack gap="xs">
+            <CopyableValue
+              label={t("identityProviders.scim.endpoint")}
+              value={scimEndpoint}
+            />
+            <Text size="xs" c="dimmed">
+              {t("identityProviders.scim.endpointHint")}
+            </Text>
+          </Stack>
+          <DisplayField
+            label={t("identityProviders.fields.scimSubjectSource")}
+            helper={t("identityProviders.fields.scimSubjectSourceHint")}
+            value={
+              <Group gap="xs" align="center" wrap="wrap">
+                <Text size="sm">{subjectMatchLabel}</Text>
+                {onEditMatchRule ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="subtle"
+                    onClick={onEditMatchRule}
+                  >
+                    {t("identityProviders.scim.changeMatchRule")}
+                  </Button>
+                ) : null}
+              </Group>
+            }
+          />
+        </SimpleGrid>
+      </Paper>
+
+      <Stack gap="sm">
+        <SectionHeader
+          order={4}
+          title={t("identityProviders.scim.tokensHeading")}
+        />
+
+        {editable ? (
+          <Group align="flex-end" wrap="wrap">
+            <TextInput
+              style={{ flex: "1 1 16rem" }}
+              label={t("identityProviders.scim.tokenName")}
+              placeholder="Okta SCIM"
+              value={name}
+              onChange={(e) => setName(e.currentTarget.value)}
+            />
             <Button
-              size="xs"
-              variant="default"
-              onClick={() => void copyText(scimEndpoint)}
+              loading={creating}
+              disabled={!name.trim()}
+              onClick={() => void handleCreate()}
             >
-              {t("common.copy.label")}
+              {t("identityProviders.scim.mint")}
             </Button>
           </Group>
-        </Stack>
-      </Callout>
+        ) : null}
 
-      {revealedToken ? (
-        <Callout
-          tone="notice"
-          title={t("identityProviders.scim.tokenOnceTitle")}
+        <ListTable
+          embedded
+          list={list}
+          columnCount={editable ? 4 : 3}
+          emptyMessage={t("identityProviders.scim.empty")}
+          head={
+            <Table.Tr>
+              <Table.Th>{t("identityProviders.scim.tokenName")}</Table.Th>
+              <Table.Th>{t("identityProviders.scim.prefix")}</Table.Th>
+              <Table.Th>{t("identityProviders.scim.lastUsed")}</Table.Th>
+              {editable ? (
+                <Table.Th>{t("identityProviders.fields.actions")}</Table.Th>
+              ) : null}
+            </Table.Tr>
+          }
         >
-          <Stack gap="xs">
-            <Text size="sm">{t("identityProviders.scim.tokenOnceHint")}</Text>
-            <Group gap="xs" wrap="wrap">
-              <Code>{revealedToken}</Code>
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() => void copyText(revealedToken)}
-              >
-                {t("common.copy.label")}
-              </Button>
-              <Button
-                size="xs"
-                variant="subtle"
-                onClick={() => setRevealedToken(null)}
-              >
-                {t("actions.done")}
-              </Button>
-            </Group>
-          </Stack>
-        </Callout>
-      ) : null}
-
-      <SectionHeader order={2} title={t("identityProviders.scim.tokensHeading")} />
-
-      {editable ? (
-        <Group align="flex-end">
-          <TextInput
-            style={{ flex: 1 }}
-            label={t("identityProviders.scim.tokenName")}
-            placeholder="Okta SCIM"
-            value={name}
-            onChange={(e) => setName(e.currentTarget.value)}
-          />
-          <Button
-            loading={creating}
-            disabled={!name.trim()}
-            onClick={() => void handleCreate()}
-          >
-            {t("identityProviders.scim.mint")}
-          </Button>
-        </Group>
-      ) : null}
-
-      <ListTable
-        list={list}
-        columnCount={editable ? 4 : 3}
-        emptyMessage={t("identityProviders.scim.empty")}
-        head={
-          <Table.Tr>
-            <Table.Th>{t("identityProviders.scim.tokenName")}</Table.Th>
-            <Table.Th>{t("identityProviders.scim.prefix")}</Table.Th>
-            <Table.Th>{t("identityProviders.scim.lastUsed")}</Table.Th>
-            {editable ? (
-              <Table.Th>{t("identityProviders.fields.actions")}</Table.Th>
-            ) : null}
-          </Table.Tr>
-        }
-      >
-        {list.items.map((item) => (
-          <Table.Tr key={item.id}>
-            <Table.Td>{item.name}</Table.Td>
-            <Table.Td>
-              <Code>{item.prefix}…</Code>
-            </Table.Td>
-            <Table.Td>{showInstant(item.last_used_at)}</Table.Td>
-            {editable ? (
+          {list.items.map((item) => (
+            <Table.Tr key={item.id}>
+              <Table.Td>{item.name}</Table.Td>
               <Table.Td>
-                <Button
-                  size="xs"
-                  color="red"
-                  variant="light"
-                  onClick={() => revokeConfirm.open(item)}
-                >
-                  {t("actions.revoke")}
-                </Button>
+                <Code>{item.prefix}…</Code>
               </Table.Td>
-            ) : null}
-          </Table.Tr>
-        ))}
-      </ListTable>
+              <Table.Td>{showInstant(item.last_used_at)}</Table.Td>
+              {editable ? (
+                <Table.Td>
+                  <Button
+                    size="xs"
+                    color="red"
+                    variant="light"
+                    onClick={() => revokeConfirm.open(item)}
+                  >
+                    {t("actions.revoke")}
+                  </Button>
+                </Table.Td>
+              ) : null}
+            </Table.Tr>
+          ))}
+        </ListTable>
+      </Stack>
+
+      <OneTimeCredentialModal
+        opened={revealedToken !== null}
+        title={t("identityProviders.scim.tokenOnceTitle")}
+        warning={t("identityProviders.scim.tokenOnceTitle")}
+        hint={t("identityProviders.scim.tokenOnceHint")}
+        fields={
+          revealedToken
+            ? [
+                {
+                  label: t("identityProviders.scim.endpoint"),
+                  value: scimEndpoint,
+                },
+                {
+                  label: t("identityProviders.scim.bearerToken"),
+                  value: revealedToken,
+                  isSecret: true,
+                },
+              ]
+            : []
+        }
+        doneLabel={t("actions.done")}
+        onClose={() => setRevealedToken(null)}
+      />
 
       <ConfirmActionModal
         opened={revokeConfirm.opened}
