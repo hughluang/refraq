@@ -1425,3 +1425,37 @@ def test_delete_provider_blocked_when_oauth_clients_exist(
     assert deleted.json()["oauth_client_count"] == 1
 
 
+def test_omitted_console_sso_enabled_infers_from_both_credentials() -> None:
+    from backend.admin.federation.config import parse_oidc_config
+    from backend.admin.federation.errors import ProviderConfigInvalid
+
+    only_secret = parse_oidc_config({"issuer": ISSUER, "client_secret": "secret-only"})
+    assert only_secret.console_sso_enabled is False
+
+    only_client_id = parse_oidc_config({"issuer": ISSUER, "client_id": "client-only"})
+    assert only_client_id.console_sso_enabled is False
+
+    both = parse_oidc_config(
+        {"issuer": ISSUER, "client_id": "client-id", "client_secret": "secret"}
+    )
+    assert both.console_sso_enabled is True
+
+    with pytest.raises(ProviderConfigInvalid, match="client_id is required"):
+        parse_oidc_config(
+            {
+                "issuer": ISSUER,
+                "console_sso_enabled": True,
+                "client_secret": "secret-only",
+            }
+        )
+
+    with pytest.raises(ProviderConfigInvalid, match="client_secret is required"):
+        parse_oidc_config(
+            {
+                "issuer": ISSUER,
+                "console_sso_enabled": True,
+                "client_id": "client-only",
+            }
+        )
+
+
