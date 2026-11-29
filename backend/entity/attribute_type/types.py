@@ -285,8 +285,15 @@ class _AttributeType:
         *,
         codes: Any = None,
         as_filter: bool = False,
+        coerce_exact_numeric: bool = False,
     ) -> Any:
-        return self._encode(attr, raw, codes=codes, as_filter=as_filter)
+        return self._encode(
+            attr,
+            raw,
+            codes=codes,
+            as_filter=as_filter,
+            coerce_exact_numeric=coerce_exact_numeric,
+        )
 
     def decode(self, attr: Any, value: Any) -> Any:
         return self._decode(attr, value)

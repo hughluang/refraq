@@ -84,7 +84,11 @@ def require_business_key_value(attr: AttributeRecord, raw: Any) -> None:
 
 
 def encode_inbound(
-    attr: AttributeRecord, raw: Any, target: HeadTarget
+    attr: AttributeRecord,
+    raw: Any,
+    target: HeadTarget,
+    *,
+    coerce_exact_numeric: bool = False,
 ) -> Any:
     if raw is None:
         return None
@@ -93,14 +97,18 @@ def encode_inbound(
             f"Attribute '{attr.name}' must not contain NUL"
         )
     if attr.type == "reference":
-        return _encode_reference(attr, raw, target)
+        return _encode_reference(
+            attr, raw, target, coerce_exact_numeric=coerce_exact_numeric
+        )
     spec = resolve(attr.type)
     codes = (
         writable_dictionary_codes(attr, target)
         if "dictionary" in spec.reads
         else None
     )
-    return spec.encode(attr, raw, codes=codes)
+    return spec.encode(
+        attr, raw, codes=codes, coerce_exact_numeric=coerce_exact_numeric
+    )
 
 
 def decode_row(
@@ -142,9 +150,17 @@ def writable_dictionary_codes(
     return frozenset(snap & active)
 
 
-def _encode_reference(attr: AttributeRecord, raw: Any, target: HeadTarget) -> Any:
+def _encode_reference(
+    attr: AttributeRecord,
+    raw: Any,
+    target: HeadTarget,
+    *,
+    coerce_exact_numeric: bool = False,
+) -> Any:
     proxy = reference_value_attr(attr, target)
-    return resolve(proxy.type).encode(proxy, raw)
+    return resolve(proxy.type).encode(
+        proxy, raw, coerce_exact_numeric=coerce_exact_numeric
+    )
 
 
 def _decode_value(attr: AttributeRecord, value: Any, target: HeadTarget) -> Any:

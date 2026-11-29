@@ -24,13 +24,12 @@ from backend.channel.dataset_registry import (
     SqlDatasetStore,
 )
 from backend.channel.parameters import CHANNEL_PARAMETER_SPECS
+from backend.core.staging_types import StagingColumnType, normalized_type_of
 from backend.core.time import utc_now
 from backend.entity.bootstrap import schema_statements
 from backend.entity.datasets import (
     create_table_from_query,
-    normalized_type_of,
     physical_relation,
-    postgres_type,
     read_keyset_page,
 )
 from backend.entity.ddl import ENTITY_OWNER_ROLE, READER_ROLE, ident
@@ -77,18 +76,24 @@ def test_postgres_type_maps_every_normalized_type() -> None:
     }
     assert set(mapped) | {"decimal", "timestamp", "time"} == set(CLOSED_NORMALIZED_TYPES)
     for normalized, physical in mapped.items():
-        assert postgres_type(normalized) == physical
-    assert postgres_type("decimal") == "numeric"
-    assert postgres_type("decimal", precision=10, scale=2) == "numeric(10,2)"
-    assert postgres_type("decimal", precision=12) == "numeric(12,0)"
-    assert postgres_type("timestamp") == "timestamp without time zone"
-    assert postgres_type("timestamp", with_time_zone=True) == "timestamp with time zone"
-    assert postgres_type("time") == "time without time zone"
-    assert postgres_type("time", with_time_zone=True) == "time with time zone"
+        assert StagingColumnType(normalized).postgres_type() == physical
+    assert StagingColumnType("decimal").postgres_type() == "numeric"
+    assert StagingColumnType("decimal", precision=10, scale=2).postgres_type() == (
+        "numeric(10,2)"
+    )
+    assert StagingColumnType("decimal", precision=12).postgres_type() == "numeric(12,0)"
+    assert StagingColumnType("timestamp").postgres_type() == "timestamp without time zone"
+    assert StagingColumnType("timestamp", with_time_zone=True).postgres_type() == (
+        "timestamp with time zone"
+    )
+    assert StagingColumnType("time").postgres_type() == "time without time zone"
+    assert StagingColumnType("time", with_time_zone=True).postgres_type() == (
+        "time with time zone"
+    )
     with pytest.raises(ValueError):
-        postgres_type("not-a-type")
+        StagingColumnType("not-a-type").postgres_type()
     with pytest.raises(ValueError):
-        postgres_type("decimal", precision=10, scale=11)
+        StagingColumnType("decimal", precision=10, scale=11).postgres_type()
 
 
 def test_physical_type_folds_back_to_a_normalized_type() -> None:

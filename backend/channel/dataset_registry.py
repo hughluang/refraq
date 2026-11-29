@@ -30,6 +30,7 @@ from backend.channel.parameters import (
 from backend.channel.run_store import get_run_store
 from backend.core.config import get_settings
 from backend.core.db import session_scope
+from backend.core.staging_types import StagingColumnType
 from backend.core.time import utc_now
 from backend.entity.datasets import (
     any_row_exists,
@@ -40,13 +41,8 @@ from backend.entity.datasets import (
     create_empty_table,
     create_table_from_query,
     drop_relation,
-    format_type_declaration,
     list_dataset_relations,
-    normalized_type_of,
     physical_relation,
-    postgres_type,
-    temporal_target_conflict,
-    temporal_value_conflict,
 )
 from backend.jobs.store import TERMINAL, get_job_store
 
@@ -90,9 +86,13 @@ class DatasetRecord:
             self.root_job_id = self.job_id
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DatasetColumnSpec:
-    """One loaded column. ``type`` on the registry row is the PostgreSQL type used."""
+    """One loaded column. ``type`` on the registry row is the PostgreSQL type used.
+
+    The second positional argument is a Normalized Type name or a
+    ``StagingColumnType``. Keyword ``staging_type`` does the same.
+    """
 
     name: str
     normalized_type: str
@@ -101,6 +101,46 @@ class DatasetColumnSpec:
     with_time_zone: bool = False
     temporal_kind: str | None = None
     nullable: bool | None = None
+
+    def __init__(
+        self,
+        name: str,
+        normalized_type: str | StagingColumnType | None = None,
+        precision: int | None = None,
+        scale: int | None = None,
+        with_time_zone: bool = False,
+        temporal_kind: str | None = None,
+        nullable: bool | None = None,
+        staging_type: StagingColumnType | None = None,
+    ) -> None:
+        if isinstance(normalized_type, StagingColumnType):
+            staging_type = normalized_type
+            normalized_type = None
+        if staging_type is not None:
+            normalized_type = staging_type.normalized_type
+            precision = staging_type.precision
+            scale = staging_type.scale
+            with_time_zone = staging_type.with_time_zone
+            temporal_kind = staging_type.temporal_kind
+        elif not isinstance(normalized_type, str):
+            raise TypeError("normalized_type is required")
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "normalized_type", normalized_type)
+        object.__setattr__(self, "precision", precision)
+        object.__setattr__(self, "scale", scale)
+        object.__setattr__(self, "with_time_zone", with_time_zone)
+        object.__setattr__(self, "temporal_kind", temporal_kind)
+        object.__setattr__(self, "nullable", nullable)
+
+    @property
+    def staging_type(self) -> StagingColumnType:
+        return StagingColumnType(
+            self.normalized_type,
+            precision=self.precision,
+            scale=self.scale,
+            with_time_zone=self.with_time_zone,
+            temporal_kind=self.temporal_kind,
+        )
 
 
 class DatasetQuotaExceeded(Exception):
@@ -599,12 +639,12 @@ class DatasetRegistry:
 
 
 def _declared_format_column(column: dict[str, str]) -> dict[str, Any]:
-    kind, precision = format_type_declaration(column["type"])
+    staging = StagingColumnType.from_postgres_format_type(column["type"])
     return {
         **column,
-        "normalized_type": normalized_type_of(column["type"]),
-        "temporal_kind": kind,
-        "precision": precision,
+        "normalized_type": staging.normalized_type,
+        "temporal_kind": staging.temporal_kind,
+        "precision": staging.precision if staging.temporal_kind else None,
         "nullable": None,
     }
 
@@ -631,11 +671,7 @@ def _reject_temporal_values(
             for index, spec in checked:
                 if index >= row_len:
                     continue
-                conflict = temporal_value_conflict(
-                    temporal_kind=spec.temporal_kind,
-                    precision=spec.precision,
-                    value=row[index],
-                )
+                conflict = spec.staging_type.value_conflict(row[index])
                 if conflict is None:
                     continue
                 raise TemporalTargetIncompatible(
@@ -648,10 +684,7 @@ def _reject_temporal_values(
 
 def _reject_temporal_target(columns: Sequence[DatasetColumnSpec]) -> None:
     for column in columns:
-        conflict = temporal_target_conflict(
-            temporal_kind=column.temporal_kind,
-            precision=column.precision,
-        )
+        conflict = column.staging_type.target_conflict()
         if conflict is not None:
             raise TemporalTargetIncompatible(
                 declaration=conflict["declaration"],
@@ -661,13 +694,7 @@ def _reject_temporal_target(columns: Sequence[DatasetColumnSpec]) -> None:
 
 
 def _pg_column(column: DatasetColumnSpec) -> tuple[str, str]:
-    return column.name, postgres_type(
-        column.normalized_type,
-        precision=column.precision,
-        scale=column.scale,
-        with_time_zone=column.with_time_zone,
-        temporal_kind=column.temporal_kind,
-    )
+    return column.name, column.staging_type.postgres_type()
 
 
 def dataset_belongs_to_run(record: DatasetRecord, run_id: str) -> bool:

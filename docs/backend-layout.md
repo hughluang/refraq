@@ -229,6 +229,7 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 | Domain error types | That product domain (base in `core`) |
 | Site Branding singleton, assets, validation, cache policy, and HTTP | `admin/branding` language unit |
 | Config, engine, secrets crypto, Instant/Clock (`core.time`), shared IANA zone catalog (`core.time_zones`), Offset Page (`core.pagination`), upgrade orchestration, `AppError` / Problem Details, request-id helpers, process probes, runtime capacity (pool / limiter / admission / `/metrics`) | `core` (upgrade may call platform-kernel published API); time contract in [`docs/conventions-time.md`](conventions-time.md); errors in [`docs/conventions-errors.md`](conventions-errors.md); pagination in [`docs/conventions-pagination.md`](conventions-pagination.md); capacity in `docs/env.md` |
+| Source native type and Normalized Type folded to a PostgreSQL staging column (`core.staging_types`): canonical name, temporal kind and fractional precision, staging DDL, `format_type` fold-back, and temporal conflict facts | `core`. Pure calculation. It does not persist Type Mapping and it does not choose Attribute Type physical SQL |
 | Celery app, Beat, **Scheduled Task**, system tasks, task registration | `worker` |
 | Domain async work units (`@shared_task` or equivalent) | Owning product domain; **discovered and registered by `worker`** |
 | Process probes (health/ready) | `core` (thin); not inside a product domain |

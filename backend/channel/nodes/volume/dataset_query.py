@@ -167,11 +167,7 @@ def _execute_source(
             columns=[
                 DatasetColumnSpec(
                     column.name,
-                    column.normalized_type,
-                    precision=column.precision,
-                    scale=column.scale,
-                    with_time_zone=column.with_time_zone,
-                    temporal_kind=column.temporal_kind,
+                    column.staging_type,
                     nullable=column.nullable,
                 )
                 for column in stream.columns

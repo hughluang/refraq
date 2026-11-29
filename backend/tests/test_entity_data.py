@@ -1261,6 +1261,48 @@ def test_chunk_iterator_matches_the_same_rows_as_a_list(data_client) -> None:
     )
 
 
+def test_http_create_rejects_an_integer_decimal_string(data_client) -> None:
+    client, stem, _physical, _entity_id = data_client
+    created = client.post(
+        f"/entities/{stem}/create",
+        json={"values": {"sku": "NUM", "qty": "2021"}},
+    )
+    assert created.status_code == 422
+    assert created.json()["code"] == "ENTITY_ROW_INVALID"
+    assert "integer" in created.json()["detail"]
+
+
+def test_channel_rows_accept_exact_integer_values(data_client) -> None:
+    from decimal import Decimal
+
+    from backend.admin.user_store import get_user_store
+    from backend.entity.rows import read_rows, write_rows
+
+    _client, _stem, _physical, entity_id = data_client
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    written = write_rows(
+        entity_id,
+        mode="upsert",
+        match_key="sku",
+        rows=[
+            {"sku": "N1", "qty": Decimal("2021"), "note": "a"},
+            {"sku": "N2", "qty": "2022", "note": "b"},
+        ],
+        user=admin,
+        statement_timeout_ms=5000,
+    )
+    assert (written.inserted, written.updated) == (2, 0)
+    matched, _total = read_rows(
+        entity_id,
+        filters={"field": "qty", "op": "eq", "value": "2021"},
+        user=admin,
+        limit=20,
+    )
+    assert [row["sku"] for row in matched] == ["N1"]
+    assert matched[0]["qty"] == 2021
+
+
 def test_bad_row_in_the_last_chunk_leaves_the_target_unchanged(data_client) -> None:
     _client, _stem, _physical, entity_id = data_client
     from backend.admin.user_store import get_user_store

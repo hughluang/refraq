@@ -21,7 +21,11 @@ _TIME_RE = re.compile(
 )
 _BIGINT_MIN = -(2**63)
 _BIGINT_MAX = 2**63 - 1
+_BIGINT_EXPONENT_LIMIT = 19
 USER_ID_MAX_LENGTH = 64
+_DECIMAL_TEXT_RE = re.compile(
+    r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
+)
 
 
 def encode_string(attr: Any, raw: Any, **_unused: Any) -> str:
@@ -41,12 +45,25 @@ def encode_text(attr: Any, raw: Any, **_unused: Any) -> str:
     return raw
 
 
-def encode_bigint(attr: Any, raw: Any, **_unused: Any) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, int):
+def encode_bigint(
+    attr: Any,
+    raw: Any,
+    *,
+    coerce_exact_numeric: bool = False,
+    **_unused: Any,
+) -> int:
+    if isinstance(raw, bool):
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
-    if raw < _BIGINT_MIN or raw > _BIGINT_MAX:
+    if isinstance(raw, int):
+        return _bigint_range(attr, raw)
+    if not coerce_exact_numeric:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
+    dec = _exact_decimal(raw)
+    if dec is None or not dec.is_finite() or not _fraction_is_zero(dec):
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
+    if dec.adjusted() > _BIGINT_EXPONENT_LIMIT:
         raise EntityRowInvalid(f"Attribute '{attr.name}' is out of BIGINT range")
-    return raw
+    return _bigint_range(attr, int(dec))
 
 
 def encode_decimal(attr: Any, raw: Any, **_unused: Any) -> Decimal:
@@ -78,13 +95,59 @@ def encode_decimal(attr: Any, raw: Any, **_unused: Any) -> Decimal:
     return value.quantize(Decimal(1).scaleb(-attr.scale))
 
 
-def encode_number(attr: Any, raw: Any, **_unused: Any) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+def encode_number(
+    attr: Any,
+    raw: Any,
+    *,
+    coerce_exact_numeric: bool = False,
+    **_unused: Any,
+) -> float:
+    if isinstance(raw, bool):
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be a number")
-    num = float(raw)
+    if isinstance(raw, (int, float)):
+        return _finite_number(attr, raw)
+    if not coerce_exact_numeric:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be a number")
+    dec = _exact_decimal(raw)
+    if dec is None:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be a number")
+    return _finite_number(attr, dec)
+
+
+def _bigint_range(attr: Any, raw: int) -> int:
+    if raw < _BIGINT_MIN or raw > _BIGINT_MAX:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' is out of BIGINT range")
+    return raw
+
+
+def _finite_number(attr: Any, raw: Any) -> float:
+    try:
+        num = float(raw)
+    except OverflowError as exc:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be finite") from exc
     if math.isnan(num) or math.isinf(num):
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be finite")
     return num
+
+
+def _exact_decimal(raw: Any) -> Decimal | None:
+    """Decimal or canonical decimal text. A float is never exact."""
+    if isinstance(raw, Decimal):
+        return raw
+    if isinstance(raw, str) and _DECIMAL_TEXT_RE.fullmatch(raw):
+        return Decimal(raw)
+    return None
+
+
+def _fraction_is_zero(value: Decimal) -> bool:
+    """True when every fractional digit is zero, without expanding the coefficient."""
+    exponent = value.as_tuple().exponent
+    if not isinstance(exponent, int) or exponent >= 0:
+        return isinstance(exponent, int)
+    digits = value.as_tuple().digits
+    scale = -exponent
+    fractional = digits if scale >= len(digits) else digits[-scale:]
+    return all(digit == 0 for digit in fractional)
 
 
 def encode_boolean(attr: Any, raw: Any, **_unused: Any) -> bool:
@@ -145,6 +208,7 @@ def encode_dictionary(
     *,
     codes: Any = None,
     as_filter: bool = False,
+    **_unused: Any,
 ) -> str:
     if not isinstance(raw, str):
         if as_filter:

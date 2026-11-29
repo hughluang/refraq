@@ -282,6 +282,8 @@ Mode rules, for each source object, by the match key value:
 
 One write-node execution is one database transaction. A dataset source is staged in full, validated in full, and written in that same transaction. Any failure rolls the whole execution back and leaves the target unchanged. A list source is the same one transaction. A Write Entity that runs inside a Batch Read round is still one transaction for that round; the rounds are not one transaction (§4.3). A source list longer than 100000 objects fails with `CHANNEL_ITEM_LIMIT_EXCEEDED` and the message `Use Materialize or Dataset Query, then Batch Read.` A dataset the node cannot read fails with `CHANNEL_DATASET_UNAVAILABLE`.
 
+Channel entity reads and writes accept an exact numeric representation (`Decimal` or a canonical decimal string) for `integer`, for `reference` whose target business key is `integer`, and for `number`. Those values come from dataset cells and from SQL row output. A non-integer or an out-of-range value still fails the row, and a write rolls back. The HTTP Entity Data API keeps its strict JSON literals.
+
 Write rules:
 
 - Only attributes present in the projected object are written. Other attributes keep their values, so several workflows, or a workflow and the **Entity Data API**, may own different attributes of the same rows. Nothing about the source objects is checked before the node runs. At run time a failure names the source object index: a mapped key that is absent, a missing match key, a key that is not a head attribute (including `row_id`), or a missing `required` attribute under `upsert` or `create`.

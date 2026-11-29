@@ -73,6 +73,7 @@ def compile_filters(
     *,
     require_leaf: bool = False,
     allowed_fields: AbstractSet[str] | None = None,
+    coerce_exact_numeric: bool = False,
 ) -> CompiledFilter | None:
     if filters is None or filters == {}:
         if require_leaf:
@@ -93,6 +94,7 @@ def compile_filters(
         leaves=leaves,
         in_values=in_values,
         allowed_fields=allowed_fields,
+        coerce_exact_numeric=coerce_exact_numeric,
     )
     if require_leaf and leaves[0] == 0:
         raise EntityRowInvalid("filters must include at least one leaf")
@@ -125,6 +127,7 @@ def _compile_node(
     leaves: list[int],
     in_values: list[int],
     allowed_fields: AbstractSet[str] | None,
+    coerce_exact_numeric: bool,
 ) -> tuple[str, dict[str, Any], bool]:
     if depth > FILTER_DEPTH_MAX:
         raise EntityRowInvalid("filter depth exceeds limit")
@@ -149,6 +152,7 @@ def _compile_node(
                 leaves=leaves,
                 in_values=in_values,
                 allowed_fields=allowed_fields,
+                coerce_exact_numeric=coerce_exact_numeric,
             )
             parts.append(part_sql)
             ir_items.append(part_ir)
@@ -163,6 +167,7 @@ def _compile_node(
             leaves=leaves,
             in_values=in_values,
             allowed_fields=allowed_fields,
+            coerce_exact_numeric=coerce_exact_numeric,
         )
         return f"(NOT COALESCE({child_sql}, false))", {"not": child_ir}, child_lp
     if "field" in keys and "op" in keys and keys <= {"field", "op", "value"}:
@@ -173,6 +178,7 @@ def _compile_node(
             leaves=leaves,
             in_values=in_values,
             allowed_fields=allowed_fields,
+            coerce_exact_numeric=coerce_exact_numeric,
         )
     raise EntityRowInvalid("filter node must be a leaf or all/any/not group")
 
@@ -185,6 +191,7 @@ def _compile_leaf(
     leaves: list[int],
     in_values: list[int],
     allowed_fields: AbstractSet[str] | None,
+    coerce_exact_numeric: bool,
 ) -> tuple[str, dict[str, Any], bool]:
     leaves[0] += 1
     if leaves[0] > FILTER_LEAVES_MAX:
@@ -234,11 +241,27 @@ def _compile_leaf(
 
     if op == "between":
         return _compile_between(
-            field, column, attr, raw, target, counter, leakproof
+            field,
+            column,
+            attr,
+            raw,
+            target,
+            counter,
+            leakproof,
+            coerce_exact_numeric=coerce_exact_numeric,
         )
     if op in ("in", "not_in"):
         return _compile_set(
-            field, op, column, attr, raw, target, counter, in_values, leakproof
+            field,
+            op,
+            column,
+            attr,
+            raw,
+            target,
+            counter,
+            in_values,
+            leakproof,
+            coerce_exact_numeric=coerce_exact_numeric,
         )
     if op in ("contains", "not_contains", "starts_with", "ends_with"):
         return _compile_pattern(field, op, column, raw, counter, leakproof)
@@ -270,7 +293,9 @@ def _compile_leaf(
     if op in ("has_any_keys", "has_all_keys"):
         return _compile_json_keys(field, op, column, raw, counter, in_values, leakproof)
 
-    bound = _bound_value(attr, raw, target)
+    bound = _bound_value(
+        attr, raw, target, coerce_exact_numeric=coerce_exact_numeric
+    )
     if op in ("gt", "gte", "lt", "lte") and bound is None:
         raise EntityRowInvalid(f"Operator '{op}' value must not be null")
     key = counter.add(bound)
@@ -288,11 +313,17 @@ def _compile_between(
     target: HeadTarget,
     counter: _ParamCounter,
     leakproof: bool,
+    *,
+    coerce_exact_numeric: bool,
 ) -> tuple[str, dict[str, Any], bool]:
     if not isinstance(raw, list) or len(raw) != 2:
         raise EntityRowInvalid("between value must be a 2-element array [low, high]")
-    low = _bound_value(attr, raw[0], target)
-    high = _bound_value(attr, raw[1], target)
+    low = _bound_value(
+        attr, raw[0], target, coerce_exact_numeric=coerce_exact_numeric
+    )
+    high = _bound_value(
+        attr, raw[1], target, coerce_exact_numeric=coerce_exact_numeric
+    )
     if low is None or high is None:
         raise EntityRowInvalid("between bounds must not be null")
     k_low = counter.add(low)
@@ -317,6 +348,8 @@ def _compile_set(
     counter: _ParamCounter,
     in_values: list[int],
     leakproof: bool,
+    *,
+    coerce_exact_numeric: bool,
 ) -> tuple[str, dict[str, Any], bool]:
     if not isinstance(raw, list) or not raw:
         raise EntityRowInvalid(f"{op} value must be a non-empty array")
@@ -326,7 +359,9 @@ def _compile_set(
     keys: list[str] = []
     ir_values: list[Any] = []
     for item in raw:
-        bound = _bound_value(attr, item, target)
+        bound = _bound_value(
+            attr, item, target, coerce_exact_numeric=coerce_exact_numeric
+        )
         if op == "not_in" and bound is None:
             raise EntityRowInvalid("not_in values must not be null")
         keys.append(f":{counter.add(bound)}")
@@ -435,6 +470,8 @@ def _bound_value(
     attr: AttributeRecord | None,
     raw: Any,
     target: HeadTarget,
+    *,
+    coerce_exact_numeric: bool = False,
 ) -> Any:
     if attr is None:
         if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
@@ -445,7 +482,9 @@ def _bound_value(
         return spec.encode(
             attr, raw, codes=_snapshot_codes(attr, target), as_filter=True
         )
-    return encode_inbound(attr, raw, target)
+    return encode_inbound(
+        attr, raw, target, coerce_exact_numeric=coerce_exact_numeric
+    )
 
 
 def _ir_value(bound: Any) -> Any:

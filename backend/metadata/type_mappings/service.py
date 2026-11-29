@@ -5,11 +5,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 from backend.admin.audit import persist_audit_event
+from backend.core.staging_types import canonicalize_native_type
 from backend.core.time import utc_now
-from backend.metadata.catalog.normalized_type import (
-    PATCHABLE_NORMALIZED_TYPES,
-    canonicalize_native_type,
-)
+from backend.metadata.catalog.normalized_type import PATCHABLE_NORMALIZED_TYPES
 from backend.metadata.catalog.records import CatalogObjectRecord
 from backend.metadata.errors import (
     TypeMappingNotFound,

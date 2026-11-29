@@ -38,6 +38,7 @@ Responsibilities:
 - `core/db.py`: SQLAlchemy `DeclarativeBase`, engine, and session factory for Postgres (sessions pin `TimeZone=UTC`; pool sizing from `core/runtime.py`)
 - `core/runtime.py` / `core/bulkhead.py` / `core/admission.py` / `core/load_shed.py` / `core/metrics.py` / `core/http_runtime.py` / `core/worker_runtime.py`: process-role capacity, admission pool, HTTP load-shed, intranet `/metrics`, worker/beat capacity banner (`docs/env.md`)
 - `core/time.py`: **unique Instant / Clock entry** — `Clock` / `utc_now`, Instant field type, `UtcDateTime`, format helpers; Schedule wall-clock DST helpers used by `worker`
+- `core/staging_types.py`: pure staging-column types shared by metadata streams, controlled query, dataset tables, and channel dataset loading. It canonicalizes a native type name, classifies a temporal declaration (including `interval(p)` and `second(p)` fractional precision), and maps a Normalized Type or a PostgreSQL `format_type` string to staging DDL and temporal conflict facts. It does not persist Type Mapping and it does not choose Attribute Type physical SQL
 - `core/time_zones.py`: shared IANA zone catalog (`iana_zone_ids`, `zone_aliases`, `canonical_zone_id`) for **Display Timezone** and **Schedule Timezone**
 - `core/redis_client.py`: Redis client factory for Session storage
 - `core/secrets.py`: application secret encryption helpers
@@ -58,6 +59,7 @@ Must not contain:
 - Domain-specific ORM table definitions (those live in owning packages such as `admin/models.py`)
 - Product-domain use-case HTTP
 - Business Schedule Task ownership (lives in `worker/`; `core` only supplies Instant/DST primitives)
+- Type Mapping product seeds, or Entity Attribute Type physical SQL (`core.staging_types` is the staging-column calculation only)
 
 ### `backend/admin/`
 

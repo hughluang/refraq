@@ -340,3 +340,239 @@ def test_dataset_pages_use_a_readonly_owner_connection(
     assert write_pids
     assert set(write_pids) == {write_pids[0]}
     assert write_pids[0] != read_identity[0][0]
+
+
+def test_exact_numeric_dataset_and_list_write_integer_reference_and_number(
+    dataset_store,
+) -> None:
+    import uuid
+    from datetime import datetime, timezone
+    from decimal import Decimal
+
+    from backend.admin.user_store import get_user_store
+    from backend.channel.dataset_ref import dataset_reference
+    from backend.channel.dataset_registry import DatasetColumnSpec, DatasetRegistry
+    from backend.channel.nodes import list_node_types
+    from backend.entity.ids import new_entity_id, new_version_id
+    from backend.entity.lifecycle import PUBLISHED
+    from backend.entity.records import (
+        AttributeRecord,
+        BusinessEntityRecord,
+        EntityVersionRecord,
+        attribute_to_dict,
+    )
+    from backend.entity.rows import read_rows
+    from backend.entity.store import get_entity_store
+    from backend.entity.table_name import compose_physical_table_name as compose_physical
+    from backend.entity.table_port import PostgresEntityTablePort
+    from backend.tests.channel_hooks_fake import FakeHooks
+    from backend.tests.entity_access_oracle import prepare_legacy_entity
+
+    (_client, _stem, _physical, _entity_id), store = dataset_store
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    now = datetime.now(timezone.utc)
+    parent_id = new_entity_id()
+    parent_version = new_version_id()
+    parent_stem = f"par_{uuid.uuid4().hex[:10]}"
+    parent_physical, _ = compose_physical(parent_stem, 1, parent_version)
+    parent_attrs = [
+        AttributeRecord(
+            name="n",
+            type="integer",
+            required=True,
+            unique=True,
+            business_key=True,
+        )
+    ]
+    child_id = new_entity_id()
+    child_version = new_version_id()
+    child_stem = f"num_{uuid.uuid4().hex[:10]}"
+    child_physical, _ = compose_physical(child_stem, 1, child_version)
+    child_attrs = [
+        AttributeRecord(
+            name="code",
+            type="string",
+            required=True,
+            unique=True,
+            business_key=True,
+            max_length=32,
+        ),
+        AttributeRecord(name="year", type="integer"),
+        AttributeRecord(name="ratio", type="number"),
+        AttributeRecord(
+            name="parent",
+            type="reference",
+            target_entity_id=parent_id,
+            reference_key_type="integer",
+        ),
+    ]
+    entity_store = get_entity_store()
+    entity_store.create_entity(
+        BusinessEntityRecord(
+            id=parent_id,
+            table_name=parent_stem,
+            name="Parent",
+            description="",
+            deprecated_at=None,
+            created_at=now,
+            updated_at=now,
+        ),
+        EntityVersionRecord(
+            id=parent_version,
+            entity_id=parent_id,
+            version=1,
+            attributes=list(parent_attrs),
+            materialized_attributes=[attribute_to_dict(item) for item in parent_attrs],
+            publish_status=PUBLISHED,
+            latest_reconcile_job_id=None,
+            created_at=now,
+            updated_at=now,
+        ),
+    )
+    entity_store.create_entity(
+        BusinessEntityRecord(
+            id=child_id,
+            table_name=child_stem,
+            name="Numbers",
+            description="",
+            deprecated_at=None,
+            created_at=now,
+            updated_at=now,
+        ),
+        EntityVersionRecord(
+            id=child_version,
+            entity_id=child_id,
+            version=1,
+            attributes=list(child_attrs),
+            materialized_attributes=[attribute_to_dict(item) for item in child_attrs],
+            publish_status=PUBLISHED,
+            latest_reconcile_job_id=None,
+            reference_snapshots={"parent": {"attribute": "n", "type": "integer"}},
+            created_at=now,
+            updated_at=now,
+        ),
+    )
+    port = PostgresEntityTablePort()
+    port.create_physical_table("entity_data", parent_physical, parent_attrs)
+    port.swap_stem_view(
+        "entity_data", parent_stem, physical=parent_physical, expected_target=None
+    )
+    port.create_physical_table("entity_data", child_physical, child_attrs)
+    port.swap_stem_view(
+        "entity_data", child_stem, physical=child_physical, expected_target=None
+    )
+    prepare_legacy_entity(parent_id)
+    prepare_legacy_entity(child_id)
+
+    record = DatasetRegistry(store).create_from_chunks(
+        job_id="run",
+        node_id="nd_load",
+        seq=1,
+        columns=[
+            DatasetColumnSpec("code", "string"),
+            DatasetColumnSpec("year", "decimal"),
+            DatasetColumnSpec("ratio", "decimal"),
+            DatasetColumnSpec("parent", "decimal", precision=10, scale=0),
+        ],
+        chunks=[[("A", Decimal("2021"), Decimal("0.85"), Decimal("2021"))]],
+    )
+    reference = dataset_reference(
+        dataset_id=record.id, columns=record.columns, count=record.row_count
+    )
+    hooks = FakeHooks(user=admin, run_id="run")
+    execute = next(item.execute for item in list_node_types() if item.type_id == "write.entity")
+
+    def write(source: str):
+        return execute(
+            {
+                "id": "nd_write",
+                "type": "write.entity",
+                "config": {
+                    "entity_id": child_id,
+                    "mode": "upsert",
+                    "match_key": "code",
+                    "source": source,
+                    "on_incompatible_head": "fail",
+                },
+            },
+            hooks,
+        )
+
+    inserted = write(json.dumps(reference))
+    assert inserted.status == "succeeded", inserted.error_message
+    assert _five(inserted) == (1, 0, 0, 0, 0)
+    again = write(json.dumps(reference))
+    assert again.status == "succeeded", again.error_message
+    assert _five(again) == (0, 0, 1, 0, 0)
+    listed = write(
+        json.dumps(
+            [
+                {
+                    "code": "A",
+                    "year": "2021",
+                    "ratio": "0.85",
+                    "parent": "2021",
+                }
+            ]
+        )
+    )
+    assert listed.status == "succeeded", listed.error_message
+    assert _five(listed) == (0, 0, 1, 0, 0)
+    added = write(
+        json.dumps(
+            [
+                {
+                    "code": "B",
+                    "year": "2021",
+                    "ratio": "0.85",
+                    "parent": "2021",
+                }
+            ]
+        )
+    )
+    assert added.status == "succeeded", added.error_message
+    assert _five(added) == (1, 0, 0, 0, 0)
+
+    rows, _total = read_rows(
+        child_id,
+        filters={
+            "all": [
+                {"field": "year", "op": "eq", "value": "2021"},
+                {"field": "ratio", "op": "eq", "value": "0.85"},
+                {"field": "parent", "op": "eq", "value": "2021"},
+            ]
+        },
+        user=admin,
+        limit=20,
+    )
+    assert sorted(row["code"] for row in rows) == ["A", "B"]
+    assert rows[0]["year"] == 2021
+    assert rows[0]["parent"] == 2021
+    assert rows[0]["ratio"] == float(Decimal("0.85"))
+
+    read_entity = next(
+        item.execute for item in list_node_types() if item.type_id == "read.entity"
+    )
+    filtered = read_entity(
+        {
+            "id": "nd_read",
+            "type": "read.entity",
+            "config": {
+                "entity_id": child_id,
+                "where": json.dumps(
+                    {
+                        "all": [
+                            {"field": "year", "op": "eq", "value": "2021"},
+                            {"field": "ratio", "op": "eq", "value": "0.85"},
+                            {"field": "parent", "op": "eq", "value": "2021"},
+                        ]
+                    }
+                ),
+                "limit": 20,
+            },
+        },
+        hooks,
+    )
+    assert filtered.status == "succeeded", filtered.error_message
+    assert filtered.output["count"] == 2
