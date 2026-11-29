@@ -173,7 +173,7 @@ def test_large_pages_follow_live_parameter_and_internal_read_limit(data_client) 
     from backend.admin.system_parameters import reset_parameter, set_parameter
     from backend.admin.user_store import get_user_store
     from backend.entity.entity_db import get_entity_engine
-    from backend.entity.errors import EntityRowWriteFailed
+    from backend.entity.errors import EntityRowLimitExceeded
     from backend.entity.rows import read_rows
 
     client, stem, physical, entity_id = data_client
@@ -221,7 +221,7 @@ def test_large_pages_follow_live_parameter_and_internal_read_limit(data_client) 
     admin = get_user_store().get_by_account("admin")
     rows, total = read_rows(entity_id, filters=[], user=admin, limit=650)
     assert len(rows) == total == 650
-    with pytest.raises(EntityRowWriteFailed, match="Read returned more than 649 rows"):
+    with pytest.raises(EntityRowLimitExceeded, match="Read returned more than 649 rows"):
         read_rows(entity_id, filters=[], user=admin, limit=649)
     reset_parameter("entity_page_limit_max", actor_user_id=None)
     assert client.post(url, json={"limit": 201}).json()["detail"] == "limit must be <= 200"
