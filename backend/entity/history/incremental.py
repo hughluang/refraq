@@ -37,8 +37,12 @@ from backend.entity.history.project import (
 )
 from backend.entity.records import AttributeRecord
 
+ChangesDatasetShape = Literal["entries", "net"]
+
 ChangesDatasetColumn = Literal[
     "sequence",
+    "first_sequence",
+    "last_sequence",
     "operation",
     "occurred_at",
     "source",
@@ -67,8 +71,26 @@ CHANGES_DATASET_COLUMNS: tuple[ChangesDatasetColumn, ...] = (
     "after",
 )
 
+CHANGES_DATASET_NET_COLUMNS: tuple[ChangesDatasetColumn, ...] = (
+    "first_sequence",
+    "last_sequence",
+    "operation",
+    "occurred_at",
+    "source",
+    "subject",
+    "physical_table",
+    "version_id",
+    "version_number",
+    "row_id",
+    "business_key",
+    "before",
+    "after",
+)
+
 DATASET_COLUMN_PG_TYPES: dict[str, str] = {
     "sequence": "bigint",
+    "first_sequence": "bigint",
+    "last_sequence": "bigint",
     "operation": "text",
     "occurred_at": "text",
     "source": "text",
@@ -90,6 +112,27 @@ _SERVING_HEAD_PREDATES = (
 _CARRY_RN = "__chg_rn"
 _CARRY_SIDE = "__chg_side"
 _CARRY_PT = "__chg_pt"
+_CARRY_SEQ = "__k_seq"
+_CARRY_CSEQ = "__k_cseq"
+_CARRY_OP = "__k_op"
+_CARRY_AT = "__k_at"
+_CARRY_SRC = "__k_src"
+_CARRY_SUBJ = "__k_subj"
+_CARRY_ALL = (
+    _CARRY_RN,
+    _CARRY_SIDE,
+    _CARRY_PT,
+    _CARRY_SEQ,
+    _CARRY_CSEQ,
+    _CARRY_OP,
+    _CARRY_AT,
+    _CARRY_SRC,
+    _CARRY_SUBJ,
+)
+
+
+class IncrementalGroupingUnsafe(Exception):
+    """Net grouping cannot keep a clear projected identity."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +162,7 @@ class IncrementalPlan:
     outcome: Outcome
     person: Person
     active_ids: frozenset[str]
+    shape: ChangesDatasetShape
     columns: tuple[ChangesDatasetColumn, ...]
     want_sides: bool
     want_row_id: bool
@@ -166,19 +210,24 @@ class PageScanSummary:
 
 def normalize_dataset_columns(
     columns: Sequence[str] | None,
+    *,
+    shape: ChangesDatasetShape = "entries",
 ) -> tuple[ChangesDatasetColumn, ...]:
-    """Canonical ordered subset of ``CHANGES_DATASET_COLUMNS``.
+    """Canonical ordered subset of columns for ``shape``.
 
-    ``None`` or empty selects all 12 canonical columns.
+    ``None`` or empty selects all canonical columns for that shape.
     """
+    if shape not in ("entries", "net"):
+        raise ValueError(f"unknown Changes Dataset shape: {shape}")
+    canonical = CHANGES_DATASET_NET_COLUMNS if shape == "net" else CHANGES_DATASET_COLUMNS
     if not columns:
-        return CHANGES_DATASET_COLUMNS
+        return canonical
     wanted = {str(name) for name in columns}
-    unknown = wanted - set(CHANGES_DATASET_COLUMNS)
+    unknown = wanted - set(canonical)
     if unknown:
         bad = ", ".join(sorted(unknown))
         raise ValueError(f"unknown Changes Dataset column(s): {bad}")
-    return tuple(col for col in CHANGES_DATASET_COLUMNS if col in wanted)
+    return tuple(col for col in canonical if col in wanted)
 
 
 def compile_incremental_plan(
@@ -188,15 +237,16 @@ def compile_incremental_plan(
     person: Person,
     versions: Mapping[str, VersionMeta],
     columns: Sequence[str] | None = None,
+    shape: ChangesDatasetShape = "entries",
 ) -> IncrementalPlan:
     """Build static per-version and shape plans for one policy snapshot."""
     if outcome.shape is None:
         raise RuntimeError("incremental projection requires a subject shape")
-    selected = normalize_dataset_columns(columns)
+    selected = normalize_dataset_columns(columns, shape=shape)
     col_set = frozenset(selected)
     want_sides = ("before" in col_set) or ("after" in col_set)
-    want_row_id = want_sides or ("row_id" in col_set)
-    want_business_key = want_sides or ("business_key" in col_set)
+    want_row_id = want_sides or shape == "net" or ("row_id" in col_set)
+    want_business_key = want_sides or shape == "net" or ("business_key" in col_set)
 
     active_ids = frozenset(outcome.grant_ids)
     needed_ids = _needed_ids(policy, outcome)
@@ -298,6 +348,7 @@ def compile_incremental_plan(
         outcome=outcome,
         person=person,
         active_ids=active_ids,
+        shape=shape,
         columns=selected,
         want_sides=want_sides,
         want_row_id=want_row_id,
@@ -346,12 +397,14 @@ def execute_nosides_dataset_page(
         person=plan.person,
         subject_values=plan.policy.subject_values.get(plan.person.user_id, {}),
         at=plan.policy.now,
-        carry=(_CARRY_RN, _CARRY_SIDE, _CARRY_PT),
+        carry=_CARRY_ALL,
         bind_subject=True,
         grant_flags=True,
     )
     clear_bk_expr = _clear_bk_sql(plan, params)
-    version_id_expr, version_num_expr = _version_meta_sql(plan, params)
+    version_id_expr, version_num_expr = _version_meta_sql(
+        plan, params, table_expr="MAX(ss.physical_table)"
+    )
     params["base_ord"] = int(base_ord)
 
     insert_cols = [ident("_ord"), *(ident(col) for col in plan.columns)]
@@ -363,31 +416,38 @@ def execute_nosides_dataset_page(
         f"{cte_prefix},\n"
         f"projected_sides AS (\n{shape_sql}\n),\n"
         "side_summary AS (\n"
-        f"  SELECT p.{ident(_CARRY_RN)} AS rn, p.{ident(_CARRY_SIDE)} AS side_kind, "
-        f"p.{ident('row_id')} AS row_id, {clear_bk_expr} AS clear_bk\n"
+        "  SELECT\n"
+        f"    p.{ident(_CARRY_RN)} AS rn,\n"
+        f"    p.{ident(_CARRY_SIDE)} AS side_kind,\n"
+        f"    p.{ident(_CARRY_PT)} AS physical_table,\n"
+        f"    p.{ident(_CARRY_SEQ)} AS seq,\n"
+        f"    p.{ident(_CARRY_OP)} AS operation,\n"
+        f"    p.{ident(_CARRY_AT)} AS occurred_at,\n"
+        f"    p.{ident(_CARRY_SRC)} AS source,\n"
+        f"    p.{ident(_CARRY_SUBJ)} AS subject,\n"
+        f"    p.{ident('row_id')} AS row_id,\n"
+        f"    {clear_bk_expr} AS clear_bk\n"
         "  FROM projected_sides AS p\n"
         "),\n"
         "eligible AS (\n"
         "  SELECT\n"
-        "    k.rn,\n"
-        "    k.seq,\n"
-        "    k.operation,\n"
-        "    k.occurred_at,\n"
-        "    k.source,\n"
-        "    k.subject,\n"
-        "    k.physical_table,\n"
+        "    ss.rn,\n"
+        "    MAX(ss.seq) AS seq,\n"
+        "    MAX(ss.operation) AS operation,\n"
+        "    MAX(ss.occurred_at) AS occurred_at,\n"
+        "    MAX(ss.source) AS source,\n"
+        "    MAX(ss.subject) AS subject,\n"
+        "    MAX(ss.physical_table) AS physical_table,\n"
         f"    {version_id_expr} AS version_id,\n"
         f"    {version_num_expr} AS version_number,\n"
-        "    (b.rn IS NOT NULL) AS b_present,\n"
-        "    (a.rn IS NOT NULL) AS a_present,\n"
-        "    b.row_id AS b_row_id,\n"
-        "    a.row_id AS a_row_id,\n"
-        "    b.clear_bk AS b_bk,\n"
-        "    a.clear_bk AS a_bk\n"
-        "  FROM kept AS k\n"
-        "  LEFT JOIN side_summary AS b ON b.rn = k.rn AND b.side_kind = 0\n"
-        "  LEFT JOIN side_summary AS a ON a.rn = k.rn AND a.side_kind = 1\n"
-        "  WHERE b.rn IS NOT NULL OR a.rn IS NOT NULL\n"
+        "    BOOL_OR(ss.side_kind = 0) AS b_present,\n"
+        "    BOOL_OR(ss.side_kind = 1) AS a_present,\n"
+        "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 0) AS b_row_id,\n"
+        "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 1) AS a_row_id,\n"
+        "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 0))[1] AS b_bk,\n"
+        "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 1))[1] AS a_bk\n"
+        "  FROM side_summary AS ss\n"
+        "  GROUP BY ss.rn\n"
         "),\n"
         "ins AS (\n"
         f"  INSERT INTO {relation} ({', '.join(insert_cols)})\n"
@@ -411,6 +471,190 @@ def execute_nosides_dataset_page(
     row = conn.execute(text(sql), params).mappings().one()
     summary = _parse_summary(row, page_limit=page_limit)
     return summary, int(row["__sum_inserted"])
+
+
+def execute_net_nosides_page(
+    conn: Connection,
+    plan: IncrementalPlan,
+    *,
+    entity_id: str,
+    net_stage_relation: str,
+    after_commit: int | None,
+    bound_commit: int,
+    page_limit: int,
+    base_ord: int,
+    sources: Collection[str] | None = None,
+) -> PageScanSummary:
+    """Fold one NoSides page into ``net_stage_relation`` via semigroup upsert."""
+    assert not plan.want_sides
+    validated_entity = _validate_entity_id(entity_id)
+    params: dict[str, Any] = {}
+    cte_prefix = _common_ctes(
+        plan,
+        params,
+        entity_id=validated_entity,
+        after_commit=after_commit,
+        bound_commit=bound_commit,
+        page_limit=page_limit,
+        sources=sources,
+    )
+    shape_sql = render_shape(
+        plan.pruned_shape,
+        replace(plan.policy, source_sql="typed_sides"),
+        acl=False,
+        active=plan.active_ids,
+        person=plan.person,
+        subject_values=plan.policy.subject_values.get(plan.person.user_id, {}),
+        at=plan.policy.now,
+        carry=_CARRY_ALL,
+        bind_subject=True,
+        grant_flags=True,
+    )
+    clear_bk_expr = _clear_bk_sql(plan, params)
+    version_id_expr, version_num_expr = _version_meta_sql(
+        plan, params, table_expr="MAX(ss.physical_table)"
+    )
+    has_bk_expr = _has_declared_bk_sql(plan, params, table_expr="e.physical_table")
+    params["base_ord"] = int(base_ord)
+
+    agreed_row_id = _nosides_column_expr("row_id")
+    bk_unsafe = (
+        "(e.b_present AND e.b_bk IS NULL) "
+        "OR (e.a_present AND e.a_bk IS NULL) "
+        "OR (e.b_present AND e.a_present AND e.b_bk IS DISTINCT FROM e.a_bk)"
+    )
+    rowid_unsafe = (
+        "(e.b_present AND e.b_row_id IS NULL) "
+        "OR (e.a_present AND e.a_row_id IS NULL) "
+        "OR (e.b_present AND e.a_present AND e.b_row_id IS DISTINCT FROM e.a_row_id)"
+    )
+    bk_val = "CASE WHEN e.b_present THEN e.b_bk ELSE e.a_bk END"
+    rowid_val = "CASE WHEN e.b_present THEN e.b_row_id ELSE e.a_row_id END"
+
+    sql = (
+        f"{cte_prefix},\n"
+        f"projected_sides AS (\n{shape_sql}\n),\n"
+        "side_summary AS (\n"
+        "  SELECT\n"
+        f"    p.{ident(_CARRY_RN)} AS rn,\n"
+        f"    p.{ident(_CARRY_SIDE)} AS side_kind,\n"
+        f"    p.{ident(_CARRY_PT)} AS physical_table,\n"
+        f"    p.{ident(_CARRY_SEQ)} AS seq,\n"
+        f"    p.{ident(_CARRY_OP)} AS operation,\n"
+        f"    p.{ident(_CARRY_AT)} AS occurred_at,\n"
+        f"    p.{ident(_CARRY_SRC)} AS source,\n"
+        f"    p.{ident(_CARRY_SUBJ)} AS subject,\n"
+        f"    p.{ident('row_id')} AS row_id,\n"
+        f"    {clear_bk_expr} AS clear_bk\n"
+        "  FROM projected_sides AS p\n"
+        "),\n"
+        "eligible AS (\n"
+        "  SELECT\n"
+        "    ss.rn,\n"
+        "    MAX(ss.seq) AS seq,\n"
+        "    MAX(ss.operation) AS operation,\n"
+        "    MAX(ss.occurred_at) AS occurred_at,\n"
+        "    MAX(ss.source) AS source,\n"
+        "    MAX(ss.subject) AS subject,\n"
+        "    MAX(ss.physical_table) AS physical_table,\n"
+        f"    {version_id_expr} AS version_id,\n"
+        f"    {version_num_expr} AS version_number,\n"
+        "    BOOL_OR(ss.side_kind = 0) AS b_present,\n"
+        "    BOOL_OR(ss.side_kind = 1) AS a_present,\n"
+        "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 0) AS b_row_id,\n"
+        "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 1) AS a_row_id,\n"
+        "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 0))[1] AS b_bk,\n"
+        "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 1))[1] AS a_bk\n"
+        "  FROM side_summary AS ss\n"
+        "  GROUP BY ss.rn\n"
+        "),\n"
+        "keyed AS (\n"
+        "  SELECT\n"
+        "    e.rn,\n"
+        "    e.seq,\n"
+        "    e.operation,\n"
+        "    to_char(date_trunc('second', e.occurred_at AT TIME ZONE 'UTC'), "
+        "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS occurred_at,\n"
+        "    e.source,\n"
+        "    e.subject,\n"
+        "    e.physical_table,\n"
+        "    e.version_id,\n"
+        "    e.version_number,\n"
+        f"    CASE WHEN {has_bk_expr} THEN ({bk_unsafe}) ELSE ({rowid_unsafe}) END AS grouping_unsafe,\n"
+        f"    CASE WHEN {has_bk_expr} THEN 'bk' ELSE 'row_id' END AS identity_kind,\n"
+        f"    CASE WHEN {has_bk_expr} THEN ({bk_val})::text ELSE ({rowid_val})::text END AS identity_key,\n"
+        f"    CASE WHEN {has_bk_expr} THEN ({agreed_row_id}) ELSE ({rowid_val}) END AS net_row_id,\n"
+        f"    CASE WHEN {has_bk_expr} THEN ({bk_val}) ELSE CAST(NULL AS jsonb) END AS net_bk\n"
+        "  FROM eligible AS e\n"
+        "),\n"
+        "unsafe_check AS (\n"
+        "  SELECT count(*) AS __sum_unsafe FROM keyed WHERE grouping_unsafe\n"
+        "),\n"
+        "page_folded AS (\n"
+        "  SELECT\n"
+        "    k.physical_table,\n"
+        "    k.identity_kind,\n"
+        "    k.identity_key,\n"
+        "    :base_ord + MIN(k.rn) AS first_ord,\n"
+        "    (ARRAY_AGG(k.operation ORDER BY k.rn ASC))[1] AS first_op,\n"
+        "    (ARRAY_AGG(k.seq ORDER BY k.rn ASC))[1] AS first_seq,\n"
+        "    (ARRAY_AGG(k.operation ORDER BY k.rn DESC))[1] AS last_op,\n"
+        "    (ARRAY_AGG(k.seq ORDER BY k.rn DESC))[1] AS last_seq,\n"
+        "    (ARRAY_AGG(k.occurred_at ORDER BY k.rn DESC))[1] AS occurred_at,\n"
+        "    (ARRAY_AGG(k.source ORDER BY k.rn DESC))[1] AS source,\n"
+        "    (ARRAY_AGG(k.subject ORDER BY k.rn DESC))[1] AS subject,\n"
+        "    (ARRAY_AGG(k.version_id ORDER BY k.rn DESC))[1] AS version_id,\n"
+        "    (ARRAY_AGG(k.version_number ORDER BY k.rn DESC))[1] AS version_number,\n"
+        "    (ARRAY_AGG(k.net_row_id ORDER BY k.rn DESC))[1] AS row_id,\n"
+        "    (ARRAY_AGG(k.net_bk ORDER BY k.rn DESC))[1] AS business_key\n"
+        "  FROM keyed AS k\n"
+        "  WHERE (SELECT __sum_unsafe FROM unsafe_check) = 0\n"
+        "  GROUP BY k.physical_table, k.identity_kind, k.identity_key\n"
+        "),\n"
+        "upserted AS (\n"
+        f"  INSERT INTO {net_stage_relation} (\n"
+        "    physical_table, identity_kind, identity_key,\n"
+        "    first_ord, first_op, first_seq,\n"
+        "    last_op, last_seq, occurred_at, source, subject,\n"
+        "    version_id, version_number, row_id, business_key\n"
+        "  )\n"
+        "  SELECT\n"
+        "    pf.physical_table, pf.identity_kind, pf.identity_key,\n"
+        "    pf.first_ord, pf.first_op, pf.first_seq,\n"
+        "    pf.last_op, pf.last_seq, pf.occurred_at, pf.source, pf.subject,\n"
+        "    pf.version_id, pf.version_number, pf.row_id, pf.business_key\n"
+        "  FROM page_folded AS pf\n"
+        "  ON CONFLICT (physical_table, identity_kind, identity_key) DO UPDATE SET\n"
+        "    last_op = EXCLUDED.last_op,\n"
+        "    last_seq = EXCLUDED.last_seq,\n"
+        "    occurred_at = EXCLUDED.occurred_at,\n"
+        "    source = EXCLUDED.source,\n"
+        "    subject = EXCLUDED.subject,\n"
+        "    version_id = EXCLUDED.version_id,\n"
+        "    version_number = EXCLUDED.version_number,\n"
+        "    row_id = EXCLUDED.row_id,\n"
+        "    business_key = EXCLUDED.business_key\n"
+        "  RETURNING 1\n"
+        ")\n"
+        "SELECT\n"
+        "  sum_cte.__sum_fetched,\n"
+        "  sum_cte.__sum_cseq,\n"
+        "  sum_cte.__sum_seq,\n"
+        "  sum_cte.__sum_unk,\n"
+        "  sum_cte.__sum_unserv,\n"
+        "  sum_cte.__sum_bad_img,\n"
+        "  sum_cte.__sum_miss_after,\n"
+        "  sum_cte.__sum_miss_before,\n"
+        "  uc.__sum_unsafe,\n"
+        "  (SELECT count(*) FROM upserted) AS __sum_upserted\n"
+        "FROM summary AS sum_cte\n"
+        "CROSS JOIN unsafe_check AS uc"
+    )
+    row = conn.execute(text(sql), params).mappings().one()
+    summary = _parse_summary(row, page_limit=page_limit)
+    if int(row["__sum_unsafe"]) > 0:
+        raise IncrementalGroupingUnsafe()
+    return summary
 
 
 def execute_with_sides_page(
@@ -444,25 +688,13 @@ def execute_with_sides_page(
             person=plan.person,
             subject_values=plan.policy.subject_values.get(plan.person.user_id, {}),
             at=plan.policy.now,
-            carry=(_CARRY_RN, _CARRY_SIDE, _CARRY_PT),
+            carry=_CARRY_ALL,
             bind_subject=True,
             grant_flags=True,
         )
         sql = (
             f"{cte_prefix},\n"
-            f"projected_sides AS (\n{shape_sql}\n),\n"
-            "kept_sides AS (\n"
-            "  SELECT\n"
-            "    k.seq AS __k_seq,\n"
-            "    k.commit_seq AS __k_cseq,\n"
-            "    k.operation AS __k_op,\n"
-            "    k.occurred_at AS __k_at,\n"
-            "    k.source AS __k_src,\n"
-            "    k.subject AS __k_subj,\n"
-            "    p.*\n"
-            "  FROM kept AS k\n"
-            f"  JOIN projected_sides AS p ON p.{ident(_CARRY_RN)} = k.rn\n"
-            ")\n"
+            f"projected_sides AS (\n{shape_sql}\n)\n"
             "SELECT\n"
             "  sum_cte.__sum_fetched,\n"
             "  sum_cte.__sum_cseq,\n"
@@ -472,10 +704,10 @@ def execute_with_sides_page(
             "  sum_cte.__sum_bad_img,\n"
             "  sum_cte.__sum_miss_after,\n"
             "  sum_cte.__sum_miss_before,\n"
-            "  ks.*\n"
+            "  ps.*\n"
             "FROM summary AS sum_cte\n"
-            "LEFT JOIN kept_sides AS ks ON TRUE\n"
-            f"ORDER BY ks.{ident(_CARRY_RN)}, ks.{ident(_CARRY_SIDE)}"
+            "LEFT JOIN projected_sides AS ps ON TRUE\n"
+            f"ORDER BY ps.{ident(_CARRY_RN)}, ps.{ident(_CARRY_SIDE)}"
         )
         rows = list(conn.execute(text(sql), params).mappings())
         summary = _parse_summary(rows[0], page_limit=page_limit)
@@ -485,19 +717,7 @@ def execute_with_sides_page(
 
     # Rare path: active hash mask requires EXPOSURE_OWNER_ROLE for acl.mask_hash.
     sql = (
-        f"{cte_prefix},\n"
-        "kept_sides AS (\n"
-        "  SELECT\n"
-        "    k.seq AS __k_seq,\n"
-        "    k.commit_seq AS __k_cseq,\n"
-        "    k.operation AS __k_op,\n"
-        "    k.occurred_at AS __k_at,\n"
-        "    k.source AS __k_src,\n"
-        "    k.subject AS __k_subj,\n"
-        "    ts.*\n"
-        "  FROM kept AS k\n"
-        f"  JOIN typed_sides AS ts ON ts.{ident(_CARRY_RN)} = k.rn\n"
-        ")\n"
+        f"{cte_prefix}\n"
         "SELECT\n"
         "  sum_cte.__sum_fetched,\n"
         "  sum_cte.__sum_cseq,\n"
@@ -507,10 +727,10 @@ def execute_with_sides_page(
         "  sum_cte.__sum_bad_img,\n"
         "  sum_cte.__sum_miss_after,\n"
         "  sum_cte.__sum_miss_before,\n"
-        "  ks.*\n"
+        "  ts.*\n"
         "FROM summary AS sum_cte\n"
-        "LEFT JOIN kept_sides AS ks ON TRUE\n"
-        f"ORDER BY ks.{ident(_CARRY_RN)}, ks.{ident(_CARRY_SIDE)}"
+        "LEFT JOIN typed_sides AS ts ON TRUE\n"
+        f"ORDER BY ts.{ident(_CARRY_RN)}, ts.{ident(_CARRY_SIDE)}"
     )
     rows = list(conn.execute(text(sql), params).mappings())
     summary = _parse_summary(rows[0], page_limit=page_limit)
@@ -554,6 +774,177 @@ def format_dataset_rows(
                 cells.append(_json_text(_wire_side(ev.after)))
         out.append(tuple(cells))
     return out
+
+
+def upsert_net_events(
+    conn: Connection,
+    net_stage_relation: str,
+    events: Sequence[IncrementalEvent],
+    *,
+    base_ord: int,
+) -> None:
+    """Fold ``events`` within one page and upsert into ``net_stage_relation``."""
+    if not events:
+        return
+    order: list[tuple[str, str, str]] = []
+    buckets: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for offset, ev in enumerate(events, start=1):
+        kind, key_text, bk_val, row_id_val = _net_identity(ev)
+        identity = (ev.physical_table, kind, key_text)
+        bucket = buckets.get(identity)
+        if bucket is None:
+            buckets[identity] = {
+                "physical_table": ev.physical_table,
+                "identity_kind": kind,
+                "identity_key": key_text,
+                "first_ord": base_ord + offset,
+                "first_op": ev.operation,
+                "first_seq": ev.sequence,
+                "first_before": _json_text(_wire_side(ev.before)),
+                "last_op": ev.operation,
+                "last_seq": ev.sequence,
+                "occurred_at": ev.occurred_at,
+                "source": ev.source,
+                "subject": ev.subject,
+                "version_id": ev.version_id,
+                "version_number": ev.version_number,
+                "row_id": row_id_val,
+                "business_key": _json_text(bk_val),
+                "last_after": _json_text(_wire_side(ev.after)),
+            }
+            order.append(identity)
+        else:
+            bucket["last_op"] = ev.operation
+            bucket["last_seq"] = ev.sequence
+            bucket["occurred_at"] = ev.occurred_at
+            bucket["source"] = ev.source
+            bucket["subject"] = ev.subject
+            bucket["version_id"] = ev.version_id
+            bucket["version_number"] = ev.version_number
+            bucket["row_id"] = row_id_val
+            bucket["business_key"] = _json_text(bk_val)
+            bucket["last_after"] = _json_text(_wire_side(ev.after))
+
+    rows = [buckets[identity] for identity in order]
+    conn.execute(
+        text(
+            f"INSERT INTO {net_stage_relation} ("
+            "physical_table, identity_kind, identity_key, "
+            "first_ord, first_op, first_seq, first_before, "
+            "last_op, last_seq, occurred_at, source, subject, "
+            "version_id, version_number, row_id, business_key, last_after"
+            ") VALUES ("
+            ":physical_table, :identity_kind, :identity_key, "
+            ":first_ord, :first_op, :first_seq, CAST(:first_before AS jsonb), "
+            ":last_op, :last_seq, :occurred_at, :source, :subject, "
+            ":version_id, :version_number, :row_id, CAST(:business_key AS jsonb), "
+            "CAST(:last_after AS jsonb)"
+            ") ON CONFLICT (physical_table, identity_kind, identity_key) DO UPDATE SET "
+            "last_op = EXCLUDED.last_op, "
+            "last_seq = EXCLUDED.last_seq, "
+            "occurred_at = EXCLUDED.occurred_at, "
+            "source = EXCLUDED.source, "
+            "subject = EXCLUDED.subject, "
+            "version_id = EXCLUDED.version_id, "
+            "version_number = EXCLUDED.version_number, "
+            "row_id = EXCLUDED.row_id, "
+            "business_key = EXCLUDED.business_key, "
+            "last_after = EXCLUDED.last_after"
+        ),
+        rows,
+    )
+
+
+def finalize_net_dataset(
+    conn: Connection,
+    net_stage_relation: str,
+    relation: str,
+    columns: Sequence[ChangesDatasetColumn],
+) -> int:
+    """Materialize surviving folded rows from ``net_stage_relation`` into ``relation``."""
+    insert_cols = [ident("_ord"), *(ident(col) for col in columns)]
+    select_exprs = [f"row_number() OVER (ORDER BY s.first_ord) AS {ident('_ord')}"]
+    for col in columns:
+        select_exprs.append(_net_final_column_expr(col))
+    result = conn.execute(
+        text(
+            f"INSERT INTO {relation} ({', '.join(insert_cols)}) "
+            f"SELECT {', '.join(select_exprs)} "
+            f"FROM {net_stage_relation} AS s "
+            "WHERE NOT (s.first_op = 'insert' AND s.last_op = 'delete') "
+            "ORDER BY s.first_ord"
+        )
+    )
+    return int(result.rowcount)
+
+
+def _net_final_column_expr(col: ChangesDatasetColumn) -> str:
+    if col == "first_sequence":
+        return "s.first_seq"
+    if col == "last_sequence":
+        return "s.last_seq"
+    if col == "operation":
+        return (
+            "CASE "
+            "WHEN s.first_op = 'insert' THEN 'insert' "
+            "WHEN s.last_op = 'delete' THEN 'delete' "
+            "ELSE 'update' "
+            "END"
+        )
+    if col == "occurred_at":
+        return "s.occurred_at"
+    if col == "source":
+        return "s.source"
+    if col == "subject":
+        return "s.subject"
+    if col == "physical_table":
+        return "s.physical_table"
+    if col == "version_id":
+        return "s.version_id"
+    if col == "version_number":
+        return "s.version_number"
+    if col == "row_id":
+        return "s.row_id"
+    if col == "business_key":
+        return "s.business_key"
+    if col == "before":
+        return "s.first_before"
+    if col == "after":
+        return "s.last_after"
+    raise ValueError(f"unsupported net dataset column: {col}")
+
+
+def _net_identity(ev: IncrementalEvent) -> tuple[str, str, Any, int | None]:
+    key_name = ev.business_key_name
+    if not key_name:
+        row_id = _required_side_value(ev, "row_id")
+        if isinstance(row_id, bool) or not isinstance(row_id, int):
+            raise IncrementalGroupingUnsafe()
+        return ("row_id", str(row_id), None, row_id)
+    bk_val = _required_side_value(ev, key_name)
+    if bk_val is None:
+        raise IncrementalGroupingUnsafe()
+    return (
+        "bk",
+        json.dumps(bk_val, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+        bk_val,
+        _agreed(ev, "row_id", _integer_cell),
+    )
+
+
+def _required_side_value(ev: IncrementalEvent, name: str) -> Any:
+    found: list[Any] = []
+    for side in (ev.before, ev.after):
+        if side.state != "visible":
+            continue
+        values = side.values or {}
+        withheld = values.get("__withheld") or []
+        if name in side.masked or name in withheld or name not in values:
+            raise IncrementalGroupingUnsafe()
+        found.append(values[name])
+    if not found or any(item != found[0] for item in found[1:]):
+        raise IncrementalGroupingUnsafe()
+    return found[0]
 
 
 def _wire_side(side: HistorySide) -> dict[str, Any]:
@@ -777,6 +1168,12 @@ def _common_ctes(
         f"rs.rn AS {ident(_CARRY_RN)}",
         f"rs.side_kind AS {ident(_CARRY_SIDE)}",
         f"rs.physical_table AS {ident(_CARRY_PT)}",
+        f"rs.seq AS {ident(_CARRY_SEQ)}",
+        f"rs.commit_seq AS {ident(_CARRY_CSEQ)}",
+        f"rs.operation AS {ident(_CARRY_OP)}",
+        f"rs.occurred_at AS {ident(_CARRY_AT)}",
+        f"rs.source AS {ident(_CARRY_SRC)}",
+        f"rs.subject AS {ident(_CARRY_SUBJ)}",
         f"{_row_id_sql(plan.want_row_id)} AS {ident('row_id')}",
     ]
     for f_idx, fact in enumerate(plan.extract_facts):
@@ -801,46 +1198,57 @@ def _common_ctes(
         "  ORDER BY e.commit_seq\n"
         "  LIMIT :fetch_limit\n"
         "),\n"
-        "scanned AS (\n"
-        "  SELECT * FROM fetched WHERE rn <= :page_limit\n"
-        "),\n"
         "summary AS (\n"
         "  SELECT\n"
-        "    (SELECT count(*) FROM fetched) AS __sum_fetched,\n"
-        "    (SELECT s.commit_seq FROM scanned AS s ORDER BY s.rn DESC LIMIT 1) AS __sum_cseq,\n"
-        "    (SELECT s.seq FROM scanned AS s ORDER BY s.rn DESC LIMIT 1) AS __sum_seq,\n"
-        "    (SELECT s.physical_table FROM scanned AS s "
-        "WHERE NOT (s.physical_table = ANY(CAST(:known_tables AS text[]))) "
-        "ORDER BY s.rn LIMIT 1) AS __sum_unk,\n"
-        "    (SELECT count(*) FROM scanned AS s "
-        "WHERE s.physical_table = ANY(CAST(:unserving_tables AS text[]))) AS __sum_unserv,\n"
-        "    (SELECT count(*) FROM scanned AS s "
-        "WHERE s.image IS NULL OR jsonb_typeof(s.image) <> 'object') AS __sum_bad_img,\n"
-        "    (SELECT count(*) FROM scanned AS s "
-        "WHERE jsonb_typeof(s.image) = 'object' AND s.operation IN ('insert', 'update') "
-        "AND (NOT jsonb_exists(s.image, 'after') OR jsonb_typeof(s.image -> 'after') <> 'object')) AS __sum_miss_after,\n"
-        "    (SELECT count(*) FROM scanned AS s "
-        "WHERE jsonb_typeof(s.image) = 'object' AND s.operation = 'delete' "
-        "AND (NOT jsonb_exists(s.image, 'before') OR jsonb_typeof(s.image -> 'before') <> 'object')) AS __sum_miss_before\n"
+        "    count(*)::int AS __sum_fetched,\n"
+        "    (max(ARRAY[f.rn, f.commit_seq, f.seq]) FILTER (WHERE f.rn <= :page_limit))[2] AS __sum_cseq,\n"
+        "    (max(ARRAY[f.rn, f.commit_seq, f.seq]) FILTER (WHERE f.rn <= :page_limit))[3] AS __sum_seq,\n"
+        "    (array_agg(f.physical_table ORDER BY f.rn) FILTER (\n"
+        "      WHERE f.rn <= :page_limit AND NOT (f.physical_table = ANY(CAST(:known_tables AS text[])))\n"
+        "    ))[1] AS __sum_unk,\n"
+        "    count(*) FILTER (\n"
+        "      WHERE f.rn <= :page_limit AND f.physical_table = ANY(CAST(:unserving_tables AS text[]))\n"
+        "    ) AS __sum_unserv,\n"
+        "    count(*) FILTER (\n"
+        "      WHERE f.rn <= :page_limit AND (f.image IS NULL OR jsonb_typeof(f.image) <> 'object')\n"
+        "    ) AS __sum_bad_img,\n"
+        "    count(*) FILTER (\n"
+        "      WHERE f.rn <= :page_limit AND jsonb_typeof(f.image) = 'object'\n"
+        "        AND f.operation IN ('insert', 'update')\n"
+        "        AND (NOT jsonb_exists(f.image, 'after') OR jsonb_typeof(f.image -> 'after') <> 'object')\n"
+        "    ) AS __sum_miss_after,\n"
+        "    count(*) FILTER (\n"
+        "      WHERE f.rn <= :page_limit AND jsonb_typeof(f.image) = 'object'\n"
+        "        AND f.operation = 'delete'\n"
+        "        AND (NOT jsonb_exists(f.image, 'before') OR jsonb_typeof(f.image -> 'before') <> 'object')\n"
+        "    ) AS __sum_miss_before\n"
+        "  FROM fetched AS f\n"
         "),\n"
-        "kept AS (\n"
-        "  SELECT s.*\n"
-        "  FROM scanned AS s\n"
-        "  WHERE s.physical_table = ANY(CAST(:compat_tables AS text[]))\n"
+        "raw_sides AS (\n"
+        "  SELECT\n"
+        "    s.rn,\n"
+        "    side.side_kind,\n"
+        "    s.physical_table,\n"
+        "    s.seq,\n"
+        "    s.commit_seq,\n"
+        "    s.operation,\n"
+        "    s.occurred_at,\n"
+        "    s.source,\n"
+        "    s.subject,\n"
+        "    s.image\n"
+        "  FROM fetched AS s\n"
+        "  CROSS JOIN LATERAL (VALUES (0), (1)) AS side(side_kind)\n"
+        "  WHERE s.rn <= :page_limit\n"
+        "    AND s.physical_table = ANY(CAST(:compat_tables AS text[]))\n"
         "    AND jsonb_typeof(s.image) = 'object'\n"
         "    AND (\n"
         "      (s.operation IN ('insert', 'update') AND jsonb_exists(s.image, 'after') AND jsonb_typeof(s.image -> 'after') = 'object')\n"
         "      OR (s.operation = 'delete' AND jsonb_exists(s.image, 'before') AND jsonb_typeof(s.image -> 'before') = 'object')\n"
         f"    ){source_filter}\n"
-        "),\n"
-        "raw_sides AS (\n"
-        "  SELECT k.rn, 0 AS side_kind, k.physical_table, k.operation, k.image\n"
-        "  FROM kept AS k\n"
-        "  WHERE k.operation IN ('delete', 'update')\n"
-        "  UNION ALL\n"
-        "  SELECT k.rn, 1 AS side_kind, k.physical_table, k.operation, k.image\n"
-        "  FROM kept AS k\n"
-        "  WHERE k.operation IN ('insert', 'update')\n"
+        "    AND (\n"
+        "      (side.side_kind = 0 AND s.operation IN ('delete', 'update'))\n"
+        "      OR (side.side_kind = 1 AND s.operation IN ('insert', 'update'))\n"
+        "    )\n"
         "),\n"
         "typed_sides AS (\n"
         f"  SELECT {', '.join(typed_cols)}\n"
@@ -948,7 +1356,10 @@ def _clear_bk_sql(plan: IncrementalPlan, params: dict[str, Any]) -> str:
 
 
 def _version_meta_sql(
-    plan: IncrementalPlan, params: dict[str, Any]
+    plan: IncrementalPlan,
+    params: dict[str, Any],
+    *,
+    table_expr: str,
 ) -> tuple[str, str]:
     if not plan.compat_tables:
         return "CAST('' AS text)", "CAST(0 AS bigint)"
@@ -962,14 +1373,31 @@ def _version_meta_sql(
         params.setdefault(pt_param, pt)
         params[vid_param] = vp.version_id
         params[vnum_param] = int(vp.version_number)
-        id_branches.append(f"WHEN k.physical_table = :{pt_param} THEN :{vid_param}")
+        id_branches.append(f"WHEN {table_expr} = :{pt_param} THEN :{vid_param}")
         num_branches.append(
-            f"WHEN k.physical_table = :{pt_param} THEN CAST(:{vnum_param} AS bigint)"
+            f"WHEN {table_expr} = :{pt_param} THEN CAST(:{vnum_param} AS bigint)"
         )
     return (
         f"CASE {' '.join(id_branches)} ELSE '' END",
         f"CASE {' '.join(num_branches)} ELSE CAST(0 AS bigint) END",
     )
+
+
+def _has_declared_bk_sql(
+    plan: IncrementalPlan,
+    params: dict[str, Any],
+    *,
+    table_expr: str,
+) -> str:
+    bk_tables: list[str] = []
+    for v_idx, pt in enumerate(plan.compat_tables):
+        if plan.versions[pt].projected_key_name is not None:
+            pt_param = f"vt_{v_idx}"
+            params.setdefault(pt_param, pt)
+            bk_tables.append(f":{pt_param}")
+    if not bk_tables:
+        return "FALSE"
+    return f"{table_expr} IN ({', '.join(bk_tables)})"
 
 
 def _nosides_column_expr(col: ChangesDatasetColumn) -> str:

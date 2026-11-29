@@ -608,13 +608,46 @@ def _configuration_problems(
     resolver: ReferenceResolver,
 ) -> list[Problem]:
     problems: list[Problem] = []
+    by_id = {str(node["id"]): node for node in nodes}
     for node in nodes:
-        spec = by_type.get(str(node["type"]))
-        if spec is None or spec.check is None:
+        node_id = str(node["id"])
+        node_type = str(node["type"])
+        spec = by_type.get(node_type)
+        if spec is None:
             continue
         if _config_errors(spec.config_schema, node["config"]):
             continue
-        node_id = str(node["id"])
+        if node_type == "state.checkpoint":
+            raw_ids = node["config"].get("node_ids")
+            if isinstance(raw_ids, list):
+                for idx, target in enumerate(raw_ids):
+                    target_id = str(target)
+                    target_node = by_id.get(target_id)
+                    if target_node is None:
+                        problems.append(
+                            Problem(
+                                code="CHANNEL_NODE_CONFIG_INVALID",
+                                detail=f"Checkpoint target node {target_id} is not in this graph",
+                                node_id=node_id,
+                                path=("node_ids", idx),
+                            )
+                        )
+                    elif str(target_node["type"]) not in (
+                        "read.changes",
+                        "volume.changes_dataset",
+                    ):
+                        problems.append(
+                            Problem(
+                                code="CHANNEL_NODE_CONFIG_INVALID",
+                                detail=(
+                                    f"Checkpoint target node {target_id} does not own a Change Log checkpoint"
+                                ),
+                                node_id=node_id,
+                                path=("node_ids", idx),
+                            )
+                        )
+        if spec.check is None:
+            continue
         problems.extend(
             replace(problem, node_id=node_id) for problem in spec.check(node["config"], resolver)
         )

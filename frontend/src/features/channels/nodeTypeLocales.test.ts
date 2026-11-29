@@ -171,6 +171,8 @@ describe("channel node type locales", () => {
       "channelNodeTypes.volume.changes_dataset.summary",
       "channels.config.fields.volume.changes_dataset.entity_id",
       "channels.config.fields.volume.changes_dataset.entity_id.description",
+      "channels.config.fields.volume.changes_dataset.shape",
+      "channels.config.fields.volume.changes_dataset.shape.description",
       "channels.config.fields.volume.changes_dataset.columns",
       "channels.config.fields.volume.changes_dataset.columns.description",
       "channels.config.placeholder.volume.changes_dataset.columns",
@@ -181,6 +183,9 @@ describe("channel node type locales", () => {
       "channels.config.options.sources.user",
       "channels.config.options.sources.channel_run",
       "channels.config.options.sources.unattributed",
+      "channels.config.options.columns.sequence",
+      "channels.config.options.columns.first_sequence",
+      "channels.config.options.columns.last_sequence",
       "channels.config.options.columns.operation",
       "channels.config.options.columns.business_key",
       "channels.config.options.columns.before",
@@ -189,6 +194,10 @@ describe("channel node type locales", () => {
       "channels.config.fields.volume.changes_dataset.limit.description",
       "channels.config.fields.volume.changes_dataset.statement_timeout_sec",
       "channels.config.fields.volume.changes_dataset.statement_timeout_sec.description",
+      "channelNodeTypes.state.checkpoint.label",
+      "channelNodeTypes.state.checkpoint.summary",
+      "channels.config.fields.state.checkpoint.node_ids",
+      "channels.config.fields.state.checkpoint.node_ids.description",
     ];
     for (const key of keys) {
       expect(enMessages[key], key).toBeTruthy();

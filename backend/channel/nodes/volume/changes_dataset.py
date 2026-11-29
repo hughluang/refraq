@@ -36,6 +36,8 @@ from backend.channel.nodes.spec import (
 from backend.channel.run_store import get_run_store
 from backend.entity.history.service import (
     CHANGES_DATASET_COLUMNS,
+    CHANGES_DATASET_NET_COLUMNS,
+    ChangesDatasetShape,
     IncrementalDatasetResult,
     normalize_dataset_columns,
 )
@@ -47,6 +49,7 @@ _DEFAULT_LIMIT = 1000000
 _MAX_LIMIT = 10000000
 _DEFAULT_TIMEOUT_SEC = 300
 _SOURCES = ("user", "channel_run", "unattributed")
+_SHAPES = ("entries", "net")
 _TIMEOUT_MESSAGE = "Changes Dataset exceeded the statement timeout"
 _QUOTA_MESSAGE = "Dataset storage is already at the capacity ceiling"
 
@@ -64,8 +67,16 @@ _COLUMNS: tuple[DatasetColumnSpec, ...] = (
     DatasetColumnSpec("before", "json", nullable=True),
     DatasetColumnSpec("after", "json", nullable=True),
 )
+_NET_COLUMNS: tuple[DatasetColumnSpec, ...] = (
+    DatasetColumnSpec("first_sequence", "integer", nullable=False),
+    DatasetColumnSpec("last_sequence", "integer", nullable=False),
+    *_COLUMNS[1:],
+)
+_ALL_COLUMN_NAMES = tuple(
+    dict.fromkeys((*CHANGES_DATASET_COLUMNS, *CHANGES_DATASET_NET_COLUMNS))
+)
 _SPEC_BY_NAME: dict[str, DatasetColumnSpec] = {
-    spec.name: spec for spec in _COLUMNS
+    spec.name: spec for spec in (*_COLUMNS, *_NET_COLUMNS)
 }
 
 
@@ -75,16 +86,30 @@ class _LoadHalted(Exception):
         self.kind = kind
 
 
+def _shape(raw: Any, *, fallback_on_invalid: bool = False) -> ChangesDatasetShape:
+    if raw is None:
+        return "entries"
+    value = str(raw)
+    if value in _SHAPES:
+        return value  # type: ignore[return-value]
+    if fallback_on_invalid:
+        return "entries"
+    raise ValueError(f"unknown Changes Dataset shape: {value}")
+
+
 def _selected_specs(
-    raw: Any, *, fallback_on_invalid: bool = False
+    raw: Any,
+    *,
+    shape: ChangesDatasetShape = "entries",
+    fallback_on_invalid: bool = False,
 ) -> tuple[DatasetColumnSpec, ...]:
     if not isinstance(raw, list) or not raw:
-        return _COLUMNS
+        return _NET_COLUMNS if shape == "net" else _COLUMNS
     try:
-        names = normalize_dataset_columns([str(item) for item in raw])
+        names = normalize_dataset_columns([str(item) for item in raw], shape=shape)
     except ValueError:
         if fallback_on_invalid:
-            return _COLUMNS
+            return _NET_COLUMNS if shape == "net" else _COLUMNS
         raise
     return tuple(_SPEC_BY_NAME[name] for name in names)
 
@@ -95,7 +120,10 @@ def _refine(
     resolver: Any,
 ) -> dict[str, Any]:
     del upstream, resolver
-    specs = _selected_specs(config.get("columns"), fallback_on_invalid=True)
+    shape = _shape(config.get("shape"), fallback_on_invalid=True)
+    specs = _selected_specs(
+        config.get("columns"), shape=shape, fallback_on_invalid=True
+    )
     const_columns = [
         {
             "name": spec.name,
@@ -140,8 +168,9 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     node_id = str(node["id"])
     limit = int(config.get("limit", _DEFAULT_LIMIT))
     timeout_sec = int(config.get("statement_timeout_sec", _DEFAULT_TIMEOUT_SEC))
+    shape = _shape(config.get("shape"))
     sources = _sources(config.get("sources"))
-    specs = _selected_specs(config.get("columns"))
+    specs = _selected_specs(config.get("columns"), shape=shape)
     selected_names = tuple(spec.name for spec in specs)
     session = hooks.checkpoints
     deadline = time.monotonic() + timeout_sec
@@ -173,6 +202,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 relation,
                 limit=limit,
                 columns=selected_names,
+                shape=shape,
                 sources=sources,
                 page_size=_PAGE,
                 before_page=before_page,
@@ -270,69 +300,112 @@ NODE_TYPE = NodeType(
     trigger=False,
     inputs=(MAIN_INPUT,),
     outputs=(MAIN_OUTPUT, ERROR_OUTPUT),
-    config_schema=object_schema(
-        {
-            "entity_id": {
-                "type": "string",
-                "minLength": 1,
-                "title": "Entity",
-                "description": "Business Entity whose Change Log is loaded.",
-                "x-refraq-ref": "entity",
-                "x-refraq-resolve": "execution",
-            },
-            "columns": {
-                "type": "array",
-                "title": "Columns",
-                "description": (
-                    "Optional subset of dataset columns. Absent or empty writes "
-                    "all 12 columns. Omitting before and after skips full "
-                    "row-image projection."
-                ),
-                "items": {
+    config_schema={
+        **object_schema(
+            {
+                "entity_id": {
                     "type": "string",
-                    "enum": list(CHANGES_DATASET_COLUMNS),
+                    "minLength": 1,
+                    "title": "Entity",
+                    "description": "Business Entity whose Change Log is loaded.",
+                    "x-refraq-ref": "entity",
+                    "x-refraq-resolve": "execution",
                 },
-                "uniqueItems": True,
-            },
-            "sources": {
-                "type": "array",
-                "title": "Sources",
-                "description": (
-                    "Optional subset of user, channel_run, and unattributed. "
-                    "Absent or empty returns every source. Hidden entries still advance the cursor."
-                ),
-                "items": {
+                "shape": {
                     "type": "string",
-                    "enum": list(_SOURCES),
+                    "enum": ["entries", "net"],
+                    "default": "entries",
+                    "title": "Shape",
+                    "description": (
+                        "entries lands each visible change. net folds changes across "
+                        "the scanned window by the projected Business Key when that "
+                        "version declares one, or by row_id when it does not. A declared "
+                        "key that is masked, withheld, outside the shape, or only on an "
+                        "unreadable side fails the node."
+                    ),
                 },
-                "uniqueItems": True,
+                "columns": {
+                    "type": "array",
+                    "title": "Columns",
+                    "description": (
+                        "Optional subset of dataset columns. Absent or empty writes "
+                        "all canonical columns for the selected shape. Omitting before "
+                        "and after skips full row-image projection."
+                    ),
+                    "items": {
+                        "type": "string",
+                        "enum": list(_ALL_COLUMN_NAMES),
+                    },
+                    "uniqueItems": True,
+                },
+                "sources": {
+                    "type": "array",
+                    "title": "Sources",
+                    "description": (
+                        "Optional subset of user, channel_run, and unattributed. "
+                        "Absent or empty returns every source. Hidden entries still advance the cursor."
+                    ),
+                    "items": {
+                        "type": "string",
+                        "enum": list(_SOURCES),
+                    },
+                    "uniqueItems": True,
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": _MAX_LIMIT,
+                    "default": _DEFAULT_LIMIT,
+                    "title": "Limit",
+                    "description": (
+                        "Maximum change-log entries scanned in one execution, "
+                        "including entries the source filter hides and events with "
+                        "no visible side. Default 1000000."
+                    ),
+                },
+                "statement_timeout_sec": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3600,
+                    "default": _DEFAULT_TIMEOUT_SEC,
+                    "title": "Statement timeout",
+                    "description": (
+                        "Wall-clock seconds for the whole load. "
+                        "The load stops when this deadline passes. Default 300."
+                    ),
+                },
             },
-            "limit": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": _MAX_LIMIT,
-                "default": _DEFAULT_LIMIT,
-                "title": "Limit",
-                "description": (
-                    "Maximum change-log entries scanned in one execution, "
-                    "including entries the source filter hides and events with "
-                    "no visible side. Default 1000000."
-                ),
-            },
-            "statement_timeout_sec": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 3600,
-                "default": _DEFAULT_TIMEOUT_SEC,
-                "title": "Statement timeout",
-                "description": (
-                    "Wall-clock seconds for the whole load. "
-                    "The load stops when this deadline passes. Default 300."
-                ),
-            },
-        },
-        ["entity_id"],
-    ),
+            ["entity_id"],
+        ),
+        "allOf": [
+            {
+                "if": {
+                    "properties": {"shape": {"const": "net"}},
+                    "required": ["shape"],
+                },
+                "then": {
+                    "properties": {
+                        "columns": {
+                            "items": {
+                                "type": "string",
+                                "enum": list(CHANGES_DATASET_NET_COLUMNS),
+                            }
+                        }
+                    }
+                },
+                "else": {
+                    "properties": {
+                        "columns": {
+                            "items": {
+                                "type": "string",
+                                "enum": list(CHANGES_DATASET_COLUMNS),
+                            }
+                        }
+                    }
+                },
+            }
+        ],
+    },
     output_view=OutputView(
         kind="dataset",
         dataset="dataset",

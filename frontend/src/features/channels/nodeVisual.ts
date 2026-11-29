@@ -65,6 +65,7 @@ const TYPE_ICON: Record<string, NodeIcon> = {
   "volume.materialize": TablePlusIcon,
   "volume.batch_read": LayoutRowsIcon,
   "volume.changes_dataset": HistoryIcon,
+  "state.checkpoint": HistoryIcon,
   "state.variable": VariableIcon,
   "write.entity": TableImportIcon,
   "action.call_channel": RouteIcon,

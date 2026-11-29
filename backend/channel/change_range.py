@@ -21,7 +21,9 @@ from backend.entity.changes import (
 from backend.entity.errors import EntityNotFound
 from backend.entity.heads import get_entity_head
 from backend.entity.history.service import (
+    ChangesDatasetShape,
     IncrementalDatasetResult,
+    IncrementalGroupingUnsafe,
     IncrementalPage,
     IncrementalPosition,
     materialize_incremental_dataset,
@@ -43,6 +45,7 @@ __all__ = [
 _OFF = "Change recording is off for this entity."
 _INVALID = "Checkpoint is behind deleted change-log entries."
 _UNRESOLVED = "Entity does not resolve"
+_UNSAFE = "Net grouping has no clear projected identity."
 
 
 class ChangeRangeError(Exception):
@@ -69,6 +72,8 @@ def _range_errors() -> Iterator[None]:
         yield
     except ChangeLogOff:
         raise ChangeRangeError("CHANNEL_CHANGE_LOG_OFF", _OFF) from None
+    except IncrementalGroupingUnsafe:
+        raise ChangeRangeError("CHANNEL_CHANGE_LOG_GROUPING_UNSAFE", _UNSAFE) from None
     except EntityNotFound:
         raise ChangeRangeError("CHANNEL_NODE_FAILED", _UNRESOLVED) from None
 
@@ -147,6 +152,7 @@ def land_change_range(
     *,
     limit: int,
     columns: Sequence[str] | None = None,
+    shape: ChangesDatasetShape = "entries",
     sources: Collection[str] | None = None,
     page_size: int = 10_000,
     before_page: Callable[[], int | None] | None = None,
@@ -169,6 +175,7 @@ def land_change_range(
             bound=opened.bound,
             limit=limit,
             columns=columns,
+            shape=shape,
             sources=sources,
             page_size=page_size,
             before_page=before_page,

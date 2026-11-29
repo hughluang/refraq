@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   defaultConfig,
+  enumListOptions,
   fieldVisible,
   fieldsFromSchema,
   nullForcedProperties,
@@ -682,5 +683,47 @@ describe("boolean schema fields", () => {
       },
     ]);
     expect(defaultConfig(schema)).toEqual({ flag_req: true });
+  });
+});
+
+describe("enumListOptions allOf narrowing", () => {
+  it("narrows enumList options from allOf if/then/else branches", () => {
+    const schema: SchemaObject = {
+      type: "object",
+      properties: {
+        shape: { type: "string", enum: ["entries", "net"], default: "entries" },
+        columns: {
+          type: "array",
+          items: { type: "string", enum: ["sequence", "first_sequence", "last_sequence", "operation"] },
+        },
+      },
+      allOf: [
+        {
+          if: { properties: { shape: { const: "net" } }, required: ["shape"] },
+          then: {
+            properties: {
+              columns: { items: { type: "string", enum: ["first_sequence", "last_sequence", "operation"] } },
+            },
+          },
+          else: {
+            properties: {
+              columns: { items: { type: "string", enum: ["sequence", "operation"] } },
+            },
+          },
+        },
+      ],
+    };
+    const fields = fieldsFromSchema(schema);
+    const colsField = fields.find((f) => f.key === "columns");
+    expect(colsField?.kind).toBe("enumList");
+    if (colsField?.kind === "enumList") {
+      expect(enumListOptions(colsField, {})).toEqual(["sequence", "operation"]);
+      expect(enumListOptions(colsField, { shape: "entries" })).toEqual(["sequence", "operation"]);
+      expect(enumListOptions(colsField, { shape: "net" })).toEqual([
+        "first_sequence",
+        "last_sequence",
+        "operation",
+      ]);
+    }
   });
 });

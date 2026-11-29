@@ -67,6 +67,7 @@ describe("nodeTypeIcon", () => {
       ["volume.materialize", "volume", TablePlusIcon],
       ["volume.batch_read", "volume", LayoutRowsIcon],
       ["volume.changes_dataset", "volume", HistoryIcon],
+      ["state.checkpoint", "state", HistoryIcon],
       ["state.variable", "state", VariableIcon],
       ["write.entity", "write", TableImportIcon],
       ["action.webhook", "action", WebhookIcon],

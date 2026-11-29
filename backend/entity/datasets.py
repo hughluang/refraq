@@ -35,11 +35,14 @@ __all__ = [
     "copy_chunks",
     "copy_rows_on",
     "create_empty_table",
+    "create_net_stage_on",
     "create_table_from_query",
     "create_table_on",
     "drop_relation",
+    "drop_relation_on",
     "iter_dataset_chunks",
     "list_dataset_relations",
+    "net_stage_relation",
     "physical_relation",
     "read_keyset_page",
     "relation_size_on",
@@ -300,6 +303,51 @@ def analyze_on(conn: Any, relation: str) -> None:
     """Run ``ANALYZE`` on ``relation``."""
     _require_relation(relation)
     conn.exec_driver_sql(f"ANALYZE {relation}")
+
+
+def net_stage_relation(relation: str) -> str:
+    """Return the companion ``UNLOGGED`` stage table name for ``shape='net'``."""
+    _require_relation(relation)
+    match = _RELATION_RE.match(relation)
+    assert match is not None
+    base = match.group(1)
+    candidate = f"{base}__net"
+    if len(candidate.encode("utf-8")) > _IDENT_MAX_BYTES:
+        candidate = f"{base[:58]}__net"
+    return qualified_table(CHANNEL_DATASET_SCHEMA, candidate)
+
+
+def create_net_stage_on(conn: Any, stage_relation: str) -> None:
+    """Create the ``UNLOGGED`` semigroup stage table on ``conn``."""
+    _require_relation(stage_relation)
+    conn.exec_driver_sql(
+        f"CREATE UNLOGGED TABLE {stage_relation} ("
+        "physical_table text NOT NULL, "
+        "identity_kind text NOT NULL, "
+        "identity_key text NOT NULL, "
+        "first_ord bigint NOT NULL, "
+        "first_op text NOT NULL, "
+        "first_seq bigint NOT NULL, "
+        "first_before jsonb, "
+        "last_op text NOT NULL, "
+        "last_seq bigint NOT NULL, "
+        "occurred_at text NOT NULL, "
+        "source text, "
+        "subject text, "
+        "version_id text NOT NULL, "
+        "version_number bigint NOT NULL, "
+        "row_id bigint, "
+        "business_key jsonb, "
+        "last_after jsonb, "
+        "PRIMARY KEY (physical_table, identity_kind, identity_key)"
+        ")"
+    )
+
+
+def drop_relation_on(conn: Any, relation: str) -> None:
+    """Drop ``relation`` if it exists on ``conn``."""
+    _require_relation(relation)
+    conn.exec_driver_sql(f"DROP TABLE IF EXISTS {relation}")
 
 
 def copy_chunks(

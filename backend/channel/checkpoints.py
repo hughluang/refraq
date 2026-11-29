@@ -10,6 +10,7 @@ a complete success.
 from __future__ import annotations
 
 import threading
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from backend.entity.changes import capture_bound, commit_seq_ready, legacy_commi
 
 __all__ = [
     "CheckpointPosition",
+    "CommittedCursor",
     "LocalCheckpoints",
     "RunCheckpoints",
     "advance_from_run",
@@ -38,6 +40,15 @@ class CheckpointPosition:
 
     xact: int
     seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedCursor:
+    """One cursor committed by ``state.checkpoint``."""
+
+    node_id: str
+    stream: str
+    sequence: int
 
 
 def _later(left: CheckpointPosition, right: CheckpointPosition) -> CheckpointPosition:
@@ -157,9 +168,11 @@ class LocalCheckpoints:
         *,
         durable: dict[tuple[str, str], CheckpointPosition] | None = None,
         bound: int = 2**62,
+        stop_at_node_id: str | None = None,
     ) -> None:
         self.durable_positions = dict(durable or {})
         self.bound_value = bound
+        self.stop_at_node_id = stop_at_node_id
         self.proposals: dict[tuple[str, str], CheckpointPosition] = {}
 
     def durable(self, node_id: str, stream: str) -> CheckpointPosition | None:
@@ -184,6 +197,26 @@ class LocalCheckpoints:
             return
         self.proposals[key] = position
 
+    def commit(
+        self, node_ids: Collection[str] | None = None
+    ) -> tuple[bool, list[CommittedCursor]]:
+        if self.stop_at_node_id:
+            return False, []
+        selected = None if node_ids is None else {str(nid) for nid in node_ids}
+        committed: list[CommittedCursor] = []
+        for (node_id, stream), position in sorted(self.proposals.items()):
+            if selected is not None and node_id not in selected:
+                continue
+            current = self.durable_positions.get((node_id, stream))
+            if current is None or _ahead(position, current):
+                self.durable_positions[(node_id, stream)] = position
+                committed.append(
+                    CommittedCursor(
+                        node_id=node_id, stream=stream, sequence=position.seq
+                    )
+                )
+        return True, committed
+
 
 class RunCheckpoints:
     """One run's bounds and proposals. Proposals are written onto the run row."""
@@ -192,6 +225,7 @@ class RunCheckpoints:
         self._channel_id = channel_id
         self._run = run
         self._bounds: dict[tuple[str, str], int] = {}
+        self._committed: dict[tuple[str, str], CheckpointPosition] = {}
         adopt_commit_order()
         blob = _proposal_blob(run)
         run.checkpoint_proposals = blob
@@ -223,6 +257,29 @@ class RunCheckpoints:
         blob = _dump_proposals(self.proposals)
         self._run.checkpoint_proposals = blob
         get_run_store().set_checkpoint_proposals(self._run.job_id, blob)
+
+    def commit(
+        self, node_ids: Collection[str] | None = None
+    ) -> tuple[bool, list[CommittedCursor]]:
+        if self._run.stop_at_node_id:
+            return False, []
+        selected = None if node_ids is None else {str(nid) for nid in node_ids}
+        store = get_checkpoint_store()
+        committed: list[CommittedCursor] = []
+        for (node_id, stream), position in sorted(self.proposals.items()):
+            if selected is not None and node_id not in selected:
+                continue
+            prev = self._committed.get((node_id, stream))
+            if prev is not None and not _ahead(position, prev):
+                continue
+            store.advance(self._channel_id, node_id, stream, position)
+            self._committed[(node_id, stream)] = position
+            committed.append(
+                CommittedCursor(
+                    node_id=node_id, stream=stream, sequence=position.seq
+                )
+            )
+        return True, committed
 
 
 def advance_from_run(run: Any) -> None:

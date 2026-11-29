@@ -28,6 +28,7 @@ import { SubchannelTriggerFields } from "@/features/channels/SubchannelTriggerFi
 import { SqlSourceField } from "@/features/channels/SqlSourceField";
 import {
   emptyRow,
+  enumListOptions,
   fieldVisible,
   fieldsFromSchema,
   nullForcedProperties,
@@ -778,12 +779,13 @@ function ConfigField({
     );
   }
   if (field.kind === "enumList") {
-    const options = field.options.map((option) => ({
+    const activeOptions = enumListOptions(field, config);
+    const options = activeOptions.map((option) => ({
       value: option,
       label: optionLabel(t, field.key, option),
     }));
     const selected = Array.isArray(value)
-      ? field.options.filter((option) => value.includes(option))
+      ? activeOptions.filter((option) => value.includes(option))
       : [];
     const placeholderKey = `channels.config.placeholder.${nodeType}.${field.key}`;
     const placeholderText = t(placeholderKey);
@@ -804,7 +806,7 @@ function ConfigField({
         openSignal={openSignal}
         bare={bare}
         onChange={(next) => {
-          const ordered = field.options.filter((option) => next.includes(option));
+          const ordered = activeOptions.filter((option) => next.includes(option));
           onChange(ordered.length === 0 && !field.required ? undefined : ordered);
         }}
       />
