@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Group, Select, Table, Text } from "@mantine/core";
+import { Badge, Group, Table, Text } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useCallback, useState } from "react";
 
@@ -11,16 +11,18 @@ import { RecordReference } from "@/components/display/RecordReference";
 import { RowActions, type RowActionVerb } from "@/components/display/RowActions";
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { presentIdentityProviderEnabled } from "@/components/display/statusTone";
-import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { PageChrome } from "@/components/layout/PageChrome";
+import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import {
   deleteIdentityProvider,
   listIdentityProviders,
+  patchIdentityProvider,
   testIdentityProvider,
 } from "@/features/identity-providers/api";
+import { ProviderCascadeModal } from "@/features/identity-providers/ProviderCascadeModal";
 import type { IdentityProvider } from "@/features/identity-providers/types";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useConsolePagedList } from "@/hooks/useConsolePagedList";
@@ -32,6 +34,7 @@ const PAGE_SIZE = 50;
 export function IdentityProviderList() {
   const t = useTranslate();
   const { open } = useNotification();
+  const nav = useConsoleNavigation();
   const { data: canEdit } = useCan({
     resource: ModuleId.identityProviders,
     action: ModuleAction.edit,
@@ -40,17 +43,23 @@ export function IdentityProviderList() {
     resource: ModuleId.identityProviders,
     action: ModuleAction.delete,
   });
+  const { data: canCreateClient } = useCan({
+    resource: ModuleId.oauthClients,
+    action: ModuleAction.create,
+  });
 
-  const [enabledFilter, setEnabledFilter] = useState<string>("all");
-  const nav = useConsoleNavigation();
-  const [deleting, setDeleting] = useState(false);
+  const [mutating, setMutating] = useState(false);
   const deleteConfirm = useConfirmAction<IdentityProvider>();
+  const disableConfirm = useConfirmAction<IdentityProvider>();
 
-  const query = useListQuery();
+  const query = useListQuery({
+    filters: [{ key: "status", type: "select", defaultValue: "" }],
+  });
+  const statusFilter = query.select("status");
   const enabledParam =
-    enabledFilter === "enabled"
+    statusFilter === "enabled"
       ? true
-      : enabledFilter === "disabled"
+      : statusFilter === "disabled"
         ? false
         : undefined;
 
@@ -67,13 +76,15 @@ export function IdentityProviderList() {
   const list = useConsolePagedList({
     pageSize: PAGE_SIZE,
     fetch: fetchPage,
-    resetDeps: [query.search, enabledFilter],
-    filtered: query.isFiltered || enabledFilter !== "all",
+    resetDeps: [query.search, statusFilter],
+    filtered: query.isFiltered,
     page: query.page,
     onPageChange: query.setPage,
   });
 
-  const showActions = Boolean(canEdit?.can || canDelete?.can);
+  const showActions = Boolean(
+    canEdit?.can || canDelete?.can || canCreateClient?.can,
+  );
 
   async function handleTest(provider: IdentityProvider) {
     try {
@@ -87,19 +98,49 @@ export function IdentityProviderList() {
     }
   }
 
-  async function handleConfirmDelete() {
-    const target = deleteConfirm.pending;
-    if (!target || deleting) return;
-    setDeleting(true);
+  async function handleEnable(provider: IdentityProvider) {
     try {
-      await deleteIdentityProvider(target.id);
+      await patchIdentityProvider(provider.id, { enabled: true });
+      open?.({ type: "success", message: t("identityProviders.enabledNotice") });
+      await list.reload();
+    } catch (err: unknown) {
+      presentProblemNotification(t, err);
+    }
+  }
+
+  async function handleConfirmDisable(disableBoundUsers: boolean) {
+    const target = disableConfirm.pending;
+    if (!target || mutating) return;
+    setMutating(true);
+    try {
+      await patchIdentityProvider(
+        target.id,
+        { enabled: false },
+        { disableBoundUsers },
+      );
+      open?.({ type: "success", message: t("identityProviders.disabledNotice") });
+      disableConfirm.close();
+      await list.reload();
+    } catch (err: unknown) {
+      presentProblemNotification(t, err);
+    } finally {
+      setMutating(false);
+    }
+  }
+
+  async function handleConfirmDelete(disableBoundUsers: boolean) {
+    const target = deleteConfirm.pending;
+    if (!target || mutating) return;
+    setMutating(true);
+    try {
+      await deleteIdentityProvider(target.id, { disableBoundUsers });
       open?.({ type: "success", message: t("identityProviders.deleted") });
       deleteConfirm.close();
       await list.reload();
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
-      setDeleting(false);
+      setMutating(false);
     }
   }
 
@@ -121,16 +162,11 @@ export function IdentityProviderList() {
         <ListToolbar
           query={query}
           searchPlaceholder={t("identityProviders.search")}
-          extra={
-            <Select
-              aria-label={t("identityProviders.fields.status")}
-              value={enabledFilter}
-              onChange={(val) => {
-                setEnabledFilter(val ?? "all");
-                query.setPage(1);
-              }}
-              data={[
-                { value: "all", label: t("identityProviders.filters.all") },
+          filters={[
+            {
+              key: "status",
+              label: t("identityProviders.fields.status"),
+              options: [
                 {
                   value: "enabled",
                   label: t("identityProviders.filters.enabled"),
@@ -139,10 +175,9 @@ export function IdentityProviderList() {
                   value: "disabled",
                   label: t("identityProviders.filters.disabled"),
                 },
-              ]}
-              w={150}
-            />
-          }
+              ],
+            },
+          ]}
         />
       }
     >
@@ -152,10 +187,7 @@ export function IdentityProviderList() {
         emptyMessage={t("identityProviders.empty")}
         emptyAction={createAction}
         noMatchMessage={t("identityProviders.noMatch")}
-        onClearFilters={() => {
-          setEnabledFilter("all");
-          query.clear();
-        }}
+        onClearFilters={query.clear}
         head={
           <Table.Tr>
             <Table.Th>{t("identityProviders.fields.displayName")}</Table.Th>
@@ -176,7 +208,8 @@ export function IdentityProviderList() {
               key: "edit",
               label: t("actions.edit"),
               safety: "immediate",
-              onClick: () => nav.push(`/console/identity-providers/${row.id}/edit`),
+              onClick: () =>
+                nav.push(`/console/identity-providers/${row.id}/edit`),
             });
             verbs.push({
               key: "test",
@@ -184,13 +217,53 @@ export function IdentityProviderList() {
               safety: "immediate",
               onClick: () => void handleTest(row),
             });
+            verbs.push({
+              key: "scim",
+              label: t("identityProviders.tabs.scim"),
+              safety: "immediate",
+              onClick: () =>
+                nav.push(`/console/identity-providers/${row.id}?tab=scim`),
+            });
+          }
+          if (canCreateClient?.can) {
+            verbs.push({
+              key: "newClient",
+              label: t("identityProviders.createAssociatedClient"),
+              safety: "immediate",
+              onClick: () =>
+                nav.push(
+                  `/console/oauth-clients/new?provider_id=${encodeURIComponent(row.id)}`,
+                ),
+            });
+          }
+          if (canEdit?.can) {
+            verbs.push({
+              key: "toggle",
+              label: row.enabled
+                ? t("identityProviders.disable")
+                : t("identityProviders.enable"),
+              safety: row.enabled ? "confirm" : "immediate",
+              onClick: () => {
+                if (row.enabled) {
+                  disableConfirm.open(row);
+                } else {
+                  void handleEnable(row);
+                }
+              },
+            });
           }
           if (canDelete?.can) {
             verbs.push({
               key: "delete",
               label: t("actions.delete"),
               color: "red",
-              safety: "immediate",
+              safety: "confirm",
+              disabledReason:
+                row.oauth_client_count > 0
+                  ? t("identityProviders.deleteInUseHint", {
+                      count: row.oauth_client_count,
+                    })
+                  : undefined,
               onClick: () => deleteConfirm.open(row),
             });
           }
@@ -210,15 +283,31 @@ export function IdentityProviderList() {
                       {t("identityProviders.capabilities.sso")}
                     </Badge>
                   ) : null}
-                  {row.admission_mode !== "manual" ? (
+                  {row.admission_mode === "auto_all" ? (
                     <Badge variant="light" color="teal" size="sm">
-                      {t("identityProviders.capabilities.autoProvision")}
+                      {t("identityProviders.capabilities.autoAll")}
+                    </Badge>
+                  ) : null}
+                  {row.admission_mode === "auto_groups" ? (
+                    <Badge variant="light" color="teal" size="sm">
+                      {t("identityProviders.capabilities.autoGroups")}
                     </Badge>
                   ) : null}
                   {row.active_scim_token_count > 0 ? (
-                    <Badge variant="light" color="grape" size="sm">
-                      {t("identityProviders.capabilities.scim")}
-                    </Badge>
+                    <ConsoleLink
+                      href={`/console/identity-providers/${row.id}?tab=scim`}
+                    >
+                      <Badge
+                        variant="light"
+                        color="grape"
+                        size="sm"
+                        style={{ cursor: "pointer" }}
+                      >
+                        {t("identityProviders.capabilities.scimCount", {
+                          count: row.active_scim_token_count,
+                        })}
+                      </Badge>
+                    </ConsoleLink>
                   ) : null}
                   {!row.console_sso_enabled &&
                   row.admission_mode === "manual" &&
@@ -230,7 +319,19 @@ export function IdentityProviderList() {
                 </Group>
               </Table.Td>
               <Table.Td>{row.bound_user_count}</Table.Td>
-              <Table.Td>{row.oauth_client_count}</Table.Td>
+              <Table.Td>
+                {row.oauth_client_count > 0 ? (
+                  <ConsoleLink
+                    href={`/console/identity-providers/${row.id}?tab=clients`}
+                  >
+                    {row.oauth_client_count}
+                  </ConsoleLink>
+                ) : (
+                  <Text size="sm" c="dimmed">
+                    0
+                  </Text>
+                )}
+              </Table.Td>
               <Table.Td>
                 <StatusBadge {...presentIdentityProviderEnabled(row.enabled)} />
               </Table.Td>
@@ -244,21 +345,26 @@ export function IdentityProviderList() {
         })}
       </ListTable>
 
-      <ConfirmActionModal
-        opened={deleteConfirm.opened}
-        onClose={deleteConfirm.close}
-        title={t("identityProviders.deleteConfirmTitle")}
-        body={
-          deleteConfirm.pending
-            ? t("identityProviders.deleteConfirmBody", {
-                name: deleteConfirm.pending.display_name,
-              })
-            : null
+      <ProviderCascadeModal
+        mode="disable"
+        provider={disableConfirm.pending}
+        opened={disableConfirm.opened}
+        loading={mutating}
+        onClose={disableConfirm.close}
+        onConfirm={(disableBoundUsers) =>
+          void handleConfirmDisable(disableBoundUsers)
         }
-        confirmLabel={t("actions.delete")}
-        confirmColor="red"
-        loading={deleting}
-        onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ProviderCascadeModal
+        mode="delete"
+        provider={deleteConfirm.pending}
+        opened={deleteConfirm.opened}
+        loading={mutating}
+        onClose={deleteConfirm.close}
+        onConfirm={(disableBoundUsers) =>
+          void handleConfirmDelete(disableBoundUsers)
+        }
       />
     </PageChrome>
   );

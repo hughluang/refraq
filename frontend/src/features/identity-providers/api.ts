@@ -55,9 +55,11 @@ export function createIdentityProvider(body: IdentityProviderWrite) {
 export function patchIdentityProvider(
   id: string,
   body: Partial<IdentityProviderWrite>,
+  options?: { disableBoundUsers?: boolean },
 ) {
+  const suffix = options?.disableBoundUsers ? "?disable_bound_users=true" : "";
   return apiClient<{ provider: IdentityProvider }>(
-    `/identity-providers/${id}`,
+    `/identity-providers/${id}${suffix}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -73,9 +75,13 @@ export function testIdentityProvider(id: string) {
   );
 }
 
-export function deleteIdentityProvider(id: string) {
+export function deleteIdentityProvider(
+  id: string,
+  options?: { disableBoundUsers?: boolean },
+) {
+  const suffix = options?.disableBoundUsers ? "?disable_bound_users=true" : "";
   return apiClient<{ bound_user_count: number }>(
-    `/identity-providers/${id}`,
+    `/identity-providers/${id}${suffix}`,
     { method: "DELETE" },
   );
 }

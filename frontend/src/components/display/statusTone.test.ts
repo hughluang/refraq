@@ -7,6 +7,7 @@ import {
   presentDictionaryStatus,
   presentEntityStatus,
   presentIdentityProviderEnabled,
+  presentOAuthClientEnabled,
   presentIndexStatus,
   presentJobStatus,
   presentModelServiceOpen,
@@ -57,6 +58,14 @@ describe("status tone registry", () => {
     expect(presentCatalogPresence(false).tone).toBe("neutral");
     expect(presentCatalogSemantics(true).tone).toBe("success");
     expect(presentIdentityProviderEnabled(true).tone).toBe("success");
+    expect(presentOAuthClientEnabled(true)).toEqual({
+      tone: "success",
+      labelKey: "oauthClients.status.enabled",
+    });
+    expect(presentOAuthClientEnabled(false)).toEqual({
+      tone: "neutral",
+      labelKey: "oauthClients.status.disabled",
+    });
     expect(presentModelServiceUse(false).labelKey).toBe("modelServices.status.draft");
     expect(presentModelServiceOpen(true).tone).toBe("neutral");
     expect(presentIndexStatus("indexing").tone).toBe("running");

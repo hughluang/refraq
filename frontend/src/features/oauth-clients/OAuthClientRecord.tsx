@@ -2,20 +2,25 @@
 
 import {
   Badge,
+  Box,
   Button,
   Checkbox,
   Code,
   Group,
-  Modal,
+  Paper,
+  SegmentedControl,
+  SimpleGrid,
   Stack,
   Text,
 } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { DisplayField } from "@/components/display/DisplayField";
+import { StatusBadge } from "@/components/display/StatusBadge";
+import { presentOAuthClientEnabled } from "@/components/display/statusTone";
 import { Callout } from "@/components/feedback/Callout";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
-import { PageBodySkeleton } from "@/components/feedback/PageBodySkeleton";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { FormSection } from "@/components/form/FormSection";
@@ -29,6 +34,7 @@ import { TagsField } from "@/components/form/TagsField";
 import { TextareaField } from "@/components/form/TextareaField";
 import { TextField } from "@/components/form/TextField";
 import { useConsoleForm } from "@/components/form/useConsoleForm";
+import { ChevronDownIcon, ChevronUpIcon } from "@/components/icons";
 import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
@@ -45,19 +51,34 @@ import {
   patchOAuthClient,
   rotateOAuthClientSecret,
 } from "@/features/oauth-clients/api";
+import {
+  CopyableValue,
+  OneTimeCredentialModal,
+} from "@/features/oauth-clients/CopyableValue";
 import type {
   OAuthAuthMethod,
+  OAuthCatalogSurface,
   OAuthClient,
   OAuthClientWrite,
   OAuthDelegationCatalog,
 } from "@/features/oauth-clients/types";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useShowInstant } from "@/hooks/useFormatInstant";
-import { copyText } from "@/lib/copy-text";
+import { ApiError } from "@/lib/api";
 
 const FORM_ID = "oauth-client-record-form";
+const LIST_HREF = "/console/oauth-clients";
 const GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 const GRANT_ID_JAG = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const MIN_TOKEN_TTL_SEC = 60;
+const MAX_TOKEN_TTL_SEC = 3600;
+const INLINE_SCOPE_LIMIT = 6;
+
+const FALLBACK_SURFACES: readonly OAuthCatalogSurface[] = [
+  { id: "entity_mcp", path: "/mcp/entity", resource_uri: null, metadata_uri: null, scopes: [] },
+  { id: "metadata_mcp", path: "/mcp", resource_uri: null, metadata_uri: null, scopes: [] },
+  { id: "api", path: "/api", resource_uri: null, metadata_uri: null, scopes: [] },
+];
 
 type AuthCategory = "secret" | "private_key_jwt";
 type JwksMode = "jwks_uri" | "jwks";
@@ -144,6 +165,12 @@ function validateOAuthForm(
     }
     if (values.jwks_mode === "jwks" && !values.jwks) {
       errors.jwks = t("common.required");
+    }
+  }
+  if (values.token_ttl_sec !== "") {
+    const ttl = Number(values.token_ttl_sec);
+    if (!Number.isInteger(ttl) || ttl < MIN_TOKEN_TTL_SEC || ttl > MAX_TOKEN_TTL_SEC) {
+      errors.token_ttl_sec = t("oauthClients.validation.ttlRange");
     }
   }
   return errors;
@@ -244,7 +271,7 @@ function OAuthClientCreate({
       description: "",
       provider_id: initialProviderId ?? "",
       enabled: true,
-      allowed_surfaces: ["entities-mcp"],
+      allowed_surfaces: ["entity_mcp"],
       allowed_scopes: [],
       allowed_grant_types: [GRANT_TOKEN_EXCHANGE],
       allowed_subject_audiences: [],
@@ -270,6 +297,19 @@ function OAuthClientCreate({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, providers]);
 
+  useEffect(() => {
+    if (!catalog) return;
+    if (form.values.allowed_scopes.length > 0 || form.isDirty("allowed_scopes")) {
+      return;
+    }
+    const entitySurface = catalog.surfaces.find((s) => s.id === "entity_mcp");
+    const defaultScope = entitySurface?.scopes[0]?.key;
+    if (defaultScope && form.values.allowed_surfaces.includes("entity_mcp")) {
+      form.setFieldValue("allowed_scopes", [defaultScope]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog]);
+
   return (
     <PageChrome
       title={t("oauthClients.createTitle")}
@@ -279,7 +319,7 @@ function OAuthClientCreate({
             <>
               <Button
                 component={ConsoleLink}
-                href="/console/oauth-clients"
+                href={LIST_HREF}
                 variant="default"
                 size="sm"
               >
@@ -334,7 +374,7 @@ function OAuthClientCreate({
                   navigateToId: res.oauth_client.id,
                 });
               } else {
-                nav.push(`/console/oauth-clients/${res.oauth_client.id}`);
+                nav.push(`${LIST_HREF}/${res.oauth_client.id}/edit`);
               }
             })
             .catch((err: unknown) => {
@@ -352,13 +392,40 @@ function OAuthClientCreate({
         />
       </form>
 
-      <OneTimeSecretModal
-        revealed={revealed}
+      <OneTimeCredentialModal
+        opened={revealed !== null}
+        title={t("oauthClients.secretOnceTitle")}
+        warning={t("oauthClients.secretOnceWarning")}
+        hint={t("oauthClients.secretOnceHint")}
+        fields={
+          revealed
+            ? [
+                {
+                  label: t("oauthClients.fields.clientId"),
+                  value: revealed.clientId,
+                },
+                {
+                  label: t("oauthClients.fields.clientSecret"),
+                  value: revealed.secret,
+                  isSecret: true,
+                },
+                ...(catalog?.token_endpoint
+                  ? [
+                      {
+                        label: t("oauthClients.integrationGuide.tokenEndpoint"),
+                        value: catalog.token_endpoint,
+                      },
+                    ]
+                  : []),
+              ]
+            : []
+        }
+        doneLabel={t("actions.done")}
         onClose={() => {
           const targetId = revealed?.navigateToId;
           setRevealed(null);
           if (targetId) {
-            nav.push(`/console/oauth-clients/${targetId}`);
+            nav.push(`${LIST_HREF}/${targetId}/edit`);
           }
         }}
       />
@@ -376,7 +443,6 @@ function OAuthClientExisting({
   const t = useTranslate();
   const { open } = useNotification();
   const nav = useConsoleNavigation();
-  const showInstant = useShowInstant();
   const { catalog, providers } = useOAuthCatalogAndProviders();
   const { data: canEdit } = useCan({
     resource: ModuleId.oauthClients,
@@ -389,6 +455,8 @@ function OAuthClientExisting({
 
   const [client, setClient] = useState<OAuthClient | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [notFound, setNotFound] = useState(false);
   const [rotating, setRotating] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [togglingEnabled, setTogglingEnabled] = useState(false);
@@ -396,6 +464,7 @@ function OAuthClientExisting({
   const deleteConfirm = useConfirmAction<OAuthClient>();
   const rotateConfirm = useConfirmAction<OAuthClient>();
   const disableConfirm = useConfirmAction<OAuthClient>();
+  const loadRef = useRef<() => void>(() => undefined);
 
   const form = useConsoleForm<FormValues>({
     initialValues: {
@@ -419,23 +488,45 @@ function OAuthClientExisting({
 
   const loadClient = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
+    setNotFound(false);
     try {
       const res = await getOAuthClient(clientId);
       setClient(res.oauth_client);
       const next = clientToFormValues(res.oauth_client);
       form.setValues(next);
       form.resetDirty(next);
+      form.markSaved();
     } catch (err: unknown) {
-      presentProblemNotification(t, err);
+      if (
+        err instanceof ApiError &&
+        err.status === 404 &&
+        err.code === "OAUTH_CLIENT_NOT_FOUND"
+      ) {
+        setNotFound(true);
+      } else {
+        setLoadFailed(true);
+        presentProblemNotification(t, err, {
+          onRetry: () => loadRef.current(),
+        });
+      }
     } finally {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId]);
 
+  loadRef.current = () => void loadClient();
+
   useEffect(() => {
     void loadClient();
   }, [loadClient]);
+
+  useEffect(() => {
+    if (mode !== "edit" || canEdit?.can !== false) return;
+    suppressLeaveGuard();
+    nav.replace(`${LIST_HREF}/${clientId}`);
+  }, [canEdit?.can, clientId, mode, nav]);
 
   async function handleConfirmRotate() {
     if (!client || rotating) return;
@@ -448,6 +539,7 @@ function OAuthClientExisting({
         clientId: res.oauth_client.client_id,
         secret: res.client_secret,
       });
+      open?.({ type: "success", message: t("oauthClients.secretRotated") });
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
@@ -455,11 +547,11 @@ function OAuthClientExisting({
     }
   }
 
-  async function handleConfirmDisable() {
+  async function handleToggleEnabled(nextEnabled: boolean) {
     if (!client || togglingEnabled) return;
     setTogglingEnabled(true);
     try {
-      const res = await patchOAuthClient(client.id, { enabled: !client.enabled });
+      const res = await patchOAuthClient(client.id, { enabled: nextEnabled });
       setClient(res.oauth_client);
       const next = clientToFormValues(res.oauth_client);
       form.setValues(next);
@@ -486,7 +578,7 @@ function OAuthClientExisting({
       open?.({ type: "success", message: t("oauthClients.deleted") });
       deleteConfirm.close();
       suppressLeaveGuard();
-      nav.push("/console/oauth-clients");
+      nav.push(LIST_HREF);
     } catch (err: unknown) {
       presentProblemNotification(t, err);
     } finally {
@@ -494,28 +586,90 @@ function OAuthClientExisting({
     }
   }
 
-  if (loading || !client) {
+  if (mode === "edit" && canEdit?.can !== true) {
+    return <PageChrome title={t("oauthClients.title")} status="loading" />;
+  }
+
+  if (loading || notFound || loadFailed || !client) {
     return (
-      <PageChrome title={t("oauthClients.title")}>
-        <PageBodySkeleton />
-      </PageChrome>
+      <PageChrome
+        title={t("oauthClients.title")}
+        status={notFound ? "notFound" : loadFailed ? "unloaded" : "loading"}
+        onRetry={loadFailed ? () => void loadClient() : undefined}
+      />
     );
   }
 
-  const editable = mode === "edit";
+  const editable = mode === "edit" && Boolean(canEdit?.can);
 
   return (
     <PageChrome
-      title={client.name}
-      description={client.client_id}
+      title={t("oauthClients.title")}
+      recordTitle={client.name}
+      titleExtra={<StatusBadge {...presentOAuthClientEnabled(client.enabled)} />}
+      recent={{ moduleId: "oauth-clients", title: client.name }}
       actions={
-        editable ? (
-          <HeaderActions
-            standard={
+        <HeaderActions
+          navigation={
+            <>
+              <Button
+                component={ConsoleLink}
+                href={LIST_HREF}
+                variant="default"
+                size="sm"
+              >
+                {t("oauthClients.backToList")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="light"
+                disabled={form.dirty || form.submitting}
+                onClick={() => void loadClient()}
+              >
+                {t("jobs.refresh")}
+              </Button>
+            </>
+          }
+          lifecycle={
+            canEdit?.can ? (
+              <>
+                {client.token_endpoint_auth_method !== "private_key_jwt" ? (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => rotateConfirm.open(client)}
+                  >
+                    {t("oauthClients.rotateSecret")}
+                  </Button>
+                ) : null}
+                {!editable ? (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    loading={togglingEnabled}
+                    onClick={() => {
+                      if (client.enabled) {
+                        disableConfirm.open(client);
+                      } else {
+                        void handleToggleEnabled(true);
+                      }
+                    }}
+                  >
+                    {client.enabled
+                      ? t("oauthClients.disable")
+                      : t("oauthClients.enable")}
+                  </Button>
+                ) : null}
+              </>
+            ) : null
+          }
+          standard={
+            editable ? (
               <>
                 <Button
                   component={ConsoleLink}
-                  href={`/console/oauth-clients/${client.id}`}
+                  href={`${LIST_HREF}/${client.id}`}
                   variant="default"
                   size="sm"
                 >
@@ -531,41 +685,24 @@ function OAuthClientExisting({
                     {t("actions.save")}
                   </Button>
                 </HeaderAction>
-              </>
-            }
-          />
-        ) : (
-          <HeaderActions
-            lifecycle={
-              canEdit?.can ? (
-                <>
-                  {client.token_endpoint_auth_method !== "private_key_jwt" ? (
-                    <Button
-                      variant="default"
-                      size="sm"
-                      onClick={() => rotateConfirm.open(client)}
-                    >
-                      {t("oauthClients.rotateSecret")}
-                    </Button>
-                  ) : null}
+                {canDelete?.can ? (
                   <Button
-                    variant="default"
+                    color="red"
+                    variant="light"
                     size="sm"
-                    onClick={() => disableConfirm.open(client)}
+                    onClick={() => deleteConfirm.open(client)}
                   >
-                    {client.enabled
-                      ? t("oauthClients.disable")
-                      : t("oauthClients.enable")}
+                    {t("actions.delete")}
                   </Button>
-                </>
-              ) : null
-            }
-            standard={
+                ) : null}
+              </>
+            ) : (
               <>
                 {canEdit?.can ? (
                   <Button
                     component={ConsoleLink}
-                    href={`/console/oauth-clients/${client.id}/edit`}
+                    href={`${LIST_HREF}/${client.id}/edit`}
+                    variant="light"
                     size="sm"
                   >
                     {t("actions.edit")}
@@ -582,25 +719,14 @@ function OAuthClientExisting({
                   </Button>
                 ) : null}
               </>
-            }
-          />
-        )
+            )
+          }
+        />
       }
     >
       <Stack gap="lg">
-        <Group gap="xs">
-          <Badge color={client.enabled ? "green" : "gray"} variant="light">
-            {client.enabled
-              ? t("oauthClients.status.enabled")
-              : t("oauthClients.status.disabled")}
-          </Badge>
-          {client.last_used_at ? (
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.fields.lastUsed")}:{" "}
-              {showInstant(client.last_used_at)}
-            </Text>
-          ) : null}
-        </Group>
+        <ClientSummaryStrip client={client} />
+
         <form
           id={FORM_ID}
           noValidate
@@ -614,7 +740,6 @@ function OAuthClientExisting({
                 form.markSaved();
                 suppressLeaveGuard();
                 open?.({ type: "success", message: t("oauthClients.updated") });
-                nav.push(`/console/oauth-clients/${updated.oauth_client.id}`);
               })
               .catch((err: unknown) => {
                 presentSaveFailure(t, err, form.applyApiError);
@@ -636,8 +761,35 @@ function OAuthClientExisting({
         ) : null}
       </Stack>
 
-      <OneTimeSecretModal
-        revealed={revealed}
+      <OneTimeCredentialModal
+        opened={revealed !== null}
+        title={t("oauthClients.secretOnceTitle")}
+        warning={t("oauthClients.secretOnceWarning")}
+        hint={t("oauthClients.secretOnceHint")}
+        fields={
+          revealed
+            ? [
+                {
+                  label: t("oauthClients.fields.clientId"),
+                  value: revealed.clientId,
+                },
+                {
+                  label: t("oauthClients.fields.clientSecret"),
+                  value: revealed.secret,
+                  isSecret: true,
+                },
+                ...(catalog?.token_endpoint
+                  ? [
+                      {
+                        label: t("oauthClients.integrationGuide.tokenEndpoint"),
+                        value: catalog.token_endpoint,
+                      },
+                    ]
+                  : []),
+              ]
+            : []
+        }
+        doneLabel={t("actions.done")}
         onClose={() => setRevealed(null)}
       />
 
@@ -655,22 +807,12 @@ function OAuthClientExisting({
       <ConfirmActionModal
         opened={disableConfirm.opened}
         onClose={disableConfirm.close}
-        title={
-          client.enabled
-            ? t("oauthClients.disableConfirmTitle")
-            : t("oauthClients.enableConfirmTitle")
-        }
-        body={
-          client.enabled
-            ? t("oauthClients.disableConfirmBody", { name: client.name })
-            : t("oauthClients.enableConfirmBody", { name: client.name })
-        }
-        confirmLabel={
-          client.enabled ? t("oauthClients.disable") : t("oauthClients.enable")
-        }
-        confirmColor={client.enabled ? "orange" : "blue"}
+        title={t("oauthClients.disableConfirmTitle")}
+        body={t("oauthClients.disableConfirmBody", { name: client.name })}
+        confirmLabel={t("oauthClients.disable")}
+        confirmColor="orange"
         loading={togglingEnabled}
-        onConfirm={() => void handleConfirmDisable()}
+        onConfirm={() => void handleToggleEnabled(false)}
       />
 
       <ConfirmActionModal
@@ -684,6 +826,53 @@ function OAuthClientExisting({
         onConfirm={() => void handleConfirmDelete()}
       />
     </PageChrome>
+  );
+}
+
+function ClientSummaryStrip({ client }: { client: OAuthClient }) {
+  const t = useTranslate();
+  const showInstant = useShowInstant();
+
+  const credentialSummary =
+    client.token_endpoint_auth_method === "private_key_jwt"
+      ? client.jwks_uri
+        ? t("oauthClients.jwksModes.uri")
+        : t("oauthClients.jwksModes.inline")
+      : client.secret_prefix
+        ? `${client.secret_prefix}…`
+        : t("oauthClients.secretConfigured");
+
+  return (
+    <Paper withBorder p="md">
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="md">
+        <CopyableValue
+          label={t("oauthClients.fields.clientId")}
+          value={client.client_id}
+        />
+        <DisplayField
+          label={t("oauthClients.fields.credentialSummary")}
+          value={
+            <Group gap="xs" align="center">
+              <Code>{credentialSummary}</Code>
+            </Group>
+          }
+        />
+        <DisplayField
+          label={t("oauthClients.fields.provider")}
+          value={
+            <ConsoleLink
+              href={`/console/identity-providers/${client.provider_id}`}
+            >
+              {client.provider_name || client.provider_id}
+            </ConsoleLink>
+          }
+        />
+        <DisplayField
+          label={t("oauthClients.fields.lastUsed")}
+          value={showInstant(client.last_used_at)}
+        />
+      </SimpleGrid>
+    </Paper>
   );
 }
 
@@ -703,27 +892,42 @@ function OAuthClientFields({
   providers: IdentityProvider[];
 }) {
   const t = useTranslate();
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () =>
+      form.values.token_ttl_sec !== "" ||
+      (form.values.auth_category === "secret" &&
+        form.values.token_endpoint_auth_method !== "client_secret"),
+  );
 
-  const availableScopes = useMemo(() => {
-    if (!catalog) return [];
-    const seen = new Map<string, string>();
-    for (const surface of catalog.surfaces) {
-      if (form.values.allowed_surfaces.includes(surface.id)) {
-        for (const scope of surface.scopes) {
-          if (!seen.has(scope.key)) {
-            seen.set(scope.key, scope.description);
-          }
+  useEffect(() => {
+    if (form.errors.token_ttl_sec) {
+      setAdvancedOpen(true);
+    }
+  }, [form.errors.token_ttl_sec]);
+
+  const surfaces = catalog?.surfaces ?? FALLBACK_SURFACES;
+
+  const scopeDescriptionMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const surface of surfaces) {
+      for (const scope of surface.scopes) {
+        if (!map.has(scope.key)) {
+          map.set(scope.key, scope.description);
         }
       }
     }
-    return Array.from(seen.entries()).map(([key, description]) => ({
-      value: key,
-      label: description ? `${key} — ${description}` : key,
-    }));
-  }, [catalog, form.values.allowed_surfaces]);
+    return map;
+  }, [surfaces]);
 
-  function handleSurfaceChange(nextSurfaces: string[]) {
+  function toggleSurface(surfaceId: string) {
+    if (!editable) return;
+    const current = form.values.allowed_surfaces;
+    const exists = current.includes(surfaceId);
+    const nextSurfaces = exists
+      ? current.filter((s) => s !== surfaceId)
+      : [...current, surfaceId];
     form.setFieldValue("allowed_surfaces", nextSurfaces);
+
     if (!catalog) return;
     const validScopeSet = new Set<string>();
     for (const surface of catalog.surfaces) {
@@ -733,12 +937,51 @@ function OAuthClientFields({
         }
       }
     }
-    const filtered = form.values.allowed_scopes.filter((s) =>
+    let nextScopes = form.values.allowed_scopes.filter((s) =>
       validScopeSet.has(s),
     );
-    if (filtered.length !== form.values.allowed_scopes.length) {
-      form.setFieldValue("allowed_scopes", filtered);
+    if (!exists) {
+      const addedSurface = catalog.surfaces.find((s) => s.id === surfaceId);
+      if (addedSurface && addedSurface.scopes.length === 1) {
+        const onlyScope = addedSurface.scopes[0]?.key;
+        if (onlyScope && !nextScopes.includes(onlyScope)) {
+          nextScopes = [...nextScopes, onlyScope];
+        }
+      }
     }
+    form.setFieldValue("allowed_scopes", nextScopes);
+  }
+
+  function toggleSingleScope(scopeKey: string) {
+    if (!editable) return;
+    const current = form.values.allowed_scopes;
+    const next = current.includes(scopeKey)
+      ? current.filter((s) => s !== scopeKey)
+      : [...current, scopeKey];
+    form.setFieldValue("allowed_scopes", next);
+  }
+
+  function replaceSurfaceScopes(
+    surface: OAuthCatalogSurface,
+    selectedForSurface: string[],
+  ) {
+    const surfaceKeys = new Set(surface.scopes.map((s) => s.key));
+    const otherScopes = form.values.allowed_scopes.filter(
+      (s) => !surfaceKeys.has(s),
+    );
+    form.setFieldValue(
+      "allowed_scopes",
+      Array.from(new Set([...otherScopes, ...selectedForSurface])),
+    );
+  }
+
+  function toggleGrant(grant: string) {
+    if (!editable) return;
+    const current = form.values.allowed_grant_types;
+    const next = current.includes(grant)
+      ? current.filter((g) => g !== grant)
+      : [...current, grant];
+    form.setFieldValue("allowed_grant_types", next);
   }
 
   const providerOptions = useMemo(
@@ -750,336 +993,563 @@ function OAuthClientFields({
     [providers],
   );
 
+  const selectedSurfaces = surfaces.filter((s) =>
+    form.values.allowed_surfaces.includes(s.id),
+  );
   const hasTokenExchange =
     form.values.allowed_grant_types.includes(GRANT_TOKEN_EXCHANGE);
+  const hasIdJag = form.values.allowed_grant_types.includes(GRANT_ID_JAG);
 
   return (
     <Stack gap="lg">
-      <FormSection
-        title={t("oauthClients.sections.appIdentity")}
-        description={t("oauthClients.sections.appIdentityHint")}
-      >
-        <TextField
-          editable={editable}
-          required
-          label={t("oauthClients.fields.name")}
-          placeholder="Acme MCP Agent"
-          {...form.getInputProps("name")}
-        />
-        <TextareaField
-          editable={editable}
-          label={t("oauthClients.fields.description")}
-          {...form.getInputProps("description")}
-        />
-        {isCreate ? (
-          <SelectField
-            editable
-            required
-            searchable
-            label={t("oauthClients.fields.provider")}
-            description={t("oauthClients.fields.providerHint")}
-            data={providerOptions}
-            {...form.getInputProps("provider_id")}
+      <Paper withBorder p="md">
+        <FormSection
+          title={t("oauthClients.sections.appIdentity")}
+          description={t("oauthClients.sections.appIdentityHint")}
+        >
+          <TextField
+            editable={editable}
+            required={editable}
+            label={t("oauthClients.fields.name")}
+            placeholder="Acme MCP Agent"
+            {...form.getInputProps("name")}
           />
-        ) : client ? (
-          <Stack gap={4}>
+
+          {isCreate || !client ? (
+            <SelectField
+              editable
+              required
+              searchable
+              label={t("oauthClients.fields.provider")}
+              helper={t("oauthClients.fields.providerHint")}
+              data={providerOptions}
+              {...form.getInputProps("provider_id")}
+            />
+          ) : (
+            <DisplayField
+              label={t("oauthClients.fields.provider")}
+              helper={t("oauthClients.fields.providerHint")}
+              value={
+                <Group gap="xs" wrap="wrap">
+                  <ConsoleLink
+                    href={`/console/identity-providers/${client.provider_id}`}
+                  >
+                    {client.provider_name || client.provider_id}
+                  </ConsoleLink>
+                  {client.provider_issuer ? (
+                    <Text size="xs" c="dimmed">
+                      ({client.provider_issuer})
+                    </Text>
+                  ) : null}
+                </Group>
+              }
+            />
+          )}
+
+          <SwitchField
+            editable={editable}
+            label={t("oauthClients.fields.enabled")}
+            checked={form.values.enabled}
+            onChange={(e) =>
+              form.setFieldValue("enabled", e.currentTarget.checked)
+            }
+          />
+
+          <div style={{ gridColumn: "1 / -1" }}>
+            <TextareaField
+              editable={editable}
+              autosize
+              minRows={1}
+              label={t("oauthClients.fields.description")}
+              {...form.getInputProps("description")}
+            />
+          </div>
+        </FormSection>
+      </Paper>
+
+      <Paper withBorder p="md">
+        <FormSection
+          title={t("oauthClients.sections.surfacesAndScopes")}
+          description={t("oauthClients.sections.surfacesAndScopesHint")}
+          columns={1}
+        >
+          <Stack gap="xs">
             <Text size="sm" fw={500}>
-              {t("oauthClients.fields.provider")}
+              {t("oauthClients.fields.surfaces")}
             </Text>
-            <Group gap="xs">
-              <ConsoleLink
-                href={`/console/identity-providers/${client.provider_id}`}
-              >
-                {client.provider_name || client.provider_id}
-              </ConsoleLink>
-              {client.provider_issuer ? (
+
+            <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
+              {(editable ? surfaces : selectedSurfaces).map((surface) => {
+                const selected = form.values.allowed_surfaces.includes(
+                  surface.id,
+                );
+                return (
+                  <Paper
+                    key={surface.id}
+                    withBorder
+                    p="sm"
+                    radius="sm"
+                    onClick={
+                      editable ? () => toggleSurface(surface.id) : undefined
+                    }
+                    style={{
+                      cursor: editable ? "pointer" : "default",
+                      borderColor: selected
+                        ? "var(--refraq-tone-info-border)"
+                        : "var(--mantine-color-default-border)",
+                      backgroundColor: selected
+                        ? "var(--refraq-tone-info-bg)"
+                        : undefined,
+                    }}
+                  >
+                    <Stack gap={6}>
+                      <Group justify="space-between" align="center" wrap="nowrap">
+                        <Group gap="xs" wrap="nowrap">
+                          {editable ? (
+                            <Checkbox
+                              checked={selected}
+                              onChange={() => toggleSurface(surface.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={t(
+                                `oauthClients.surfaces.${surface.id}.short`,
+                                surface.id,
+                              )}
+                            />
+                          ) : null}
+                          <Text size="sm" fw={600}>
+                            {t(
+                              `oauthClients.surfaces.${surface.id}.short`,
+                              surface.id,
+                            )}
+                          </Text>
+                        </Group>
+                        <Code>{surface.path}</Code>
+                      </Group>
+                      <Text size="xs" c="dimmed">
+                        {t(`oauthClients.surfaces.${surface.id}.hint`, "")}
+                      </Text>
+                    </Stack>
+                  </Paper>
+                );
+              })}
+            </SimpleGrid>
+
+            {form.errors.allowed_surfaces ? (
+              <Text size="xs" c="red">
+                {String(form.errors.allowed_surfaces)}
+              </Text>
+            ) : null}
+          </Stack>
+
+          <Stack gap="sm">
+            <Group justify="space-between" align="center" wrap="wrap">
+              <div>
+                <Text size="sm" fw={500}>
+                  {t("oauthClients.fields.scopes")}
+                </Text>
                 <Text size="xs" c="dimmed">
-                  ({client.provider_issuer})
+                  {t("oauthClients.fields.scopesHint")}
+                </Text>
+              </div>
+              {form.errors.allowed_scopes ? (
+                <Text size="xs" c="red">
+                  {String(form.errors.allowed_scopes)}
                 </Text>
               ) : null}
             </Group>
-          </Stack>
-        ) : null}
 
-        <SwitchField
-          editable={editable}
-          label={t("oauthClients.fields.enabled")}
-          checked={form.values.enabled}
-          onChange={(e) =>
-            form.setFieldValue("enabled", e.currentTarget.checked)
-          }
-        />
-      </FormSection>
+            {selectedSurfaces.map((surface) => {
+              const surfaceSelectedScopes = surface.scopes
+                .map((s) => s.key)
+                .filter((k) => form.values.allowed_scopes.includes(k));
 
-      <FormSection
-        title={t("oauthClients.sections.surfacesAndScopes")}
-        description={t("oauthClients.sections.surfacesAndScopesHint")}
-      >
-        <Stack gap="xs">
-          <Text size="sm" fw={500}>
-            {t("oauthClients.fields.surfaces")}
-          </Text>
-          {editable ? (
-            <Checkbox.Group
-              value={form.values.allowed_surfaces}
-              onChange={handleSurfaceChange}
-              error={form.errors.allowed_surfaces}
-            >
-              <Stack gap="xs">
-                {(catalog?.surfaces ?? []).map((surface) => (
-                  <Checkbox
-                    key={surface.id}
-                    value={surface.id}
-                    label={
-                      <Group gap="xs">
-                        <Text size="sm" fw={500}>
-                          {t(`oauthClients.surfaces.${surface.id}`, surface.id)}
+              if (
+                surface.scopes.length > 0 &&
+                surface.scopes.length <= INLINE_SCOPE_LIMIT
+              ) {
+                return (
+                  <Paper key={surface.id} withBorder p="sm" radius="sm">
+                    <Stack gap="xs">
+                      <Group justify="space-between" align="center">
+                        <Text size="xs" fw={600} c="dimmed">
+                          {t(
+                            `oauthClients.surfaces.${surface.id}.short`,
+                            surface.id,
+                          )}
                         </Text>
-                        <Code>{surface.path}</Code>
                       </Group>
-                    }
-                  />
-                ))}
-              </Stack>
-            </Checkbox.Group>
-          ) : (
-            <Group gap="xs">
-              {form.values.allowed_surfaces.map((s) => (
-                <Badge key={s} variant="light">
-                  {t(`oauthClients.surfaces.${s}`, s)}
-                </Badge>
-              ))}
-            </Group>
-          )}
-        </Stack>
+                      {editable ? (
+                        <Stack gap="xs">
+                          {surface.scopes.map((scope) => (
+                            <Checkbox
+                              key={scope.key}
+                              checked={form.values.allowed_scopes.includes(
+                                scope.key,
+                              )}
+                              onChange={() => toggleSingleScope(scope.key)}
+                              label={
+                                <Group gap="xs" wrap="wrap">
+                                  <Code>{scope.key}</Code>
+                                  {scope.description ? (
+                                    <Text size="xs" c="dimmed">
+                                      {scope.description}
+                                    </Text>
+                                  ) : null}
+                                </Group>
+                              }
+                            />
+                          ))}
+                        </Stack>
+                      ) : surfaceSelectedScopes.length > 0 ? (
+                        <Group gap="xs" wrap="wrap">
+                          {surfaceSelectedScopes.map((scopeKey) => (
+                            <Badge key={scopeKey} variant="light">
+                              {scopeKey}
+                            </Badge>
+                          ))}
+                        </Group>
+                      ) : (
+                        <Text size="xs" c="dimmed">
+                          {t("oauthClients.noScopesInSurface")}
+                        </Text>
+                      )}
+                    </Stack>
+                  </Paper>
+                );
+              }
 
-        <MultiSelectField
-          editable={editable}
-          required
-          searchable
-          label={t("oauthClients.fields.scopes")}
-          description={t("oauthClients.fields.scopesHint")}
-          data={availableScopes}
-          {...form.getInputProps("allowed_scopes")}
-        />
-      </FormSection>
+              const readOnlyScopes = surface.scopes
+                .filter((s) => s.key.endsWith(":read") || s.key.endsWith(":run"))
+                .map((s) => s.key);
 
-      <FormSection
-        title={t("oauthClients.sections.identityProof")}
-        description={t("oauthClients.sections.identityProofHint")}
-      >
-        {editable ? (
-          <Checkbox.Group
-            label={t("oauthClients.fields.grantTypes")}
-            value={form.values.allowed_grant_types}
-            onChange={(val) => form.setFieldValue("allowed_grant_types", val)}
-            error={form.errors.allowed_grant_types}
-          >
-            <Stack gap="xs" mt="xs">
-              <Checkbox
-                value={GRANT_TOKEN_EXCHANGE}
-                label={t("oauthClients.grantLabels.tokenExchange")}
-                description={t("oauthClients.grantLabels.tokenExchangeHint")}
-              />
-              <Checkbox
-                value={GRANT_ID_JAG}
-                label={t("oauthClients.grantLabels.idJag")}
-                description={t("oauthClients.grantLabels.idJagHint")}
-              />
-            </Stack>
-          </Checkbox.Group>
-        ) : (
-          <Group gap="xs">
-            {form.values.allowed_grant_types.map((g) => (
-              <Badge key={g} variant="light">
-                {g === GRANT_TOKEN_EXCHANGE
-                  ? t("oauthClients.grantLabels.tokenExchange")
-                  : t("oauthClients.grantLabels.idJag")}
-              </Badge>
-            ))}
-          </Group>
-        )}
+              return (
+                <Paper key={surface.id} withBorder p="sm" radius="sm">
+                  <Stack gap="xs">
+                    <Group justify="space-between" align="center" wrap="wrap">
+                      <Text size="xs" fw={600} c="dimmed">
+                        {t(
+                          `oauthClients.surfaces.${surface.id}.short`,
+                          surface.id,
+                        )}
+                      </Text>
+                      {editable && surface.scopes.length > 0 ? (
+                        <Group gap="xs">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="subtle"
+                            onClick={() =>
+                              replaceSurfaceScopes(surface, readOnlyScopes)
+                            }
+                          >
+                            {t("oauthClients.selectReadScopes")}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="subtle"
+                            color="gray"
+                            onClick={() => replaceSurfaceScopes(surface, [])}
+                          >
+                            {t("common.filters.clear")}
+                          </Button>
+                        </Group>
+                      ) : null}
+                    </Group>
+                    {editable ? (
+                      <MultiSelectField
+                        editable
+                        searchable
+                        placeholder={t("oauthClients.selectScopesPlaceholder")}
+                        data={surface.scopes.map((s) => ({
+                          value: s.key,
+                          label: s.description
+                            ? `${s.key} — ${s.description}`
+                            : s.key,
+                        }))}
+                        value={surfaceSelectedScopes}
+                        onChange={(next) => replaceSurfaceScopes(surface, next)}
+                      />
+                    ) : surfaceSelectedScopes.length > 0 ? (
+                      <Group gap="xs" wrap="wrap">
+                        {surfaceSelectedScopes.map((scopeKey) => (
+                          <Badge
+                            key={scopeKey}
+                            variant="light"
+                            title={scopeDescriptionMap.get(scopeKey)}
+                          >
+                            {scopeKey}
+                          </Badge>
+                        ))}
+                      </Group>
+                    ) : (
+                      <Text size="xs" c="dimmed">
+                        {t("oauthClients.noScopesInSurface")}
+                      </Text>
+                    )}
+                  </Stack>
+                </Paper>
+              );
+            })}
+          </Stack>
+        </FormSection>
+      </Paper>
 
-        {hasTokenExchange ? (
-          <TagsField
-            editable={editable}
-            required
-            label={t("oauthClients.fields.subjectAudiences")}
-            description={t("oauthClients.fields.subjectAudiencesHint")}
-            placeholder="0oa1234567890"
-            {...form.getInputProps("allowed_subject_audiences")}
-          />
-        ) : null}
-      </FormSection>
+      <Paper withBorder p="md">
+        <FormSection
+          title={t("oauthClients.sections.identityProof")}
+          description={t("oauthClients.sections.identityProofHint")}
+          columns={1}
+        >
+          <Stack gap="xs">
+            <Text size="sm" fw={500}>
+              {t("oauthClients.fields.grantTypes")}
+            </Text>
 
-      <FormSection
-        title={t("oauthClients.sections.clientAuth")}
-        description={t("oauthClients.sections.clientAuthHint")}
-      >
-        <SegmentedField
-          editable={editable}
-          value={form.values.auth_category}
-          onChange={(val) => {
-            const next = val as AuthCategory;
-            form.setFieldValue("auth_category", next);
-            form.setFieldValue(
-              "token_endpoint_auth_method",
-              next === "private_key_jwt" ? "private_key_jwt" : "client_secret",
-            );
-          }}
-          data={[
-            {
-              value: "secret",
-              label: t("oauthClients.authCategories.secret"),
-            },
-            {
-              value: "private_key_jwt",
-              label: t("oauthClients.authCategories.privateKeyJwt"),
-            },
-          ]}
-        />
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+              <Paper
+                withBorder
+                p="sm"
+                radius="sm"
+                style={{
+                  borderColor: hasTokenExchange
+                    ? "var(--refraq-tone-info-border)"
+                    : "var(--mantine-color-default-border)",
+                }}
+              >
+                <Stack gap="sm">
+                  {editable ? (
+                    <Checkbox
+                      checked={hasTokenExchange}
+                      onChange={() => toggleGrant(GRANT_TOKEN_EXCHANGE)}
+                      label={t("oauthClients.grantLabels.tokenExchange")}
+                      description={t(
+                        "oauthClients.grantLabels.tokenExchangeHint",
+                      )}
+                    />
+                  ) : (
+                    <Stack gap={4}>
+                      <Group gap="xs">
+                        <Badge
+                          color={hasTokenExchange ? "blue" : "gray"}
+                          variant="light"
+                        >
+                          {t("oauthClients.grantLabels.tokenExchange")}
+                        </Badge>
+                      </Group>
+                      <Text size="xs" c="dimmed">
+                        {t("oauthClients.grantLabels.tokenExchangeHint")}
+                      </Text>
+                    </Stack>
+                  )}
 
-        {form.values.auth_category === "secret" ? (
-          <SelectField
-            editable={editable}
-            label={t("oauthClients.fields.authMethodMode")}
-            description={t("oauthClients.fields.authMethodModeHint")}
-            data={[
-              {
-                value: "client_secret",
-                label: t("oauthClients.authMethods.client_secret"),
-              },
-              {
-                value: "client_secret_basic",
-                label: t("oauthClients.authMethods.client_secret_basic"),
-              },
-              {
-                value: "client_secret_post",
-                label: t("oauthClients.authMethods.client_secret_post"),
-              },
-            ]}
-            {...form.getInputProps("token_endpoint_auth_method")}
-          />
-        ) : (
+                  {hasTokenExchange ? (
+                    <TagsField
+                      editable={editable}
+                      required={editable}
+                      label={t("oauthClients.fields.subjectAudiences")}
+                      helper={t("oauthClients.fields.subjectAudiencesHint")}
+                      placeholder="0oa1234567890"
+                      {...form.getInputProps("allowed_subject_audiences")}
+                    />
+                  ) : null}
+                </Stack>
+              </Paper>
+
+              <Paper
+                withBorder
+                p="sm"
+                radius="sm"
+                style={{
+                  borderColor: hasIdJag
+                    ? "var(--refraq-tone-info-border)"
+                    : "var(--mantine-color-default-border)",
+                }}
+              >
+                <Stack gap="xs">
+                  {editable ? (
+                    <Checkbox
+                      checked={hasIdJag}
+                      onChange={() => toggleGrant(GRANT_ID_JAG)}
+                      label={t("oauthClients.grantLabels.idJag")}
+                      description={t("oauthClients.grantLabels.idJagHint")}
+                    />
+                  ) : (
+                    <Stack gap={4}>
+                      <Group gap="xs">
+                        <Badge
+                          color={hasIdJag ? "blue" : "gray"}
+                          variant="light"
+                        >
+                          {t("oauthClients.grantLabels.idJag")}
+                        </Badge>
+                      </Group>
+                      <Text size="xs" c="dimmed">
+                        {t("oauthClients.grantLabels.idJagHint")}
+                      </Text>
+                    </Stack>
+                  )}
+                </Stack>
+              </Paper>
+            </SimpleGrid>
+
+            {form.errors.allowed_grant_types ? (
+              <Text size="xs" c="red">
+                {String(form.errors.allowed_grant_types)}
+              </Text>
+            ) : null}
+          </Stack>
+
           <Stack gap="sm">
+            <Text size="sm" fw={500}>
+              {t("oauthClients.sections.clientAuth")}
+            </Text>
             <SegmentedField
               editable={editable}
-              value={form.values.jwks_mode}
-              onChange={(val) =>
-                form.setFieldValue("jwks_mode", val as JwksMode)
-              }
+              value={form.values.auth_category}
+              onChange={(val) => {
+                const next = val as AuthCategory;
+                form.setFieldValue("auth_category", next);
+                form.setFieldValue(
+                  "token_endpoint_auth_method",
+                  next === "private_key_jwt"
+                    ? "private_key_jwt"
+                    : "client_secret",
+                );
+              }}
               data={[
                 {
-                  value: "jwks_uri",
-                  label: t("oauthClients.jwksModes.uri"),
+                  value: "secret",
+                  label: t("oauthClients.authCategories.secret"),
                 },
                 {
-                  value: "jwks",
-                  label: t("oauthClients.jwksModes.inline"),
+                  value: "private_key_jwt",
+                  label: t("oauthClients.authCategories.privateKeyJwt"),
                 },
               ]}
+              helper={t("oauthClients.sections.clientAuthHint")}
             />
-            {form.values.jwks_mode === "jwks_uri" ? (
-              <TextField
-                editable={editable}
-                required
-                label={t("oauthClients.fields.jwksUri")}
-                placeholder="https://app.example.com/.well-known/jwks.json"
-                {...form.getInputProps("jwks_uri")}
-              />
-            ) : (
-              <JsonField
-                editable={editable}
-                required
-                label={t("oauthClients.fields.jwks")}
-                value={form.values.jwks}
-                onChange={(val) =>
-                  form.setFieldValue(
-                    "jwks",
-                    val && typeof val === "object"
-                      ? (val as Record<string, unknown>)
-                      : null,
+
+            {form.values.auth_category === "private_key_jwt" ? (
+              <Paper withBorder p="sm" radius="sm">
+                <Stack gap="sm">
+                  <SegmentedField
+                    editable={editable}
+                    value={form.values.jwks_mode}
+                    onChange={(val) =>
+                      form.setFieldValue("jwks_mode", val as JwksMode)
+                    }
+                    data={[
+                      {
+                        value: "jwks_uri",
+                        label: t("oauthClients.jwksModes.uri"),
+                      },
+                      {
+                        value: "jwks",
+                        label: t("oauthClients.jwksModes.inline"),
+                      },
+                    ]}
+                  />
+                  {form.values.jwks_mode === "jwks_uri" ? (
+                    <TextField
+                      editable={editable}
+                      required={editable}
+                      label={t("oauthClients.fields.jwksUri")}
+                      placeholder="https://app.example.com/.well-known/jwks.json"
+                      {...form.getInputProps("jwks_uri")}
+                    />
+                  ) : (
+                    <JsonField
+                      editable={editable}
+                      required={editable}
+                      label={t("oauthClients.fields.jwks")}
+                      value={form.values.jwks}
+                      onChange={(val) =>
+                        form.setFieldValue(
+                          "jwks",
+                          val && typeof val === "object"
+                            ? (val as Record<string, unknown>)
+                            : null,
+                        )
+                      }
+                      notes={
+                        form.errors.jwks
+                          ? [{ tone: "error", text: String(form.errors.jwks) }]
+                          : undefined
+                      }
+                    />
+                  )}
+                </Stack>
+              </Paper>
+            ) : null}
+          </Stack>
+
+          <Stack gap="xs">
+            <Group justify="flex-start">
+              <Button
+                type="button"
+                variant="subtle"
+                size="xs"
+                rightSection={
+                  advancedOpen ? (
+                    <ChevronUpIcon size={14} />
+                  ) : (
+                    <ChevronDownIcon size={14} />
                   )
                 }
-                notes={
-                  form.errors.jwks
-                    ? [{ tone: "error", text: String(form.errors.jwks) }]
-                    : undefined
-                }
-              />
-            )}
-          </Stack>
-        )}
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+              >
+                {t("oauthClients.sections.advanced")}
+              </Button>
+            </Group>
 
-        <NumberField
-          editable={editable}
-          label={t("oauthClients.fields.tokenTtl")}
-          description={t("oauthClients.fields.tokenTtlHint")}
-          min={60}
-          max={86400}
-          {...form.getInputProps("token_ttl_sec")}
-        />
-      </FormSection>
+            {advancedOpen ? (
+              <Paper withBorder p="sm" radius="sm">
+                <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+                  {form.values.auth_category === "secret" ? (
+                    <SelectField
+                      editable={editable}
+                      label={t("oauthClients.fields.authMethodMode")}
+                      helper={t("oauthClients.fields.authMethodModeHint")}
+                      data={[
+                        {
+                          value: "client_secret",
+                          label: t("oauthClients.authMethods.client_secret"),
+                        },
+                        {
+                          value: "client_secret_basic",
+                          label: t(
+                            "oauthClients.authMethods.client_secret_basic",
+                          ),
+                        },
+                        {
+                          value: "client_secret_post",
+                          label: t(
+                            "oauthClients.authMethods.client_secret_post",
+                          ),
+                        },
+                      ]}
+                      {...form.getInputProps("token_endpoint_auth_method")}
+                    />
+                  ) : (
+                    <Box />
+                  )}
+
+                  <NumberField
+                    editable={editable}
+                    label={t("oauthClients.fields.tokenTtl")}
+                    helper={t("oauthClients.fields.tokenTtlHint")}
+                    min={MIN_TOKEN_TTL_SEC}
+                    max={MAX_TOKEN_TTL_SEC}
+                    {...form.getInputProps("token_ttl_sec")}
+                  />
+                </SimpleGrid>
+              </Paper>
+            ) : null}
+          </Stack>
+        </FormSection>
+      </Paper>
     </Stack>
-  );
-}
-
-function OneTimeSecretModal({
-  revealed,
-  onClose,
-}: {
-  revealed: RevealedSecret | null;
-  onClose: () => void;
-}) {
-  const t = useTranslate();
-  return (
-    <Modal
-      opened={revealed !== null}
-      onClose={onClose}
-      title={t("oauthClients.secretOnceTitle")}
-      size="lg"
-    >
-      {revealed ? (
-        <Stack gap="md">
-          <Callout tone="notice" title={t("oauthClients.secretOnceWarning")}>
-            <Text size="sm">{t("oauthClients.secretOnceHint")}</Text>
-          </Callout>
-          <Stack gap="xs">
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.fields.clientId")}
-            </Text>
-            <Group gap="xs">
-              <Code>{revealed.clientId}</Code>
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() => void copyText(revealed.clientId)}
-              >
-                {t("common.copy.label")}
-              </Button>
-            </Group>
-          </Stack>
-          <Stack gap="xs">
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.fields.clientSecret")}
-            </Text>
-            <Group gap="xs">
-              <Code>{revealed.secret}</Code>
-              <Button
-                size="xs"
-                variant="default"
-                onClick={() => void copyText(revealed.secret)}
-              >
-                {t("common.copy.label")}
-              </Button>
-            </Group>
-          </Stack>
-          <Group justify="flex-end">
-            <Button onClick={onClose}>{t("actions.done")}</Button>
-          </Group>
-        </Stack>
-      ) : null}
-    </Modal>
   );
 }
 
@@ -1091,30 +1561,60 @@ function IntegrationGuideSection({
   catalog: OAuthDelegationCatalog | null;
 }) {
   const t = useTranslate();
+  const [selectedSurfaceId, setSelectedSurfaceId] = useState<string>(
+    () => client.allowed_surfaces[0] ?? "",
+  );
+  const [selectedGrant, setSelectedGrant] = useState<string>(
+    () => client.allowed_grant_types[0] ?? GRANT_TOKEN_EXCHANGE,
+  );
+
+  useEffect(() => {
+    if (!client.allowed_surfaces.includes(selectedSurfaceId)) {
+      setSelectedSurfaceId(client.allowed_surfaces[0] ?? "");
+    }
+  }, [client.allowed_surfaces, selectedSurfaceId]);
+
+  useEffect(() => {
+    if (!client.allowed_grant_types.includes(selectedGrant)) {
+      setSelectedGrant(client.allowed_grant_types[0] ?? GRANT_TOKEN_EXCHANGE);
+    }
+  }, [client.allowed_grant_types, selectedGrant]);
+
   const tokenEndpoint = catalog?.token_endpoint ?? null;
-  const primarySurface = catalog?.surfaces.find((s) =>
+  const enabledSurfaces = (catalog?.surfaces ?? []).filter((s) =>
     client.allowed_surfaces.includes(s.id),
   );
-  const resourceUri = primarySurface?.resource_uri ?? null;
+  const activeSurface =
+    enabledSurfaces.find((s) => s.id === selectedSurfaceId) ??
+    enabledSurfaces[0];
+  const resourceUri = activeSurface?.resource_uri ?? null;
+
   if (!tokenEndpoint || !resourceUri) {
     return (
-      <FormSection
-        title={t("oauthClients.integrationGuide.title")}
-        description={t("oauthClients.integrationGuide.hint")}
-      >
-        <Callout
-          tone="notice"
+      <Paper withBorder p="md">
+        <FormSection
           title={t("oauthClients.integrationGuide.title")}
+          description={t("oauthClients.integrationGuide.hint")}
+          columns={1}
         >
-          <Text size="sm">
-            {t("oauthClients.integrationGuide.endpointsUnavailable")}
-          </Text>
-        </Callout>
-      </FormSection>
+          <Callout
+            tone="notice"
+            title={t("oauthClients.integrationGuide.title")}
+          >
+            <Text size="sm">
+              {t("oauthClients.integrationGuide.endpointsUnavailable")}
+            </Text>
+          </Callout>
+        </FormSection>
+      </Paper>
     );
   }
-  const grantType = client.allowed_grant_types[0];
-  const scopeParam = client.allowed_scopes.join(" ");
+
+  const scopeParam = client.allowed_scopes
+    .filter((scope) =>
+      activeSurface?.scopes.some((surfaceScope) => surfaceScope.key === scope),
+    )
+    .join(" ");
 
   const authLines =
     client.token_endpoint_auth_method === "private_key_jwt"
@@ -1122,12 +1622,15 @@ function IntegrationGuideSection({
           `  -d "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \\`,
           `  -d "client_assertion=<CLIENT_JWT>" \\`,
         ]
-      : [
-          `  -u "${client.client_id}:<CLIENT_SECRET>" \\`,
-        ];
+      : client.token_endpoint_auth_method === "client_secret_post"
+        ? [
+            `  -d "client_id=${client.client_id}" \\`,
+            `  -d "client_secret=<CLIENT_SECRET>" \\`,
+          ]
+        : [`  -u "${client.client_id}:<CLIENT_SECRET>" \\`];
 
   const subjectLines =
-    grantType === GRANT_TOKEN_EXCHANGE
+    selectedGrant === GRANT_TOKEN_EXCHANGE
       ? [
           `  -d "grant_type=${GRANT_TOKEN_EXCHANGE}" \\`,
           `  -d "subject_token=<UPSTREAM_IDP_TOKEN>" \\`,
@@ -1142,64 +1645,89 @@ function IntegrationGuideSection({
     `curl -X POST "${tokenEndpoint}" \\`,
     ...authLines,
     ...subjectLines,
-    `  -d "resource=${resourceUri}" \\`,
-    `  -d "scope=${scopeParam}"`,
-  ].join("\n");
+    `  -d "resource=${resourceUri}"`,
+    ...(scopeParam ? [`  -d "scope=${scopeParam}"`] : []),
+  ]
+    .map((line, idx, arr) =>
+      idx === arr.length - 1 ? line : line.endsWith("\\") ? line : `${line} \\`,
+    )
+    .join("\n");
 
   return (
-    <FormSection
-      title={t("oauthClients.integrationGuide.title")}
-      description={t("oauthClients.integrationGuide.hint")}
-    >
-      <Stack gap="sm">
-        <Group justify="space-between" align="center">
-          <div>
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.integrationGuide.tokenEndpoint")}
-            </Text>
-            <Code>{tokenEndpoint}</Code>
-          </div>
-          <Button
-            size="xs"
-            variant="default"
-            onClick={() => void copyText(tokenEndpoint)}
-          >
-            {t("common.copy.label")}
-          </Button>
-        </Group>
+    <Paper withBorder p="md">
+      <FormSection
+        title={t("oauthClients.integrationGuide.title")}
+        description={t("oauthClients.integrationGuide.hint")}
+        columns={1}
+      >
+        <CopyableValue
+          label={t("oauthClients.integrationGuide.tokenEndpoint")}
+          value={tokenEndpoint}
+        />
 
-        <Group justify="space-between" align="center">
-          <div>
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.integrationGuide.resourceUri")}
-            </Text>
-            <Code>{resourceUri}</Code>
-          </div>
-          <Button
-            size="xs"
-            variant="default"
-            onClick={() => void copyText(resourceUri)}
-          >
-            {t("common.copy.label")}
-          </Button>
-        </Group>
+        <SimpleGrid
+          cols={{ base: 1, md: Math.min(enabledSurfaces.length, 3) || 1 }}
+          spacing="sm"
+        >
+          {enabledSurfaces.map((surface) => (
+            <Paper key={surface.id} withBorder p="sm" radius="sm">
+              <Stack gap="xs">
+                <Text size="xs" fw={600}>
+                  {t(`oauthClients.surfaces.${surface.id}.short`, surface.id)}
+                </Text>
+                {surface.resource_uri ? (
+                  <CopyableValue
+                    label={t("oauthClients.integrationGuide.resourceUri")}
+                    value={surface.resource_uri}
+                  />
+                ) : null}
+                {surface.metadata_uri ? (
+                  <CopyableValue
+                    label={t("oauthClients.integrationGuide.metadataUri")}
+                    value={surface.metadata_uri}
+                  />
+                ) : null}
+              </Stack>
+            </Paper>
+          ))}
+        </SimpleGrid>
 
-        <Stack gap={4}>
-          <Group justify="space-between">
-            <Text size="xs" c="dimmed">
-              {t("oauthClients.integrationGuide.curlTitle")}
-            </Text>
-            <Button
-              size="xs"
-              variant="default"
-              onClick={() => void copyText(curlSnippet)}
-            >
-              {t("common.copy.label")}
-            </Button>
+        <Stack gap="xs">
+          <Group gap="sm" wrap="wrap">
+            {enabledSurfaces.length > 1 ? (
+              <SegmentedControl
+                size="xs"
+                value={activeSurface?.id ?? ""}
+                onChange={setSelectedSurfaceId}
+                data={enabledSurfaces.map((s) => ({
+                  value: s.id,
+                  label: t(`oauthClients.surfaces.${s.id}.short`, s.id),
+                }))}
+              />
+            ) : null}
+            {client.allowed_grant_types.length > 1 ? (
+              <SegmentedControl
+                size="xs"
+                value={selectedGrant}
+                onChange={setSelectedGrant}
+                data={client.allowed_grant_types.map((g) => ({
+                  value: g,
+                  label:
+                    g === GRANT_TOKEN_EXCHANGE
+                      ? t("oauthClients.grantBadges.tokenExchange")
+                      : t("oauthClients.grantBadges.idJag"),
+                }))}
+              />
+            ) : null}
           </Group>
-          <Code block>{curlSnippet}</Code>
+
+          <CopyableValue
+            block
+            label={t("oauthClients.integrationGuide.curlTitle")}
+            value={curlSnippet}
+          />
         </Stack>
-      </Stack>
-    </FormSection>
+      </FormSection>
+    </Paper>
   );
 }
