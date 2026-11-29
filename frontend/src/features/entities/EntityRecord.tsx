@@ -24,6 +24,7 @@ import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { suppressLeaveGuard } from "@/components/navigation/leaveGuard";
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
+import { RecordDomainControl } from "@/features/domains/RecordDomainControl";
 import {
   type AttributeReveal,
 } from "@/features/entities/AttributeEditor";
@@ -58,6 +59,7 @@ import {
   openVersion,
   patchEntity,
   publishVersion,
+  setEntityDomain,
 } from "@/features/entities/api";
 import { EntityPublishConfirm } from "@/features/entities/EntityPublishConfirm";
 import { ACCESS_MANAGE_PERMISSION, DATA_READ_PERMISSION, DROP_TABLE_PERMISSION } from "@/features/entities/constants";
@@ -186,6 +188,11 @@ export function EntityRecord(props: Props) {
     tag_ids: [],
     names: [],
   });
+  const [domainDraftId, setDomainDraftId] = useState<string | null>(() =>
+    mode === "create" && typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search).get("domain_id")
+      : null,
+  );
   const tagsControl = useRef<EntityTagsControlHandle>(null);
 
   const attributeFieldMessage = (
@@ -364,6 +371,7 @@ export function EntityRecord(props: Props) {
           description: values.description.trim(),
           attributes: attributesFromDrafts(values.attributes),
           tags: tagsControl.current?.flush() ?? tagDraft,
+          domain_id: domainDraftId,
           change_log_enabled: values.change_log_enabled,
           change_log_retention_days: retentionDays(values.change_log_retention_days),
         });
@@ -733,6 +741,35 @@ export function EntityRecord(props: Props) {
                 );
               }}
             />
+            {mode === "create" ? (
+              <RecordDomainControl
+                mode="create"
+                canWrite={Boolean(canWrite?.can)}
+                countKind="entity"
+                draftDomainId={domainDraftId}
+                onDraftChange={setDomainDraftId}
+              />
+            ) : (
+              <RecordDomainControl
+                mode="record"
+                canWrite={
+                  Boolean(canWrite?.can) &&
+                  entity != null &&
+                  !entity.deprecated_at
+                }
+                countKind="entity"
+                domain={entity?.domain}
+                onSaveDomain={async (nextDomainId) => {
+                  if (!entityId) return;
+                  const res = await setEntityDomain(entityId, nextDomainId);
+                  setEntity((current) =>
+                    current
+                      ? { ...current, domain: res.entity.domain }
+                      : current,
+                  );
+                }}
+              />
+            )}
           </Stack>
         }
         attributes={

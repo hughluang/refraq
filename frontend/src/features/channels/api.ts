@@ -4,6 +4,7 @@ import type { OffsetPage } from "@/lib/pagination";
 import type {
   Channel,
   ChannelDraft,
+  ChannelFacets,
   ChannelTag,
   ChannelRun,
   ChannelRunDetail,
@@ -66,17 +67,56 @@ export function listChannels(params?: {
   q?: string;
   active?: boolean;
   tag_id?: readonly string[];
+  tag_match?: "all" | "any";
   published_trigger_type?: string;
+  trigger_type?: string;
+  domain_id?: string;
+  include_subdomains?: boolean;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  health?: "failing" | "never_published" | "draft_ahead";
+  entity_id?: string;
+  sort?: "updated_desc" | "created_desc" | "name_asc";
   limit?: number;
   offset?: number;
+  signal?: AbortSignal;
 }) {
-  return apiClient<OffsetPage<Channel>>(`/channels${querySuffix(params)}`);
+  const { signal, ...query } = params ?? {};
+  return apiClient<OffsetPage<Channel>>(`/channels${querySuffix(query)}`, {
+    signal,
+  });
+}
+
+export function fetchChannelFacets(init?: { signal?: AbortSignal }) {
+  return apiClient<ChannelFacets>("/channels/facets", {
+    signal: init?.signal,
+  });
+}
+
+export function setChannelDomain(channelId: string, domainId: string | null) {
+  return apiClient<{ channel: Channel }>(`/channels/${channelId}/domain`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ domain_id: domainId }),
+  });
+}
+
+export function bulkSetChannelDomain(
+  channelIds: string[],
+  domainId: string | null,
+) {
+  return apiClient<{ items: Channel[] }>("/channels/domain", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ channel_ids: channelIds, domain_id: domainId }),
+  });
 }
 
 export function createChannel(body: {
   name: string;
   description: string | null;
   tags?: { tag_ids: string[]; names: string[] };
+  domain_id?: string | null;
 }) {
   return apiClient<{ channel: Channel }>("/channels", {
     method: "POST",

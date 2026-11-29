@@ -220,6 +220,26 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     }
   },
   {
+    "id": "domains",
+    "label_key": "domains.title",
+    "icon": "stack-2",
+    "routes": {
+      "list": "/console/domains",
+      "create": "/console/domains/new",
+      "edit": "/console/domains/:id/edit",
+      "show": "/console/domains/:id",
+      "aliases": []
+    },
+    "actions": {
+      "list": "domain:read",
+      "create": "domain:write",
+      "edit": "domain:write",
+      "delete": "domain:write",
+      "show": "domain:read",
+      "sample": null
+    }
+  },
+  {
     "id": "entities",
     "label_key": "entities.title",
     "icon": "box",

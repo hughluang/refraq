@@ -4,6 +4,15 @@ export type ChannelListRequest = {
   q?: string;
   active?: boolean;
   tag_id?: string[];
+  tag_match?: "all" | "any";
+  domain_id?: string;
+  include_subdomains?: boolean;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  trigger_type?: string;
+  health?: "failing" | "never_published" | "draft_ahead";
+  entity_id?: string;
+  sort?: "updated_desc" | "created_desc" | "name_asc";
   limit: number;
   offset: number;
 };
@@ -13,6 +22,14 @@ export function channelListRequest(input: {
   q: string;
   active: string;
   tagIds: readonly string[];
+  tagMatch?: "all" | "any";
+  domainId?: string | null;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  triggerType?: string | null;
+  health?: "failing" | "never_published" | "draft_ahead" | null;
+  entityId?: string | null;
+  sort?: "updated_desc" | "created_desc" | "name_asc";
   limit: number;
   offset: number;
 }): ChannelListRequest {
@@ -25,7 +42,21 @@ export function channelListRequest(input: {
   if (input.active === "true") request.active = true;
   else if (input.active === "false") request.active = false;
   const tagIds = input.tagIds.filter((id) => id !== "");
-  if (tagIds.length > 0) request.tag_id = [...tagIds];
+  if (tagIds.length > 0) {
+    request.tag_id = [...tagIds];
+    if (input.tagMatch) request.tag_match = input.tagMatch;
+  }
+  if (input.uncategorized) {
+    request.uncategorized = true;
+  } else if (input.domainId) {
+    request.domain_id = input.domainId;
+    request.include_subdomains = true;
+  }
+  if (input.untagged) request.untagged = true;
+  if (input.triggerType) request.trigger_type = input.triggerType;
+  if (input.health) request.health = input.health;
+  if (input.entityId) request.entity_id = input.entityId;
+  if (input.sort) request.sort = input.sort;
   return request;
 }
 
@@ -33,64 +64,15 @@ export type ChannelSavedQuery = {
   q: string;
   active: boolean | null;
   tag_ids: string[];
+  tag_match?: "all" | "any";
+  domain_id?: string | null;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  trigger_type?: string | null;
+  health?: "failing" | "never_published" | "draft_ahead" | null;
+  group_by?: "none" | "domain";
+  sort?: "updated_desc" | "created_desc" | "name_asc";
 };
-
-function collapse(values: readonly string[]): string[] {
-  const seen: string[] = [];
-  for (const item of values) {
-    if (!seen.includes(item)) seen.push(item);
-  }
-  return seen;
-}
-
-function storedActive(value: string): boolean | null {
-  if (value === "true") return true;
-  if (value === "false") return false;
-  return null;
-}
-
-/** Query stored on a Saved Filter. Offset is a page, not part of the filter. */
-export function channelSavedQuery(input: {
-  q: string;
-  active: string;
-  tagIds: readonly string[];
-}): ChannelSavedQuery {
-  return {
-    q: input.q.trim(),
-    active: storedActive(input.active),
-    tag_ids: collapse(input.tagIds.filter((id) => id !== "")),
-  };
-}
-
-export type StoredChannelFilter = {
-  id: string;
-  query: ChannelSavedQuery;
-};
-
-export function sameChannelSavedQuery(
-  left: ChannelSavedQuery,
-  right: ChannelSavedQuery,
-): boolean {
-  if (left.q !== right.q || left.active !== right.active) return false;
-  if (left.tag_ids.length !== right.tag_ids.length) return false;
-  const orderedLeft = [...left.tag_ids].sort();
-  const orderedRight = [...right.tag_ids].sort();
-  return orderedLeft.every((item, index) => item === orderedRight[index]);
-}
-
-/** See `entitySaveTarget`. Applied, then a stored query equal to the controls. */
-export function channelSaveTarget(input: {
-  appliedId: string | null;
-  stored: readonly StoredChannelFilter[];
-  current: ChannelSavedQuery;
-}): { kind: "update"; id: string } | { kind: "create" } {
-  if (input.appliedId) return { kind: "update", id: input.appliedId };
-  const match = input.stored.find((item) =>
-    sameChannelSavedQuery(item.query, input.current),
-  );
-  if (match) return { kind: "update", id: match.id };
-  return { kind: "create" };
-}
 
 export type ChannelSavedFilter = {
   id: string;
@@ -156,4 +138,8 @@ export function rememberChannelSavedFilter(id: string | null) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ list: "channels", saved_filter_id: id }),
   });
+}
+
+export function deleteChannelSavedFilter(id: string) {
+  return apiClient<void>(`/saved-filters/${id}`, { method: "DELETE" });
 }

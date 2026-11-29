@@ -5,6 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from backend.entity.attribute_type import resolve
+from backend.entity.channel_links import (
+    EntityChannelLinkSummary,
+    read_channel_link_counts,
+)
 from backend.entity.dictionaries.store import get_dictionary_store
 from backend.entity.dictionary_binding import relevant_snapshot
 from backend.entity.lifecycle import PUBLISHED, ever_published, latest_published_of
@@ -16,7 +20,12 @@ from backend.entity.records import (
 )
 from backend.entity.reference_binding import business_key_attr
 from backend.entity.store import EntityStore, get_entity_store
-from backend.tags.api import read_assignment
+from backend.tags.api import (
+    DomainRef,
+    SubjectTags,
+    read_assignment,
+    read_domain_refs_batch,
+)
 
 __all__ = [
     "entity_out",
@@ -132,6 +141,10 @@ def entity_out(
     physical_table: str | None,
     alignment: dict[str, Any] | None,
     inbound_references: list[dict[str, str]] | None = None,
+    assignment: SubjectTags | None = None,
+    domain_ref: DomainRef | None = None,
+    domain_loaded: bool = False,
+    channel_links: EntityChannelLinkSummary | None = None,
 ) -> dict[str, Any]:
     store = get_entity_store()
     versions = store.list_all_versions(entity.id)
@@ -143,7 +156,26 @@ def entity_out(
             "publish_status": current.publish_status,
             "table_name": physical_table,
             "alignment": alignment,
+            "attribute_count": len(current.attributes),
         }
+    if not domain_loaded and entity.domain_id is not None:
+        domain_ref = read_domain_refs_batch([entity.domain_id]).get(entity.domain_id)
+    domain_payload = (
+        {
+            "id": domain_ref.id,
+            "name": domain_ref.name,
+            "path": [{"id": b.id, "name": b.name} for b in domain_ref.path],
+        }
+        if domain_ref is not None
+        else None
+    )
+    if channel_links is None:
+        channel_links = read_channel_link_counts([entity.id]).get(
+            entity.id, EntityChannelLinkSummary()
+        )
+    resolved_assignment = (
+        assignment if assignment is not None else read_assignment("entity", entity.id)
+    )
     payload: dict[str, Any] = {
         "id": entity.id,
         "table_name": entity.table_name,
@@ -152,21 +184,21 @@ def entity_out(
         "deprecated_at": entity.deprecated_at,
         "ever_published": ever_published(versions),
         "current_version": current_payload,
+        "domain": domain_payload,
+        "channel_links": {
+            "writer_count": channel_links.writer_count,
+            "reader_count": channel_links.reader_count,
+        },
         "created_at": entity.created_at,
         "updated_at": entity.updated_at,
-        **_tag_fields(entity.id),
+        "tags": [
+            {"id": tag.id, "name": tag.name} for tag in resolved_assignment.tags
+        ],
+        "tag_revision": resolved_assignment.tag_revision,
     }
     if inbound_references is not None:
         payload["inbound_references"] = inbound_references
     return payload
-
-
-def _tag_fields(entity_id: str) -> dict[str, Any]:
-    assignment = read_assignment("entity", entity_id)
-    return {
-        "tags": [{"id": tag.id, "name": tag.name} for tag in assignment.tags],
-        "tag_revision": assignment.tag_revision,
-    }
 
 
 def version_out(

@@ -16,9 +16,13 @@ def incompatible_writers(
 ) -> list[dict[str, Any]]:
     head = _resolved_head(attributes)
     store = get_channel_store()
-    channels, _total = store.list_channels(q=None, active=None, limit=500, offset=0)
+    refs = store.list_entity_refs(scope="published", entity_ids=[entity_id])
+    channel_ids = sorted({ref.channel_id for ref in refs if ref.role == "write"})
     found: list[dict[str, Any]] = []
-    for channel in channels:
+    for channel_id in channel_ids:
+        channel = store.get(channel_id)
+        if channel is None:
+            continue
         versions, _count = store.list_versions(channel.id, limit=1, offset=0)
         if not versions:
             continue

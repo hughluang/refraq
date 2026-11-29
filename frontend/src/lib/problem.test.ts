@@ -223,3 +223,82 @@ describe("email account and webhook problem codes", () => {
     }
   });
 });
+
+const DOMAIN_CODES = [
+  "DOMAIN_NOT_FOUND",
+  "DOMAIN_PARENT_NOT_FOUND",
+  "DOMAIN_NAME_INVALID",
+  "DOMAIN_DESCRIPTION_INVALID",
+  "DOMAIN_NAME_CONFLICT",
+  "DOMAIN_CYCLE_INVALID",
+  "DOMAIN_DEPTH_EXCEEDED",
+] as const;
+
+const DOMAIN_DETAIL: Record<(typeof DOMAIN_CODES)[number], string> = {
+  DOMAIN_NOT_FOUND: "Business Domain not found",
+  DOMAIN_PARENT_NOT_FOUND: "Parent Business Domain not found",
+  DOMAIN_NAME_INVALID: "Business Domain name is not valid",
+  DOMAIN_DESCRIPTION_INVALID: "Business Domain description is not valid",
+  DOMAIN_NAME_CONFLICT: "A Business Domain with this name already exists at this level",
+  DOMAIN_CYCLE_INVALID:
+    "A Business Domain cannot be placed under itself or its descendant",
+  DOMAIN_DEPTH_EXCEEDED:
+    "Business Domain hierarchy exceeds the maximum depth of 3 levels",
+};
+
+const DOMAIN_IN_USE_DETAIL =
+  "Business Domain still has child domains or assigned records";
+
+describe("domain problem codes", () => {
+  it.each([
+    ["en-US", en],
+    ["zh-CN", zh],
+  ] as const)("%s localizes domain codes and leaves server detail out of the main line", (_locale, catalog) => {
+    const translate = (key: string) => catalog[key as keyof typeof catalog] ?? key;
+    for (const code of DOMAIN_CODES) {
+      const key = `problems.${code}`;
+      const copy = translate(key);
+      expect(copy).not.toBe(key);
+      expect(copy).not.toBe(translate("problems.unknown"));
+      expect(copy.toLowerCase()).not.toContain("retry");
+      expect(copy.toLowerCase()).not.toContain("try again");
+      const message = problemMessage(
+        translate,
+        new ApiError(422, code, DOMAIN_DETAIL[code], "req-1"),
+        "failed",
+      );
+      expect(message).toBe(copy);
+      expect(message).not.toBe(DOMAIN_DETAIL[code]);
+    }
+  });
+
+  it.each([
+    ["en-US", en],
+    ["zh-CN", zh],
+  ] as const)("%s formats DOMAIN_IN_USE counts and falls back when extensions are missing", (_locale, catalog) => {
+    const translate = catalogTranslate(catalog);
+    const withCounts = problemMessage(
+      translate,
+      new ApiError(409, "DOMAIN_IN_USE", DOMAIN_IN_USE_DETAIL, "req-1", {
+        child_count: 1,
+        entity_count: 2,
+        channel_count: 3,
+      }),
+      "failed",
+    );
+    expect(withCounts).toContain("1");
+    expect(withCounts).toContain("2");
+    expect(withCounts).toContain("3");
+    expect(withCounts).not.toContain("{{");
+    expect(withCounts).not.toBe(translate("problems.DOMAIN_IN_USE_BARE"));
+
+    const bare = problemMessage(
+      translate,
+      new ApiError(409, "DOMAIN_IN_USE", DOMAIN_IN_USE_DETAIL, "req-1", {
+        child_count: 1,
+      }),
+      "failed",
+    );
+    expect(bare).toBe(translate("problems.DOMAIN_IN_USE_BARE"));
+  });
+});

@@ -15,6 +15,7 @@ export const ModuleId = {
   entities: "entities",
   dictionaries: "dictionaries",
   tags: "tags",
+  domains: "domains",
   channels: "channels",
   channelVariables: "channel-variables",
   channelDatasetUsage: "channel-dataset-usage",

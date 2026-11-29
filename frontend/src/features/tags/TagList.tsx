@@ -1,6 +1,6 @@
 "use client";
 
-import { Table, Text } from "@mantine/core";
+import { Badge, Group, Table, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useCallback } from "react";
 
@@ -58,7 +58,7 @@ export function TagList() {
     >
       <ListTable
         list={list}
-        columnCount={3}
+        columnCount={4}
         emptyMessage={t("tags.list.empty")}
         emptyAction={createAction}
         noMatchMessage={t("tags.list.noMatch")}
@@ -67,6 +67,7 @@ export function TagList() {
           <Table.Tr>
             <Table.Th>{t("tags.fields.name")}</Table.Th>
             <Table.Th>{t("tags.fields.description")}</Table.Th>
+            <Table.Th>{t("tags.fields.usage")}</Table.Th>
             <Table.Th>{t("tags.fields.updatedAt")}</Table.Th>
           </Table.Tr>
         }
@@ -84,6 +85,22 @@ export function TagList() {
               <Text size="sm" c="dimmed">
                 {row.description}
               </Text>
+            </Table.Td>
+            <Table.Td>
+              {row.entity_count !== undefined || row.channel_count !== undefined ? (
+                <Group gap={4} wrap="nowrap">
+                  <Badge size="xs" variant="light" color="blue" tt="none">
+                    {t("domains.entityCount", { count: row.entity_count ?? 0 })}
+                  </Badge>
+                  <Badge size="xs" variant="light" color="teal" tt="none">
+                    {t("domains.channelCount", { count: row.channel_count ?? 0 })}
+                  </Badge>
+                </Group>
+              ) : (
+                <Text size="xs" c="dimmed">
+                  —
+                </Text>
+              )}
             </Table.Td>
             <Table.Td>
               <Text size="sm" c="dimmed">

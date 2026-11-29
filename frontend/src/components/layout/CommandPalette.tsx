@@ -66,6 +66,7 @@ function useRecordModuleIds() {
   const users = useCan({ resource: "users", action: "list", queryOptions: accessQuery });
   const roles = useCan({ resource: "roles", action: "list", queryOptions: accessQuery });
   const sources = useCan({ resource: "sources", action: "list", queryOptions: accessQuery });
+  const domains = useCan({ resource: "domains", action: "list", queryOptions: accessQuery });
   const entities = useCan({ resource: "entities", action: "list", queryOptions: accessQuery });
   const dictionaries = useCan({
     resource: "dictionaries",
@@ -86,6 +87,7 @@ function useRecordModuleIds() {
   const usersCan = users.data?.can === true;
   const rolesCan = roles.data?.can === true;
   const sourcesCan = sources.data?.can === true;
+  const domainsCan = domains.data?.can === true;
   const entitiesCan = entities.data?.can === true;
   const dictionariesCan = dictionaries.data?.can === true;
   const tagsCan = tags.data?.can === true;
@@ -96,6 +98,7 @@ function useRecordModuleIds() {
       users: usersCan,
       roles: rolesCan,
       sources: sourcesCan,
+      domains: domainsCan,
       entities: entitiesCan,
       dictionaries: dictionariesCan,
       tags: tagsCan,
@@ -107,6 +110,7 @@ function useRecordModuleIds() {
     usersCan,
     rolesCan,
     sourcesCan,
+    domainsCan,
     entitiesCan,
     dictionariesCan,
     tagsCan,

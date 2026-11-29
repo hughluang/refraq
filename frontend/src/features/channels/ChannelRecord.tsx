@@ -68,10 +68,12 @@ import {
   previewTemplate,
   publishChannel,
   saveDraft,
+  setChannelDomain,
   startRun,
   validateDraft,
   type DraftValidation,
 } from "@/features/channels/api";
+import { RecordDomainControl } from "@/features/domains/RecordDomainControl";
 import { ChannelCanvas } from "@/features/channels/ChannelCanvas";
 import { SourceDisplaysProvider } from "@/features/channels/RegisteredSourceField";
 import { RunKeepingFields } from "@/features/channels/RunKeepingFields";
@@ -178,6 +180,10 @@ function ChannelCreate() {
     tag_ids: [],
     names: [],
   });
+  const searchParams = useSearchParams();
+  const [domainDraftId, setDomainDraftId] = useState<string | null>(() =>
+    searchParams.get("domain_id"),
+  );
   const tagsControl = useRef<ChannelTagsControlHandle>(null);
 
   return (
@@ -214,6 +220,7 @@ function ChannelCreate() {
               name: values.name.trim(),
               description: description ? description : null,
               tags: tagsControl.current?.flush() ?? tagDraft,
+              domain_id: domainDraftId,
             });
             form.markSaved();
             suppressLeaveGuard();
@@ -233,6 +240,13 @@ function ChannelCreate() {
             tagRevision={1}
             editable={Boolean(canWrite?.can)}
             onDraftChange={setTagDraft}
+          />
+          <RecordDomainControl
+            mode="create"
+            canWrite={Boolean(canWrite?.can)}
+            countKind="channel"
+            draftDomainId={domainDraftId}
+            onDraftChange={setDomainDraftId}
           />
         </Stack>
       </form>
@@ -882,6 +896,20 @@ function ChannelExisting({
             );
           }}
         />
+        <Box mt="xs">
+          <RecordDomainControl
+            mode="record"
+            canWrite={Boolean(canWrite?.can)}
+            countKind="channel"
+            domain={channel.domain}
+            onSaveDomain={async (nextDomainId) => {
+              const res = await setChannelDomain(channelId, nextDomainId);
+              setChannel((current) =>
+                current ? { ...current, domain: res.channel.domain } : current,
+              );
+            }}
+          />
+        </Box>
       </Box>
     </>
   );

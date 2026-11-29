@@ -7,6 +7,7 @@ import type {
   ChangeLogEntrySummary,
   ChangeLogPage,
   EntityCreate,
+  EntityFacets,
   EntityJobEnqueue,
   EntityPatch,
   EntityTag,
@@ -22,12 +23,15 @@ export type OffsetPage<T> = {
 };
 
 function querySuffix(
-  params?: Record<string, string | number | readonly string[] | undefined>,
+  params?: Record<
+    string,
+    string | number | boolean | readonly string[] | undefined
+  >,
 ) {
   const qs = new URLSearchParams();
   if (params) {
     for (const [key, value] of Object.entries(params)) {
-      if (value === undefined || value === "") continue;
+      if (value === undefined || value === "" || value === false) continue;
       if (Array.isArray(value)) {
         for (const item of value) {
           if (item !== "") qs.append(key, item);
@@ -45,6 +49,13 @@ export function listEntities(params?: {
   q?: string;
   status?: readonly EntityStatus[];
   tag_id?: readonly string[];
+  tag_match?: "all" | "any";
+  domain_id?: string;
+  include_subdomains?: boolean;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  publish_status?: readonly string[];
+  sort?: "created_desc" | "updated_desc" | "name_asc";
   limit?: number;
   offset?: number;
   signal?: AbortSignal;
@@ -52,6 +63,29 @@ export function listEntities(params?: {
   const { signal, ...query } = params ?? {};
   return apiClient<OffsetPage<BusinessEntity>>(`/entities${querySuffix(query)}`, {
     signal,
+  });
+}
+
+export function fetchEntityFacets(init?: { signal?: AbortSignal }) {
+  return apiClient<EntityFacets>("/entities/facets", { signal: init?.signal });
+}
+
+export function setEntityDomain(entityId: string, domainId: string | null) {
+  return apiClient<{ entity: BusinessEntity }>(`/entities/${entityId}/domain`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ domain_id: domainId }),
+  });
+}
+
+export function bulkSetEntityDomain(
+  entityIds: string[],
+  domainId: string | null,
+) {
+  return apiClient<{ items: BusinessEntity[] }>("/entities/domain", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entity_ids: entityIds, domain_id: domainId }),
   });
 }
 

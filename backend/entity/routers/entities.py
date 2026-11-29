@@ -35,9 +35,13 @@ from backend.entity.schemas.entities import (
     ChangeLogPageOut,
     ChangeLogSideOut,
     ClassificationOut,
+    EntityBulkDomainRequest,
+    EntityBulkDomainResponse,
     EntityBulkTagsRequest,
     EntityBulkTagsResponse,
     EntityCreateRequest,
+    EntityDomainAssignRequest,
+    EntityFacetsResponse,
     EntityJobEnqueueResponse,
     EntityPatchRequest,
     EntityTagsReplaceRequest,
@@ -49,10 +53,12 @@ from backend.entity.schemas.entities import (
 )
 from backend.entity.service import (
     add_entity_tags,
+    bulk_set_entity_domain,
     classify_entity,
     create_entity,
     delete_entity,
     deprecate_entity,
+    entity_facets,
     get_entity,
     get_version,
     live_change_log,
@@ -63,6 +69,7 @@ from backend.entity.service import (
     patch_version,
     remove_entity_tags,
     replace_entity_tags,
+    set_entity_domain,
 )
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord
@@ -108,6 +115,17 @@ def http_list_entities(
         default=None
     ),
     tag_id: list[str] | None = Query(default=None),
+    tag_match: Literal["any", "all"] = Query(default="any"),
+    domain_id: str | None = Query(default=None),
+    include_subdomains: bool = Query(default=True),
+    uncategorized: bool = Query(default=False),
+    untagged: bool = Query(default=False),
+    publish_status: list[Literal["unpublished", "publishing", "published"]] | None = Query(
+        default=None
+    ),
+    sort: Literal["created_desc", "updated_desc", "name_asc"] = Query(
+        default="created_desc"
+    ),
     page: PageParams = Depends(page_params(ENTITY_LIST)),
     user: UserRecord = Depends(require_permission("entity:read")),
 ) -> BusinessEntityListResponse:
@@ -115,6 +133,13 @@ def http_list_entities(
         q=q,
         statuses=status,
         tag_ids=tag_id,
+        tag_match=tag_match,
+        domain_id=domain_id,
+        include_subdomains=include_subdomains,
+        uncategorized=uncategorized,
+        untagged=untagged,
+        publish_statuses=publish_status,
+        sort=sort,
         limit=page.limit,
         offset=page.offset,
         user=user,
@@ -124,6 +149,31 @@ def http_list_entities(
         total=total,
         limit=page.limit,
         offset=page.offset,
+    )
+
+
+@router.get("/entities/facets", response_model=EntityFacetsResponse)
+def http_entity_facets(
+    user: UserRecord = Depends(require_permission("entity:read")),
+) -> EntityFacetsResponse:
+    return EntityFacetsResponse.model_validate(entity_facets(user=user))
+
+
+@router.post("/entities/domain", response_model=EntityBulkDomainResponse)
+def http_bulk_set_entity_domain(
+    body: EntityBulkDomainRequest,
+    user: UserRecord = Depends(require_permission("entity:write")),
+    actor_token_id: str | None = Depends(get_actor_token_id),
+) -> EntityBulkDomainResponse:
+    items = bulk_set_entity_domain(
+        entity_ids=body.entity_ids,
+        domain_id=body.domain_id,
+        actor_user_id=user.id,
+        actor_token_id=actor_token_id,
+        user=user,
+    )
+    return EntityBulkDomainResponse(
+        items=[BusinessEntityOut.model_validate(item) for item in items]
     )
 
 
@@ -149,8 +199,26 @@ def http_create_entity(
         actor_token_id=actor_token_id,
         tag_ids=list(tags.tag_ids) if tags is not None else [],
         names=list(tags.names) if tags is not None else [],
+        domain_id=body.domain_id,
         change_log_enabled=body.change_log_enabled,
         change_log_retention_days=body.change_log_retention_days,
+    )
+    return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
+
+
+@router.put("/entities/{entity_id}/domain", response_model=BusinessEntityResponse)
+def http_set_entity_domain(
+    entity_id: str,
+    body: EntityDomainAssignRequest,
+    user: UserRecord = Depends(require_permission("entity:write")),
+    actor_token_id: str | None = Depends(get_actor_token_id),
+) -> BusinessEntityResponse:
+    payload = set_entity_domain(
+        entity_id,
+        domain_id=body.domain_id,
+        actor_user_id=user.id,
+        actor_token_id=actor_token_id,
+        user=user,
     )
     return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
 

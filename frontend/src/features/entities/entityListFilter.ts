@@ -36,6 +36,13 @@ export type EntityListRequest = {
   q?: string;
   status: EntityStatus[];
   tag_id?: string[];
+  tag_match?: "all" | "any";
+  domain_id?: string;
+  include_subdomains?: boolean;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  publish_status?: string[];
+  sort?: "created_desc" | "updated_desc" | "name_asc";
   limit: number;
   offset: number;
 };
@@ -45,6 +52,12 @@ export function entityListRequest(input: {
   q: string;
   statuses: readonly string[];
   tagIds: readonly string[];
+  tagMatch?: "all" | "any";
+  domainId?: string | null;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  publishStatus?: readonly string[];
+  sort?: "created_desc" | "updated_desc" | "name_asc";
   limit: number;
   offset: number;
 }): EntityListRequest | null {
@@ -58,7 +71,21 @@ export function entityListRequest(input: {
   const q = input.q.trim();
   if (q !== "") request.q = q;
   const tagIds = input.tagIds.filter((id) => id !== "");
-  if (tagIds.length > 0) request.tag_id = [...tagIds];
+  if (tagIds.length > 0) {
+    request.tag_id = [...tagIds];
+    if (input.tagMatch) request.tag_match = input.tagMatch;
+  }
+  if (input.uncategorized) {
+    request.uncategorized = true;
+  } else if (input.domainId) {
+    request.domain_id = input.domainId;
+    request.include_subdomains = true;
+  }
+  if (input.untagged) request.untagged = true;
+  if (input.publishStatus && input.publishStatus.length > 0) {
+    request.publish_status = [...input.publishStatus];
+  }
+  if (input.sort) request.sort = input.sort;
   return request;
 }
 
@@ -72,69 +99,14 @@ export type EntitySavedQuery = {
   q: string;
   status: EntityStatus[];
   tag_ids: string[];
+  tag_match?: "all" | "any";
+  domain_id?: string | null;
+  uncategorized?: boolean;
+  untagged?: boolean;
+  publish_status?: string[];
+  group_by?: "none" | "domain";
+  sort?: "created_desc" | "updated_desc" | "name_asc";
 };
-
-export type StoredEntityFilter = {
-  id: string;
-  query: EntitySavedQuery;
-};
-
-function collapse<T>(values: readonly T[]): T[] {
-  const seen: T[] = [];
-  for (const item of values) {
-    if (!seen.includes(item)) seen.push(item);
-  }
-  return seen;
-}
-
-function sameValues(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false;
-  const orderedLeft = [...left].sort();
-  const orderedRight = [...right].sort();
-  return orderedLeft.every((item, index) => item === orderedRight[index]);
-}
-
-/** Query stored on a Saved Filter. Offset is a page, not part of the filter. */
-export function entitySavedQuery(input: {
-  q: string;
-  statuses: readonly string[];
-  tagIds: readonly string[];
-}): EntitySavedQuery {
-  return {
-    q: input.q.trim(),
-    status: collapse(entityListStatuses(input.statuses)),
-    tag_ids: collapse(input.tagIds.filter((id) => id !== "")),
-  };
-}
-
-export function sameEntitySavedQuery(
-  left: EntitySavedQuery,
-  right: EntitySavedQuery,
-): boolean {
-  return (
-    left.q === right.q &&
-    sameValues(left.status, right.status) &&
-    sameValues(left.tag_ids, right.tag_ids)
-  );
-}
-
-/**
- * The filter an explicit save writes. The filter this visit applied wins,
- * then one whose stored query equals the current controls. A shared link
- * that matches nothing creates a filter.
- */
-export function entitySaveTarget(input: {
-  appliedId: string | null;
-  stored: readonly StoredEntityFilter[];
-  current: EntitySavedQuery;
-}): { kind: "update"; id: string } | { kind: "create" } {
-  if (input.appliedId) return { kind: "update", id: input.appliedId };
-  const match = input.stored.find((item) =>
-    sameEntitySavedQuery(item.query, input.current),
-  );
-  if (match) return { kind: "update", id: match.id };
-  return { kind: "create" };
-}
 
 export type EntitySavedFilter = {
   id: string;
@@ -200,4 +172,8 @@ export function rememberEntitySavedFilter(id: string | null) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ list: "entities", saved_filter_id: id }),
   });
+}
+
+export function deleteEntitySavedFilter(id: string) {
+  return apiClient<void>(`/saved-filters/${id}`, { method: "DELETE" });
 }

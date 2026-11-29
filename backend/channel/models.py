@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,6 +35,55 @@ class ChannelRow(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     failure_streak: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    domain_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("domains.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    draft_trigger_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    published_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    published_trigger_type: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    draft_ahead: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class ChannelEntityRefRow(Base):
+    """Write-time materialized entity read/write references for a Channel."""
+
+    __tablename__ = "channel_entity_refs"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('published', 'draft')",
+            name="ck_channel_entity_refs_scope",
+        ),
+        CheckConstraint(
+            "role IN ('write', 'read')",
+            name="ck_channel_entity_refs_role",
+        ),
+        Index(
+            "ix_channel_entity_refs_entity_scope_role",
+            "entity_id",
+            "scope",
+            "role",
+        ),
+        Index(
+            "ix_channel_entity_refs_channel_scope",
+            "channel_id",
+            "scope",
+        ),
+    )
+
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    scope: Mapped[str] = mapped_column(String(16), primary_key=True)
+    entity_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
 
 
 class ChannelVersionRow(Base):

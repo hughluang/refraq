@@ -7,6 +7,8 @@ import {
   userRecordAdapter,
 } from "@/components/form/recordPickerAdapters";
 import { listChannels } from "@/features/channels/api";
+import { fetchDomainTree } from "@/features/domains/api";
+import { flattenDomainTree } from "@/features/domains/types";
 import { listTags } from "@/features/tags/api";
 import type { ModuleIdentity } from "@/features/console/module-identity/types";
 
@@ -17,6 +19,7 @@ export const PALETTE_RECORD_MODULES = [
   "users",
   "roles",
   "sources",
+  "domains",
   "entities",
   "dictionaries",
   "tags",
@@ -51,6 +54,14 @@ const SEARCHERS: Record<string, Searcher> = {
     roleRecordAdapter().search(query, signal).then(fromNames),
   sources: (query, signal) =>
     sourceRecordAdapter().search(query, signal).then(fromNames),
+  domains: async (query, signal) => {
+    const tree = await fetchDomainTree({ signal });
+    const q = query.trim().toLowerCase();
+    return flattenDomainTree(tree.domains)
+      .filter((item) => !q || item.pathLabel.toLowerCase().includes(q))
+      .slice(0, PALETTE_RECORD_LIMIT)
+      .map((item) => ({ id: item.id, name: item.pathLabel }));
+  },
   entities: (query, signal) =>
     entityRecordAdapter().search(query, signal).then(fromNames),
   dictionaries: (query, signal) =>

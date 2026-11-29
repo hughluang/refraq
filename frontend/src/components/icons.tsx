@@ -78,6 +78,7 @@ import {
   IconTag,
   IconTableImport,
   IconTablePlus,
+  IconTrash,
   IconUserCircle,
   IconUsers,
   IconUsersGroup,
@@ -185,12 +186,15 @@ export const SplitIcon = withDefaults(IconArrowsSplit2);
 export const SubchannelIcon = withDefaults(IconArrowsExchange);
 export const TableImportIcon = withDefaults(IconTableImport);
 export const TablePlusIcon = withDefaults(IconTablePlus);
+export const TagIcon = withDefaults(IconTag);
+export const TrashIcon = withDefaults(IconTrash);
 export const VariableIcon = withDefaults(IconVariable);
 export const WebhookIcon = withDefaults(IconWebhook);
 
 /** Kebab-case Tabler names emitted by the Console Module catalog seed. */
 const MODULE_ICONS: Record<string, ReturnType<typeof withDefaults>> = {
   "layout-dashboard": withDefaults(IconLayoutDashboard),
+  "stack-2": withDefaults(IconStack2),
   users: withDefaults(IconUsers),
   "users-group": withDefaults(IconUsersGroup),
   "id-badge": withDefaults(IconIdBadge),

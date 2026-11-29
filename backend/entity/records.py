@@ -52,6 +52,7 @@ class BusinessEntityRecord:
     deprecated_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    domain_id: str | None = None
 
 
 @dataclass

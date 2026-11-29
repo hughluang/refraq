@@ -23,9 +23,15 @@ type Props = {
   entity: BusinessEntity;
   canWrite: boolean;
   onChanged: () => void;
+  onMoveDomain?: () => void;
 };
 
-export function EntityRowActions({ entity, canWrite, onChanged }: Props) {
+export function EntityRowActions({
+  entity,
+  canWrite,
+  onChanged,
+  onMoveDomain,
+}: Props) {
   const t = useTranslate();
   const { open } = useNotification();
   const { push } = useConsoleNavigation();
@@ -144,6 +150,13 @@ export function EntityRowActions({ entity, canWrite, onChanged }: Props) {
       disabledReason: editReason,
       safety: "immediate",
       onClick: () => push(entityEditHref(entity.id)),
+    },
+    {
+      key: "move_domain",
+      label: t("domains.moveToDomain"),
+      hidden: !canWrite || !onMoveDomain,
+      safety: "immediate",
+      onClick: () => onMoveDomain?.(),
     },
     {
       key: "delete",

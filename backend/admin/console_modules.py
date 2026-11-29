@@ -281,6 +281,28 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         module_order=27,
     ),
     ConsoleModuleSeed(
+        id="domains",
+        group_id="domain",
+        group_label_key="layout.navGroup.domain",
+        label_key="domains.title",
+        icon="stack-2",
+        routes=ModuleRoutes(
+            list="/console/domains",
+            create="/console/domains/new",
+            edit="/console/domains/:id/edit",
+            show="/console/domains/:id",
+        ),
+        actions=ModuleActions(
+            list="domain:read",
+            create="domain:write",
+            edit="domain:write",
+            delete="domain:write",
+            show="domain:read",
+        ),
+        group_order=26,
+        module_order=5,
+    ),
+    ConsoleModuleSeed(
         id="entities",
         group_id="entity",
         group_label_key="layout.navGroup.entity",

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import get_settings
 from backend.core.db import session_scope
+from backend.tags.api import DomainNotFound
 from backend.entity.errors import (
     EntityNotFound,
     EntityTableNameDup,
@@ -44,7 +46,11 @@ class EntityStore(Protocol):
         *,
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
-        subject_ids: frozenset[str] | None,
+        subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         limit: int,
         offset: int,
     ) -> tuple[list[BusinessEntityRecord], int]: ...
@@ -54,9 +60,15 @@ class EntityStore(Protocol):
         *,
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
-        subject_ids: frozenset[str] | None,
+        subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         match_description: bool = False,
     ) -> list[BusinessEntityRecord]: ...
+
+    def count_by_domain(self, domain_id: str) -> int: ...
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -79,6 +91,16 @@ class EntityStore(Protocol):
     ) -> tuple[BusinessEntityRecord, EntityVersionRecord]: ...
 
     def save_entity(self, entity: BusinessEntityRecord) -> BusinessEntityRecord: ...
+
+    def assign_domains(
+        self,
+        entity_ids: Sequence[str],
+        *,
+        domain_id: str | None,
+        now: datetime,
+        bulk: bool = False,
+        after: Callable[[Session | None, list[BusinessEntityRecord]], None] | None = None,
+    ) -> list[BusinessEntityRecord]: ...
 
     def save_entity_and_version(
         self,
@@ -121,11 +143,21 @@ class MemoryEntityStore:
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
         subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         limit: int,
         offset: int,
     ) -> tuple[list[BusinessEntityRecord], int]:
         items = self.list_entity_candidates(
-            q=q, statuses=statuses, subject_ids=subject_ids
+            q=q,
+            statuses=statuses,
+            subject_ids=subject_ids,
+            domain_ids=domain_ids,
+            uncategorized=uncategorized,
+            publish_statuses=publish_statuses,
+            sort=sort,
         )
         return items[offset : offset + limit], len(items)
 
@@ -135,6 +167,10 @@ class MemoryEntityStore:
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
         subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         match_description: bool = False,
     ) -> list[BusinessEntityRecord]:
         with self._lock:
@@ -149,19 +185,41 @@ class MemoryEntityStore:
                 or needle in item.name.lower()
                 or (match_description and needle in (item.description or "").lower())
             ]
-        if statuses is not None:
-            by_entity: dict[str, list[EntityVersionRecord]] = {}
+        by_entity: dict[str, list[EntityVersionRecord]] = {}
+        if statuses is not None or publish_statuses is not None:
             for version in versions:
                 by_entity.setdefault(version.entity_id, []).append(version)
+        if statuses is not None:
             items = [
                 item
                 for item in items
                 if entity_list_status(item, by_entity.get(item.id, [])) in statuses
             ]
+        if publish_statuses is not None:
+            filtered: list[BusinessEntityRecord] = []
+            for item in items:
+                evs = by_entity.get(item.id, [])
+                latest = max(evs, key=lambda v: v.version) if evs else None
+                if latest is not None and latest.publish_status in publish_statuses:
+                    filtered.append(item)
+            items = filtered
+        if uncategorized:
+            items = [item for item in items if item.domain_id is None]
+        elif domain_ids is not None:
+            items = [item for item in items if item.domain_id in domain_ids]
         if subject_ids is not None:
             items = [item for item in items if item.id in subject_ids]
-        items.sort(key=lambda item: (item.created_at, item.id), reverse=True)
+        if sort == "updated_desc":
+            items.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+        elif sort == "name_asc":
+            items.sort(key=lambda item: (item.name.lower(), item.id))
+        else:
+            items.sort(key=lambda item: (item.created_at, item.id), reverse=True)
         return items
+
+    def count_by_domain(self, domain_id: str) -> int:
+        with self._lock:
+            return sum(1 for item in self._entities.values() if item.domain_id == domain_id)
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -241,6 +299,45 @@ class MemoryEntityStore:
                 raise EntityNotFound()
             self._entities[entity.id] = entity
             return entity
+
+    def assign_domains(
+        self,
+        entity_ids: Sequence[str],
+        *,
+        domain_id: str | None,
+        now: datetime,
+        bulk: bool = False,
+        after: Callable[[Session | None, list[BusinessEntityRecord]], None] | None = None,
+    ) -> list[BusinessEntityRecord]:
+        ordered_ids = list(entity_ids)
+        if not ordered_ids:
+            return []
+        with self._lock:
+            missing = [eid for eid in ordered_ids if eid not in self._entities]
+            if missing:
+                if bulk:
+                    raise EntityNotFound(
+                        subjects=[{"kind": "entity", "id": eid} for eid in missing]
+                    )
+                raise EntityNotFound()
+            snapshots: dict[str, BusinessEntityRecord] = {}
+            changed: list[BusinessEntityRecord] = []
+            for eid in ordered_ids:
+                current = self._entities[eid]
+                if current.domain_id != domain_id:
+                    snapshots[eid] = current
+                    updated = _clone_entity(current)
+                    updated.domain_id = domain_id
+                    updated.updated_at = now
+                    self._entities[eid] = updated
+                    changed.append(_clone_entity(updated))
+            if after is not None:
+                try:
+                    after(None, changed)
+                except Exception:
+                    self._entities.update(snapshots)
+                    raise
+            return [_clone_entity(self._entities[eid]) for eid in ordered_ids]
 
     def save_entity_and_version(
         self,
@@ -350,7 +447,17 @@ def _entity_status_filter(
     return or_(*clauses)
 
 
-def _restrict_entities(stmt, *, q, statuses, subject_ids, match_description=False):
+def _restrict_entities(
+    stmt,
+    *,
+    q,
+    statuses,
+    subject_ids,
+    domain_ids=None,
+    uncategorized=False,
+    publish_statuses=None,
+    match_description=False,
+):
     if q and q.strip():
         needle = f"%{_escape_like_literal(q.strip())}%"
         clauses = [
@@ -362,11 +469,46 @@ def _restrict_entities(stmt, *, q, statuses, subject_ids, match_description=Fals
         stmt = stmt.where(or_(*clauses))
     if statuses is not None:
         stmt = stmt.where(_entity_status_filter(statuses))
+    if uncategorized:
+        stmt = stmt.where(BusinessEntityRow.domain_id.is_(None))
+    elif domain_ids is not None:
+        stmt = stmt.where(
+            false()
+            if not domain_ids
+            else BusinessEntityRow.domain_id.in_(domain_ids)
+        )
+    if publish_statuses is not None:
+        if not publish_statuses:
+            stmt = stmt.where(false())
+        else:
+            latest_ver_num = (
+                select(func.max(EntityVersionRow.version))
+                .where(EntityVersionRow.entity_id == BusinessEntityRow.id)
+                .correlate(BusinessEntityRow)
+                .scalar_subquery()
+            )
+            stmt = stmt.where(
+                exists(
+                    select(1).where(
+                        EntityVersionRow.entity_id == BusinessEntityRow.id,
+                        EntityVersionRow.version == latest_ver_num,
+                        EntityVersionRow.publish_status.in_(publish_statuses),
+                    )
+                )
+            )
     if subject_ids is not None:
         stmt = stmt.where(
             false() if not subject_ids else BusinessEntityRow.id.in_(subject_ids)
         )
     return stmt
+
+
+def _entity_order_by(sort: str):
+    if sort == "updated_desc":
+        return (BusinessEntityRow.updated_at.desc(), BusinessEntityRow.id.desc())
+    if sort == "name_asc":
+        return (func.lower(BusinessEntityRow.name).asc(), BusinessEntityRow.id.asc())
+    return (BusinessEntityRow.created_at.desc(), BusinessEntityRow.id.desc())
 
 
 class SqlEntityStore:
@@ -376,6 +518,10 @@ class SqlEntityStore:
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
         subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         limit: int,
         offset: int,
     ) -> tuple[list[BusinessEntityRecord], int]:
@@ -385,20 +531,23 @@ class SqlEntityStore:
                 q=q,
                 statuses=statuses,
                 subject_ids=subject_ids,
+                domain_ids=domain_ids,
+                uncategorized=uncategorized,
+                publish_statuses=publish_statuses,
             )
             count_stmt = _restrict_entities(
                 select(func.count()).select_from(BusinessEntityRow),
                 q=q,
                 statuses=statuses,
                 subject_ids=subject_ids,
+                domain_ids=domain_ids,
+                uncategorized=uncategorized,
+                publish_statuses=publish_statuses,
             )
             total = int(session.execute(count_stmt).scalar_one())
             rows = (
                 session.execute(
-                    stmt.order_by(
-                        BusinessEntityRow.created_at.desc(),
-                        BusinessEntityRow.id.desc(),
-                    )
+                    stmt.order_by(*_entity_order_by(sort))
                     .offset(offset)
                     .limit(limit)
                 )
@@ -413,6 +562,10 @@ class SqlEntityStore:
         q: str | None,
         statuses: frozenset[EntityListStatus] | None,
         subject_ids: frozenset[str] | None = None,
+        domain_ids: frozenset[str] | None = None,
+        uncategorized: bool = False,
+        publish_statuses: frozenset[str] | None = None,
+        sort: str = "created_desc",
         match_description: bool = False,
     ) -> list[BusinessEntityRecord]:
         with session_scope() as session:
@@ -421,19 +574,27 @@ class SqlEntityStore:
                 q=q,
                 statuses=statuses,
                 subject_ids=subject_ids,
+                domain_ids=domain_ids,
+                uncategorized=uncategorized,
+                publish_statuses=publish_statuses,
                 match_description=match_description,
             )
             rows = (
-                session.execute(
-                    stmt.order_by(
-                        BusinessEntityRow.created_at.desc(),
-                        BusinessEntityRow.id.desc(),
-                    )
-                )
+                session.execute(stmt.order_by(*_entity_order_by(sort)))
                 .scalars()
                 .all()
             )
             return [_entity_from_row(row) for row in rows]
+
+    def count_by_domain(self, domain_id: str) -> int:
+        with session_scope() as session:
+            return int(
+                session.execute(
+                    select(func.count())
+                    .select_from(BusinessEntityRow)
+                    .where(BusinessEntityRow.domain_id == domain_id)
+                ).scalar_one()
+            )
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -514,6 +675,55 @@ class SqlEntityStore:
             _write_entity_row(row, entity)
             session.flush()
             return _entity_from_row(row)
+
+    def assign_domains(
+        self,
+        entity_ids: Sequence[str],
+        *,
+        domain_id: str | None,
+        now: datetime,
+        bulk: bool = False,
+        after: Callable[[Session | None, list[BusinessEntityRecord]], None] | None = None,
+    ) -> list[BusinessEntityRecord]:
+        ordered_ids = list(entity_ids)
+        if not ordered_ids:
+            return []
+        with session_scope() as session:
+            rows = (
+                session.scalars(
+                    select(BusinessEntityRow)
+                    .where(BusinessEntityRow.id.in_(ordered_ids))
+                    .order_by(BusinessEntityRow.id.asc())
+                    .with_for_update()
+                )
+                .all()
+            )
+            by_id = {row.id: row for row in rows}
+            missing = [eid for eid in ordered_ids if eid not in by_id]
+            if missing:
+                if bulk:
+                    raise EntityNotFound(
+                        subjects=[{"kind": "entity", "id": eid} for eid in missing]
+                    )
+                raise EntityNotFound()
+            changed_rows: list[BusinessEntityRow] = []
+            for eid in ordered_ids:
+                row = by_id[eid]
+                if row.domain_id != domain_id:
+                    row.domain_id = domain_id
+                    row.updated_at = now
+                    changed_rows.append(row)
+            if changed_rows:
+                try:
+                    session.flush()
+                except IntegrityError as exc:
+                    if _is_entity_domain_fk_violation(exc):
+                        raise DomainNotFound() from exc
+                    raise
+            changed_records = [_entity_from_row(row) for row in changed_rows]
+            if after is not None:
+                after(session, changed_records)
+            return [_entity_from_row(by_id[eid]) for eid in ordered_ids]
 
     def save_entity_and_version(
         self,
@@ -620,6 +830,7 @@ def _write_entity_row(row: BusinessEntityRow, entity: BusinessEntityRecord) -> N
     row.name = entity.name
     row.description = entity.description
     row.deprecated_at = entity.deprecated_at
+    row.domain_id = entity.domain_id
     row.updated_at = entity.updated_at
 
 
@@ -638,6 +849,7 @@ def _write_version_row(row: EntityVersionRow, version: EntityVersionRecord) -> N
 
 _TABLE_NAME_UNIQUE = "uq_business_entities_table_name"
 _VERSION_ID_PK = "entity_versions_pkey"
+_ENTITY_DOMAIN_FK = "business_entities_domain_id_fkey"
 
 
 def _escape_like_literal(value: str) -> str:
@@ -681,6 +893,13 @@ def _is_entity_table_name_dup(exc: BaseException) -> bool:
     return name == _TABLE_NAME_UNIQUE
 
 
+def _is_entity_domain_fk_violation(exc: BaseException) -> bool:
+    if _pgcode(exc) != "23503":
+        return False
+    name = _constraint_name(exc)
+    return name is None or name == _ENTITY_DOMAIN_FK
+
+
 def _flush_entity_rows(
     session: Session,
     rows: tuple[BusinessEntityRow | EntityVersionRow, ...],
@@ -694,7 +913,22 @@ def _flush_entity_rows(
             raise EntityTableNameDup() from exc
         if _is_version_id_conflict(exc):
             raise EntityVersionIdConflict() from exc
+        if _is_entity_domain_fk_violation(exc):
+            raise DomainNotFound() from exc
         raise
+
+
+def _clone_entity(record: BusinessEntityRecord) -> BusinessEntityRecord:
+    return BusinessEntityRecord(
+        id=record.id,
+        table_name=record.table_name,
+        name=record.name,
+        description=record.description,
+        deprecated_at=record.deprecated_at,
+        created_at=record.created_at,
+        updated_at=record.updated_at,
+        domain_id=record.domain_id,
+    )
 
 
 def _entity_from_row(row: BusinessEntityRow) -> BusinessEntityRecord:
@@ -706,6 +940,7 @@ def _entity_from_row(row: BusinessEntityRow) -> BusinessEntityRecord:
         deprecated_at=row.deprecated_at,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        domain_id=row.domain_id,
     )
 
 
@@ -716,6 +951,7 @@ def _entity_to_row(record: BusinessEntityRecord) -> BusinessEntityRow:
         name=record.name,
         description=record.description,
         deprecated_at=record.deprecated_at,
+        domain_id=record.domain_id,
         created_at=record.created_at,
         updated_at=record.updated_at,
     )

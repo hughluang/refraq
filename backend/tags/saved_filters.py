@@ -25,9 +25,15 @@ __all__ = [
 ]
 
 _ENTITY_STATUS = ("not_serving", "serving", "deprecated")
+_PUBLISH_STATUS = ("unpublished", "publishing", "published")
+_TAG_MATCH = ("all", "any")
+_GROUP_BY = ("none", "domain", "status", "active")
+_SORT = ("updated_desc", "created_desc", "name_asc")
+_CHANNEL_HEALTH = ("failing", "never_published", "draft_ahead")
 _Q_MAX = 200
 _TAG_MAX = 50
 _TAG_LEN = 32
+_DOMAIN_LEN = 64
 
 
 def _collapse(values: list[str]) -> list[str]:
@@ -38,27 +44,110 @@ def _collapse(values: list[str]) -> list[str]:
     return seen
 
 
+def _optional_bool(query: dict[str, Any], key: str) -> bool | None:
+    if key not in query or query[key] is None:
+        return None
+    val = query[key]
+    if not isinstance(val, bool):
+        raise SavedFilterRequestInvalid()
+    return val
+
+
+def _optional_str(query: dict[str, Any], key: str, max_len: int) -> str | None:
+    if key not in query or query[key] is None:
+        return None
+    val = query[key]
+    if not isinstance(val, str) or len(val) > max_len:
+        raise SavedFilterRequestInvalid()
+    return val
+
+
+def _optional_enum(
+    query: dict[str, Any], key: str, allowed: tuple[str, ...]
+) -> str | None:
+    val = _optional_str(query, key, 64)
+    if val is not None and val not in allowed:
+        raise SavedFilterRequestInvalid()
+    return val
+
+
 def normalize_saved_query(list_name: str, query: object) -> dict[str, Any]:
     """Store the list query. Do not execute it. Unknown keys are invalid."""
 
     if list_name == "entities":
-        allowed = {"q", "status", "tag_ids"}
+        required = {"q", "status", "tag_ids"}
+        optional = {
+            "domain_id",
+            "uncategorized",
+            "untagged",
+            "tag_match",
+            "publish_status",
+            "group_by",
+            "sort",
+        }
     elif list_name == "channels":
-        allowed = {"q", "active", "tag_ids"}
+        required = {"q", "active", "tag_ids"}
+        optional = {
+            "domain_id",
+            "uncategorized",
+            "untagged",
+            "tag_match",
+            "trigger_type",
+            "health",
+            "group_by",
+            "sort",
+        }
     else:
         raise SavedFilterRequestInvalid()
-    if not isinstance(query, dict) or set(query) != allowed:
+    if not isinstance(query, dict):
+        raise SavedFilterRequestInvalid()
+    keys = set(query)
+    if not required <= keys or not keys <= (required | optional):
         raise SavedFilterRequestInvalid()
     q = query["q"]
     if not isinstance(q, str) or len(q) > _Q_MAX:
         raise SavedFilterRequestInvalid()
     tag_ids = _tag_ids(query["tag_ids"])
     if list_name == "entities":
-        return {"q": q, "status": _statuses(query["status"]), "tag_ids": tag_ids}
-    active = query["active"]
-    if active is not None and not isinstance(active, bool):
-        raise SavedFilterRequestInvalid()
-    return {"q": q, "active": active, "tag_ids": tag_ids}
+        result: dict[str, Any] = {
+            "q": q,
+            "status": _statuses(query["status"]),
+            "tag_ids": tag_ids,
+        }
+        publish_status = _optional_enum(query, "publish_status", _PUBLISH_STATUS)
+        if publish_status is not None:
+            result["publish_status"] = publish_status
+    else:
+        active = query["active"]
+        if active is not None and not isinstance(active, bool):
+            raise SavedFilterRequestInvalid()
+        result = {"q": q, "active": active, "tag_ids": tag_ids}
+        trigger_type = _optional_str(query, "trigger_type", 64)
+        if trigger_type is not None:
+            result["trigger_type"] = trigger_type
+        health = _optional_enum(query, "health", _CHANNEL_HEALTH)
+        if health is not None:
+            result["health"] = health
+
+    domain_id = _optional_str(query, "domain_id", _DOMAIN_LEN)
+    if domain_id is not None:
+        result["domain_id"] = domain_id
+    uncategorized = _optional_bool(query, "uncategorized")
+    if uncategorized is True:
+        result["uncategorized"] = True
+    untagged = _optional_bool(query, "untagged")
+    if untagged is True:
+        result["untagged"] = True
+    tag_match = _optional_enum(query, "tag_match", _TAG_MATCH)
+    if tag_match is not None:
+        result["tag_match"] = tag_match
+    group_by = _optional_enum(query, "group_by", _GROUP_BY)
+    if group_by is not None:
+        result["group_by"] = group_by
+    sort = _optional_enum(query, "sort", _SORT)
+    if sort is not None:
+        result["sort"] = sort
+    return result
 
 
 def _statuses(value: object) -> list[str]:

@@ -88,6 +88,7 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "workbench",
         "admin",
         "metadata",
+        "domain",
         "entity",
         "tags",
         "channel",
@@ -100,6 +101,7 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "user-groups",
         "subject-attributes",
         "identity-providers",
+        "oauth-clients",
         "roles",
     ]
     assert [m["id"] for m in groups["metadata"]["modules"]] == [
@@ -107,6 +109,7 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "catalog",
         "type-mappings",
     ]
+    assert [m["id"] for m in groups["domain"]["modules"]] == ["domains"]
     assert [m["id"] for m in groups["entity"]["modules"]] == ["entities", "dictionaries"]
     assert [m["id"] for m in groups["tags"]["modules"]] == ["tags"]
     assert [m["id"] for m in groups["channel"]["modules"]] == [
@@ -119,11 +122,13 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "jobs",
         "schedules",
         "host",
+        "mirrors",
     ]
     assert [g["id"] for g in response.json()["groups"]] == [
         "workbench",
         "admin",
         "metadata",
+        "domain",
         "entity",
         "tags",
         "channel",
@@ -246,3 +251,43 @@ def test_jobs_run_does_not_show_host(client: TestClient, store_bundle) -> None:
         group for group in response.json()["groups"] if group["id"] == "operations"
     )
     assert [module["id"] for module in operations["modules"]] == ["jobs", "schedules"]
+
+
+def test_console_catalog_and_domain_errors_match_frontend_locales() -> None:
+    import json
+    from pathlib import Path
+    from backend.admin.console_modules import CONSOLE_MODULE_CATALOG
+    from backend.tags import errors as tag_errors
+
+    repo_root = Path(__file__).resolve().parents[2]
+    en = json.loads(
+        (repo_root / "frontend/src/locales/en-US/common.json").read_text(encoding="utf-8")
+    )
+    zh = json.loads(
+        (repo_root / "frontend/src/locales/zh-CN/common.json").read_text(encoding="utf-8")
+    )
+    icons_tsx = (repo_root / "frontend/src/components/icons.tsx").read_text(
+        encoding="utf-8"
+    )
+
+    for module in CONSOLE_MODULE_CATALOG:
+        for key in (module.group_label_key, module.label_key):
+            assert isinstance(en.get(key), str) and en[key].strip(), f"en missing {key}"
+            assert isinstance(zh.get(key), str) and zh[key].strip(), f"zh missing {key}"
+        if module.icon is not None:
+            assert (
+                f'"{module.icon}":' in icons_tsx or f"  {module.icon}:" in icons_tsx
+            ), f"icons.tsx missing {module.icon}"
+
+    for name in tag_errors.__all__:
+        cls = getattr(tag_errors, name)
+        code = getattr(cls, "code", None)
+        if not isinstance(code, str) or not code.startswith("DOMAIN_"):
+            continue
+        key = f"problems.{code}"
+        assert isinstance(en.get(key), str) and en[key].strip(), f"en missing {key}"
+        assert isinstance(zh.get(key), str) and zh[key].strip(), f"zh missing {key}"
+        instance = cls(0, 0, 0) if code == "DOMAIN_IN_USE" else cls()
+        assert en[key] != instance.message
+    assert isinstance(en.get("problems.DOMAIN_IN_USE_BARE"), str)
+    assert isinstance(zh.get("problems.DOMAIN_IN_USE_BARE"), str)

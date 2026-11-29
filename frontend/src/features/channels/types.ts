@@ -1,4 +1,5 @@
 import type { SchemaObject } from "@/features/channels/configSchemaForm";
+import type { DomainRef } from "@/features/domains/types";
 
 export type GraphNode = {
   id: string;
@@ -54,6 +55,28 @@ export type ChannelTag = {
   name: string;
 };
 
+export type ChannelEntityTarget = {
+  entity_id: string;
+  name?: string | null;
+  table_name?: string | null;
+  inaccessible?: boolean;
+};
+
+export type ChannelEntityTargets = {
+  writes: ChannelEntityTarget[];
+  reads: ChannelEntityTarget[];
+};
+
+export type ChannelFacets = {
+  total: number;
+  by_state: Record<string, number>;
+  by_trigger: Record<string, number>;
+  by_domain: { domain_id: string; count: number }[];
+  uncategorized_count: number;
+  untagged_count: number;
+  top_tags: { id: string; name: string; count: number }[];
+};
+
 export type Channel = {
   id: string;
   name: string;
@@ -64,11 +87,16 @@ export type Channel = {
   latest_version: {
     number: number;
     published_at: string;
+    trigger_type?: string | null;
   } | null;
   failure_streak: number;
   persistently_failing: boolean;
   tags: ChannelTag[];
   tag_revision: number;
+  domain?: DomainRef | null;
+  effective_trigger_type?: string | null;
+  draft_ahead?: boolean;
+  entity_targets?: ChannelEntityTargets;
   created_at: string;
   updated_at: string;
 };

@@ -47,6 +47,7 @@ const FAMILY_TINT: Record<string, FamilyTint> = {
 const TYPE_ICON: Record<string, NodeIcon> = {
   "trigger.manual": HandFingerIcon,
   "trigger.scheduled": CalendarTimeIcon,
+  "trigger.inbound": WebhookIcon,
   "trigger.error": AlertIcon,
   "trigger.subchannel": SubchannelIcon,
   "read.entity": DatabaseSearchIcon,
