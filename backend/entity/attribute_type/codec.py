@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import date, datetime, time
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal
 from typing import Any
 
 from backend.core.time import format_instant, parse_instant
@@ -21,7 +21,7 @@ _TIME_RE = re.compile(
 )
 _BIGINT_MIN = -(2**63)
 _BIGINT_MAX = 2**63 - 1
-_BIGINT_EXPONENT_LIMIT = 19
+_BIGINT_DIGIT_LIMIT = 19
 USER_ID_MAX_LENGTH = 64
 _DECIMAL_TEXT_RE = re.compile(
     r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
@@ -59,40 +59,47 @@ def encode_bigint(
     if not coerce_exact_numeric:
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
     dec = _exact_decimal(raw)
-    if dec is None or not dec.is_finite() or not _fraction_is_zero(dec):
+    if dec is None or not dec.is_finite():
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
-    if dec.adjusted() > _BIGINT_EXPONENT_LIMIT:
+    integer_digits, effective_scale = _decimal_bounds(dec)
+    if effective_scale != 0:
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be an integer")
+    if integer_digits > _BIGINT_DIGIT_LIMIT:
         raise EntityRowInvalid(f"Attribute '{attr.name}' is out of BIGINT range")
     return _bigint_range(attr, int(dec))
 
 
 def encode_decimal(attr: Any, raw: Any, **_unused: Any) -> Decimal:
     assert attr.precision is not None and attr.scale is not None
-    try:
-        if isinstance(raw, bool):
-            raise InvalidOperation
-        if isinstance(raw, str):
-            value = Decimal(raw)
-        elif isinstance(raw, (int, float, Decimal)):
-            value = Decimal(str(raw))
-        else:
-            raise InvalidOperation
-    except (InvalidOperation, ValueError) as exc:
-        raise EntityRowInvalid(
-            f"Attribute '{attr.name}' must be a decimal"
-        ) from exc
+    if isinstance(raw, bool):
+        raise EntityRowInvalid(f"Attribute '{attr.name}' must be a decimal")
+    if isinstance(raw, int):
+        # 4 > log2(10), so this never rejects a value that fits the integer budget.
+        allowed = attr.precision - attr.scale
+        if raw.bit_length() > allowed * 4:
+            raise EntityRowInvalid(
+                f"Attribute '{attr.name}' exceeds precision/scale"
+            )
+        value = Decimal(raw)
+    elif isinstance(raw, float):
+        value = Decimal(str(raw))
+    else:
+        parsed = _exact_decimal(raw)
+        if parsed is None:
+            raise EntityRowInvalid(f"Attribute '{attr.name}' must be a decimal")
+        value = parsed
     if not value.is_finite():
         raise EntityRowInvalid(f"Attribute '{attr.name}' must be finite")
-    tuple_digits = value.as_tuple()
-    digits = len(tuple_digits.digits)
-    exp = tuple_digits.exponent
-    scale = -exp if isinstance(exp, int) and exp < 0 else 0
-    precision = digits if exp >= 0 else digits
-    if scale > attr.scale or precision > attr.precision:
+    integer_digits, effective_scale = _decimal_bounds(value)
+    if effective_scale > attr.scale or integer_digits > attr.precision - attr.scale:
         raise EntityRowInvalid(
             f"Attribute '{attr.name}' exceeds precision/scale"
         )
-    return value.quantize(Decimal(1).scaleb(-attr.scale))
+    if value.is_zero():
+        return Decimal((0, (0,), -attr.scale))
+    return Context(prec=attr.precision).quantize(
+        value, Decimal((0, (1,), -attr.scale))
+    )
 
 
 def encode_number(
@@ -139,15 +146,23 @@ def _exact_decimal(raw: Any) -> Decimal | None:
     return None
 
 
-def _fraction_is_zero(value: Decimal) -> bool:
-    """True when every fractional digit is zero, without expanding the coefficient."""
-    exponent = value.as_tuple().exponent
-    if not isinstance(exponent, int) or exponent >= 0:
-        return isinstance(exponent, int)
-    digits = value.as_tuple().digits
-    scale = -exponent
-    fractional = digits if scale >= len(digits) else digits[-scale:]
-    return all(digit == 0 for digit in fractional)
+def _decimal_bounds(value: Decimal) -> tuple[int, int]:
+    """Integer-digit count and fractional scale after trailing zeros.
+
+    A zero of any exponent is ``(0, 0)``. The coefficient is not expanded.
+    """
+    if value.is_zero():
+        return 0, 0
+    _sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    trailing = 0
+    for digit in reversed(digits):
+        if digit != 0:
+            break
+        trailing += 1
+    normalized = exponent + trailing
+    scale = -normalized if normalized < 0 else 0
+    return max(0, len(digits) + exponent), scale
 
 
 def encode_boolean(attr: Any, raw: Any, **_unused: Any) -> bool:

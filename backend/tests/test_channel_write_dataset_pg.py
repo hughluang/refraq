@@ -576,3 +576,143 @@ def test_exact_numeric_dataset_and_list_write_integer_reference_and_number(
     )
     assert filtered.status == "succeeded", filtered.error_message
     assert filtered.output["count"] == 2
+
+
+def test_decimal_dataset_and_list_write_keep_exact_scale(dataset_store) -> None:
+    import uuid
+    from datetime import datetime, timezone
+    from decimal import Decimal
+
+    from backend.admin.user_store import get_user_store
+    from backend.channel.dataset_ref import dataset_reference
+    from backend.channel.dataset_registry import DatasetColumnSpec, DatasetRegistry
+    from backend.channel.nodes import list_node_types
+    from backend.entity.ids import new_entity_id, new_version_id
+    from backend.entity.lifecycle import PUBLISHED
+    from backend.entity.records import (
+        AttributeRecord,
+        BusinessEntityRecord,
+        EntityVersionRecord,
+        attribute_to_dict,
+    )
+    from backend.entity.rows import read_rows
+    from backend.entity.store import get_entity_store
+    from backend.entity.table_name import compose_physical_table_name as compose_physical
+    from backend.entity.table_port import PostgresEntityTablePort
+    from backend.tests.channel_hooks_fake import FakeHooks
+    from backend.tests.entity_access_oracle import prepare_legacy_entity
+
+    (_client, _stem, _physical, _entity_id), store = dataset_store
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    now = datetime.now(timezone.utc)
+    entity_id = new_entity_id()
+    version_id = new_version_id()
+    stem = f"dec_{uuid.uuid4().hex[:10]}"
+    physical, _ = compose_physical(stem, 1, version_id)
+    attrs = [
+        AttributeRecord(
+            name="code",
+            type="string",
+            required=True,
+            unique=True,
+            business_key=True,
+            max_length=32,
+        ),
+        AttributeRecord(name="amount", type="decimal", precision=38, scale=10),
+    ]
+    get_entity_store().create_entity(
+        BusinessEntityRecord(
+            id=entity_id,
+            table_name=stem,
+            name="Amounts",
+            description="",
+            deprecated_at=None,
+            created_at=now,
+            updated_at=now,
+        ),
+        EntityVersionRecord(
+            id=version_id,
+            entity_id=entity_id,
+            version=1,
+            attributes=list(attrs),
+            materialized_attributes=[attribute_to_dict(item) for item in attrs],
+            publish_status=PUBLISHED,
+            latest_reconcile_job_id=None,
+            created_at=now,
+            updated_at=now,
+        ),
+    )
+    port = PostgresEntityTablePort()
+    port.create_physical_table("entity_data", physical, attrs)
+    port.swap_stem_view("entity_data", stem, physical=physical, expected_target=None)
+    prepare_legacy_entity(entity_id)
+
+    stored = "1234567890123456789012345678.1234567890"
+    exact = Decimal(f"{stored}00")
+    record = DatasetRegistry(store).create_from_chunks(
+        job_id="run",
+        node_id="nd_load",
+        seq=1,
+        columns=[
+            DatasetColumnSpec("code", "string"),
+            DatasetColumnSpec("amount", "decimal"),
+        ],
+        chunks=[[("A", exact)]],
+    )
+    reference = dataset_reference(
+        dataset_id=record.id, columns=record.columns, count=record.row_count
+    )
+    hooks = FakeHooks(user=admin, run_id="run")
+    execute = next(item.execute for item in list_node_types() if item.type_id == "write.entity")
+
+    def write(source: str):
+        return execute(
+            {
+                "id": "nd_write",
+                "type": "write.entity",
+                "config": {
+                    "entity_id": entity_id,
+                    "mode": "upsert",
+                    "match_key": "code",
+                    "source": source,
+                    "on_incompatible_head": "fail",
+                },
+            },
+            hooks,
+        )
+
+    inserted = write(json.dumps(reference))
+    assert inserted.status == "succeeded", inserted.error_message
+    assert _five(inserted) == (1, 0, 0, 0, 0)
+    listed = write(json.dumps([{"code": "B", "amount": f"{stored}00"}]))
+    assert listed.status == "succeeded", listed.error_message
+    assert _five(listed) == (1, 0, 0, 0, 0)
+
+    overflow = DatasetRegistry(store).create_from_chunks(
+        job_id="run",
+        node_id="nd_overflow",
+        seq=2,
+        columns=[
+            DatasetColumnSpec("code", "string"),
+            DatasetColumnSpec("amount", "decimal"),
+        ],
+        chunks=[[("C", Decimal("0.12345678901")), ("D", exact)]],
+    )
+    failed = write(
+        json.dumps(
+            dataset_reference(
+                dataset_id=overflow.id,
+                columns=overflow.columns,
+                count=overflow.row_count,
+            )
+        )
+    )
+    assert failed.status == "failed"
+    assert failed.error_message is not None
+    assert "exceeds precision/scale" in failed.error_message
+    rows, _total = read_rows(entity_id, filters=[], user=admin, limit=20)
+    assert sorted((row["code"], row["amount"]) for row in rows) == [
+        ("A", stored),
+        ("B", stored),
+    ]
