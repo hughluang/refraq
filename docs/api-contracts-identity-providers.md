@@ -20,6 +20,8 @@ All endpoints use JSON success and RFC 9457 Problem Details failures. They accep
   "display_name": "Corporate Login",
   "issuer": "https://idp.example.com",
   "enabled": true,
+  "console_sso_enabled": true,
+  "admission_mode": "auto_groups",
   "auto_provision": true,
   "group_claim": "groups",
   "group_allowlist": ["/dept/analytics"],
@@ -30,6 +32,9 @@ All endpoints use JSON success and RFC 9457 Problem Details failures. They accep
   "client_id": "refraq",
   "client_secret_configured": true,
   "bound_user_count": 3,
+  "oauth_client_count": 1,
+  "active_scim_token_count": 1,
+  "callback_url": "https://console.example.com/api/auth/sso/callback",
   "created_at": "2026-08-20T09:00:00Z",
   "updated_at": "2026-08-21T03:00:00Z"
 }
@@ -41,7 +46,13 @@ All endpoints use JSON success and RFC 9457 Problem Details failures. They accep
 Permission: `identity_providers:read`. Returns the protocol specification used to drive create and edit forms. Query `protocol` defaults to `oidc`; unimplemented protocols are rejected with `IDENTITY_PROVIDER_PROTOCOL_UNSUPPORTED`.
 
 ### `GET /identity-providers`
-Permission: `identity_providers:read`. Returns an Offset Page of provider summaries. Configuration secrets and private claims are omitted.
+Permission: `identity_providers:read`. Returns an Offset Page of provider summaries. Supports optional query params `q` (case-insensitive substring match on `display_name` or `issuer`) and `enabled` (`true` or `false`). Configuration secrets and private claims are omitted.
+
+### `POST /identity-providers/discover-preview`
+Permission: `identity_providers:write`. Accepts `{ "issuer": "<url>" }` and runs unpersisted OIDC Discovery (`/.well-known/openid-configuration`), returning normalized `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri`, `authorization_response_iss_parameter_supported`, and `group_claim` before saving a provider.
+
+### `GET /auth/sso/callback`
+Global fixed Console SSO callback endpoint (publicly `/api/auth/sso/callback`, alongside legacy `/api/auth/sso/{provider_id}/callback`). Resolves the target provider from the signed handoff cookie (`handoff.provider_id`), allowing administrators to register a single static redirect URI in their upstream IdP before creating the provider record.
 
 ### `POST /identity-providers`
 Permission: `identity_providers:write`. Creates a provider. The request includes protocol, display name, OIDC spec, and optional enabled state. It rejects `IDENTITY_PROVIDER_PROTOCOL_UNSUPPORTED`, `IDENTITY_PROVIDER_INVALID_CONFIG`, `IDENTITY_PROVIDER_ISSUER_DUPLICATE`, and `IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN`.
@@ -69,6 +80,7 @@ Permission: `identity_providers:write`. The request may pass the query parameter
 | `409` | `IDENTITY_PROVIDER_ISSUER_DUPLICATE` | Issuer is already configured |
 | `409` | `IDENTITY_PROVIDER_ISSUER_IMMUTABLE` | PATCH attempted to change issuer |
 | `409` | `IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN` | Default Role has granting permissions or is `super_admin` |
+| `409` | `IDENTITY_PROVIDER_IN_USE` | Provider still has associated OAuth Clients (`oauth_client_count`) and cannot be deleted |
 | `503` | `AUTH_SSO_PROVIDER_UNAVAILABLE` | Discovery or configured endpoint cannot be reached |
 
 Other federation codes are defined in `docs/api-contracts-auth.md` and `docs/api-contracts-users.md`.

@@ -42,6 +42,8 @@ def assertion_from_claims(provider: ProviderRecord, claims: dict[str, object]) -
 def group_admission_reason(
     assertion: ExternalAssertion, config: OidcConfig
 ) -> AdmissionReason | None:
+    if config.admission_mode != "auto_groups":
+        return None
     if assertion.groups_overflow:
         return "group_overflow"
     if not assertion.groups_present:

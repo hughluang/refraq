@@ -50,6 +50,20 @@ class ProviderIssuerImmutable(FederationError):
         return "Issuer cannot be changed after the identity provider is created"
 
 
+class ProviderInUse(FederationError):
+    code = "IDENTITY_PROVIDER_IN_USE"
+    http_status = 409
+
+    def __init__(self, oauth_client_count: int) -> None:
+        self.oauth_client_count = oauth_client_count
+        super().__init__(
+            f"Identity provider is referenced by {oauth_client_count} OAuth client(s)"
+        )
+
+    def extra_members(self) -> dict[str, int]:
+        return {"oauth_client_count": self.oauth_client_count}
+
+
 class ProviderDefaultRoleForbidden(FederationError):
     code = "IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN"
     http_status = 409

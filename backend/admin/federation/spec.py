@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 ProtocolName = Literal["oidc"]
+AdmissionMode = Literal["manual", "auto_all", "auto_groups"]
 AdmissionReason = Literal[
     "auto_disabled",
     "group_missing",
@@ -26,7 +27,7 @@ OIDC_PROTOCOL_SPEC: dict[str, Any] = {
     "title": "OIDC Identity Provider",
     "type": "object",
     "additionalProperties": False,
-    "required": ["issuer", "client_id"],
+    "required": ["issuer"],
     "properties": {
         "issuer": {
             "type": "string",
@@ -34,10 +35,11 @@ OIDC_PROTOCOL_SPEC: dict[str, Any] = {
             "maxLength": 512,
             "description": "OpenID Provider issuer, no trailing slash",
         },
-        "client_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "console_sso_enabled": {"type": "boolean", "default": True},
+        "client_id": {"type": "string", "minLength": 0, "maxLength": 256},
         "client_secret": {
             "type": "string",
-            "minLength": 1,
+            "minLength": 0,
             "maxLength": 4096,
             "x-secret": True,
         },
@@ -45,6 +47,11 @@ OIDC_PROTOCOL_SPEC: dict[str, Any] = {
             "type": "array",
             "items": {"type": "string", "minLength": 1, "maxLength": 64},
             "default": list(DEFAULT_SCOPES),
+        },
+        "admission_mode": {
+            "type": "string",
+            "enum": ["manual", "auto_all", "auto_groups"],
+            "default": "manual",
         },
         "auto_provision": {"type": "boolean", "default": False},
         "group_claim": {"type": "string", "minLength": 1, "maxLength": 128, "default": "groups"},
@@ -100,9 +107,11 @@ class GroupMappingSpec:
 @dataclass
 class OidcConfig:
     issuer: str
-    client_id: str
-    client_secret: str
+    client_id: str = ""
+    client_secret: str = ""
+    console_sso_enabled: bool = True
     scopes: list[str] = field(default_factory=lambda: list(DEFAULT_SCOPES))
+    admission_mode: AdmissionMode = "manual"
     auto_provision: bool = False
     group_claim: str = "groups"
     group_allowlist: list[str] = field(default_factory=list)
@@ -113,9 +122,11 @@ class OidcConfig:
     def to_dict(self) -> dict[str, Any]:
         return {
             "issuer": self.issuer,
+            "console_sso_enabled": self.console_sso_enabled,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
             "scopes": list(self.scopes),
+            "admission_mode": self.admission_mode,
             "auto_provision": self.auto_provision,
             "group_claim": self.group_claim,
             "group_allowlist": list(self.group_allowlist),
@@ -138,12 +149,27 @@ class OidcConfig:
         scim_subject_source: ScimSubjectSource = (
             "user_name" if raw_source == "user_name" else "external_id"
         )
+        client_id = str(data.get("client_id") or "")
+        client_secret = str(data.get("client_secret") or "")
+        raw_sso = data.get("console_sso_enabled")
+        console_sso_enabled = (
+            bool(raw_sso) if raw_sso is not None else bool(client_id or client_secret)
+        )
+        raw_mode = data.get("admission_mode")
+        if raw_mode in {"manual", "auto_all", "auto_groups"}:
+            admission_mode: AdmissionMode = raw_mode
+            auto_provision = admission_mode != "manual"
+        else:
+            auto_provision = bool(data.get("auto_provision", False))
+            admission_mode = "auto_groups" if auto_provision else "manual"
         return cls(
             issuer=str(data["issuer"]),
-            client_id=str(data["client_id"]),
-            client_secret=str(data.get("client_secret") or ""),
+            client_id=client_id,
+            client_secret=client_secret,
+            console_sso_enabled=console_sso_enabled,
             scopes=[str(item) for item in scopes],
-            auto_provision=bool(data.get("auto_provision", False)),
+            admission_mode=admission_mode,
+            auto_provision=auto_provision,
             group_claim=str(data.get("group_claim") or "groups"),
             group_allowlist=[str(item) for item in allowlist],
             group_mappings=mappings,

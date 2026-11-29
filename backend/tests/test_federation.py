@@ -1187,7 +1187,7 @@ def test_callback_origin_uses_configured_host_not_request_host(
     assert response.status_code == 302
     query = parse_qs(urlparse(response.headers["location"]).query)
     assert query["redirect_uri"] == [
-        f"http://127.0.0.1:3000/api/auth/sso/{provider_id}/callback"
+        "http://127.0.0.1:3000/api/auth/sso/callback"
     ]
 
 
@@ -1290,4 +1290,138 @@ def test_guest_admission_rejects_sso_start(
     assert future.result(timeout=2) == "held"
     reset_peek_bulkhead()
     reset_runtime_capacity()
+
+
+def test_headless_provider_omits_client_credentials_and_hides_from_login(
+    client: TestClient, store_bundle
+) -> None:
+    _login_root(client)
+    _, roles, _ = store_bundle
+    created = client.post(
+        "/identity-providers",
+        json={
+            "protocol": "oidc",
+            "display_name": "Headless IdP",
+            "issuer": ISSUER,
+            "console_sso_enabled": False,
+            "admission_mode": "auto_all",
+            "default_role_id": _operator_id(roles),
+        },
+    )
+    assert created.status_code == 200, created.text
+    provider = created.json()["provider"]
+    assert provider["console_sso_enabled"] is False
+    assert provider["admission_mode"] == "auto_all"
+    assert provider["auto_provision"] is True
+    assert provider["callback_url"].endswith("/api/auth/sso/callback")
+
+    client.cookies.clear()
+    public_list = client.get("/auth/providers")
+    assert public_list.status_code == 200
+    assert public_list.json()["items"] == []
+
+    start = client.get(
+        f"/auth/sso/{provider['id']}/start",
+        params={"from": "/console"},
+        follow_redirects=False,
+    )
+    assert start.status_code == 302
+    assert "AUTH_SSO_PROVIDER_UNAVAILABLE" in start.headers["location"]
+
+
+def test_auto_all_and_fixed_callback_admit_without_groups(
+    client: TestClient, store_bundle, rsa_pair, monkeypatch
+) -> None:
+    private_key, jwk = rsa_pair
+    holder: dict[str, str] = {"id_token": ""}
+    _install_idp(monkeypatch, jwk, holder)
+    _login_root(client)
+    users, roles, _ = store_bundle
+    created = client.post(
+        "/identity-providers",
+        json=_provider_body(
+            _operator_id(roles),
+            admission_mode="auto_all",
+            group_allowlist=[],
+        ),
+    )
+    assert created.status_code == 200, created.text
+    provider_id = created.json()["provider"]["id"]
+
+    client.cookies.clear()
+    state, nonce = _start(client, provider_id)
+    holder["id_token"] = _mint(private_key, nonce=nonce, groups=None)
+    response = client.get(
+        "/auth/sso/callback",
+        params={"code": "auth-code", "state": state, "iss": ISSUER},
+        follow_redirects=False,
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/console"
+    assert "refraq_sid" in response.cookies
+    alice = users.get_by_account("alice")
+    assert alice is not None and alice.identity_source == "oidc"
+
+
+def test_discover_preview_normalizes_and_returns_metadata(
+    client: TestClient, rsa_pair, monkeypatch
+) -> None:
+    _private_key, jwk = rsa_pair
+    _install_idp(monkeypatch, jwk, {"id_token": ""})
+    _login_root(client)
+    resp = client.post(
+        "/identity-providers/discover-preview",
+        json={"issuer": f"{ISSUER}/"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["issuer"] == ISSUER
+    assert body["token_endpoint"] == f"{ISSUER}/token"
+
+
+def test_manual_mode_still_rejects_granting_default_role(
+    client: TestClient, store_bundle
+) -> None:
+    _login_root(client)
+    _, roles, _ = store_bundle
+    super_admin = roles.get_by_key("super_admin")
+    assert super_admin is not None
+    resp = client.post(
+        "/identity-providers",
+        json={
+            "protocol": "oidc",
+            "display_name": "SCIM IdP",
+            "issuer": ISSUER,
+            "console_sso_enabled": False,
+            "admission_mode": "manual",
+            "default_role_id": super_admin.id,
+        },
+    )
+    assert_problem(resp, status=409, code="IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN")
+
+
+def test_delete_provider_blocked_when_oauth_clients_exist(
+    client: TestClient, store_bundle
+) -> None:
+    _login_root(client)
+    _, roles, _ = store_bundle
+    provider_id = client.post(
+        "/identity-providers", json=_provider_body(_operator_id(roles))
+    ).json()["provider"]["id"]
+    oc = client.post(
+        "/oauth-clients",
+        json={
+            "name": "App",
+            "provider_id": provider_id,
+            "token_endpoint_auth_method": "client_secret",
+            "allowed_grant_types": ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+            "allowed_surfaces": ["entity_mcp"],
+            "allowed_scopes": ["entity:data_read"],
+        },
+    )
+    assert oc.status_code == 201, oc.text
+    deleted = client.delete(f"/identity-providers/{provider_id}")
+    assert_problem(deleted, status=409, code="IDENTITY_PROVIDER_IN_USE")
+    assert deleted.json()["oauth_client_count"] == 1
+
 

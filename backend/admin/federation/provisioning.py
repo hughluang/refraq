@@ -214,7 +214,7 @@ def admit_external_subject(
                 },
             )
             raise AuthConsoleAccessRequired()
-        if provider.config.auto_provision:
+        if provider.config.admission_mode == "auto_groups":
             reason = group_admission_reason(assertion, provider.config)
             if reason is not None:
                 persist_audit_event(

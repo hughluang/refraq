@@ -13,6 +13,7 @@ from backend.admin.oauth.errors import OAuthClientNotFound, OAuthTokenError
 from backend.admin.oauth.exchange import (
     TokenGrantRequest,
     authorization_server_metadata,
+    build_delegation_catalog,
     create_oauth_client,
     delete_oauth_client,
     exchange_delegated_token,
@@ -31,6 +32,7 @@ from backend.admin.oauth.schemas import (
     OAuthClientPatchIn,
     OAuthClientResponse,
     OAuthClientSecretResponse,
+    OAuthDelegationCatalogOut,
 )
 from backend.admin.oauth.store import (
     OAuthClientRecord,
@@ -52,13 +54,19 @@ _SURFACE_BY_PATH: dict[str, ResourceSurface] = {
 }
 
 
-def _client_out(record: OAuthClientRecord) -> OAuthClientOut:
+def _client_out(
+    record: OAuthClientRecord,
+    providers: ProviderStore,
+) -> OAuthClientOut:
+    provider = providers.get(record.provider_id)
     return OAuthClientOut(
         id=record.id,
         client_id=record.client_id,
         name=record.name,
         description=record.description,
         provider_id=record.provider_id,
+        provider_name=provider.display_name if provider is not None else None,
+        provider_issuer=provider.issuer if provider is not None else None,
         enabled=record.enabled,
         token_endpoint_auth_method=record.token_endpoint_auth_method,  # type: ignore[arg-type]
         jwks=record.jwks,
@@ -182,6 +190,15 @@ def oauth_token_endpoint(
     )
 
 
+@router.get("/oauth-clients/catalog", response_model=OAuthDelegationCatalogOut)
+def get_oauth_delegation_catalog(
+    request: Request,
+    _caller: UserRecord = Depends(require_permission("oauth_client:read")),
+) -> OAuthDelegationCatalogOut:
+    origin = VerifiedOrigin.from_request(request)
+    return OAuthDelegationCatalogOut.model_validate(build_delegation_catalog(origin))
+
+
 @router.get("/oauth-clients", response_model=OAuthClientList)
 def list_oauth_clients(
     q: str | None = Query(default=None),
@@ -190,6 +207,7 @@ def list_oauth_clients(
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
     _caller: UserRecord = Depends(require_permission("oauth_client:read")),
     store: OAuthClientStore = Depends(get_oauth_client_store),
+    providers: ProviderStore = Depends(get_provider_store),
 ) -> OAuthClientList:
     items, total = store.list_page(
         limit=page.limit,
@@ -199,7 +217,7 @@ def list_oauth_clients(
         enabled=enabled,
     )
     return OAuthClientList(
-        items=[_client_out(item) for item in items],
+        items=[_client_out(item, providers) for item in items],
         total=total,
         limit=page.limit,
         offset=page.offset,
@@ -237,7 +255,7 @@ def create_oauth_client_route(
         providers=providers,
     )
     return OAuthClientSecretResponse(
-        oauth_client=_client_out(record),
+        oauth_client=_client_out(record, providers),
         client_secret=plaintext,
     )
 
@@ -247,11 +265,12 @@ def get_oauth_client_route(
     record_id: str,
     _caller: UserRecord = Depends(require_permission("oauth_client:read")),
     store: OAuthClientStore = Depends(get_oauth_client_store),
+    providers: ProviderStore = Depends(get_provider_store),
 ) -> OAuthClientResponse:
     record = store.get_by_id(record_id)
     if record is None:
         raise OAuthClientNotFound()
-    return OAuthClientResponse(oauth_client=_client_out(record))
+    return OAuthClientResponse(oauth_client=_client_out(record, providers))
 
 
 @router.patch("/oauth-clients/{record_id}", response_model=OAuthClientResponse)
@@ -261,6 +280,7 @@ def patch_oauth_client_route(
     request: Request,
     caller: UserRecord = Depends(require_permission("oauth_client:write")),
     store: OAuthClientStore = Depends(get_oauth_client_store),
+    providers: ProviderStore = Depends(get_provider_store),
     runtime: OAuthRuntimeStore = Depends(get_oauth_runtime_store),
 ) -> OAuthClientResponse:
     updated = update_oauth_client(
@@ -271,7 +291,7 @@ def patch_oauth_client_route(
         store=store,
         runtime=runtime,
     )
-    return OAuthClientResponse(oauth_client=_client_out(updated))
+    return OAuthClientResponse(oauth_client=_client_out(updated, providers))
 
 
 @router.post(
@@ -283,6 +303,7 @@ def rotate_oauth_client_secret_route(
     request: Request,
     caller: UserRecord = Depends(require_permission("oauth_client:write")),
     store: OAuthClientStore = Depends(get_oauth_client_store),
+    providers: ProviderStore = Depends(get_provider_store),
 ) -> OAuthClientSecretResponse:
     updated, plaintext = rotate_oauth_client_secret(
         record_id=record_id,
@@ -291,7 +312,7 @@ def rotate_oauth_client_secret_route(
         store=store,
     )
     return OAuthClientSecretResponse(
-        oauth_client=_client_out(updated),
+        oauth_client=_client_out(updated, providers),
         client_secret=plaintext,
     )
 

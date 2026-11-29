@@ -46,7 +46,7 @@ The side nav carries only module structural navigation and **renders exactly the
 | Group | Group id | Modules |
 | --- | --- | --- |
 | Workbench | `workbench` | Home (`dashboard`) |
-| Administration | `admin` | Users, Roles, User Groups (`user-groups`), Subject Attributes (`subject-attributes`), Identity Providers (`identity-providers`) |
+| Administration | `admin` | Users, Roles, User Groups (`user-groups`), Subject Attributes (`subject-attributes`), Identity Providers (`identity-providers`), OAuth Clients (`oauth-clients`) |
 | Metadata | `metadata` | Sources (`sources`), Catalog (`catalog`), Type Mappings (`type-mappings`) |
 | Entity | `entity` | Entities (`entities`) |
 | Tags | `tags` | Tags (`tags`) |
@@ -85,7 +85,7 @@ flowchart TB
 
   subgraph SideNav["Side nav · structural navigation"]
     G1["Workbench"]
-    G2["Administration · users/roles/user-groups/subject-attributes/identity-providers"]
+    G2["Administration · users/roles/user-groups/subject-attributes/identity-providers/oauth-clients"]
     G3["Metadata · sources/catalog/domains/type-mappings"]
     G4["Entity · entities"]
     G5["Operations · jobs/schedules"]

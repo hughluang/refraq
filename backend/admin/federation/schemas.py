@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from backend.admin.federation.spec import AdmissionMode
 from backend.admin.schemas.user import UserSummary
 from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
@@ -24,9 +25,11 @@ class ProviderCreateIn(BaseModel):
     display_name: str = Field(min_length=1, max_length=128)
     enabled: bool = True
     issuer: str = Field(min_length=1, max_length=512)
-    client_id: str = Field(min_length=1, max_length=256)
-    client_secret: str = Field(min_length=1, max_length=4096)
+    console_sso_enabled: bool | None = None
+    client_id: str | None = Field(default=None, max_length=256)
+    client_secret: str | None = Field(default=None, max_length=4096)
     scopes: list[str] | None = None
+    admission_mode: AdmissionMode | None = None
     auto_provision: bool = False
     group_claim: str | None = None
     group_allowlist: list[str] | None = None
@@ -37,12 +40,18 @@ class ProviderCreateIn(BaseModel):
     def config_payload(self) -> dict[str, object]:
         data: dict[str, object] = {
             "issuer": self.issuer,
-            "client_id": self.client_id,
-            "client_secret": self.client_secret,
             "auto_provision": self.auto_provision,
         }
+        if self.console_sso_enabled is not None:
+            data["console_sso_enabled"] = self.console_sso_enabled
+        if self.client_id is not None:
+            data["client_id"] = self.client_id
+        if self.client_secret is not None:
+            data["client_secret"] = self.client_secret
         if self.scopes is not None:
             data["scopes"] = self.scopes
+        if self.admission_mode is not None:
+            data["admission_mode"] = self.admission_mode
         if self.group_claim is not None:
             data["group_claim"] = self.group_claim
         if self.group_allowlist is not None:
@@ -60,9 +69,11 @@ class ProviderPatchIn(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=128)
     enabled: bool | None = None
     issuer: str | None = Field(default=None, min_length=1, max_length=512)
-    client_id: str | None = Field(default=None, min_length=1, max_length=256)
-    client_secret: str | None = Field(default=None, min_length=1, max_length=4096)
+    console_sso_enabled: bool | None = None
+    client_id: str | None = Field(default=None, max_length=256)
+    client_secret: str | None = Field(default=None, max_length=4096)
     scopes: list[str] | None = None
+    admission_mode: AdmissionMode | None = None
     auto_provision: bool | None = None
     group_claim: str | None = None
     group_allowlist: list[str] | None = None
@@ -74,9 +85,11 @@ class ProviderPatchIn(BaseModel):
         data: dict[str, object] = {}
         mapping = {
             "issuer": self.issuer,
+            "console_sso_enabled": self.console_sso_enabled,
             "client_id": self.client_id,
             "client_secret": self.client_secret,
             "scopes": self.scopes,
+            "admission_mode": self.admission_mode,
             "auto_provision": self.auto_provision,
             "group_claim": self.group_claim,
             "group_allowlist": self.group_allowlist,
@@ -100,6 +113,8 @@ class ProviderOut(BaseModel):
     display_name: str
     issuer: str
     enabled: bool
+    console_sso_enabled: bool = True
+    admission_mode: AdmissionMode = "manual"
     auto_provision: bool
     group_claim: str
     group_allowlist: list[str]
@@ -110,8 +125,15 @@ class ProviderOut(BaseModel):
     client_id: str
     client_secret_configured: bool
     bound_user_count: int = 0
+    oauth_client_count: int = 0
+    active_scim_token_count: int = 0
+    callback_url: str | None = None
     created_at: Instant | None = None
     updated_at: Instant | None = None
+
+
+class ProviderDiscoverPreviewIn(BaseModel):
+    issuer: str = Field(min_length=1, max_length=512)
 
 
 class ProviderResponse(BaseModel):

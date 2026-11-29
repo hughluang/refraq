@@ -865,3 +865,177 @@ def test_oauth_clients_http_crud_pagination_filtering_and_tiebreaker() -> None:
     assert "ESCAPE" in compiled.upper()
     assert "ORDER BY oauth_clients.created_at DESC, oauth_clients.id DESC" in compiled
     assert "LIMIT 25 OFFSET 5" in compiled
+
+
+def test_oauth_client_catalog_and_surface_scope_validation() -> None:
+    issuer = "https://idp-catalog.example"
+    with TestClient(app) as client:
+        _admin_headers(client)
+        role = _create_role("cat_reader", "Cat Reader", ["entity:data_read", "sources:read"])
+        get_provider_store().save(
+            ProviderRecord(
+                id="idp_cat",
+                protocol="oidc",
+                display_name="Catalog IdP",
+                issuer=issuer,
+                enabled=True,
+                config=OidcConfig(
+                    issuer=issuer,
+                    console_sso_enabled=False,
+                    admission_mode="auto_all",
+                    auto_provision=True,
+                    default_role_id=role.id,
+                ),
+            )
+        )
+
+        cat = client.get("/oauth-clients/catalog")
+        assert cat.status_code == 200, cat.text
+        surfaces = {item["id"]: item for item in cat.json()["surfaces"]}
+        assert [s["key"] for s in surfaces["entity_mcp"]["scopes"]] == ["entity:data_read"]
+        assert "sources:read" in [s["key"] for s in surfaces["metadata_mcp"]["scopes"]]
+        assert "console:access" not in [s["key"] for s in surfaces["api"]["scopes"]]
+
+        # Surface/scope mismatch rejected with 422
+        bad = client.post(
+            "/oauth-clients",
+            json={
+                "name": "Mismatch App",
+                "provider_id": "idp_cat",
+                "token_endpoint_auth_method": "client_secret",
+                "allowed_grant_types": ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                "allowed_surfaces": ["entity_mcp"],
+                "allowed_scopes": ["sources:read"],
+            },
+        )
+        assert bad.status_code == 422
+        assert bad.json()["code"] == "OAUTH_CLIENT_CONFIG_INVALID"
+
+        # Compatible client_secret mode works and enriches provider_name / provider_issuer
+        ok = client.post(
+            "/oauth-clients",
+            json={
+                "name": "Compat App",
+                "provider_id": "idp_cat",
+                "token_endpoint_auth_method": "client_secret",
+                "allowed_grant_types": ["urn:ietf:params:oauth:grant-type:jwt-bearer"],
+                "allowed_surfaces": ["entity_mcp"],
+                "allowed_scopes": ["entity:data_read"],
+            },
+        )
+        assert ok.status_code == 201, ok.text
+        oc = ok.json()["oauth_client"]
+        assert oc["provider_name"] == "Catalog IdP"
+        assert oc["provider_issuer"] == issuer
+
+
+def test_oauth_client_secret_accepts_both_basic_and_post() -> None:
+    import base64
+
+    private_key, idp_jwk = _make_rsa_keypair("idp-k1")
+    issuer = "https://idp-compat.example"
+    role = _create_role("compat_reader", "Compat Reader", ["entity:data_read"])
+    get_provider_store().save(
+        ProviderRecord(
+            id="idp_compat",
+            protocol="oidc",
+            display_name="Compat IdP",
+            issuer=issuer,
+            enabled=True,
+            config=OidcConfig(
+                issuer=issuer,
+                console_sso_enabled=False,
+                admission_mode="auto_all",
+                auto_provision=True,
+                default_role_id=role.id,
+            ),
+        )
+    )
+    record, secret = create_oauth_client(
+        name="Compat Secret Client",
+        description=None,
+        provider_id="idp_compat",
+        enabled=True,
+        token_endpoint_auth_method="client_secret",
+        jwks=None,
+        jwks_uri=None,
+        allowed_grant_types=[GRANT_TYPE_ID_JAG],
+        allowed_subject_audiences=[],
+        allowed_surfaces=["entity_mcp"],
+        allowed_scopes=["entity:data_read"],
+        token_ttl_sec=600,
+        actor_user_id="usr_admin",
+        actor_token_id=None,
+        store=get_oauth_client_store(),
+        providers=get_provider_store(),
+    )
+    assert secret is not None
+
+    origin = VerifiedOrigin(proto="https", host="refraq.example.com")
+    http = StaticOidcAdapter(
+        get_responses={
+            f"{issuer}/.well-known/openid-configuration": {
+                "issuer": issuer,
+                "authorization_endpoint": f"{issuer}/auth",
+                "token_endpoint": f"{issuer}/token",
+                "jwks_uri": f"{issuer}/jwks.json",
+            },
+            f"{issuer}/jwks.json": {"keys": [idp_jwk]},
+        }
+    )
+
+    def _mint_id_jag(jti: str) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {
+                "iss": issuer,
+                "sub": "sub_compat",
+                "aud": origin.oauth_issuer(),
+                "iat": now,
+                "exp": now + 120,
+                "jti": jti,
+                "preferred_username": "compat_user",
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "idp-k1", "typ": ID_JAG_HEADER_TYP},
+        )
+
+    basic_token = base64.b64encode(f"{record.client_id}:{secret}".encode()).decode()
+    res_basic = exchange_delegated_token(
+        origin=origin,
+        req=TokenGrantRequest(
+            grant_type=GRANT_TYPE_ID_JAG,
+            authorization_header=f"Basic {basic_token}",
+            assertion=_mint_id_jag("jti-basic-1"),
+        ),
+        http=http,
+        clients=get_oauth_client_store(),
+        providers=get_provider_store(),
+        users=get_user_store(),
+        roles=get_role_store(),
+        bindings=get_binding_store(),
+        subjects=get_subject_store(),
+        runtime=get_oauth_runtime_store(),
+    )
+    assert res_basic.access_token.startswith("rfq_oat_")
+
+    res_post = exchange_delegated_token(
+        origin=origin,
+        req=TokenGrantRequest(
+            grant_type=GRANT_TYPE_ID_JAG,
+            client_id=record.client_id,
+            client_secret=secret,
+            assertion=_mint_id_jag("jti-post-1"),
+        ),
+        http=http,
+        clients=get_oauth_client_store(),
+        providers=get_provider_store(),
+        users=get_user_store(),
+        roles=get_role_store(),
+        bindings=get_binding_store(),
+        subjects=get_subject_store(),
+        runtime=get_oauth_runtime_store(),
+    )
+    assert res_post.access_token.startswith("rfq_oat_")
+

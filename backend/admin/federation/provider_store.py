@@ -14,12 +14,18 @@ from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.pagination import apply_offset_page, apply_sql_page
 from backend.core.time import utc_now
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 
 class ProviderStore(Protocol):
     def list_providers(
-        self, *, enabled_only: bool = False, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        enabled_only: bool = False,
+        q: str | None = None,
+        enabled: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[list[ProviderRecord], int]: ...
 
     def get(self, provider_id: str) -> ProviderRecord | None: ...
@@ -37,13 +43,26 @@ class MemoryProviderStore:
         self._lock = threading.Lock()
 
     def list_providers(
-        self, *, enabled_only: bool = False, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        enabled_only: bool = False,
+        q: str | None = None,
+        enabled: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[list[ProviderRecord], int]:
+        needle = (q or "").strip().lower()
         with self._lock:
             items = [
                 item
                 for item in self._items.values()
-                if not enabled_only or item.enabled
+                if (not enabled_only or item.enabled)
+                and (enabled is None or item.enabled is enabled)
+                and (
+                    not needle
+                    or needle in (item.display_name or "").lower()
+                    or needle in item.issuer.lower()
+                )
             ]
             items.sort(key=lambda item: ((item.display_name or "").lower(), item.id))
             return apply_offset_page(items, limit=limit, offset=offset)
@@ -68,7 +87,13 @@ class MemoryProviderStore:
 
 class SqlProviderStore:
     def list_providers(
-        self, *, enabled_only: bool = False, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        enabled_only: bool = False,
+        q: str | None = None,
+        enabled: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> tuple[list[ProviderRecord], int]:
         with session_scope() as session:
             count_stmt = select(func.count()).select_from(IdentityProviderRow)
@@ -76,6 +101,17 @@ class SqlProviderStore:
             if enabled_only:
                 count_stmt = count_stmt.where(IdentityProviderRow.enabled.is_(True))
                 stmt = stmt.where(IdentityProviderRow.enabled.is_(True))
+            if enabled is not None:
+                count_stmt = count_stmt.where(IdentityProviderRow.enabled == enabled)
+                stmt = stmt.where(IdentityProviderRow.enabled == enabled)
+            needle = (q or "").strip()
+            if needle:
+                clause = or_(
+                    IdentityProviderRow.display_name.icontains(needle, autoescape=True),
+                    IdentityProviderRow.issuer.icontains(needle, autoescape=True),
+                )
+                count_stmt = count_stmt.where(clause)
+                stmt = stmt.where(clause)
             total = int(session.scalar(count_stmt) or 0)
             stmt = apply_sql_page(
                 stmt.order_by(IdentityProviderRow.display_name, IdentityProviderRow.id),

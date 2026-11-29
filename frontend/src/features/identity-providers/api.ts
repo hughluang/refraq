@@ -3,23 +3,27 @@ import type { OffsetPage, PageQuery } from "@/lib/pagination";
 import type {
   ClaimPendingBody,
   IdentityProvider,
-  IdentityProviderProtocol,
-  IdentityProviderSpec,
   IdentityProviderTestResult,
   IdentityProviderWrite,
   PendingFederatedIdentity,
   ScimToken,
 } from "@/features/identity-providers/types";
 
-function pageSuffix(params?: PageQuery): string {
+function pageSuffix(
+  params?: PageQuery & { q?: string; enabled?: boolean },
+): string {
   const qs = new URLSearchParams();
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
+  if (params?.q) qs.set("q", params.q);
+  if (params?.enabled != null) qs.set("enabled", String(params.enabled));
   const query = qs.toString();
   return query ? `?${query}` : "";
 }
 
-export function listIdentityProviders(params?: PageQuery) {
+export function listIdentityProviders(
+  params?: PageQuery & { q?: string; enabled?: boolean },
+) {
   return apiClient<OffsetPage<IdentityProvider>>(
     `/identity-providers${pageSuffix(params)}`,
   );
@@ -29,13 +33,15 @@ export function getIdentityProvider(id: string) {
   return apiClient<{ provider: IdentityProvider }>(`/identity-providers/${id}`);
 }
 
-export function getIdentityProviderSpec(
-  protocol: IdentityProviderProtocol = "oidc",
-) {
-  return apiClient<{
-    protocol: IdentityProviderProtocol;
-    spec: IdentityProviderSpec;
-  }>(`/identity-providers/spec?protocol=${encodeURIComponent(protocol)}`);
+export function discoverIdentityProviderPreview(issuer: string) {
+  return apiClient<IdentityProviderTestResult>(
+    "/identity-providers/discover-preview",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ issuer }),
+    },
+  );
 }
 
 export function createIdentityProvider(body: IdentityProviderWrite) {
@@ -49,11 +55,9 @@ export function createIdentityProvider(body: IdentityProviderWrite) {
 export function patchIdentityProvider(
   id: string,
   body: Partial<IdentityProviderWrite>,
-  options?: { disableBoundUsers?: boolean },
 ) {
-  const qs = options?.disableBoundUsers ? "?disable_bound_users=true" : "";
   return apiClient<{ provider: IdentityProvider }>(
-    `/identity-providers/${id}${qs}`,
+    `/identity-providers/${id}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -69,13 +73,9 @@ export function testIdentityProvider(id: string) {
   );
 }
 
-export function deleteIdentityProvider(
-  id: string,
-  disableBoundUsers = false,
-) {
-  const qs = disableBoundUsers ? "?disable_bound_users=true" : "";
+export function deleteIdentityProvider(id: string) {
   return apiClient<{ bound_user_count: number }>(
-    `/identity-providers/${id}${qs}`,
+    `/identity-providers/${id}`,
     { method: "DELETE" },
   );
 }

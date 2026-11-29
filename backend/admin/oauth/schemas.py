@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field
 from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
 
-AuthMethod = Literal["private_key_jwt", "client_secret_basic", "client_secret_post"]
+AuthMethod = Literal[
+    "private_key_jwt",
+    "client_secret",
+    "client_secret_basic",
+    "client_secret_post",
+]
 
 
 class OAuthClientCreateIn(BaseModel):
@@ -49,6 +54,8 @@ class OAuthClientOut(BaseModel):
     name: str
     description: str | None
     provider_id: str
+    provider_name: str | None = None
+    provider_issuer: str | None = None
     enabled: bool
     token_endpoint_auth_method: AuthMethod
     jwks: dict[str, Any] | None
@@ -76,3 +83,22 @@ class OAuthClientSecretResponse(BaseModel):
 
 class OAuthClientList(OffsetPage[OAuthClientOut]):
     pass
+
+
+class OAuthCatalogPermissionOut(BaseModel):
+    key: str
+    description: str
+
+
+class OAuthCatalogSurfaceOut(BaseModel):
+    id: str
+    path: str
+    resource_uri: str | None = None
+    metadata_uri: str | None = None
+    scopes: list[OAuthCatalogPermissionOut]
+
+
+class OAuthDelegationCatalogOut(BaseModel):
+    issuer: str | None = None
+    token_endpoint: str | None = None
+    surfaces: list[OAuthCatalogSurfaceOut]

@@ -22,6 +22,7 @@ from backend.admin.federation.spec import (
 from backend.admin.permissions import GRANTING_PERMISSIONS
 from backend.admin.role_store import RoleRecord, RoleStore
 from backend.admin.roles import effective_permissions
+from backend.admin.subjects.store import SubjectStore
 from backend.core.secrets import SecretsDecryptError, decrypt_secret, encrypt_secret
 
 
@@ -61,17 +62,20 @@ def parse_oidc_config(data: dict[str, Any]) -> OidcConfig:
     _validate_oidc_document(document)
     config = OidcConfig.from_dict(document)
     config.issuer = normalize_issuer(config.issuer)
-    if "openid" not in config.scopes:
-        raise ProviderConfigInvalid("Scopes must include openid")
-    if "offline_access" in config.scopes:
-        raise ProviderConfigInvalid("Scopes must not include offline_access")
-    if config.auto_provision:
+    if config.console_sso_enabled:
+        if not config.client_id.strip():
+            raise ProviderConfigInvalid("client_id is required when console SSO is enabled")
+        if not config.client_secret:
+            raise ProviderConfigInvalid("client_secret is required when console SSO is enabled")
+        if "openid" not in config.scopes:
+            raise ProviderConfigInvalid("Scopes must include openid")
+        if "offline_access" in config.scopes:
+            raise ProviderConfigInvalid("Scopes must not include offline_access")
+    if config.admission_mode != "manual":
         if not config.default_role_id:
             raise ProviderConfigInvalid("auto_provision requires default_role_id")
-        if not config.group_allowlist:
+        if config.admission_mode == "auto_groups" and not config.group_allowlist:
             raise ProviderConfigInvalid("auto_provision requires group_allowlist")
-    if not config.client_secret:
-        raise ProviderConfigInvalid("client_secret is required")
     return config
 
 
@@ -82,10 +86,21 @@ def validate_default_role(role: RoleRecord | None) -> None:
         raise ProviderDefaultRoleForbidden()
 
 
-def validate_provider_config(config: OidcConfig, roles: RoleStore) -> None:
-    if not config.auto_provision:
-        return
-    validate_default_role(roles.get_by_id(config.default_role_id) if config.default_role_id else None)
+def validate_provider_config(
+    config: OidcConfig,
+    roles: RoleStore,
+    subjects: SubjectStore,
+) -> None:
+    if config.default_role_id:
+        validate_default_role(roles.get_by_id(config.default_role_id))
+    if config.group_mappings:
+        groups, _total = subjects.list_groups(limit=None, offset=0)
+        known_keys = {g.key for g in groups}
+        for mapping in config.group_mappings:
+            if mapping.group_key not in known_keys:
+                raise ProviderConfigInvalid(
+                    f"Unknown user group key '{mapping.group_key}'"
+                )
 
 
 def encrypt_config(config: OidcConfig) -> str:

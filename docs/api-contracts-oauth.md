@@ -25,6 +25,7 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/oauth-clients` | `oauth_client:read` | List OAuth Clients (**Offset Page**) |
+| `GET` | `/oauth-clients/catalog` | `oauth_client:read` | Authoritative catalog of surfaces, resource URIs, and allowed scopes |
 | `POST` | `/oauth-clients` | `oauth_client:write` | Create an OAuth Client (returns one-time `client_secret` for secret-based clients) |
 | `GET` | `/oauth-clients/{id}` | `oauth_client:read` | Read one OAuth Client |
 | `PATCH` | `/oauth-clients/{id}` | `oauth_client:write` | Update client configuration or enabled state |
@@ -42,6 +43,8 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
   "name": "System A Assistant",
   "description": "Delegated Entity MCP access for System A",
   "provider_id": "idp_0123456789ab",
+  "provider_name": "Corporate Login",
+  "provider_issuer": "https://idp.example.com",
   "enabled": true,
   "token_endpoint_auth_method": "private_key_jwt",
   "jwks": null,
@@ -72,6 +75,7 @@ Public path via Console rewrite: `POST /api/oauth/token`.
 ### 4.1 Client Authentication
 
 - `private_key_jwt`: form fields `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and `client_assertion=<JWT>` (optional `client_id` must match `sub`/`iss`).
+- `client_secret`: accepts either HTTP `Authorization: Basic <base64(client_id:client_secret)>` or form fields `client_id` and `client_secret`.
 - `client_secret_basic`: HTTP `Authorization: Basic <base64(client_id:client_secret)>`.
 - `client_secret_post`: form fields `client_id` and `client_secret`.
 
