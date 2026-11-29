@@ -90,3 +90,89 @@ def test_deleting_a_channel_drops_its_checkpoints() -> None:
         actor_token_id=None,
     )
     assert get_checkpoint_store().read(channel.id, "nd_read", "ent_d") is None
+
+
+def test_state_checkpoint_commits_durable_cursors_and_respects_stop_at_node() -> None:
+    from backend.channel.checkpoints import LocalCheckpoints
+    from backend.channel.nodes.state.checkpoint import NODE_TYPE as STATE_CHECKPOINT
+    from backend.channel.graph import validate
+    from backend.channel.nodes import list_node_types
+    from backend.tests.channel_hooks_fake import FakeHooks
+
+    class _FakeResolver:
+        self_channel_id = "chn_test"
+        def entity_head(self, entity_id: str): return None
+        def channel_exists(self, channel_id: str) -> bool: return False
+        def published_trigger_type(self, channel_id: str): return None
+        def published_subchannel_contract(self, channel_id: str): return None
+        def source_exists(self, source_id: str) -> bool: return False
+
+    hooks = FakeHooks()
+    hooks.checkpoints = LocalCheckpoints(
+        durable={("nd_changes", "ent_1"): CheckpointPosition(xact=10, seq=10)}
+    )
+    hooks.checkpoints.propose("nd_changes", "ent_1", CheckpointPosition(xact=20, seq=20))
+    hooks.checkpoints.propose("nd_other", "ent_2", CheckpointPosition(xact=30, seq=30))
+
+    # Filtered commit only advances nd_changes
+    res = STATE_CHECKPOINT.execute(
+        {"id": "nd_commit", "type": "state.checkpoint", "config": {"node_ids": ["nd_changes"]}},
+        hooks,
+    )
+    assert res.status == "succeeded"
+    assert res.output == {
+        "applied": True,
+        "committed": 1,
+        "cursors": [{"node_id": "nd_changes", "stream": "ent_1", "sequence": 20}],
+    }
+    assert hooks.checkpoints.durable("nd_changes", "ent_1") == CheckpointPosition(xact=20, seq=20)
+    assert hooks.checkpoints.durable("nd_other", "ent_2") is None
+
+    # Commit all remaining proposed cursors
+    res_all = STATE_CHECKPOINT.execute(
+        {"id": "nd_commit", "type": "state.checkpoint", "config": {}},
+        hooks,
+    )
+    assert res_all.status == "succeeded"
+    assert res_all.output["applied"] is True
+    assert hooks.checkpoints.durable("nd_other", "ent_2") == CheckpointPosition(xact=30, seq=30)
+
+    # stop_at_node_id blocks durable commit
+    stopped_hooks = FakeHooks()
+    stopped_hooks.checkpoints = LocalCheckpoints(stop_at_node_id="nd_commit")
+    stopped_hooks.checkpoints.propose("nd_changes", "ent_1", CheckpointPosition(xact=50, seq=50))
+    res_stopped = STATE_CHECKPOINT.execute(
+        {"id": "nd_commit", "type": "state.checkpoint", "config": {}},
+        stopped_hooks,
+    )
+    assert res_stopped.status == "succeeded"
+    assert res_stopped.output == {"applied": False, "committed": 0, "cursors": []}
+    assert stopped_hooks.checkpoints.durable("nd_changes", "ent_1") is None
+
+    # Graph validation rejects unknown or non-checkpoint node_ids
+    problems = validate(
+        {
+            "nodes": [
+                {"id": "nd_trig", "ref": "trig", "type": "trigger.manual", "name": "Start", "config": {}},
+                {
+                    "id": "nd_commit",
+                    "ref": "commit",
+                    "type": "state.checkpoint",
+                    "name": "Commit",
+                    "config": {"node_ids": ["nd_trig", "nd_missing"]},
+                },
+            ],
+            "edges": [
+                {
+                    "id": "e1",
+                    "source": {"node_id": "nd_trig", "port": "main"},
+                    "target": {"node_id": "nd_commit", "port": "main"},
+                }
+            ],
+            "settings": {},
+        },
+        _FakeResolver(),
+    )
+    codes = [(p.code, p.path) for p in problems]
+    assert ("CHANNEL_NODE_CONFIG_INVALID", ("node_ids", 0)) in codes
+    assert ("CHANNEL_NODE_CONFIG_INVALID", ("node_ids", 1)) in codes

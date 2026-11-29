@@ -13,6 +13,7 @@ from backend.channel.nodes.read.entity import NODE_TYPE as READ_ENTITY
 from backend.channel.nodes.read.source_query import NODE_TYPE as READ_SOURCE_QUERY
 from backend.channel.nodes.read.sql import NODE_TYPE as READ_SQL
 from backend.channel.nodes.spec import NodeType
+from backend.channel.nodes.state.checkpoint import NODE_TYPE as STATE_CHECKPOINT
 from backend.channel.nodes.state.variable import NODE_TYPE as STATE_VARIABLE
 from backend.channel.nodes.transform.code import NODE_TYPE as CODE
 from backend.channel.nodes.transform.deduplicate import NODE_TYPE as DEDUPLICATE
@@ -79,6 +80,7 @@ _CATALOG: tuple[NodeType, ...] = (
     VOLUME_DATASET_QUERY,
     VOLUME_MATERIALIZE,
     VOLUME_UNTIL,
+    STATE_CHECKPOINT,
     STATE_VARIABLE,
     WRITE_ENTITY,
     ACTION_CALL_CHANNEL,

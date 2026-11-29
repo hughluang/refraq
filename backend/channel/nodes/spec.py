@@ -7,7 +7,7 @@ imported from here.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -141,6 +141,10 @@ class CheckpointView(Protocol):
     def bound(self, node_id: str, stream: str) -> int: ...
 
     def propose(self, node_id: str, stream: str, position: Any) -> None: ...
+
+    def commit(
+        self, node_ids: Collection[str] | None = None
+    ) -> tuple[bool, list[Any]]: ...
 
 
 class ContainerBody(Protocol):

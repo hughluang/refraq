@@ -335,10 +335,19 @@ Changes Dataset configuration (`volume.changes_dataset`):
 | Field | Rule |
 | --- | --- |
 | `entity_id` | Required Business Entity id. `x-refraq-ref` is `entity` and `x-refraq-resolve` is `execution`, so publish does not require the id to exist. An id that does not resolve fails the execution with `CHANNEL_NODE_FAILED` and the message `Entity does not resolve` |
-| `columns` | Optional unique array of canonical column names (`sequence`, `operation`, `occurred_at`, `source`, `subject`, `physical_table`, `version_id`, `version_number`, `row_id`, `business_key`, `before`, `after`). Absent or empty writes all 12 columns. Omitting `before` and `after` skips full row-image projection while preserving access eligibility |
+| `shape` | `entries` (default) or `net`. `net` folds the scanned window by `(physical_table, projected Business Key)` or `(physical_table, row_id)` |
+| `columns` | Optional unique array of canonical column names for the selected `shape` (`sequence`, `operation`, `occurred_at`, `source`, `subject`, `physical_table`, `version_id`, `version_number`, `row_id`, `business_key`, `before`, `after` for `entries`; `first_sequence`, `last_sequence` in place of `sequence` for `net`). Absent or empty writes all canonical columns. Omitting `before` and `after` skips full row-image projection while preserving access eligibility |
 | `sources` | Optional array of `user`, `channel_run`, and `unattributed`, unique. Absent or empty returns every source. A filtered-out entry still advances the cursor and still counts toward `limit` |
 | `limit` | Integer from 1 to 10000000. Absent means 1000000. It counts change-log entries scanned, including an entry the source filter hides and an event with no visible side. There is no unlimited value |
 | `statement_timeout_sec` | Integer seconds from 1 to 3600. Absent means 300. Wall-clock limit of the whole load |
+
+Commit Checkpoints configuration (`state.checkpoint`):
+
+| Field | Rule |
+| --- | --- |
+| `node_ids` | Optional unique array of `read.changes` or `volume.changes_dataset` node ids in the graph. Absent or empty commits all checkpoints proposed so far in the run |
+
+Output is `{applied, committed, cursors}` where `cursors` is `[{node_id, stream, sequence}]`. Partial runs with `stop_at_node_id` return `applied: false, committed: 0, cursors: []`.
 
 Output is `{dataset, count, has_more}`, with `OutputView(kind="dataset", dataset="dataset", metrics=("count", "has_more"))`, and `refine` populates `dataset.properties.columns.const` with the selected columns in canonical order.
 
@@ -1232,7 +1241,7 @@ The read does not create, drop, or change a dataset, and it does not raise `CHAN
 | `CHANNEL_NODE_FAILED` | A node failed with `on_error` `stop`; the run record names the node and its error. A Code node sets `error_detail.reason` to `network`, `import`, `timeout`, `memory`, or `error` (and, for `error`, `type`, `message`, and `line`). A live Source query keeps the Controlled Query code in `error_detail.code` |
 | `CHANNEL_CHANGE_LOG_OFF` | A `read.changes` or `volume.changes_dataset` node read an entity whose effective change-log recording is off or missing. The message is `Change recording is off for this entity.` |
 | `CHANNEL_CHECKPOINT_INVALID` | A `read.changes` or `volume.changes_dataset` node's stored cursor is strictly behind the greatest deleted change-log position. The message is `Checkpoint is behind deleted change-log entries.` `ignore_checkpoints` true does not raise this code |
-| `CHANNEL_CHANGE_LOG_GROUPING_UNSAFE` | A `read.changes` node with `shape` `net` cannot group on a clear projected key of the version that declared it. A masked, withheld, or missing declared key fails the node. The message is `Net grouping has no clear projected identity.` The execution proposes nothing |
+| `CHANNEL_CHANGE_LOG_GROUPING_UNSAFE` | A `read.changes` or `volume.changes_dataset` node with `shape` `net` cannot group on a clear projected key of the version that declared it. A masked, withheld, or missing declared key fails the node. The message is `Net grouping has no clear projected identity.` The execution proposes nothing |
 | `CHANNEL_VALUE_TYPE_MISMATCH` | A template result does not match its declared value type |
 | `CHANNEL_OUTPUT_SCHEMA_MISMATCH` | A successful node output does not match its refined schema |
 | `CHANNEL_SANDBOX_FAILED` | The expression sandbox crashed or could not be restarted |

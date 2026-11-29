@@ -11,18 +11,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 
 from backend.admin.subjects import user_group_ids
 from backend.admin.user_store import UserRecord, ensure_system_user, get_user_store
-from backend.core.time import format_instant
+from backend.core.time import format_instant, utc_now
 from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.errors import EntityAccessCombinationLimit
 from backend.entity.access.facts import Person
 from backend.entity.access.masks import CLEAR
-from backend.entity.access.plan import load_head, load_policy
+from backend.entity.access.plan import Head, load_head, load_policy
 from backend.entity.access.service import _ensure_generated
 from backend.entity.access.store import get_access_store
 from backend.entity.change_log import (
@@ -35,7 +36,11 @@ from backend.entity.data.sql import set_write_timeouts
 from backend.entity.datasets import (
     analyze_on,
     copy_rows_on,
+    create_net_stage_on,
     create_table_on,
+    drop_relation,
+    drop_relation_on,
+    net_stage_relation,
     relation_size_on,
 )
 from backend.entity.entity_db import get_entity_engine
@@ -48,15 +53,22 @@ from backend.entity.history.bounds import _blank, _bound, _occurred_to_bound
 from backend.entity.history.cursor import HistoryLookup, resolve_history_lookup
 from backend.entity.history.incremental import (
     CHANGES_DATASET_COLUMNS,
+    CHANGES_DATASET_NET_COLUMNS,
     DATASET_COLUMN_PG_TYPES,
     ChangesDatasetColumn,
+    ChangesDatasetShape,
     IncrementalEvent,
+    IncrementalGroupingUnsafe,
+    IncrementalPlan,
     VersionMeta,
     compile_incremental_plan,
+    execute_net_nosides_page,
     execute_nosides_dataset_page,
     execute_with_sides_page,
+    finalize_net_dataset,
     format_dataset_rows,
     normalize_dataset_columns,
+    upsert_net_events,
 )
 from backend.entity.history.project import HistorySide, SideWork, project_sides
 from backend.entity.reference_binding import frozen_reference_bindings_cover
@@ -64,12 +76,15 @@ from backend.entity.service import change_log_tables
 
 __all__ = [
     "CHANGES_DATASET_COLUMNS",
+    "CHANGES_DATASET_NET_COLUMNS",
     "ChangesDatasetColumn",
+    "ChangesDatasetShape",
     "HistoryEvent",
     "HistoryPage",
     "HistorySide",
     "IncrementalDatasetResult",
     "IncrementalEvent",
+    "IncrementalGroupingUnsafe",
     "IncrementalPage",
     "IncrementalPosition",
     "clear_cell",
@@ -80,6 +95,7 @@ __all__ = [
 ]
 
 _INCREMENTAL_BATCH_SIZE = 10_000
+_NOSIDES_BATCH_SIZE = 50_000
 _SERVING_HEAD_PREDATES = (
     "Serving head predates reference snapshots; publish a new version"
 )
@@ -168,7 +184,9 @@ def read_history(
     from ``events``.
     """
     lookup = resolve_history_lookup(row_identity, version_id, row_id)
-    policy, outcome, person = _authorize(entity_id, user)
+    head = load_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    policy, outcome, person = _authorize(user, head=head, revision=revision)
     index = _versions(entity_id)
     if lookup.row_identity is not None and not _key_can_be_clear(index, outcome):
         raise EntityChangeLogQueryUnsupported()
@@ -234,7 +252,9 @@ def read_incremental(
     if limit < 1:
         raise ValueError("limit must be at least 1")
     user = ensure_system_user(get_user_store())
-    policy, outcome, person = _authorize(entity_id, user)
+    head = load_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    policy, outcome, person = _authorize(user, head=head, revision=revision)
     index = _versions(entity_id)
     plan = compile_incremental_plan(
         policy=policy,
@@ -289,6 +309,7 @@ def materialize_incremental_dataset(
     bound: int,
     limit: int,
     columns: Sequence[str] | None = None,
+    shape: ChangesDatasetShape = "entries",
     sources: Collection[str] | None = None,
     page_size: int = _INCREMENTAL_BATCH_SIZE,
     before_page: Callable[[], int | None] | None = None,
@@ -296,15 +317,15 @@ def materialize_incremental_dataset(
 ) -> IncrementalDatasetResult:
     """Materialize bounded incremental Change Log rows into ``relation``.
 
-    Resolves the platform System Identity access policy at the start of every
-    page. When ``before`` and ``after`` are omitted from ``columns``, each page
-    executes entirely inside PostgreSQL via ``INSERT INTO ... SELECT ...``.
+    Uses short per-page transactions on the entity database and caches compiled
+    System Identity plans across pages while ``(access_revision, head_version_id)``
+    and active grant expiries remain unchanged.
     """
     if limit < 1:
         raise ValueError("limit must be at least 1")
     if page_size < 1:
         raise ValueError("page_size must be at least 1")
-    selected = normalize_dataset_columns(columns)
+    selected = normalize_dataset_columns(columns, shape=shape)
     pg_columns = [(col, DATASET_COLUMN_PG_TYPES[col]) for col in selected]
 
     row_count = 0
@@ -312,6 +333,10 @@ def materialize_incremental_dataset(
     progress: IncrementalPosition | None = None
     has_more = False
     cursor_commit = None if after is None else after.commit_seq
+    user = ensure_system_user(get_user_store())
+    cache = _PagePlanCache(entity_id=entity_id, columns=selected, shape=shape)
+    stage_relation = net_stage_relation(relation) if shape == "net" else ""
+    stage_created = False
 
     with get_entity_engine().begin() as conn:
         if before_page is not None:
@@ -319,61 +344,95 @@ def materialize_incremental_dataset(
             if rem_ms is not None:
                 set_write_timeouts(conn, max(1, int(rem_ms)))
         copy_columns = create_table_on(conn, relation, pg_columns)
+        if shape == "net":
+            create_net_stage_on(conn, stage_relation)
+            stage_created = True
 
+    try:
         while scanned < limit:
             if scanned > 0 and before_page is not None:
-                rem_ms = before_page()
-                if rem_ms is not None:
-                    set_write_timeouts(conn, max(1, int(rem_ms)))
+                before_page()
 
-            user = ensure_system_user(get_user_store())
-            policy, outcome, person = _authorize(entity_id, user)
-            index = _versions(entity_id)
-            effective = read_effective(conn, entity_id)
-            if effective is None or not effective.recording:
-                raise ChangeLogOff()
-
-            plan = compile_incremental_plan(
-                policy=policy,
-                outcome=outcome,
-                person=person,
-                versions=index,
-                columns=selected,
+            plan = cache.resolve(user)
+            effective_page_size = (
+                _NOSIDES_BATCH_SIZE
+                if not plan.want_sides and page_size == _INCREMENTAL_BATCH_SIZE
+                else page_size
             )
-            batch_limit = min(page_size, limit - scanned)
-            if not plan.want_sides:
-                summary, inserted = execute_nosides_dataset_page(
-                    conn,
-                    plan,
-                    entity_id=entity_id,
-                    relation=relation,
-                    after_commit=cursor_commit,
-                    bound_commit=bound,
-                    page_limit=batch_limit,
-                    base_ord=row_count,
-                    sources=sources,
-                )
-                row_count += inserted
-            else:
-                summary, raw_events = execute_with_sides_page(
-                    conn,
-                    plan,
-                    entity_id=entity_id,
-                    after_commit=cursor_commit,
-                    bound_commit=bound,
-                    page_limit=batch_limit,
-                    sources=sources,
-                )
-                rows = format_dataset_rows(raw_events, selected)
-                if rows:
-                    copy_rows_on(
+            batch_limit = min(effective_page_size, limit - scanned)
+
+            with get_entity_engine().begin() as conn:
+                if before_page is not None:
+                    rem_ms = before_page()
+                    if rem_ms is not None:
+                        set_write_timeouts(conn, max(1, int(rem_ms)))
+                effective = read_effective(conn, entity_id)
+                if effective is None or not effective.recording:
+                    raise ChangeLogOff()
+
+                if shape == "net":
+                    if not plan.want_sides:
+                        summary = execute_net_nosides_page(
+                            conn,
+                            plan,
+                            entity_id=entity_id,
+                            net_stage_relation=stage_relation,
+                            after_commit=cursor_commit,
+                            bound_commit=bound,
+                            page_limit=batch_limit,
+                            base_ord=scanned,
+                            sources=sources,
+                        )
+                    else:
+                        summary, raw_events = execute_with_sides_page(
+                            conn,
+                            plan,
+                            entity_id=entity_id,
+                            after_commit=cursor_commit,
+                            bound_commit=bound,
+                            page_limit=batch_limit,
+                            sources=sources,
+                        )
+                        upsert_net_events(
+                            conn, stage_relation, raw_events, base_ord=scanned
+                        )
+                elif not plan.want_sides:
+                    summary, inserted = execute_nosides_dataset_page(
                         conn,
-                        relation,
-                        copy_columns,
-                        rows,
-                        start_ord=row_count + 1,
+                        plan,
+                        entity_id=entity_id,
+                        relation=relation,
+                        after_commit=cursor_commit,
+                        bound_commit=bound,
+                        page_limit=batch_limit,
+                        base_ord=row_count,
+                        sources=sources,
                     )
-                    row_count += len(rows)
+                    row_count += inserted
+                else:
+                    summary, raw_events = execute_with_sides_page(
+                        conn,
+                        plan,
+                        entity_id=entity_id,
+                        after_commit=cursor_commit,
+                        bound_commit=bound,
+                        page_limit=batch_limit,
+                        sources=sources,
+                    )
+                    rows = format_dataset_rows(raw_events, selected)
+                    if rows:
+                        copy_rows_on(
+                            conn,
+                            relation,
+                            copy_columns,
+                            rows,
+                            start_ord=row_count + 1,
+                        )
+                        row_count += len(rows)
+
+                page_bytes = relation_size_on(conn, relation)
+                if shape == "net":
+                    page_bytes += relation_size_on(conn, stage_relation)
 
             if summary.scanned_count == 0:
                 has_more = False
@@ -389,16 +448,31 @@ def materialize_incremental_dataset(
             scanned += summary.scanned_count
             has_more = summary.has_more
             if on_page_size is not None:
-                on_page_size(relation_size_on(conn, relation))
+                on_page_size(page_bytes)
             if not summary.has_more:
                 break
 
-        if before_page is not None:
-            rem_ms = before_page()
-            if rem_ms is not None:
-                set_write_timeouts(conn, max(1, int(rem_ms)))
-        analyze_on(conn, relation)
-        size = relation_size_on(conn, relation)
+        with get_entity_engine().begin() as conn:
+            if before_page is not None:
+                rem_ms = before_page()
+                if rem_ms is not None:
+                    set_write_timeouts(conn, max(1, int(rem_ms)))
+            if shape == "net":
+                row_count = finalize_net_dataset(
+                    conn, stage_relation, relation, selected
+                )
+                drop_relation_on(conn, stage_relation)
+                stage_created = False
+            analyze_on(conn, relation)
+            size = relation_size_on(conn, relation)
+        if shape == "net" and on_page_size is not None:
+            on_page_size(size)
+    finally:
+        if stage_created:
+            try:
+                drop_relation(stage_relation)
+            except Exception:  # noqa: BLE001
+                pass
 
     return IncrementalDatasetResult(
         row_count=row_count,
@@ -408,9 +482,58 @@ def materialize_incremental_dataset(
     )
 
 
-def _authorize(entity_id: str, user: UserRecord) -> tuple[Any, Any, Person]:
-    head = load_head(entity_id)
-    revision = get_access_store().revision(entity_id)
+@dataclass(slots=True)
+class _PagePlanCache:
+    entity_id: str
+    columns: tuple[ChangesDatasetColumn, ...]
+    shape: ChangesDatasetShape
+    revision: int | None = None
+    head_version_id: str | None = None
+    earliest_valid_until: datetime | None = None
+    plan: IncrementalPlan | None = None
+
+    def resolve(self, user: UserRecord) -> IncrementalPlan:
+        revision = get_access_store().revision(self.entity_id)
+        head = load_head(self.entity_id)
+        now = utc_now()
+        if (
+            self.plan is not None
+            and self.revision == revision
+            and self.head_version_id == head.version_id
+            and (
+                self.earliest_valid_until is None
+                or now < self.earliest_valid_until
+            )
+        ):
+            return self.plan
+        policy, outcome, person = _authorize(user, head=head, revision=revision)
+        index = _versions(self.entity_id)
+        plan = compile_incremental_plan(
+            policy=policy,
+            outcome=outcome,
+            person=person,
+            versions=index,
+            columns=self.columns,
+            shape=self.shape,
+        )
+        valid_untils = [
+            grant.valid_until
+            for grant in policy.grants
+            if grant.id in plan.active_ids and grant.valid_until is not None
+        ]
+        self.revision = revision
+        self.head_version_id = head.version_id
+        self.earliest_valid_until = min(valid_untils) if valid_untils else None
+        self.plan = plan
+        return plan
+
+
+def _authorize(
+    user: UserRecord,
+    *,
+    head: Head,
+    revision: int,
+) -> tuple[Any, Any, Person]:
     person = Person(
         user_id=user.id,
         role_id=user.role_id,

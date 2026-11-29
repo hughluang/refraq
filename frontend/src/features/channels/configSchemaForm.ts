@@ -13,7 +13,7 @@ export type SchemaObject = {
   maximum?: number;
   contentMediaType?: string;
   "x-refraq-dataset-reference"?: boolean;
-  allOf?: { if?: SchemaObject; then?: SchemaObject }[];
+  allOf?: { if?: SchemaObject; then?: SchemaObject; else?: SchemaObject }[];
   "x-refraq-ref"?: string;
   "x-refraq-resolve"?: string;
   "x-refraq-template"?: SchemaObject | { from: "entity_attribute" | "subchannel_input" };
@@ -40,7 +40,14 @@ export type FieldSpec = (
     }
   | { kind: "attribute"; key: string; required: boolean; allowEmpty: boolean }
   | { kind: "objectList"; key: string; required: boolean; description: string; fields: FieldSpec[] }
-  | { kind: "enumList"; key: string; required: boolean; options: string[]; description: string }
+  | {
+      kind: "enumList";
+      key: string;
+      required: boolean;
+      options: string[];
+      description: string;
+      optionBranches?: EnumListBranch[];
+    }
   | { kind: "stringList"; key: string; required: boolean; description: string }
   | {
       kind: "templateList";
@@ -89,15 +96,49 @@ export type FieldSpec = (
     }
 ) & { when?: FieldWhen };
 
+export type EnumListBranch = {
+  key: string;
+  values: readonly string[];
+  present: boolean;
+  thenOptions?: readonly string[];
+  elseOptions?: readonly string[];
+};
+
 export function fieldsFromSchema(schema: SchemaObject): FieldSpec[] {
   const properties = schema.properties ?? {};
   const required = new Set(schema.required ?? []);
   const gates = visibilityGates(schema);
+  const branches = enumListBranches(schema);
   return Object.entries(properties).map(([key, property]) => {
     const field = fieldFor(key, property, required.has(key));
+    const withBranches =
+      field.kind === "enumList" && branches.has(key)
+        ? { ...field, optionBranches: branches.get(key) }
+        : field;
     const when = gates.get(key);
-    return when ? { ...field, when } : field;
+    return when ? { ...withBranches, when } : withBranches;
   });
+}
+
+export function enumListOptions(
+  field: Extract<FieldSpec, { kind: "enumList" }>,
+  data: Record<string, unknown>,
+): string[] {
+  if (!field.optionBranches || field.optionBranches.length === 0) {
+    return field.options;
+  }
+  let allowed = [...field.options];
+  for (const branch of field.optionBranches) {
+    const current = data[branch.key];
+    const matched =
+      typeof current === "string" ? branch.values.includes(current) : !branch.present;
+    const branchOptions = matched ? branch.thenOptions : branch.elseOptions;
+    if (branchOptions) {
+      const set = new Set(branchOptions);
+      allowed = allowed.filter((item) => set.has(item));
+    }
+  }
+  return allowed;
 }
 
 export function fieldVisible(
@@ -313,6 +354,39 @@ function visibilityGates(schema: SchemaObject): Map<string, FieldWhen> {
     }
   }
   return gates;
+}
+
+function enumListBranches(schema: SchemaObject): Map<string, EnumListBranch[]> {
+  const map = new Map<string, EnumListBranch[]>();
+  for (const clause of schema.allOf ?? []) {
+    const test = clause.if;
+    if (!test?.properties) continue;
+    const entries = Object.entries(test.properties);
+    if (entries.length !== 1) continue;
+    const [control, rule] = entries[0] ?? [];
+    if (!control || !rule) continue;
+    const values = ruleValues(rule);
+    if (!values) continue;
+    const present = (test.required ?? []).includes(control);
+    const thenProps = clause.then?.properties ?? {};
+    const elseProps = clause.else?.properties ?? {};
+    const targets = new Set([...Object.keys(thenProps), ...Object.keys(elseProps)]);
+    for (const prop of targets) {
+      const thenEnum = thenProps[prop]?.items?.enum;
+      const elseEnum = elseProps[prop]?.items?.enum;
+      if (!thenEnum && !elseEnum) continue;
+      const list = map.get(prop) ?? [];
+      list.push({
+        key: control,
+        values,
+        present,
+        thenOptions: thenEnum,
+        elseOptions: elseEnum,
+      });
+      map.set(prop, list);
+    }
+  }
+  return map;
 }
 
 function nullWhileMatches(

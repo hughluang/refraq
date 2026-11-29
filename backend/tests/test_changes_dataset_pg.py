@@ -416,9 +416,21 @@ def test_changes_dataset_declares_a_bounded_volume_load() -> None:
         {"source": {"kind": "entity", "mirror_id": "mir_orders"}},
         {"source": {"kind": "mirror"}},
         {"source": {"kind": "mirror", "mirror_id": ""}},
+        {"entity_id": "ent_orders", "columns": ["first_sequence"]},
+        {"entity_id": "ent_orders", "shape": "entries", "columns": ["first_sequence"]},
+        {"entity_id": "ent_orders", "shape": "net", "columns": ["sequence"]},
     ):
         assert not validator.is_valid(config), config
-    assert "shape" not in schema["properties"]
+    assert validator.is_valid({"entity_id": "ent_orders", "shape": "net"})
+    assert validator.is_valid(
+        {
+            "entity_id": "ent_orders",
+            "shape": "net",
+            "columns": ["first_sequence", "last_sequence", "operation", "business_key"],
+        }
+    )
+    assert schema["properties"]["shape"]["enum"] == ["entries", "net"]
+    assert schema["properties"]["shape"]["default"] == "entries"
     assert "source" not in schema["properties"]
     limit = schema["properties"]["limit"]
     assert limit["type"] == "integer"
@@ -1454,3 +1466,193 @@ def test_projected_columns_with_sides_and_hash_mask_uses_exposure_owner_and_mask
     assert after_values["sku"] == "HASH1"
     assert after_values["note"] == expected_hash
     assert after_values["note"] != "secret-note"
+
+
+def _nested_loops(node: dict[str, object]) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    if node.get("Node Type") == "Nested Loop":
+        found.append(node)
+    for child in node.get("Plans", []) or []:
+        if isinstance(child, dict):
+            found.extend(_nested_loops(child))
+    return found
+
+
+def test_incremental_sql_plans_have_no_nested_loop_self_joins(fresh_datasets) -> None:
+    from backend.entity.history.incremental import (
+        _CARRY_ALL,
+        _common_ctes,
+        _clear_bk_sql,
+        _has_declared_bk_sql,
+        _version_meta_sql,
+        compile_incremental_plan,
+    )
+    from backend.entity.access.plan import load_head
+    from backend.entity.history.service import _authorize, _versions
+    from backend.entity.access.compiler import render_shape
+    from backend.admin.user_store import ensure_system_user
+    from dataclasses import replace
+
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    with engine.begin() as conn:
+        for idx in range(5):
+            _insert(conn, table, f"PLAN{idx}")
+            _update_qty(conn, table, f"PLAN{idx}", idx + 10)
+    bound = capture_bound(entity_id)
+    user = ensure_system_user(get_user_store())
+    policy, outcome, person = _authorize(
+        user,
+        head=load_head(entity_id),
+        revision=get_access_store().revision(entity_id),
+    )
+    versions = _versions(entity_id)
+
+    for cols, shape in (
+        (["operation", "physical_table", "business_key"], "entries"),
+        (["operation", "physical_table", "business_key"], "net"),
+        (None, "entries"),
+    ):
+        plan = compile_incremental_plan(
+            policy=policy,
+            outcome=outcome,
+            person=person,
+            versions=versions,
+            columns=cols,
+            shape=shape,
+        )
+        params: dict[str, object] = {}
+        cte_prefix = _common_ctes(
+            plan,
+            params,
+            entity_id=entity_id,
+            after_commit=None,
+            bound_commit=bound,
+            page_limit=100,
+            sources=None,
+        )
+        shape_sql = render_shape(
+            plan.pruned_shape,
+            replace(plan.policy, source_sql="typed_sides"),
+            acl=False,
+            active=plan.active_ids,
+            person=plan.person,
+            subject_values=plan.policy.subject_values.get(plan.person.user_id, {}),
+            at=plan.policy.now,
+            carry=_CARRY_ALL,
+            bind_subject=True,
+            grant_flags=True,
+        )
+        if shape == "entries" and not plan.want_sides:
+            _clear_bk_sql(plan, params)
+            _version_meta_sql(plan, params, table_expr="MAX(ss.physical_table)")
+            sql = (
+                f"{cte_prefix},\n"
+                f"projected_sides AS (\n{shape_sql}\n)\n"
+                "SELECT p.__chg_rn, COUNT(*) FROM projected_sides AS p GROUP BY p.__chg_rn"
+            )
+        elif shape == "net":
+            _clear_bk_sql(plan, params)
+            _has_declared_bk_sql(plan, params, table_expr="p.__chg_pt")
+            sql = (
+                f"{cte_prefix},\n"
+                f"projected_sides AS (\n{shape_sql}\n)\n"
+                "SELECT p.__chg_rn, COUNT(*) FROM projected_sides AS p GROUP BY p.__chg_rn"
+            )
+        else:
+            sql = (
+                f"{cte_prefix},\n"
+                f"projected_sides AS (\n{shape_sql}\n)\n"
+                "SELECT sum_cte.__sum_fetched, ps.__chg_rn "
+                "FROM summary AS sum_cte LEFT JOIN projected_sides AS ps ON TRUE "
+                "ORDER BY ps.__chg_rn, ps.__chg_side"
+            )
+        with engine.connect() as conn:
+            plan_json = conn.execute(text(f"EXPLAIN (FORMAT JSON) {sql}"), params).scalar_one()
+        loops = _nested_loops(plan_json[0]["Plan"])
+        for loop in loops:
+            # No Nested Loop may join on rn (e.g. b.rn = k.rn or p.__chg_rn = k.rn self-join).
+            assert "rn" not in str(loop.get("Join Filter", "")), (cols, shape, loop)
+
+
+def test_shape_net_folds_across_pages_matching_read_changes(fresh_datasets) -> None:
+    from backend.entity.history.service import materialize_incremental_dataset
+    from backend.entity.datasets import physical_relation
+
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    with engine.begin() as conn:
+        _insert(conn, table, "NET1")
+        _update_qty(conn, table, "NET1", 10)
+        _insert(conn, table, "NET2")
+    with engine.begin() as conn:
+        _delete_row(conn, table, "NET2")
+        _insert(conn, table, "NET3")
+        _delete_row(conn, table, "NET3")
+    with engine.begin() as conn:
+        _insert(conn, table, "NET3")
+        _update_qty(conn, table, "NET4", 99)
+
+    bound = capture_bound(entity_id)
+
+    for want_cols in (
+        ["first_sequence", "last_sequence", "operation", "physical_table", "business_key"],
+        None,
+    ):
+        ds_id = f"test_net_{uuid.uuid4().hex[:12]}"
+        relation = physical_relation(ds_id)
+        result = materialize_incremental_dataset(
+            entity_id,
+            relation,
+            after=None,
+            bound=bound,
+            limit=100,
+            columns=want_cols,
+            shape="net",
+            page_size=2,
+        )
+        assert not result.has_more
+        with engine.connect() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(text(f"SELECT * FROM {relation} ORDER BY _ord")).mappings()
+            ]
+        by_bk = {r["business_key"]: r for r in rows}
+        assert set(by_bk.keys()) == {"NET1", "NET3"}
+        assert by_bk["NET1"]["operation"] == "insert"
+        assert by_bk["NET1"]["first_sequence"] < by_bk["NET1"]["last_sequence"]
+        assert by_bk["NET3"]["operation"] == "insert"
+        if want_cols is None:
+            assert by_bk["NET1"]["after"]["values"]["qty"] == 10
+            assert by_bk["NET3"]["before"]["state"] == "absent"
+
+
+def test_shape_net_fails_when_business_key_is_masked(fresh_datasets) -> None:
+    from backend.entity.access.plan import load_head
+
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    head = load_head(entity_id)
+    bk_attr = next(fact for fact in head.facts if fact.name != "qty")
+    _restrict_system(entity_id, deny_columns=[bk_attr.attribute_id])
+    with engine.begin() as conn:
+        _insert(conn, table, "MASKED1")
+
+    bound = capture_bound(entity_id)
+    hooks = _hooks(bound, run_id="run_net_masked")
+    result = NODE_TYPE.execute(
+        {
+            "id": _NODE_ID,
+            "type": "volume.changes_dataset",
+            "config": {
+                "entity_id": entity_id,
+                "shape": "net",
+                "columns": ["first_sequence", "last_sequence", "operation", "business_key"],
+            },
+        },
+        hooks,
+    )
+    assert result.status == "failed"
+    assert result.error_code == "CHANNEL_CHANGE_LOG_GROUPING_UNSAFE"
+    assert result.error_message == "Net grouping has no clear projected identity."
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) is None
