@@ -10,7 +10,6 @@ import httpx
 from backend.admin.federation.errors import SsoAssertionRejected, SsoProviderUnavailable
 from backend.admin.federation.http_port import OidcHttpPort
 from backend.admin.federation.protocols.oidc.jwks import permitted_signing_algs
-from backend.admin.federation.spec import ProviderRecord
 
 DISCOVERY_TIMEOUT_SEC = 8.0
 
@@ -56,14 +55,14 @@ def _get_json(url: str, *, http: OidcHttpPort | None) -> dict[str, Any]:
     return data
 
 
-def discover(
-    provider: ProviderRecord,
+def discover_issuer(
+    expected_issuer: str,
     *,
     http: OidcHttpPort | None = None,
 ) -> OidcDiscovery:
-    data = _get_json(discovery_url(provider.issuer), http=http)
+    data = _get_json(discovery_url(expected_issuer), http=http)
     issuer = data.get("issuer")
-    if not isinstance(issuer, str) or issuer != provider.issuer:
+    if not isinstance(issuer, str) or issuer != expected_issuer:
         raise SsoAssertionRejected("OIDC discovery issuer does not match")
     authorization_endpoint = data.get("authorization_endpoint")
     token_endpoint = data.get("token_endpoint")

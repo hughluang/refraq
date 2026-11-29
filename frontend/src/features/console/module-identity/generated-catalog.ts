@@ -96,9 +96,9 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     "icon": "plug",
     "routes": {
       "list": "/console/identity-providers",
-      "create": null,
-      "edit": null,
-      "show": null,
+      "create": "/console/identity-providers/new",
+      "edit": "/console/identity-providers/:id/edit",
+      "show": "/console/identity-providers/:id",
       "aliases": []
     },
     "actions": {
@@ -106,7 +106,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "create": "identity_providers:write",
       "edit": "identity_providers:write",
       "delete": "identity_providers:write",
-      "show": null,
+      "show": "identity_providers:read",
       "sample": null
     }
   },

@@ -18,7 +18,7 @@ from backend.admin.deps import (
 )
 from backend.admin.errors import AuthAccountDisabled, AuthConsoleAccessRequired
 from backend.admin.federation.binding_store import BindingStore, get_binding_store
-from backend.admin.federation.config import protocol_spec
+from backend.admin.federation.config import normalize_issuer, protocol_spec
 from backend.admin.federation.errors import (
     ProviderNotFound,
     SsoAssertionRejected,
@@ -33,7 +33,7 @@ from backend.admin.federation.handoff_store import (
 )
 from backend.admin.federation.pending_store import PendingStore, get_pending_store
 from backend.admin.federation.provider_store import ProviderStore, get_provider_store
-from backend.admin.federation.protocols.oidc.discovery import discover
+from backend.admin.federation.protocols.oidc.discovery import discover_issuer
 from backend.admin.federation.schemas import (
     ClaimPendingIn,
     ClaimPendingResponse,
@@ -42,6 +42,7 @@ from backend.admin.federation.schemas import (
     PendingOut,
     ProviderCreateIn,
     ProviderDeleteResponse,
+    ProviderDiscoverPreviewIn,
     ProviderList,
     ProviderOut,
     ProviderPatchIn,
@@ -69,7 +70,9 @@ from backend.admin.oauth.runtime_store import (
     OAuthRuntimeStore,
     get_oauth_runtime_store,
 )
+from backend.admin.oauth.store import OAuthClientStore, get_oauth_client_store
 from backend.admin.parameters import admin_session_ttl_hours
+from backend.admin.scim.store import ScimStore, get_scim_store
 from backend.admin.system_parameters import resolve_int
 from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.session_store import SessionStore, get_session_store
@@ -95,18 +98,25 @@ def _browser_origin(request: Request) -> str | None:
     return f"{proto}://{host}"
 
 
-def _callback_uri(request: Request, provider_id: str) -> str | None:
+def _fixed_callback_uri(request: Request) -> str | None:
     origin = _browser_origin(request)
     if origin is None:
         return None
-    return f"{origin}/api/auth/sso/{provider_id}/callback"
+    return f"{origin}/api/auth/sso/callback"
 
 
 def _login_error(code: str) -> RedirectResponse:
     return RedirectResponse(url=f"/login?{urlencode({'error': code})}", status_code=302)
 
 
-def _provider_out(item: ProviderRecord, bound_user_count: int) -> ProviderOut:
+def _provider_out(
+    item: ProviderRecord,
+    bound_user_count: int,
+    *,
+    oauth_client_count: int = 0,
+    active_scim_token_count: int = 0,
+    callback_url: str | None = None,
+) -> ProviderOut:
     config = item.config
     return ProviderOut(
         id=item.id,
@@ -114,6 +124,8 @@ def _provider_out(item: ProviderRecord, bound_user_count: int) -> ProviderOut:
         display_name=item.display_name,
         issuer=item.issuer,
         enabled=item.enabled,
+        console_sso_enabled=config.console_sso_enabled,
+        admission_mode=config.admission_mode,
         auto_provision=config.auto_provision,
         group_claim=config.group_claim,
         group_allowlist=list(config.group_allowlist),
@@ -130,6 +142,9 @@ def _provider_out(item: ProviderRecord, bound_user_count: int) -> ProviderOut:
         client_id=config.client_id,
         client_secret_configured=bool(config.client_secret),
         bound_user_count=bound_user_count,
+        oauth_client_count=oauth_client_count,
+        active_scim_token_count=active_scim_token_count,
+        callback_url=callback_url,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
@@ -146,6 +161,7 @@ def public_providers(
                 id=item.id, display_name=item.display_name, protocol=item.protocol
             )
             for item in items
+            if item.config.console_sso_enabled
         ]
     )
 
@@ -158,10 +174,10 @@ async def start_login(
     store: ProviderStore = Depends(get_provider_store),
 ) -> RedirectResponse:
     item = store.get(provider_id)
-    if item is None or not item.enabled:
+    if item is None or not item.enabled or not item.config.console_sso_enabled:
         audit_sso_reject(provider_id=provider_id, reason="provider_unavailable")
         return _login_error("AUTH_SSO_PROVIDER_UNAVAILABLE")
-    callback = _callback_uri(request, provider_id)
+    callback = _fixed_callback_uri(request)
     if callback is None:
         audit_sso_reject(provider_id=provider_id, reason="callback_origin_invalid")
         return _login_error("AUTH_SSO_PROVIDER_UNAVAILABLE")
@@ -190,35 +206,39 @@ async def start_login(
     return redirect
 
 
-@router.get("/auth/sso/{provider_id}/callback")
-async def callback(
-    provider_id: str,
+async def _handle_sso_callback(
+    *,
+    expected_provider_id: str | None,
     request: Request,
-    code: str | None = None,
-    state: str | None = None,
-    iss: str | None = None,
-    refraq_sso: str | None = Cookie(default=None, alias=HANDOFF_COOKIE_NAME),
-    store: ProviderStore = Depends(get_provider_store),
-    users: UserStore = Depends(get_user_store),
-    roles: RoleStore = Depends(get_role_store),
-    sessions: SessionStore = Depends(get_session_store),
-    bindings: BindingStore = Depends(get_binding_store),
-    pending: PendingStore = Depends(get_pending_store),
-    subjects: SubjectStore = Depends(get_subject_store),
+    code: str | None,
+    state: str | None,
+    iss: str | None,
+    refraq_sso: str | None,
+    store: ProviderStore,
+    users: UserStore,
+    roles: RoleStore,
+    sessions: SessionStore,
+    bindings: BindingStore,
+    pending: PendingStore,
+    subjects: SubjectStore,
 ) -> Response:
     def _clear(target: RedirectResponse) -> RedirectResponse:
         target.delete_cookie(HANDOFF_COOKIE_NAME, **session_cookie_attrs(request))
         return target
 
+    audit_pid = expected_provider_id or "unknown"
     if not state or not code or not refraq_sso or refraq_sso != state:
-        audit_sso_reject(provider_id=provider_id, reason="handoff_invalid")
+        audit_sso_reject(provider_id=audit_pid, reason="handoff_invalid")
         return _clear(_login_error("AUTH_SSO_HANDOFF_INVALID"))
     handoff = get_handoff_store().pop(state)
-    if handoff is None or handoff.provider_id != provider_id:
-        audit_sso_reject(provider_id=provider_id, reason="handoff_invalid")
+    if handoff is None or (
+        expected_provider_id is not None and handoff.provider_id != expected_provider_id
+    ):
+        audit_sso_reject(provider_id=audit_pid, reason="handoff_invalid")
         return _clear(_login_error("AUTH_SSO_HANDOFF_INVALID"))
+    provider_id = handoff.provider_id
     item = store.get(provider_id)
-    if item is None or not item.enabled:
+    if item is None or not item.enabled or not item.config.console_sso_enabled:
         audit_sso_reject(provider_id=provider_id, reason="provider_unavailable")
         return _clear(_login_error("AUTH_SSO_PROVIDER_UNAVAILABLE"))
     try:
@@ -267,6 +287,71 @@ async def callback(
     return redirect
 
 
+@router.get("/auth/sso/callback")
+async def callback_fixed(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    iss: str | None = None,
+    refraq_sso: str | None = Cookie(default=None, alias=HANDOFF_COOKIE_NAME),
+    store: ProviderStore = Depends(get_provider_store),
+    users: UserStore = Depends(get_user_store),
+    roles: RoleStore = Depends(get_role_store),
+    sessions: SessionStore = Depends(get_session_store),
+    bindings: BindingStore = Depends(get_binding_store),
+    pending: PendingStore = Depends(get_pending_store),
+    subjects: SubjectStore = Depends(get_subject_store),
+) -> Response:
+    return await _handle_sso_callback(
+        expected_provider_id=None,
+        request=request,
+        code=code,
+        state=state,
+        iss=iss,
+        refraq_sso=refraq_sso,
+        store=store,
+        users=users,
+        roles=roles,
+        sessions=sessions,
+        bindings=bindings,
+        pending=pending,
+        subjects=subjects,
+    )
+
+
+@router.get("/auth/sso/{provider_id}/callback")
+async def callback(
+    provider_id: str,
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    iss: str | None = None,
+    refraq_sso: str | None = Cookie(default=None, alias=HANDOFF_COOKIE_NAME),
+    store: ProviderStore = Depends(get_provider_store),
+    users: UserStore = Depends(get_user_store),
+    roles: RoleStore = Depends(get_role_store),
+    sessions: SessionStore = Depends(get_session_store),
+    bindings: BindingStore = Depends(get_binding_store),
+    pending: PendingStore = Depends(get_pending_store),
+    subjects: SubjectStore = Depends(get_subject_store),
+) -> Response:
+    return await _handle_sso_callback(
+        expected_provider_id=provider_id,
+        request=request,
+        code=code,
+        state=state,
+        iss=iss,
+        refraq_sso=refraq_sso,
+        store=store,
+        users=users,
+        roles=roles,
+        sessions=sessions,
+        bindings=bindings,
+        pending=pending,
+        subjects=subjects,
+    )
+
+
 @router.get("/identity-providers/spec", response_model=ProviderSpecResponse)
 def provider_protocol_spec(
     protocol: str = "oidc",
@@ -275,16 +360,52 @@ def provider_protocol_spec(
     return ProviderSpecResponse(protocol="oidc", spec=protocol_spec(protocol))
 
 
+@router.post("/identity-providers/discover-preview", response_model=ProviderTestResponse)
+def discover_preview(
+    payload: ProviderDiscoverPreviewIn,
+    _caller: UserRecord = Depends(require_permission("identity_providers:write")),
+) -> ProviderTestResponse:
+    issuer = normalize_issuer(payload.issuer.strip().rstrip("/"))
+    metadata = discover_issuer(issuer)
+    return ProviderTestResponse(
+        issuer=metadata.issuer,
+        authorization_endpoint=metadata.authorization_endpoint,
+        token_endpoint=metadata.token_endpoint,
+        jwks_uri=metadata.jwks_uri,
+        authorization_response_iss_parameter_supported=(
+            metadata.authorization_response_iss_parameter_supported
+        ),
+        group_claim="groups",
+    )
+
+
 @router.get("/identity-providers", response_model=ProviderList)
 def list_providers(
+    request: Request,
+    q: str | None = Query(default=None),
+    enabled: bool | None = Query(default=None),
     _caller: UserRecord = Depends(require_permission("identity_providers:read")),
     store: ProviderStore = Depends(get_provider_store),
     bindings: BindingStore = Depends(get_binding_store),
+    oauth_clients: OAuthClientStore = Depends(get_oauth_client_store),
+    scim_store: ScimStore = Depends(get_scim_store),
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
 ) -> ProviderList:
-    records, total = store.list_providers(limit=page.limit, offset=page.offset)
+    records, total = store.list_providers(
+        q=q, enabled=enabled, limit=page.limit, offset=page.offset
+    )
+    callback_url = _fixed_callback_uri(request)
     items = [
-        _provider_out(item, len(bindings.list_for_issuer(item.issuer))) for item in records
+        _provider_out(
+            item,
+            len(bindings.list_for_issuer(item.issuer)),
+            oauth_client_count=oauth_clients.list_page(
+                provider_id=item.id, limit=1, offset=0
+            )[1],
+            active_scim_token_count=len(scim_store.list_tokens(item.id)),
+            callback_url=callback_url,
+        )
+        for item in records
     ]
     return ProviderList(items=items, total=total, limit=page.limit, offset=page.offset)
 
@@ -292,9 +413,11 @@ def list_providers(
 @router.post("/identity-providers", response_model=ProviderResponse)
 def create(
     payload: ProviderCreateIn,
+    request: Request,
     caller: UserRecord = Depends(require_permission("identity_providers:write")),
     store: ProviderStore = Depends(get_provider_store),
     roles: RoleStore = Depends(get_role_store),
+    subjects: SubjectStore = Depends(get_subject_store),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> ProviderResponse:
     item = create_provider(
@@ -306,22 +429,39 @@ def create(
         config_data=payload.config_payload(),
         actor_user_id=caller.id,
         actor_token_id=actor_token_id,
+        subjects=subjects,
     )
-    return ProviderResponse(provider=_provider_out(item, 0))
+    return ProviderResponse(
+        provider=_provider_out(
+            item,
+            0,
+            callback_url=_fixed_callback_uri(request),
+        )
+    )
 
 
 @router.get("/identity-providers/{provider_id}", response_model=ProviderResponse)
 def get_provider(
     provider_id: str,
+    request: Request,
     _caller: UserRecord = Depends(require_permission("identity_providers:read")),
     store: ProviderStore = Depends(get_provider_store),
     bindings: BindingStore = Depends(get_binding_store),
+    oauth_clients: OAuthClientStore = Depends(get_oauth_client_store),
+    scim_store: ScimStore = Depends(get_scim_store),
 ) -> ProviderResponse:
     item = store.get(provider_id)
     if item is None:
         raise ProviderNotFound()
+    _, client_count = oauth_clients.list_page(provider_id=item.id, limit=1, offset=0)
     return ProviderResponse(
-        provider=_provider_out(item, len(bindings.list_for_issuer(item.issuer)))
+        provider=_provider_out(
+            item,
+            len(bindings.list_for_issuer(item.issuer)),
+            oauth_client_count=client_count,
+            active_scim_token_count=len(scim_store.list_tokens(item.id)),
+            callback_url=_fixed_callback_uri(request),
+        )
     )
 
 
@@ -329,6 +469,7 @@ def get_provider(
 def update_provider(
     provider_id: str,
     payload: ProviderPatchIn,
+    request: Request,
     caller: UserRecord = Depends(require_permission("identity_providers:write")),
     store: ProviderStore = Depends(get_provider_store),
     roles: RoleStore = Depends(get_role_store),
@@ -336,6 +477,9 @@ def update_provider(
     users: UserStore = Depends(get_user_store),
     sessions: SessionStore = Depends(get_session_store),
     oauth_runtime: OAuthRuntimeStore = Depends(get_oauth_runtime_store),
+    oauth_clients: OAuthClientStore = Depends(get_oauth_client_store),
+    scim_store: ScimStore = Depends(get_scim_store),
+    subjects: SubjectStore = Depends(get_subject_store),
     actor_token_id: str | None = Depends(get_actor_token_id),
     disable_bound_users: bool = False,
 ) -> ProviderResponse:
@@ -353,9 +497,17 @@ def update_provider(
         users=users,
         sessions=sessions,
         oauth_runtime=oauth_runtime,
+        subjects=subjects,
     )
+    _, client_count = oauth_clients.list_page(provider_id=item.id, limit=1, offset=0)
     return ProviderResponse(
-        provider=_provider_out(item, len(bindings.list_for_issuer(item.issuer)))
+        provider=_provider_out(
+            item,
+            len(bindings.list_for_issuer(item.issuer)),
+            oauth_client_count=client_count,
+            active_scim_token_count=len(scim_store.list_tokens(item.id)),
+            callback_url=_fixed_callback_uri(request),
+        )
     )
 
 
@@ -369,7 +521,7 @@ def test_provider(
     item = store.get(provider_id)
     if item is None:
         raise ProviderNotFound()
-    metadata = discover(item)
+    metadata = discover_issuer(item.issuer)
     persist_audit_event(
         actor_user_id=caller.id,
         actor_token_id=actor_token_id,
@@ -401,6 +553,7 @@ def remove_provider(
     roles: RoleStore = Depends(get_role_store),
     sessions: SessionStore = Depends(get_session_store),
     oauth_runtime: OAuthRuntimeStore = Depends(get_oauth_runtime_store),
+    oauth_clients: OAuthClientStore = Depends(get_oauth_client_store),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> ProviderDeleteResponse:
     count = delete_provider(
@@ -414,6 +567,7 @@ def remove_provider(
         disable_bound_users=disable_bound_users,
         actor_user_id=caller.id,
         actor_token_id=actor_token_id,
+        oauth_clients=oauth_clients,
     )
     return ProviderDeleteResponse(bound_user_count=count)
 

@@ -24,7 +24,7 @@ from backend.admin.federation.errors import (
 )
 from backend.admin.federation.http_port import OidcHttpPort
 from backend.admin.federation.protocols.oidc.claims import assertion_from_claims
-from backend.admin.federation.protocols.oidc.discovery import discover
+from backend.admin.federation.protocols.oidc.discovery import discover_issuer
 from backend.admin.federation.protocols.oidc.jwks import (
     ALLOWED_ALGS,
     find_key_in_jwks,
@@ -42,7 +42,11 @@ from backend.admin.oauth.errors import (
 from backend.admin.oauth.runtime_store import OAuthRuntimeStore
 from backend.admin.oauth.store import OAuthClientRecord, OAuthClientStore
 from backend.admin.parameters import oauth_access_token_ttl_sec
-from backend.admin.permissions import ALL_PERMISSIONS, GRANTING_PERMISSIONS
+from backend.admin.permissions import (
+    ALL_PERMISSIONS,
+    GRANTING_PERMISSIONS,
+    PERMISSION_DESCRIPTIONS,
+)
 from backend.admin.principal import ResourceSurface, VerifiedOrigin
 from backend.admin.role_store import RoleStore
 from backend.admin.roles import effective_permissions
@@ -58,7 +62,12 @@ ISSUED_TOKEN_TYPE_ACCESS = "urn:ietf:params:oauth:token-type:access_token"
 CLIENT_SECRET_PREFIX = "rfq_cs_"
 
 SUPPORTED_AUTH_METHODS: frozenset[str] = frozenset(
-    {"private_key_jwt", "client_secret_basic", "client_secret_post"}
+    {
+        "private_key_jwt",
+        "client_secret",
+        "client_secret_basic",
+        "client_secret_post",
+    }
 )
 SUPPORTED_GRANT_TYPES: frozenset[str] = frozenset(
     {GRANT_TYPE_ID_JAG, GRANT_TYPE_TOKEN_EXCHANGE}
@@ -163,6 +172,16 @@ def _validate_client_fields(
         raise OAuthClientConfigInvalid("allowed_scopes contains unknown permissions")
     if FORBIDDEN_DELEGATED_SCOPES.intersection(clean_scopes):
         raise OAuthClientScopeForbidden()
+
+    surface_ceiling: set[str] = set()
+    for surface_name in clean_surfaces:
+        surface_ceiling.update(ResourceSurface(surface_name).ceiling)
+    unsupported_for_surface = set(clean_scopes) - surface_ceiling
+    if unsupported_for_surface:
+        raise OAuthClientConfigInvalid(
+            "allowed_scopes contains permissions not supported on selected surfaces: "
+            + ", ".join(sorted(unsupported_for_surface))
+        )
 
     if token_ttl_sec is not None and not (60 <= token_ttl_sec <= 3600):
         raise OAuthClientConfigInvalid("token_ttl_sec must be between 60 and 3600")
@@ -480,7 +499,8 @@ def _authenticate_client(
         if (
             client is None
             or not client.enabled
-            or client.token_endpoint_auth_method != "client_secret_basic"
+            or client.token_endpoint_auth_method
+            not in {"client_secret", "client_secret_basic"}
             or not client.secret_hash
             or not hmac.compare_digest(client.secret_hash, _hash_secret(secret))
         ):
@@ -494,7 +514,8 @@ def _authenticate_client(
         if (
             client is None
             or not client.enabled
-            or client.token_endpoint_auth_method != "client_secret_post"
+            or client.token_endpoint_auth_method
+            not in {"client_secret", "client_secret_post"}
             or not client.secret_hash
             or not hmac.compare_digest(client.secret_hash, _hash_secret(req.client_secret))
         ):
@@ -725,7 +746,7 @@ def exchange_delegated_token(
         )
 
     try:
-        metadata = discover(provider, http=http)
+        metadata = discover_issuer(provider.issuer, http=http)
     except SsoProviderUnavailable as exc:
         raise OAuthTokenError(
             "temporarily_unavailable",
@@ -893,4 +914,38 @@ def protected_resource_metadata(
         "authorization_servers": [origin.oauth_issuer()],
         "bearer_methods_supported": ["header"],
         "scopes_supported": list(surface.advertised_scopes),
+    }
+
+
+def build_delegation_catalog(origin: VerifiedOrigin | None) -> dict[str, Any]:
+    surfaces: list[dict[str, Any]] = []
+    for surface in (
+        ResourceSurface.ENTITY_MCP,
+        ResourceSurface.METADATA_MCP,
+        ResourceSurface.API,
+    ):
+        allowed = surface.ceiling - FORBIDDEN_DELEGATED_SCOPES
+        scopes = [
+            {
+                "key": perm,
+                "description": PERMISSION_DESCRIPTIONS[perm],
+            }
+            for perm in ALL_PERMISSIONS
+            if perm in allowed
+        ]
+        surfaces.append(
+            {
+                "id": surface.value,
+                "path": surface.path,
+                "resource_uri": origin.resource_uri(surface) if origin else None,
+                "metadata_uri": (
+                    origin.protected_resource_metadata_uri(surface) if origin else None
+                ),
+                "scopes": scopes,
+            }
+        )
+    return {
+        "issuer": origin.oauth_issuer() if origin else None,
+        "token_endpoint": origin.oauth_token_endpoint() if origin else None,
+        "surfaces": surfaces,
     }

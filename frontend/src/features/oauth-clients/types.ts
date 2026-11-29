@@ -1,5 +1,6 @@
 export type OAuthAuthMethod =
   | "private_key_jwt"
+  | "client_secret"
   | "client_secret_basic"
   | "client_secret_post";
 
@@ -9,6 +10,8 @@ export type OAuthClient = {
   name: string;
   description: string | null;
   provider_id: string;
+  provider_name: string | null;
+  provider_issuer: string | null;
   enabled: boolean;
   token_endpoint_auth_method: OAuthAuthMethod;
   jwks: Record<string, unknown> | null;
@@ -38,4 +41,23 @@ export type OAuthClientWrite = {
   allowed_surfaces: string[];
   allowed_scopes: string[];
   token_ttl_sec?: number | null;
+};
+
+export type OAuthCatalogPermission = {
+  key: string;
+  description: string;
+};
+
+export type OAuthCatalogSurface = {
+  id: string;
+  path: string;
+  resource_uri: string | null;
+  metadata_uri: string | null;
+  scopes: OAuthCatalogPermission[];
+};
+
+export type OAuthDelegationCatalog = {
+  issuer: string | null;
+  token_endpoint: string | null;
+  surfaces: OAuthCatalogSurface[];
 };

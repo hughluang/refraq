@@ -1,5 +1,11 @@
-import type { JsonSchemaProperty } from "@/lib/json-schema";
 export type IdentityProviderProtocol = "oidc";
+export type AdmissionMode = "manual" | "auto_all" | "auto_groups";
+export type ScimSubjectSource = "external_id" | "user_name";
+
+export type GroupMapping = {
+  external_group: string;
+  group_key: string;
+};
 
 export type ScimToken = {
   id: string;
@@ -16,37 +22,23 @@ export type IdentityProvider = {
   display_name: string;
   issuer: string;
   enabled: boolean;
+  console_sso_enabled: boolean;
+  admission_mode: AdmissionMode;
   auto_provision: boolean;
   group_claim: string;
   group_allowlist: string[];
+  group_mappings: GroupMapping[];
+  scim_subject_source: ScimSubjectSource;
   default_role_id: string | null;
   scopes: string[];
   client_id: string;
   client_secret_configured: boolean;
   bound_user_count: number;
+  oauth_client_count: number;
+  active_scim_token_count: number;
+  callback_url: string | null;
   created_at: string | null;
   updated_at: string | null;
-};
-
-export type IdentityProviderSpec = {
-  $id?: string;
-  title?: string;
-  required?: string[];
-  properties?: Record<string, JsonSchemaProperty>;
-};
-
-export type IdentityProviderFormValues = {
-  display_name: string;
-  protocol: IdentityProviderProtocol;
-  enabled: boolean;
-  issuer: string;
-  client_id: string;
-  client_secret: string;
-  scopes: string;
-  auto_provision: boolean;
-  group_claim: string;
-  group_allowlist: string;
-  default_role_id: string | null;
 };
 
 export type IdentityProviderWrite = {
@@ -54,12 +46,16 @@ export type IdentityProviderWrite = {
   display_name: string;
   enabled: boolean;
   issuer?: string;
-  client_id: string;
+  console_sso_enabled: boolean;
+  client_id?: string;
   client_secret?: string;
   scopes?: string[];
+  admission_mode: AdmissionMode;
   auto_provision: boolean;
   group_claim?: string;
   group_allowlist?: string[];
+  group_mappings?: GroupMapping[];
+  scim_subject_source?: ScimSubjectSource;
   default_role_id?: string | null;
 };
 

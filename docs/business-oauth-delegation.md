@@ -36,13 +36,13 @@ An **OAuth Client** represents one trusted relying application registered under 
 | `client_id` | Server-issued `rfq_cid_` plus 16 lowercase hex characters, unique and immutable |
 | `name` | Trimmed, 1 to 128 characters |
 | `provider_id` | Foreign key to an existing Identity Provider (`ON DELETE RESTRICT`) |
-| `token_endpoint_auth_method` | `private_key_jwt`, `client_secret_basic`, or `client_secret_post` |
+| `token_endpoint_auth_method` | `client_secret` (recommended, accepts both HTTP Basic and form POST), `client_secret_basic`, `client_secret_post`, or `private_key_jwt` |
 | `jwks` / `jwks_uri` | Required (exactly one or both) for `private_key_jwt`; private key parameters (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`) are rejected |
-| `secret_hash` / `secret_prefix` | Generated on create or rotate for `client_secret_*` clients; plaintext `rfq_cs_...` returned once |
+| `secret_hash` / `secret_prefix` | Generated on create or rotate for `client_secret` / `client_secret_*` clients; plaintext `rfq_cs_...` returned once |
 | `allowed_grant_types` | Non-empty subset of `urn:ietf:params:oauth:grant-type:jwt-bearer` and `urn:ietf:params:oauth:grant-type:token-exchange` |
 | `allowed_subject_audiences` | Required and non-empty when `token-exchange` is allowed; matches upstream `subject_token` `aud` |
 | `allowed_surfaces` | Non-empty subset of `entity_mcp`, `metadata_mcp`, and `api` |
-| `allowed_scopes` | Non-empty subset of the fixed Permission catalog; must not contain `console:access`, `tokens:write`, or any granting permission (`users:write`, `roles:write`, `identity_providers:write`, `entity:access_manage`, `sources:access_manage`, `oauth_client:write`) |
+| `allowed_scopes` | Non-empty subset of the union of permissions allowed by `allowed_surfaces` (cannot contain `console:access`, `tokens:write`, granting permissions, or scopes outside the selected surfaces' ceilings) |
 | `token_ttl_sec` | Optional integer in `[60, 3600]`; defaults to System Parameter `oauth_access_token_ttl_sec` (seed `900`) |
 | `enabled` | Disabling a client immediately blocks exchanges and revokes its active Delegated Access Tokens |
 

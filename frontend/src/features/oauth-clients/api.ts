@@ -3,17 +3,30 @@ import type { OffsetPage, PageQuery } from "@/lib/pagination";
 import type {
   OAuthClient,
   OAuthClientWrite,
+  OAuthDelegationCatalog,
 } from "@/features/oauth-clients/types";
 
-export function listOAuthClients(params?: PageQuery & { q?: string }) {
+export function listOAuthClients(
+  params?: PageQuery & {
+    q?: string;
+    provider_id?: string;
+    enabled?: boolean;
+  },
+) {
   const qs = new URLSearchParams();
   if (params?.limit != null) qs.set("limit", String(params.limit));
   if (params?.offset != null) qs.set("offset", String(params.offset));
   if (params?.q) qs.set("q", params.q);
+  if (params?.provider_id) qs.set("provider_id", params.provider_id);
+  if (params?.enabled != null) qs.set("enabled", String(params.enabled));
   const query = qs.toString();
   return apiClient<OffsetPage<OAuthClient>>(
     `/oauth-clients${query ? `?${query}` : ""}`,
   );
+}
+
+export function getOAuthDelegationCatalog() {
+  return apiClient<OAuthDelegationCatalog>("/oauth-clients/catalog");
 }
 
 export function getOAuthClient(id: string) {

@@ -14,7 +14,7 @@ from backend.admin.federation.assertion import ExternalAssertion
 from backend.admin.federation.errors import SsoAssertionRejected, SsoProviderUnavailable
 from backend.admin.federation.http_port import OidcHttpPort
 from backend.admin.federation.protocols.oidc.claims import assertion_from_claims
-from backend.admin.federation.protocols.oidc.discovery import OidcDiscovery, discover
+from backend.admin.federation.protocols.oidc.discovery import OidcDiscovery, discover_issuer
 from backend.admin.federation.protocols.oidc.jwks import ALLOWED_ALGS, signing_key
 from backend.admin.federation.spec import ProviderRecord
 
@@ -35,7 +35,7 @@ def authorization_url(
     code_challenge: str,
     http: OidcHttpPort | None = None,
 ) -> str:
-    metadata = discover(provider, http=http)
+    metadata = discover_issuer(provider.issuer, http=http)
     scopes = " ".join(dict.fromkeys(["openid", *provider.config.scopes]))
     return metadata.authorization_endpoint + "?" + urlencode(
         {
@@ -114,7 +114,7 @@ def exchange(
     response_iss: str | None,
     http: OidcHttpPort | None = None,
 ) -> ExternalAssertion:
-    metadata = discover(provider, http=http)
+    metadata = discover_issuer(provider.issuer, http=http)
     _require_iss_match(metadata, provider.issuer, response_iss)
     form_data = {
         "grant_type": "authorization_code",

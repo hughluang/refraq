@@ -20,6 +20,7 @@ from backend.admin.federation.errors import (
     FederationPasswordRequired,
     PendingIdentityExpired,
     PendingIdentityNotFound,
+    ProviderInUse,
     ProviderIssuerDuplicate,
     ProviderIssuerImmutable,
     ProviderNotFound,
@@ -40,6 +41,7 @@ from backend.admin.federation.spec import BindingRecord, ProviderRecord, SUPPORT
 from backend.admin.federation.transaction import federation_transaction
 from backend.admin.lifecycle import disable_user
 from backend.admin.oauth.runtime_store import OAuthRuntimeStore
+from backend.admin.oauth.store import OAuthClientStore
 from backend.admin.role_store import RoleStore
 from backend.admin.roles import is_last_local_active_super_admin
 from backend.admin.security import hash_password
@@ -84,6 +86,7 @@ def create_provider(
     *,
     store: ProviderStore,
     roles: RoleStore,
+    subjects: SubjectStore,
     protocol: str,
     display_name: str,
     enabled: bool,
@@ -94,7 +97,7 @@ def create_provider(
     if protocol not in SUPPORTED_PROTOCOLS:
         raise ProviderProtocolUnsupported()
     config = parse_oidc_config(config_data)
-    validate_provider_config(config, roles)
+    validate_provider_config(config, roles, subjects)
     if store.get_by_issuer(config.issuer) is not None:
         raise ProviderIssuerDuplicate()
     now = utc_now()
@@ -157,6 +160,7 @@ def patch_provider(
     *,
     store: ProviderStore,
     roles: RoleStore,
+    subjects: SubjectStore,
     provider_id: str,
     display_name: str | None,
     enabled: bool | None,
@@ -179,8 +183,15 @@ def patch_provider(
                 merged[key] = value
         if not config_data.get("client_secret"):
             merged["client_secret"] = existing.config.client_secret
+        if "admission_mode" in config_data and "auto_provision" not in config_data:
+            merged["auto_provision"] = config_data["admission_mode"] != "manual"
+        elif "auto_provision" in config_data and "admission_mode" not in config_data:
+            if config_data["auto_provision"] is False:
+                merged["admission_mode"] = "manual"
+            elif merged.get("admission_mode") == "manual":
+                merged["admission_mode"] = "auto_groups"
     config = parse_oidc_config(merged)
-    validate_provider_config(config, roles)
+    validate_provider_config(config, roles, subjects)
     if config.issuer != existing.issuer:
         raise ProviderIssuerImmutable()
     other = store.get_by_issuer(config.issuer)
@@ -245,6 +256,7 @@ def delete_provider(
     roles: RoleStore,
     sessions: SessionStore,
     oauth_runtime: OAuthRuntimeStore,
+    oauth_clients: OAuthClientStore,
     provider_id: str,
     disable_bound_users: bool,
     actor_user_id: str | None,
@@ -253,6 +265,11 @@ def delete_provider(
     existing = store.get(provider_id)
     if existing is None:
         raise ProviderNotFound()
+    _, client_total = oauth_clients.list_page(
+        provider_id=provider_id, limit=1, offset=0
+    )
+    if client_total > 0:
+        raise ProviderInUse(client_total)
     bound = bindings.list_for_issuer(existing.issuer)
     disabled = 0
     if disable_bound_users:
