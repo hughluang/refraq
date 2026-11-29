@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -184,3 +185,77 @@ def test_source_query_node_uses_controlled_query(
     assert successes[0].detail["job_id"] == "job_channel_query"
     assert successes[0].detail["node_id"] == "nd_lookup"
     assert "super-secret-password" not in str(successes[0].detail)
+
+
+def test_source_query_decimals_survive_the_sandbox(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.admin.user_store import ensure_system_user, get_user_store
+    from backend.channel.nodes import list_node_types
+    from backend.channel.sandbox import SandboxSession
+    from backend.tests.channel_hooks_fake import FakeHooks
+
+    user = ensure_system_user(get_user_store())
+    hooks = FakeHooks(user=user, run_id="job_decimal", channel_id="chn_decimal")
+    execute = next(
+        item.execute for item in list_node_types() if item.type_id == "read.source_query"
+    )
+    connector = _RecordingConnector(
+        rows=[[Decimal("2021"), b"A"]],
+        columns=["n", "blob"],
+    )
+    monkeypatch.setattr(
+        "backend.metadata.connectors.runtime.get_connector",
+        lambda engine: connector,
+    )
+    for engine, key in (("postgresql", "mes-pg"), ("oracle", "mes-ora")):
+        source = _make_engine_source(client, key=key, engine=engine)
+        result = execute(_node(source["id"], "SELECT n, blob FROM work_order", 10), hooks)
+        assert result.status == "succeeded", result.error_message
+        assert result.output["rows"] == [{"n": "2021", "blob": "A"}]
+        with SandboxSession() as sandbox:
+            sandbox.set_context(channel={}, run={}, platform={})
+            sandbox.put_output(ref="lookup", name="Lookup", output=result.output)
+            assert sandbox.evaluate('self.lookup.output.rows[0]["n"]') == "2021"
+            assert sandbox.evaluate('self.lookup.output.rows[0]["blob"]') == "A"
+
+    binary = _RecordingConnector(rows=[[b"\xff"]], columns=["blob"])
+    monkeypatch.setattr(
+        "backend.metadata.connectors.runtime.get_connector",
+        lambda engine: binary,
+    )
+    source = _make_engine_source(client, key="mes-bin", engine="postgresql")
+    failed = execute(_node(source["id"], "SELECT blob FROM work_order", 10), hooks)
+    assert failed.status == "failed"
+    assert failed.error_code == "CHANNEL_NODE_FAILED"
+    assert failed.error_message == "SQL value is not valid UTF-8 text"
+
+
+def _make_engine_source(client: TestClient, *, key: str, engine: str) -> dict:
+    access: dict[str, Any] = {
+        "host": "127.0.0.1",
+        "username": "u",
+        "password": "super-secret-password",
+        "extra": {},
+    }
+    if engine == "oracle":
+        access.update(port=1521, ssl_mode="disable", service_name="ORCL", owner="APP")
+    else:
+        access.update(
+            port=5432,
+            ssl_mode="require",
+            database="MES",
+            schema="public",
+        )
+    response = client.post(
+        "/sources",
+        json={
+            "key": key,
+            "name": key,
+            "kind": "database",
+            "engine": engine,
+            "access": access,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["source"]

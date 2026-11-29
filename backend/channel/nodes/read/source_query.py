@@ -14,6 +14,7 @@ from backend.channel.nodes.spec import (
     OutputView,
     object_schema,
 )
+from backend.channel.sql_read import SqlReadError, jsonable_cell
 from backend.channel.values import LIST_OF_OBJECTS
 from backend.core.errors import AppError
 from backend.metadata.query.service import run_controlled_query
@@ -77,11 +78,35 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             error_message=exc.message,
             error_detail={"code": exc.code},
         )
-    rows = [dict(zip(outcome.columns, row)) for row in outcome.rows]
+    try:
+        rows = _json_rows(outcome)
+    except SqlReadError as exc:
+        return NodeResult(
+            status="failed",
+            error_code=exc.code,
+            error_message=exc.message,
+        )
     return NodeResult(
         status="succeeded",
         output={"rows": rows, "count": len(rows), "truncated": outcome.truncated},
     )
+
+
+def _json_rows(outcome: Any) -> list[dict[str, Any]]:
+    """Make every cell safe for the sandbox ``json.dumps`` of node output."""
+    declarations = outcome.declarations
+    rows: list[dict[str, Any]] = []
+    for raw in outcome.rows:
+        item: dict[str, Any] = {}
+        for index, column in enumerate(outcome.columns):
+            kind = None
+            if index < len(declarations):
+                declared = declarations[index].get("temporal_kind")
+                kind = declared if isinstance(declared, str) else None
+            value = raw[index] if index < len(raw) else None
+            item[column] = jsonable_cell(value, kind)
+        rows.append(item)
+    return rows
 
 
 NODE_TYPE = NodeType(

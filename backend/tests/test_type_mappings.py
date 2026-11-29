@@ -23,7 +23,7 @@ from backend.core.config import reset_settings_cache  # noqa: E402
 from backend.core.time import utc_now  # noqa: E402
 from backend.jobs.store import create_queued_job, get_job_store  # noqa: E402
 from backend.main import app  # noqa: E402
-from backend.metadata.catalog.normalized_type import canonicalize_native_type  # noqa: E402
+from backend.core.staging_types import canonicalize_native_type  # noqa: E402
 from backend.metadata.catalog.present import present_column  # noqa: E402
 from backend.metadata.catalog.views import ColumnView  # noqa: E402
 from backend.metadata.catalog.store import get_catalog_store  # noqa: E402

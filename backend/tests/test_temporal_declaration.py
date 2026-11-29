@@ -84,9 +84,9 @@ def _stream(monkeypatch, engine: str, native_type: str, *, nullable: bool | None
 
 def test_timestamp_with_precision_keeps_kind_and_normalized_type(monkeypatch) -> None:
     column = _stream(monkeypatch, "postgresql", "timestamp(3) with time zone")
-    assert column.temporal_kind == "timestamp_with_time_zone"
-    assert column.precision == 3
-    assert column.normalized_type == "timestamp"
+    assert column.staging_type.temporal_kind == "timestamp_with_time_zone"
+    assert column.staging_type.precision == 3
+    assert column.staging_type.normalized_type == "timestamp"
     assert column.nullable is None
 
 
@@ -115,7 +115,11 @@ def test_engine_and_native_type_choose_the_temporal_kind(monkeypatch) -> None:
     )
     for engine, native, kind, normalized, precision in cases:
         column = _stream(monkeypatch, engine, native)
-        assert (column.temporal_kind, column.normalized_type, column.precision) == (
+        assert (
+            column.staging_type.temporal_kind,
+            column.staging_type.normalized_type,
+            column.staging_type.precision,
+        ) == (
             kind,
             normalized,
             precision,
@@ -207,15 +211,15 @@ def _fake_copy(monkeypatch, wrote: list[object]) -> None:
 
 def test_oracle_date_is_a_local_datetime(monkeypatch) -> None:
     column = _stream(monkeypatch, "oracle", "DATE")
-    assert column.temporal_kind == "local_datetime"
-    assert column.normalized_type == "timestamp"
+    assert column.staging_type.temporal_kind == "local_datetime"
+    assert column.staging_type.normalized_type == "timestamp"
 
 
 def test_local_time_zone_keeps_its_own_kind(monkeypatch) -> None:
     column = _stream(monkeypatch, "oracle", "TIMESTAMP WITH LOCAL TIME ZONE")
-    assert column.temporal_kind == "timestamp_with_local_time_zone"
-    assert column.with_time_zone is False
-    assert column.normalized_type == "timestamp"
+    assert column.staging_type.temporal_kind == "timestamp_with_local_time_zone"
+    assert column.staging_type.with_time_zone is False
+    assert column.staging_type.normalized_type == "timestamp"
 
 
 def _forbid_sql(monkeypatch) -> None:
@@ -232,11 +236,7 @@ def _spec(column):
 
     return DatasetColumnSpec(
         column.name,
-        column.normalized_type,
-        precision=column.precision,
-        scale=column.scale,
-        with_time_zone=column.with_time_zone,
-        temporal_kind=column.temporal_kind,
+        column.staging_type,
         nullable=column.nullable,
     )
 
@@ -275,8 +275,8 @@ def test_precision_above_six_fails_before_sql(monkeypatch) -> None:
 
     _forbid_sql(monkeypatch)
     column = _stream(monkeypatch, "postgresql", "timestamp(9) with time zone")
-    assert column.precision == 9
-    assert column.temporal_kind == "timestamp_with_time_zone"
+    assert column.staging_type.precision == 9
+    assert column.staging_type.temporal_kind == "timestamp_with_time_zone"
     with pytest.raises(TemporalTargetIncompatible) as raised:
         DatasetRegistry(MemoryDatasetStore()).create_from_chunks(
             job_id="job_1",

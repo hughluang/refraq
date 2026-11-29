@@ -318,3 +318,69 @@ def test_config_changes_classify_width_decimal_codes_and_target() -> None:
     )
     assert target[0].suffix == "config.target_entity_id"
     assert target[0].change_class == "breaking"
+
+
+def test_exact_numeric_coercion_stays_off_unless_asked() -> None:
+    integer = _attr("integer")
+    number = _attr("number")
+    encode_integer = resolve("integer").encode
+    encode_number = resolve("number").encode
+    for raw in ("2021", Decimal("2021"), 2021.0, "0.85"):
+        with pytest.raises(EntityRowInvalid, match="must be an integer"):
+            encode_integer(integer, raw)
+    for raw in ("2021", Decimal("2021"), "0.85"):
+        with pytest.raises(EntityRowInvalid, match="must be a number"):
+            encode_number(number, raw)
+    assert encode_number(number, 2021.0) == 2021.0
+
+    accepted = {
+        Decimal("2021"): 2021,
+        Decimal("2021.00"): 2021,
+        Decimal("2E+3"): 2000,
+        "2021": 2021,
+        "-42": -42,
+        "9223372036854775807": 2**63 - 1,
+    }
+    for raw, expected in accepted.items():
+        assert encode_integer(integer, raw, coerce_exact_numeric=True) == expected
+    rejected = (
+        "2021.5",
+        Decimal("2021.5"),
+        2021.0,
+        True,
+        " 2021 ",
+        "2_021",
+        "nope",
+    )
+    for raw in rejected:
+        with pytest.raises(EntityRowInvalid, match="must be an integer"):
+            encode_integer(integer, raw, coerce_exact_numeric=True)
+    for raw in ("1e1000000", str(2**63)):
+        with pytest.raises(EntityRowInvalid, match="out of BIGINT range"):
+            encode_integer(integer, raw, coerce_exact_numeric=True)
+
+    assert encode_number(number, "0.85", coerce_exact_numeric=True) == float(
+        Decimal("0.85")
+    )
+    assert encode_number(number, Decimal("2021"), coerce_exact_numeric=True) == 2021.0
+    with pytest.raises(EntityRowInvalid, match="must be finite"):
+        encode_number(number, "1e1000000", coerce_exact_numeric=True)
+    with pytest.raises(EntityRowInvalid, match="must be finite"):
+        encode_number(number, 10**10000)
+
+
+def test_reference_integer_uses_the_same_exact_numeric_rule() -> None:
+    ref = AttributeRecord(
+        name="parent",
+        type="reference",
+        target_entity_id="ent_parent",
+        reference_key_type="integer",
+    )
+    target = _timestamp_target(ref)
+    target.head.reference_snapshots = {"parent": {"attribute": "n", "type": "integer"}}
+    assert encode_inbound(ref, Decimal("2021"), target, coerce_exact_numeric=True) == 2021
+    assert encode_inbound(ref, "2021", target, coerce_exact_numeric=True) == 2021
+    with pytest.raises(EntityRowInvalid, match="must be an integer"):
+        encode_inbound(ref, Decimal("2021"), target)
+    with pytest.raises(EntityRowInvalid, match="must be an integer"):
+        encode_inbound(ref, "2021.5", target, coerce_exact_numeric=True)

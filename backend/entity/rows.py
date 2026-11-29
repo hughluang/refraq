@@ -95,7 +95,7 @@ def read_rows(
     access = begin_data(entity.table_name, user, {}, action="read", for_write=False)
     target = access.target
     filter_tree = dict(filters) if filters is not None else None
-    compiled = compile_filters(filter_tree, target)
+    compiled = compile_filters(filter_tree, target, coerce_exact_numeric=True)
     row_sort = resolve_sort({"sort": dict(sort)} if sort is not None else {}, target)
     fields = ["row_id", *[attr.name for attr in target.attributes]]
     ctx = read_context(access)
@@ -477,7 +477,7 @@ def _encode_one(
         raise EntityRowInvalid(f"Attribute '{attr.name}' must not contain NUL")
     if attr.name in codes:
         return resolve(attr.type).encode(attr, raw, codes=codes[attr.name])
-    return encode_inbound(attr, raw, target)
+    return encode_inbound(attr, raw, target, coerce_exact_numeric=True)
 
 
 def _reject_unknown_users(

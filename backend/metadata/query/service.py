@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import time
 from base64 import b64encode
 from collections.abc import Callable
@@ -14,8 +13,8 @@ from typing import Any, Mapping
 from backend.admin.audit import persist_audit_event
 from backend.admin.user_store import SYSTEM_USER_ID
 from backend.core.errors import AppError
+from backend.core.staging_types import canonicalize_native_type, classify_temporal_native
 from backend.core.time import encode_temporal_cell
-from backend.metadata.catalog.normalized_type import canonicalize_native_type
 from backend.metadata.parameters import query_max_rows, query_timeout_sec
 from backend.metadata.catalog.service import get_object
 from backend.metadata.connectors.base import ConnectorError, QueryResult
@@ -38,16 +37,12 @@ from backend.metadata.query.compile_sample import (
 )
 from backend.metadata.query.guards import assert_readonly_single_statement
 from backend.metadata.source_access import allows
-from backend.metadata.source_statements import _temporal_kind
 from backend.metadata.sources.access import decrypt_access_blob
 from backend.metadata.sources.service import require_source
 
 DEFAULT_MAX_ROWS = 100
 DEFAULT_SAMPLE_LIMIT = 50
 _SQL_SUMMARY_MAX = 200
-_FIRST_PRECISION = re.compile(r"\((\d+)")
-_SECOND_PRECISION = re.compile(r"second\s*\(\s*(\d+)", re.IGNORECASE)
-_INTERVAL_TYPE_PRECISION = re.compile(r"^interval\s*\(\s*(\d+)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -236,32 +231,6 @@ def _execute_readonly_audited(
         raise QueryFailed(str(exc)) from exc
 
 
-def _fractional_precision(native_type: str, kind: str) -> int | None:
-    if kind in {"interval", "interval_fixed"}:
-        second = _SECOND_PRECISION.search(native_type)
-        if second is not None:
-            return int(second.group(1))
-        # day(2) and year(2) are field widths, not fractional seconds.
-        own = _INTERVAL_TYPE_PRECISION.match(native_type.strip())
-        if own is not None:
-            return int(own.group(1))
-        return None
-    groups = _FIRST_PRECISION.findall(native_type)
-    if not groups:
-        return None
-    return int(groups[0])
-
-
-def _classify_temporal(engine: str, native_type: str | None) -> tuple[str | None, int | None]:
-    if native_type is None or not str(native_type).strip():
-        return None, None
-    raw = str(native_type).strip()
-    kind = _temporal_kind(engine, canonicalize_native_type(raw))
-    if kind is None or kind in {"date", "interval_calendar"}:
-        return kind, None
-    return kind, _fractional_precision(raw, kind)
-
-
 def _present_query(
     result: QueryResult, engine: str
 ) -> tuple[list[dict[str, Any]], list[list[Any]]]:
@@ -272,7 +241,7 @@ def _present_query(
         info = infos[index] if index < len(infos) else None
         native = info.native_type if info is not None else None
         nullable = info.nullable if info is not None and isinstance(info.nullable, bool) else None
-        kind, precision = _classify_temporal(engine, native)
+        kind, precision = classify_temporal_native(engine, native)
         declarations.append(
             {
                 "name": name,
