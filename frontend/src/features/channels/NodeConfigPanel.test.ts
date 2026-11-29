@@ -1302,4 +1302,30 @@ describe("read.changes field descriptions", () => {
     expect(screen.getByText("Locale lists.")).toBeTruthy();
     expect(screen.queryByText("Lists to fold.")).toBeNull();
   });
+
+  it("renders a boolean schema property as a switch and updates config", async () => {
+    const onChange = await renderPanel(
+      {
+        type: "object",
+        properties: {
+          autocommit: {
+            type: "boolean",
+            default: false,
+            title: "Autocommit",
+            description: "Commit without an outer transaction.",
+          },
+        },
+      },
+      node({}, "read.sql"),
+    );
+    const toggle = screen.getByRole("switch", { name: /autocommit/i }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenCalledWith(
+      "n1",
+      expect.objectContaining({
+        config: { autocommit: true },
+      }),
+    );
+  });
 });

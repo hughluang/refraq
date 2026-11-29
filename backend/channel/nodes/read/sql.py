@@ -80,6 +80,13 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     params, error = _bound_params(hooks, config.get("params"))
     if error is not None:
         return error
+    autocommit = config.get("autocommit", False)
+    if not isinstance(autocommit, bool):
+        return NodeResult(
+            status="failed",
+            error_code="CHANNEL_NODE_CONFIG_INVALID",
+            error_message="autocommit must be a boolean",
+        )
     statement_text = str(statement)
     if config.get("datasets"):
         if config["source"].get("kind") != "entity":
@@ -100,19 +107,17 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 error_message=str(exc),
             )
     try:
-        if params is None:
-            output = run_channel_sql(
-                statement_text,
-                source=config["source"],
-                statement_timeout_sec=config.get("statement_timeout_sec", 30),
-            )
-        else:
-            output = run_channel_sql(
-                statement_text,
-                source=config["source"],
-                statement_timeout_sec=config.get("statement_timeout_sec", 30),
-                params=params,
-            )
+        extra: dict[str, Any] = {}
+        if params is not None:
+            extra["params"] = params
+        if autocommit:
+            extra["autocommit"] = True
+        output = run_channel_sql(
+            statement_text,
+            source=config["source"],
+            statement_timeout_sec=config.get("statement_timeout_sec", 30),
+            **extra,
+        )
     except SqlReadError as exc:
         return NodeResult(status="failed", error_code=exc.code, error_message=exc.message)
     return NodeResult(status="succeeded", output=output)
@@ -221,6 +226,15 @@ NODE_TYPE = NodeType(
                 },
             },
             "datasets": DATASETS_CONFIG_SCHEMA,
+            "autocommit": {
+                "type": "boolean",
+                "default": False,
+                "title": "Autocommit",
+                "description": (
+                    "Commit each statement automatically without an outer transaction. "
+                    "Default false rolls back on errors or row-limit overflow."
+                ),
+            },
             "statement_timeout_sec": {
                 "type": "integer",
                 "minimum": 1,

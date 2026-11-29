@@ -340,6 +340,8 @@ describe("channel node type locales", () => {
       "channels.template.preview.fromScope",
       "channels.template.preview.fromScopeUntimed",
       "channels.template.preview.fromRun",
+      "channels.config.fields.read.sql.autocommit",
+      "channels.config.fields.read.sql.autocommit.description",
     ];
     const enMessages = en as Record<string, string>;
     const zhMessages = zh as Record<string, string>;

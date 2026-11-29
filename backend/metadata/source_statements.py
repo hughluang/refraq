@@ -271,6 +271,7 @@ def execute_source_statement(
     timeout_sec: int,
     max_rows: int,
     params: Sequence[Any] | None = None,
+    autocommit: bool = False,
 ) -> StatementResult:
     """Run ``sql`` on the Source connection. Raises ``ConnectorError`` on failure.
 
@@ -281,12 +282,14 @@ def execute_source_statement(
     record, engine = _source_for_statement(source_id, sql)
     access = decrypt_access_blob(record.access_ciphertext or "")
     prepared = prepare(engine=engine, access=access)
+    extra = {"autocommit": True} if autocommit else {}
     return prepared.connector.run_statement(
         prepared.endpoint,
         sql,
         max_rows=max_rows,
         timeout_sec=timeout_sec,
         params=params,
+        **extra,
     )
 
 

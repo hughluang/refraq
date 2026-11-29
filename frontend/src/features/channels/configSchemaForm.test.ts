@@ -659,3 +659,28 @@ const VARIABLE: SchemaObject = {
     },
   ],
 };
+
+describe("boolean schema fields", () => {
+  it("parses boolean schema properties and omits optional boolean defaults from defaultConfig", () => {
+    const schema: SchemaObject = {
+      type: "object",
+      required: ["flag_req"],
+      properties: {
+        flag_req: { type: "boolean", default: true },
+        flag_opt: { type: "boolean", default: false, description: "Optional toggle." },
+      },
+    };
+    const fields = fieldsFromSchema(schema);
+    expect(fields).toEqual([
+      { kind: "boolean", key: "flag_req", required: true, fallback: true, description: "" },
+      {
+        kind: "boolean",
+        key: "flag_opt",
+        required: false,
+        fallback: false,
+        description: "Optional toggle.",
+      },
+    ]);
+    expect(defaultConfig(schema)).toEqual({ flag_req: true });
+  });
+});

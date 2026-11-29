@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from psycopg.pq import TransactionStatus
 from sqlalchemy import text
 from sqlalchemy.engine import Result
 from sqlglot import parse
@@ -65,24 +66,67 @@ def execute_entity_statement(
     timeout_sec: int,
     max_rows: int,
     params: Sequence[Any] | None = None,
+    autocommit: bool = False,
 ) -> EntityStatement:
     """Run ``sql`` as the entity owner with ``search_path`` set to ``entity_data``.
 
-    The text must already be exactly one statement. The transaction commits when
-    this returns. A driver error rolls the transaction back. A result past
-    ``max_rows`` raises and rolls back. ``params`` is omitted from the driver
-    call when it is absent. A present list, including an empty one, is bound.
+    The text must already be exactly one statement. By default the transaction
+    commits when this returns, a driver error rolls back, and a result past
+    ``max_rows`` raises and rolls back. When ``autocommit`` is true, the
+    statement runs outside a transaction block with session-scoped settings that
+    are reset before the connection returns to the pool. ``params`` is omitted
+    from the driver call when it is absent. A present list, including an empty
+    one, is bound.
     """
     if not _exactly_one_postgres_statement(sql):
         raise EntityStatementRejected()
-    with get_entity_engine().begin() as conn:
+    if not autocommit:
+        with get_entity_engine().begin() as conn:
+            return _run_statement(
+                conn,
+                sql,
+                timeout_sec=timeout_sec,
+                max_rows=max_rows,
+                params=params,
+                is_local=True,
+            )
+    raw_conn = get_entity_engine().connect()
+    conn = raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+    body_failed = False
+    try:
         return _run_statement(
             conn,
             sql,
             timeout_sec=timeout_sec,
             max_rows=max_rows,
             params=params,
+            is_local=False,
         )
+    except Exception:
+        body_failed = True
+        raise
+    finally:
+        _reset_autocommit_connection(raw_conn, conn, body_failed=body_failed)
+
+
+def _reset_autocommit_connection(
+    raw_conn: Any, conn: Any, *, body_failed: bool
+) -> None:
+    try:
+        try:
+            conn.exec_driver_sql("RESET ALL")
+        except Exception:
+            raw_conn.invalidate()
+            if not body_failed:
+                raise
+        else:
+            info = getattr(getattr(raw_conn, "connection", None), "driver_connection", None)
+            conn_info = getattr(info, "info", None)
+            status = getattr(conn_info, "transaction_status", None)
+            if status is not None and status != TransactionStatus.IDLE:
+                raw_conn.invalidate()
+    finally:
+        raw_conn.close()
 
 
 def _run_statement(
@@ -92,19 +136,20 @@ def _run_statement(
     timeout_sec: int,
     max_rows: int,
     params: Sequence[Any] | None,
+    is_local: bool = True,
 ) -> EntityStatement:
     timeout_ms = str(max(1, int(timeout_sec)) * 1000)
     conn.execute(
-        text("SELECT set_config('search_path', :path, true)"),
-        {"path": ENTITY_DATA_SCHEMA},
+        text("SELECT set_config('search_path', :path, :is_local)"),
+        {"path": ENTITY_DATA_SCHEMA, "is_local": is_local},
     )
     conn.execute(
-        text("SELECT set_config('statement_timeout', :ms, true)"),
-        {"ms": timeout_ms},
+        text("SELECT set_config('statement_timeout', :ms, :is_local)"),
+        {"ms": timeout_ms, "is_local": is_local},
     )
     conn.execute(
-        text("SELECT set_config('lock_timeout', :ms, true)"),
-        {"ms": timeout_ms},
+        text("SELECT set_config('lock_timeout', :ms, :is_local)"),
+        {"ms": timeout_ms, "is_local": is_local},
     )
     if params is None:
         result = conn.exec_driver_sql(sql)

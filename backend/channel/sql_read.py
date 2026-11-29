@@ -37,6 +37,7 @@ def run_channel_sql(
     source: Mapping[str, Any],
     statement_timeout_sec: int,
     params: Sequence[Any] | None = None,
+    autocommit: bool = False,
 ) -> dict[str, Any]:
     """Execute one statement and return ``{rows, count, rowcount}``.
 
@@ -44,10 +45,15 @@ def run_channel_sql(
     More than ``ITEM_LIMIT`` rows fails the read.
     A database error fails the read with the database message.
     Absent ``params`` are not sent. A present sequence is bound by the driver.
+    When ``autocommit`` is true, the statement runs outside a client
+    transaction; side effects committed by the database are not rolled back if
+    ``ITEM_LIMIT`` is exceeded.
     """
     kind = source["kind"]
     try:
         bound = {} if params is None else {"params": params}
+        if autocommit:
+            bound["autocommit"] = True
         if kind == "entity":
             page = execute_entity_statement(
                 statement,
