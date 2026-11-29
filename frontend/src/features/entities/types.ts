@@ -1,4 +1,5 @@
 import type { AttributeType } from "@/features/entities/attributeTypes.generated";
+import type { DomainRef } from "@/features/domains/types";
 export type { AttributeType };
 
 export type DictionaryRef = {
@@ -97,6 +98,7 @@ export type CurrentVersionSummary = {
   id: string;
   version: number;
   publish_status: PublishStatus;
+  attribute_count?: number;
   table_name: string | null;
   alignment: Alignment;
 };
@@ -141,6 +143,21 @@ export type ChangeLogPage = {
   next_cursor: string | null;
 };
 
+export type EntityChannelLinks = {
+  writer_count: number;
+  reader_count: number;
+};
+
+export type EntityFacets = {
+  total: number;
+  by_status: Record<string, number>;
+  by_publish_status: Record<string, number>;
+  by_domain: { domain_id: string; count: number }[];
+  uncategorized_count: number;
+  untagged_count: number;
+  top_tags: { id: string; name: string; count: number }[];
+};
+
 export type BusinessEntity = {
   id: string;
   table_name: string;
@@ -154,6 +171,8 @@ export type BusinessEntity = {
   inbound_references?: InboundReference[];
   tags: EntityTag[];
   tag_revision: number;
+  domain?: DomainRef | null;
+  channel_links?: EntityChannelLinks;
   created_at: string;
   updated_at: string;
 };
@@ -179,6 +198,7 @@ export type EntityCreate = {
   description: string;
   attributes: EntityAttribute[];
   tags?: { tag_ids: string[]; names: string[] };
+  domain_id?: string | null;
   change_log_enabled?: boolean;
   change_log_retention_days?: number | null;
 };

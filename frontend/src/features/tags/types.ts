@@ -12,6 +12,8 @@ export type TagSummary = {
   id: string;
   name: string;
   description: string | null;
+  entity_count?: number;
+  channel_count?: number;
   created_at: string;
   updated_at: string;
 };

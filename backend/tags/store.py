@@ -271,6 +271,16 @@ class TagUnit(Protocol):
 
     def subjects_with_any(self, kind: str, tag_ids: set[str]) -> list[str]: ...
 
+    def subjects_with_all(self, kind: str, tag_ids: set[str]) -> list[str]: ...
+
+    def read_assignments_batch(
+        self, kind: str, subject_ids: list[str]
+    ) -> dict[str, tuple[set[str], int]]: ...
+
+    def get_tags_by_ids(self, tag_ids: set[str]) -> dict[str, TagRecord]: ...
+
+    def list_assigned_subject_ids(self, kind: str) -> set[str]: ...
+
 
 def _memory_counts(store: MemoryTagStore, tag_id: str) -> tuple[int, int]:
     entity_count = 0
@@ -356,6 +366,41 @@ class _MemoryUnit:
                 found.append(subject_id)
         found.sort()
         return found
+
+    def subjects_with_all(self, kind: str, tag_ids: set[str]) -> list[str]:
+        if not tag_ids:
+            return []
+        found: list[str] = []
+        for (subject_kind, subject_id), ids in self._store._assignments.items():
+            if subject_kind == kind and tag_ids <= ids:
+                found.append(subject_id)
+        found.sort()
+        return found
+
+    def read_assignments_batch(
+        self, kind: str, subject_ids: list[str]
+    ) -> dict[str, tuple[set[str], int]]:
+        result: dict[str, tuple[set[str], int]] = {}
+        for subject_id in subject_ids:
+            key = (kind, subject_id)
+            ids = set(self._store._assignments.get(key, set()))
+            rev = self._store._revisions.get(key, 1)
+            result[subject_id] = (ids, rev)
+        return result
+
+    def get_tags_by_ids(self, tag_ids: set[str]) -> dict[str, TagRecord]:
+        return {
+            tag_id: self._store._rows[tag_id]
+            for tag_id in tag_ids
+            if tag_id in self._store._rows
+        }
+
+    def list_assigned_subject_ids(self, kind: str) -> set[str]:
+        return {
+            subject_id
+            for (subject_kind, subject_id), ids in self._store._assignments.items()
+            if subject_kind == kind and ids
+        }
 
 
 class _SqlUnit:
@@ -462,6 +507,8 @@ class _SqlUnit:
         return [(kind, subject_id) for kind, subject_id in rows]
 
     def subjects_with_any(self, kind: str, tag_ids: set[str]) -> list[str]:
+        if not tag_ids:
+            return []
         rows = self._session.execute(
             select(TagAssignmentRow.subject_id)
             .where(
@@ -471,6 +518,63 @@ class _SqlUnit:
             .distinct()
         ).scalars().all()
         return sorted(rows)
+
+    def subjects_with_all(self, kind: str, tag_ids: set[str]) -> list[str]:
+        if not tag_ids:
+            return []
+        rows = self._session.execute(
+            select(TagAssignmentRow.subject_id)
+            .where(
+                TagAssignmentRow.subject_kind == kind,
+                TagAssignmentRow.tag_id.in_(tag_ids),
+            )
+            .group_by(TagAssignmentRow.subject_id)
+            .having(func.count(func.distinct(TagAssignmentRow.tag_id)) == len(tag_ids))
+        ).scalars().all()
+        return sorted(rows)
+
+    def read_assignments_batch(
+        self, kind: str, subject_ids: list[str]
+    ) -> dict[str, tuple[set[str], int]]:
+        if not subject_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(subject_ids))
+        assignment_rows = self._session.execute(
+            select(TagAssignmentRow).where(
+                TagAssignmentRow.subject_kind == kind,
+                TagAssignmentRow.subject_id.in_(unique_ids),
+            )
+        ).scalars().all()
+        revision_rows = self._session.execute(
+            select(TagSubjectRevisionRow).where(
+                TagSubjectRevisionRow.subject_kind == kind,
+                TagSubjectRevisionRow.subject_id.in_(unique_ids),
+            )
+        ).scalars().all()
+        tags_by_subject: dict[str, set[str]] = {sid: set() for sid in unique_ids}
+        for row in assignment_rows:
+            tags_by_subject[row.subject_id].add(row.tag_id)
+        revs_by_subject = {row.subject_id: row.revision for row in revision_rows}
+        return {
+            sid: (tags_by_subject[sid], revs_by_subject.get(sid, 1))
+            for sid in unique_ids
+        }
+
+    def get_tags_by_ids(self, tag_ids: set[str]) -> dict[str, TagRecord]:
+        if not tag_ids:
+            return {}
+        rows = self._session.execute(
+            select(TagRow).where(TagRow.id.in_(tag_ids))
+        ).scalars().all()
+        return {row.id: _record(row) for row in rows}
+
+    def list_assigned_subject_ids(self, kind: str) -> set[str]:
+        rows = self._session.execute(
+            select(TagAssignmentRow.subject_id)
+            .where(TagAssignmentRow.subject_kind == kind)
+            .distinct()
+        ).scalars().all()
+        return set(rows)
 
 
 _memory_singleton: MemoryTagStore | None = None

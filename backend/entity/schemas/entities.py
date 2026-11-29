@@ -163,11 +163,28 @@ class CurrentVersionOut(BaseModel):
     publish_status: str
     table_name: str | None
     alignment: AlignmentOut
+    attribute_count: int = 0
 
 
 class EntityTagOut(BaseModel):
     id: str
     name: str
+
+
+class EntityDomainBreadcrumbOut(BaseModel):
+    id: str
+    name: str
+
+
+class EntityDomainOut(BaseModel):
+    id: str
+    name: str
+    path: list[EntityDomainBreadcrumbOut] = Field(default_factory=list)
+
+
+class EntityChannelLinksOut(BaseModel):
+    writer_count: int = 0
+    reader_count: int = 0
 
 
 class EffectiveChangeLogOut(BaseModel):
@@ -236,6 +253,8 @@ class BusinessEntityOut(BaseModel):
     )
     tags: list[EntityTagOut]
     tag_revision: int
+    domain: EntityDomainOut | None = None
+    channel_links: EntityChannelLinksOut = Field(default_factory=EntityChannelLinksOut)
     created_at: Instant
     updated_at: Instant
 
@@ -334,6 +353,7 @@ class EntityCreateRequest(BaseModel):
     description: str = Field(min_length=1)
     attributes: list[AttributeIn]
     tags: EntityTagAssignmentIn | None = None
+    domain_id: str | None = None
     change_log_enabled: bool = False
     change_log_retention_days: int | None = None
 
@@ -341,6 +361,44 @@ class EntityCreateRequest(BaseModel):
     @classmethod
     def _retention_days(cls, value: Any) -> int | None:
         return _change_log_retention_days(value)
+
+
+class EntityDomainAssignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain_id: str | None = None
+
+
+class EntityBulkDomainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entity_ids: list[str]
+    domain_id: str | None = None
+
+
+class EntityBulkDomainResponse(BaseModel):
+    items: list[BusinessEntityOut]
+
+
+class EntityDomainFacetOut(BaseModel):
+    domain_id: str
+    count: int
+
+
+class EntityTagFacetOut(BaseModel):
+    id: str
+    name: str
+    count: int
+
+
+class EntityFacetsResponse(BaseModel):
+    total: int
+    by_status: dict[str, int]
+    by_publish_status: dict[str, int]
+    by_domain: list[EntityDomainFacetOut]
+    uncategorized_count: int
+    untagged_count: int
+    top_tags: list[EntityTagFacetOut]
 
 
 class EntityPatchRequest(BaseModel):

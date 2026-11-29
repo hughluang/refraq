@@ -32,6 +32,12 @@ class BusinessEntityRow(Base):
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     deprecated_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    domain_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("domains.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 

@@ -31,6 +31,7 @@ export function problemMessage(
 ): string {
   if (!(error instanceof ApiError)) return fallback;
   if (error.code === "TAG_IN_USE") return tagInUseMessage(t, error);
+  if (error.code === "DOMAIN_IN_USE") return domainInUseMessage(t, error);
   const key = `problems.${error.code}`;
   const translated = t(key);
   if (translated !== key) return translated;
@@ -52,4 +53,18 @@ function tagInUseMessage(t: Translate, error: ApiError): string {
     });
   }
   return t("problems.TAG_IN_USE_BARE");
+}
+
+function domainInUseMessage(t: Translate, error: ApiError): string {
+  const childCount = nonNegativeInt(error.extensions.child_count);
+  const entityCount = nonNegativeInt(error.extensions.entity_count);
+  const channelCount = nonNegativeInt(error.extensions.channel_count);
+  if (childCount !== null && entityCount !== null && channelCount !== null) {
+    return t("problems.DOMAIN_IN_USE", {
+      child_count: String(childCount),
+      entity_count: String(entityCount),
+      channel_count: String(channelCount),
+    });
+  }
+  return t("problems.DOMAIN_IN_USE_BARE");
 }

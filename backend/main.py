@@ -12,10 +12,11 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
-from backend.admin.user_store import ensure_system_user, get_user_store
+from backend.admin.user_store import UserRecord, ensure_system_user, get_user_store
 from backend.core.config import Settings, get_settings
 from backend.core.errors import (
     CODE_INTERNAL_ERROR,
@@ -111,10 +112,18 @@ from backend.channel.routers.email_accounts import router as email_accounts_rout
 from backend.channel.routers.http_accounts import router as http_accounts_router
 from backend.channel.routers.hooks import router as inbound_hooks_router
 from backend.channel.routers.inbound_credentials import router as inbound_credentials_router
+from backend.channel.entity_refs import entity_channel_link_counts
+from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
+from backend.channel.store import get_channel_store
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
+from backend.entity.channel_links import bind_channel_link_port
+from backend.entity.lifecycle import entity_list_status
 from backend.entity.publish_confirmation import bind_write_target_port
+from backend.entity.service import _visible_ids as _visible_entity_ids
+from backend.entity.store import get_entity_store
 from backend.entity.subject_displays import entity_subject_displays
+from backend.tags.domains import bind_domain_panorama_port, bind_domain_usage_port
 from backend.tags.subjects import bind_subject_display_port
 from backend.metadata.catalog_embed_jobs.schedule import ensure_catalog_embed_schedule
 from backend.entity.embed_jobs.schedule import ensure_entity_embed_schedule
@@ -149,6 +158,198 @@ class _SubjectDisplays:
 
 
 bind_subject_display_port(_SubjectDisplays())
+
+
+class _EntityChannelLinks:
+    def counts_for_entities(
+        self, entity_ids: list[str]
+    ) -> dict[str, tuple[int, int]]:
+        return entity_channel_link_counts(entity_ids)
+
+
+bind_channel_link_port(_EntityChannelLinks())
+
+
+class _DomainUsage:
+    def domain_usage(self, domain_id: str) -> tuple[int, int]:
+        return (
+            get_entity_store().count_by_domain(domain_id),
+            get_channel_store().count_by_domain(domain_id),
+        )
+
+    def domain_counts_for_user(
+        self, user: object
+    ) -> tuple[dict[str, tuple[int, int]], tuple[int, int]]:
+        assert isinstance(user, UserRecord)
+        perms = resolve_user_permissions(user, get_role_store())
+        ent_by_dom: dict[str, int] = {}
+        ch_by_dom: dict[str, int] = {}
+        uncat_ent = 0
+        uncat_ch = 0
+
+        if "entity:read" in perms:
+            all_entities = get_entity_store().list_all_entities()
+            visible = _visible_entity_ids(user, [e.id for e in all_entities])
+            for e in all_entities:
+                if e.id not in visible:
+                    continue
+                if e.domain_id is None:
+                    uncat_ent += 1
+                else:
+                    ent_by_dom[e.domain_id] = ent_by_dom.get(e.domain_id, 0) + 1
+
+        if "channel:read" in perms:
+            for ch in get_channel_store().list_all_channels():
+                if ch.domain_id is None:
+                    uncat_ch += 1
+                else:
+                    ch_by_dom[ch.domain_id] = ch_by_dom.get(ch.domain_id, 0) + 1
+
+        all_dids = set(ent_by_dom) | set(ch_by_dom)
+        combined = {
+            did: (ent_by_dom.get(did, 0), ch_by_dom.get(did, 0)) for did in all_dids
+        }
+        return combined, (uncat_ent, uncat_ch)
+
+
+bind_domain_usage_port(_DomainUsage())
+
+
+class _DomainPanorama:
+    def build_panorama(
+        self,
+        user: object,
+        *,
+        domain_ids: frozenset[str],
+        include_entities: bool,
+        include_channels: bool,
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, str]]]:
+        assert isinstance(user, UserRecord)
+        ent_store = get_entity_store()
+        ch_store = get_channel_store()
+
+        entities_out: list[dict[str, object]] = []
+        visible_entity_ids: set[str] = set()
+        if include_entities:
+            candidates = ent_store.list_entity_candidates(
+                q=None,
+                statuses=frozenset({"not_serving", "serving", "deprecated"}),
+                subject_ids=None,
+                domain_ids=domain_ids,
+            )
+            visible_entity_ids = _visible_entity_ids(user, [e.id for e in candidates])
+            for e in candidates:
+                if e.id not in visible_entity_ids:
+                    continue
+                versions = ent_store.list_all_versions(e.id)
+                current = ent_store.current_version(e.id)
+                entities_out.append(
+                    {
+                        "id": e.id,
+                        "name": e.name,
+                        "table_name": e.table_name,
+                        "description": e.description,
+                        "domain_id": e.domain_id,
+                        "status": entity_list_status(e, versions),
+                        "publish_status": (
+                            current.publish_status if current is not None else None
+                        ),
+                        "version": current.version if current is not None else None,
+                        "attribute_count": (
+                            len(current.attributes) if current is not None else 0
+                        ),
+                    }
+                )
+
+        channels_out: list[dict[str, object]] = []
+        edges_out: list[dict[str, str]] = []
+        if include_channels:
+            in_domain_channels, _ = ch_store.list_channels(
+                q=None,
+                active=None,
+                subject_ids=None,
+                domain_ids=domain_ids,
+                limit=500,
+                offset=0,
+            )
+            channel_map = {c.id: c for c in in_domain_channels}
+
+            # Also pull external channels linked to visible entities in this domain
+            if visible_entity_ids:
+                pub_refs = ch_store.list_entity_refs(
+                    scope="published", entity_ids=list(visible_entity_ids)
+                )
+                draft_refs = ch_store.list_entity_refs(
+                    scope="draft", entity_ids=list(visible_entity_ids)
+                )
+                for ref in [*pub_refs, *draft_refs]:
+                    if ref.channel_id not in channel_map:
+                        ch = ch_store.get(ref.channel_id)
+                        if ch is not None:
+                            channel_map[ch.id] = ch
+
+            latest_map = ch_store.latest_versions(list(channel_map.keys()))
+            for cid, ch in channel_map.items():
+                latest = latest_map.get(cid)
+                eff_trigger = (
+                    (latest[2] if latest is not None else None)
+                    or ch.published_trigger_type
+                    or ch.draft_trigger_type
+                )
+                channels_out.append(
+                    {
+                        "id": ch.id,
+                        "name": ch.name,
+                        "description": ch.description,
+                        "active": ch.active,
+                        "domain_id": ch.domain_id,
+                        "in_domain": ch.domain_id in domain_ids,
+                        "effective_trigger_type": eff_trigger,
+                        "published_version_number": ch.published_version_number,
+                        "draft_ahead": ch.draft_ahead,
+                        "failure_streak": ch.failure_streak,
+                        "persistently_failing": (
+                            ch.failure_streak >= PERSISTENT_FAILURE_STREAK
+                        ),
+                    }
+                )
+
+            if visible_entity_ids and channel_map:
+                all_cids = list(channel_map.keys())
+                pub_refs = ch_store.list_entity_refs(
+                    scope="published", channel_ids=all_cids
+                )
+                draft_refs = ch_store.list_entity_refs(
+                    scope="draft", channel_ids=all_cids
+                )
+                seen_edges: set[tuple[str, str, str]] = set()
+                for cid, ch in channel_map.items():
+                    use_refs = (
+                        pub_refs
+                        if ch.published_version_number is not None
+                        else draft_refs
+                    )
+                    for ref in use_refs:
+                        if ref.channel_id != cid:
+                            continue
+                        if ref.entity_id not in visible_entity_ids:
+                            continue
+                        key = (ref.channel_id, ref.entity_id, ref.role)
+                        if key in seen_edges:
+                            continue
+                        seen_edges.add(key)
+                        edges_out.append(
+                            {
+                                "channel_id": ref.channel_id,
+                                "entity_id": ref.entity_id,
+                                "role": ref.role,
+                            }
+                        )
+
+        return entities_out, channels_out, edges_out
+
+
+bind_domain_panorama_port(_DomainPanorama())
 
 settings = get_settings()
 logger = logging.getLogger(__name__)

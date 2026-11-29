@@ -22,9 +22,17 @@ from backend.channel.dataset_registry import (
 from backend.channel.nodes import list_node_types
 from backend.channel.nodes.spec import NodeType
 from backend.channel.schemas.channels import (
+    ChannelBulkDomainRequest,
+    ChannelBulkDomainResponse,
     ChannelBulkTagsRequest,
     ChannelBulkTagsResponse,
     ChannelCreateRequest,
+    ChannelDomainAssignRequest,
+    ChannelDomainPathItemOut,
+    ChannelDomainRefOut,
+    ChannelEntityTargetOut,
+    ChannelEntityTargetsOut,
+    ChannelFacetsResponse,
     ChannelListResponse,
     ChannelOut,
     ChannelPatchRequest,
@@ -60,6 +68,8 @@ from backend.channel.graph import refine_ports
 from backend.channel.references import ChannelReferenceResolver
 from backend.channel.service import (
     add_channel_tags,
+    bulk_set_channel_domain,
+    channel_facets,
     create_channel,
     delete_channel,
     display_names,
@@ -73,6 +83,7 @@ from backend.channel.service import (
     remove_channel_tags,
     replace_channel_tags,
     set_channel_active,
+    set_channel_domain,
     publish_channel,
     referenced_source_displays,
     save_draft,
@@ -82,43 +93,142 @@ from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.run_store import get_run_store
 from backend.channel.store import ChannelRecord, ChannelVersionRecord, get_channel_store
 from backend.core.pagination import PageBounds, PageParams, page_params
-from backend.tags.api import KIND_CHANNEL, read_assignment
+from backend.entity.subject_displays import entity_subject_displays
+from backend.tags.api import (
+    KIND_CHANNEL,
+    read_assignment,
+    read_assignments_batch,
+    read_domain_refs_batch,
+)
 
 router = APIRouter(tags=["channels"])
 
 CHANNEL_PAGE = PageBounds(default_limit=50, max_limit=200)
 
 
+def _domain_out(domain_ref: object | None) -> ChannelDomainRefOut | None:
+    if domain_ref is None:
+        return None
+    return ChannelDomainRefOut(
+        id=domain_ref.id,  # type: ignore[attr-defined]
+        name=domain_ref.name,  # type: ignore[attr-defined]
+        path=[
+            ChannelDomainPathItemOut(id=item.id, name=item.name)
+            for item in domain_ref.path  # type: ignore[attr-defined]
+        ],
+    )
+
+
+def _channels_out(
+    rows: list[tuple[ChannelRecord, tuple[int, datetime, str | None] | None]],
+    *,
+    user: UserRecord | None = None,
+) -> list[ChannelOut]:
+    if not rows:
+        return []
+    channel_ids = [record.id for record, _ in rows]
+    assignments = read_assignments_batch(kind=KIND_CHANNEL, subject_ids=channel_ids)
+    domain_refs = read_domain_refs_batch(
+        [record.domain_id for record, _ in rows if record.domain_id]
+    )
+    store = get_channel_store()
+    pub_refs = store.list_entity_refs(scope="published", channel_ids=channel_ids)
+    draft_refs = store.list_entity_refs(scope="draft", channel_ids=channel_ids)
+
+    refs_by_channel: dict[str, tuple[list[str], list[str]]] = {}
+    all_entity_ids: list[str] = []
+    seen_eids: set[str] = set()
+    for record, latest in rows:
+        source_refs = pub_refs if latest is not None else draft_refs
+        writes: list[str] = []
+        reads: list[str] = []
+        for ref in source_refs:
+            if ref.channel_id != record.id:
+                continue
+            if ref.role == "write" and ref.entity_id not in writes:
+                writes.append(ref.entity_id)
+            elif ref.role == "read" and ref.entity_id not in reads:
+                reads.append(ref.entity_id)
+            if ref.entity_id not in seen_eids:
+                seen_eids.add(ref.entity_id)
+                all_entity_ids.append(ref.entity_id)
+        refs_by_channel[record.id] = (writes, reads)
+
+    displays_by_id: dict[str, Any] = {}
+    can_read_entities = False
+    if user is not None and all_entity_ids:
+        perms = resolve_user_permissions(user, get_role_store())
+        can_read_entities = "entity:read" in perms
+        if can_read_entities:
+            for item in entity_subject_displays(user, all_entity_ids):
+                displays_by_id[item.id] = item
+
+    def _target_out(eid: str) -> ChannelEntityTargetOut:
+        disp = displays_by_id.get(eid)
+        if disp is None:
+            return ChannelEntityTargetOut(entity_id=eid, inaccessible=True)
+        return ChannelEntityTargetOut(
+            entity_id=eid,
+            name=disp.name,
+            table_name=disp.table_name,
+            inaccessible=False,
+        )
+
+    out: list[ChannelOut] = []
+    for record, latest in rows:
+        assignment = assignments.get(record.id) or read_assignment(
+            KIND_CHANNEL, record.id
+        )
+        latest_out = None
+        if latest is not None:
+            number, published_at, trigger_type = latest
+            latest_out = LatestVersionOut(
+                number=number,
+                published_at=published_at,
+                trigger_type=trigger_type,
+            )
+        writes, reads = refs_by_channel.get(record.id, ([], []))
+        eff_trigger = (
+            (latest_out.trigger_type if latest_out is not None else None)
+            or record.published_trigger_type
+            or record.draft_trigger_type
+        )
+        out.append(
+            ChannelOut(
+                id=record.id,
+                name=record.name,
+                description=record.description,
+                active=record.active,
+                draft_revision=record.draft_revision,
+                draft_updated_at=record.draft_updated_at,
+                latest_version=latest_out,
+                failure_streak=record.failure_streak,
+                persistently_failing=record.failure_streak >= PERSISTENT_FAILURE_STREAK,
+                tags=[
+                    ChannelTagOut(id=tag.id, name=tag.name) for tag in assignment.tags
+                ],
+                tag_revision=assignment.tag_revision,
+                domain=_domain_out(domain_refs.get(record.domain_id or "")),
+                effective_trigger_type=eff_trigger,
+                draft_ahead=record.draft_ahead,
+                entity_targets=ChannelEntityTargetsOut(
+                    writes=[_target_out(eid) for eid in writes],
+                    reads=[_target_out(eid) for eid in reads],
+                ),
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+            )
+        )
+    return out
+
+
 def _channel_out(
     record: ChannelRecord,
     latest: tuple[int, datetime, str | None] | None,
+    *,
+    user: UserRecord | None = None,
 ) -> ChannelOut:
-    assignment = read_assignment(KIND_CHANNEL, record.id)
-    latest_out = None
-    if latest is not None:
-        number, published_at, trigger_type = latest
-        latest_out = LatestVersionOut(
-            number=number,
-            published_at=published_at,
-            trigger_type=trigger_type,
-        )
-    return ChannelOut(
-        id=record.id,
-        name=record.name,
-        description=record.description,
-        active=record.active,
-        draft_revision=record.draft_revision,
-        draft_updated_at=record.draft_updated_at,
-        latest_version=latest_out,
-        failure_streak=record.failure_streak,
-        persistently_failing=record.failure_streak >= PERSISTENT_FAILURE_STREAK,
-        tags=[
-            ChannelTagOut(id=tag.id, name=tag.name) for tag in assignment.tags
-        ],
-        tag_revision=assignment.tag_revision,
-        created_at=record.created_at,
-        updated_at=record.updated_at,
-    )
+    return _channels_out([(record, latest)], user=user)[0]
 
 
 def _draft_out(record: ChannelRecord, user_id: str) -> DraftResponse:
@@ -303,8 +413,9 @@ def http_create_channel(
         actor_token_id=actor_token_id,
         tag_ids=list(tags.tag_ids) if tags is not None else [],
         names=list(tags.names) if tags is not None else [],
+        domain_id=body.domain_id,
     )
-    return ChannelResponse(channel=_channel_out(record, None))
+    return ChannelResponse(channel=_channel_out(record, None, user=user))
 
 
 @router.get("/channels", response_model=ChannelListResponse)
@@ -312,25 +423,69 @@ def http_list_channels(
     q: str | None = Query(default=None),
     active: bool | None = Query(default=None),
     tag_id: list[str] | None = Query(default=None),
+    tag_match: Literal["any", "all"] = Query(default="any"),
     published_trigger_type: str | None = Query(default=None),
+    trigger_type: str | None = Query(default=None),
+    domain_id: str | None = Query(default=None),
+    include_subdomains: bool = Query(default=True),
+    uncategorized: bool = Query(default=False),
+    untagged: bool = Query(default=False),
+    health: Literal["failing", "never_published", "draft_ahead"] | None = Query(
+        default=None
+    ),
+    entity_id: str | None = Query(default=None),
+    sort: Literal["updated_desc", "created_desc", "name_asc"] = Query(
+        default="updated_desc"
+    ),
     page: PageParams = Depends(page_params(CHANNEL_PAGE)),
     user: UserRecord = Depends(require_permission("channel:read")),
 ) -> ChannelListResponse:
-    del user
     items, total = list_channels(
         q=q,
         active=active,
         tag_ids=tag_id,
+        tag_match=tag_match,
         published_trigger_type=published_trigger_type,
+        trigger_type=trigger_type,
+        domain_id=domain_id,
+        include_subdomains=include_subdomains,
+        uncategorized=uncategorized,
+        untagged=untagged,
+        health=health,
+        entity_id=entity_id,
+        sort=sort,
         limit=page.limit,
         offset=page.offset,
     )
     return ChannelListResponse(
-        items=[_channel_out(record, latest) for record, latest in items],
+        items=_channels_out(items, user=user),
         total=total,
         limit=page.limit,
         offset=page.offset,
     )
+
+
+@router.get("/channels/facets", response_model=ChannelFacetsResponse)
+def http_channel_facets(
+    user: UserRecord = Depends(require_permission("channel:read")),
+) -> ChannelFacetsResponse:
+    del user
+    return ChannelFacetsResponse.model_validate(channel_facets())
+
+
+@router.post("/channels/domain", response_model=ChannelBulkDomainResponse)
+def http_bulk_set_channel_domain(
+    body: ChannelBulkDomainRequest,
+    user: UserRecord = Depends(require_permission("channel:write")),
+    actor_token_id: str | None = Depends(get_actor_token_id),
+) -> ChannelBulkDomainResponse:
+    rows = bulk_set_channel_domain(
+        channel_ids=body.channel_ids,
+        domain_id=body.domain_id,
+        actor_user_id=user.id,
+        actor_token_id=actor_token_id,
+    )
+    return ChannelBulkDomainResponse(items=_channels_out(rows, user=user))
 
 
 @router.get("/channels/{channel_id}", response_model=ChannelResponse)
@@ -338,9 +493,24 @@ def http_get_channel(
     channel_id: str,
     user: UserRecord = Depends(require_permission("channel:read")),
 ) -> ChannelResponse:
-    del user
     record, latest = get_channel(channel_id)
-    return ChannelResponse(channel=_channel_out(record, latest))
+    return ChannelResponse(channel=_channel_out(record, latest, user=user))
+
+
+@router.put("/channels/{channel_id}/domain", response_model=ChannelResponse)
+def http_set_channel_domain(
+    channel_id: str,
+    body: ChannelDomainAssignRequest,
+    user: UserRecord = Depends(require_permission("channel:write")),
+    actor_token_id: str | None = Depends(get_actor_token_id),
+) -> ChannelResponse:
+    record, latest = set_channel_domain(
+        channel_id=channel_id,
+        domain_id=body.domain_id,
+        actor_user_id=user.id,
+        actor_token_id=actor_token_id,
+    )
+    return ChannelResponse(channel=_channel_out(record, latest, user=user))
 
 
 @router.put(

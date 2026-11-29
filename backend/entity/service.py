@@ -45,6 +45,10 @@ from backend.entity.reference_binding import (
     business_key_attr,
     require_business_key_stable,
 )
+from backend.entity.channel_links import (
+    EntityChannelLinkSummary,
+    read_channel_link_counts,
+)
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
 from backend.entity.lifecycle import (
     PUBLISHED,
@@ -52,6 +56,7 @@ from backend.entity.lifecycle import (
     EntityListStatus,
     any_publishing,
     current_version_of,
+    entity_list_status,
     ever_published,
     is_deprecated,
     status_filter_selection,
@@ -69,11 +74,18 @@ from backend.entity.table_port import RecordingEntityTablePort, get_entity_table
 from backend.tags.api import (
     KIND_ENTITY,
     BulkAssignment,
+    DomainRef,
+    SubjectTags,
     bulk_add_tags,
     bulk_remove_tags,
     clear_assignment,
+    expand_domain_ids,
+    list_assigned_subject_ids,
     list_subject_ids,
+    read_assignments_batch,
+    read_domain_refs_batch,
     replace_assignment,
+    require_domain_exists,
 )
 from backend.entity.table_name import (
     compose_physical_table_name,
@@ -91,10 +103,12 @@ from backend.jobs.store import get_job_store
 
 __all__ = [
     "alignment_state",
+    "bulk_set_entity_domain",
     "classify_entity",
     "create_entity",
     "delete_entity",
     "deprecate_entity",
+    "entity_facets",
     "get_entity",
     "get_version",
     "list_entities",
@@ -107,6 +121,7 @@ __all__ = [
     "replace_entity_tags",
     "require_entity",
     "require_version",
+    "set_entity_domain",
 ]
 
 _VERSION_ID_ATTEMPTS = 5
@@ -154,6 +169,10 @@ def _project_entity(
     include_inbound: bool,
     user: UserRecord | None = None,
     see_physical: bool | None = None,
+    assignment: SubjectTags | None = None,
+    domain_ref: DomainRef | None = None,
+    domain_loaded: bool = False,
+    channel_links: EntityChannelLinkSummary | None = None,
 ) -> dict[str, Any]:
     if see_physical is None:
         _visible, see_physical, _names = _definition(user, entity.id)
@@ -172,6 +191,10 @@ def _project_entity(
         physical_table=physical,
         alignment=alignment,
         inbound_references=inbound,
+        assignment=assignment,
+        domain_ref=domain_ref,
+        domain_loaded=domain_loaded,
+        channel_links=channel_links,
     )
 
 
@@ -184,12 +207,14 @@ def _catalog_permissions(user: UserRecord) -> set[str]:
     return set(effective_permissions(role))
 
 
-def _tag_subject_ids(tag_ids: list[str] | None) -> frozenset[str] | None:
-    """None omits the Tag predicate. A present list matches subjects carrying any live id."""
+def _tag_subject_ids(
+    tag_ids: list[str] | None, *, match: Literal["any", "all"] = "any"
+) -> frozenset[str] | None:
+    """None omits the Tag predicate. A present list matches subjects carrying any/all live id."""
 
     if tag_ids is None:
         return None
-    return frozenset(list_subject_ids(kind=KIND_ENTITY, tag_ids=tag_ids))
+    return frozenset(list_subject_ids(kind=KIND_ENTITY, tag_ids=tag_ids, match=match))
 
 
 def _sees_every_definition(user: UserRecord) -> bool:
@@ -332,12 +357,25 @@ def list_entities(
     q: str | None,
     statuses: list[EntityListStatus] | None,
     tag_ids: list[str] | None = None,
+    tag_match: Literal["any", "all"] = "any",
+    domain_id: str | None = None,
+    include_subdomains: bool = True,
+    uncategorized: bool = False,
+    untagged: bool = False,
+    publish_statuses: list[str] | None = None,
+    sort: str = "created_desc",
     limit: int,
     offset: int,
     user: UserRecord | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     store = get_entity_store()
-    subject_ids = _tag_subject_ids(tag_ids)
+    subject_ids = _tag_subject_ids(tag_ids, match=tag_match)
+    domain_ids = (
+        expand_domain_ids(domain_id, include_subdomains=include_subdomains)
+        if domain_id is not None and not uncategorized
+        else None
+    )
+    pub_set = frozenset(publish_statuses) if publish_statuses is not None else None
     selected = status_filter_selection(statuses)
     full = user is None or _sees_every_definition(user)
     if full:
@@ -345,9 +383,18 @@ def list_entities(
             q=q,
             statuses=selected,
             subject_ids=subject_ids,
-            limit=limit,
-            offset=offset,
+            domain_ids=domain_ids,
+            uncategorized=uncategorized,
+            publish_statuses=pub_set,
+            sort=sort,
+            limit=limit if not untagged else 10000,
+            offset=0 if untagged else offset,
         )
+        if untagged:
+            assigned = list_assigned_subject_ids(kind=KIND_ENTITY)
+            records = [item for item in records if item.id not in assigned]
+            total = len(records)
+            records = records[offset : offset + limit]
         see_physical = None
     else:
         assert user is not None
@@ -355,7 +402,14 @@ def list_entities(
             q=q,
             statuses=selected,
             subject_ids=subject_ids,
+            domain_ids=domain_ids,
+            uncategorized=uncategorized,
+            publish_statuses=pub_set,
+            sort=sort,
         )
+        if untagged and candidates:
+            assigned = list_assigned_subject_ids(kind=KIND_ENTITY)
+            candidates = [item for item in candidates if item.id not in assigned]
         if candidates:
             visible = readable_entity_ids(
                 [entity.id for entity in candidates], person_of(user)
@@ -364,6 +418,14 @@ def list_entities(
         total = len(candidates)
         records = candidates[offset : offset + limit]
         see_physical = False
+
+    record_ids = [entity.id for entity in records]
+    assignments = read_assignments_batch(kind=KIND_ENTITY, subject_ids=record_ids)
+    domain_refs = read_domain_refs_batch(
+        [entity.domain_id for entity in records if entity.domain_id]
+    )
+    link_counts = read_channel_link_counts(record_ids)
+
     items = [
         _project_entity(
             entity,
@@ -371,10 +433,76 @@ def list_entities(
             include_inbound=False,
             user=user,
             see_physical=see_physical,
+            assignment=assignments.get(entity.id),
+            domain_ref=domain_refs.get(entity.domain_id or ""),
+            domain_loaded=True,
+            channel_links=link_counts.get(entity.id, EntityChannelLinkSummary()),
         )
         for entity in records
     ]
     return items, total
+
+
+def entity_facets(*, user: UserRecord | None = None) -> dict[str, Any]:
+    store = get_entity_store()
+    all_entities = store.list_all_entities()
+    if user is not None and not _sees_every_definition(user) and all_entities:
+        visible = readable_entity_ids(
+            [e.id for e in all_entities], person_of(user)
+        )
+        all_entities = [e for e in all_entities if e.id in visible]
+
+    by_status = {"not_serving": 0, "serving": 0, "deprecated": 0}
+    by_publish_status = {"unpublished": 0, "publishing": 0, "published": 0}
+    domain_counts: dict[str, int] = {}
+    uncategorized_count = 0
+
+    for entity in all_entities:
+        versions = store.list_all_versions(entity.id)
+        st = entity_list_status(entity, versions)
+        by_status[st] = by_status.get(st, 0) + 1
+        current = current_version_of(versions)
+        if current is not None:
+            by_publish_status[current.publish_status] = (
+                by_publish_status.get(current.publish_status, 0) + 1
+            )
+        if entity.domain_id is None:
+            uncategorized_count += 1
+        else:
+            domain_counts[entity.domain_id] = domain_counts.get(entity.domain_id, 0) + 1
+
+    eids = [e.id for e in all_entities]
+    assignments = read_assignments_batch(kind=KIND_ENTITY, subject_ids=eids)
+    untagged_count = 0
+    tag_counts: dict[str, tuple[str, int]] = {}
+    for eid in eids:
+        subj = assignments.get(eid)
+        if subj is None or not subj.tags:
+            untagged_count += 1
+            continue
+        for tag in subj.tags:
+            prev_name, prev_cnt = tag_counts.get(tag.id, (tag.name, 0))
+            tag_counts[tag.id] = (prev_name, prev_cnt + 1)
+
+    top_tags = [
+        {"id": tid, "name": name, "count": cnt}
+        for tid, (name, cnt) in sorted(
+            tag_counts.items(), key=lambda kv: (-kv[1][1], kv[1][0].lower(), kv[0])
+        )[:30]
+    ]
+    by_domain = [
+        {"domain_id": did, "count": cnt}
+        for did, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return {
+        "total": len(all_entities),
+        "by_status": by_status,
+        "by_publish_status": by_publish_status,
+        "by_domain": by_domain,
+        "uncategorized_count": uncategorized_count,
+        "untagged_count": untagged_count,
+        "top_tags": top_tags,
+    }
 
 
 def list_versions(
@@ -420,12 +548,15 @@ def create_entity(
     actor_token_id: str | None,
     tag_ids: list[str] | None = None,
     names: list[str] | None = None,
+    domain_id: str | None = None,
     change_log_enabled: bool = False,
     change_log_retention_days: int | None = None,
 ) -> dict[str, Any]:
     cleaned_table_name = require_table_name(table_name)
     cleaned_name = _require_text(name, "name")
     cleaned_description = _require_text(description, "description")
+    if domain_id is not None:
+        require_domain_exists(domain_id)
     entity_id = new_entity_id()
     attrs = _require_writable_shape(attributes, entity_id=entity_id, previous=[])
     now = utc_now()
@@ -437,6 +568,7 @@ def create_entity(
         deprecated_at=None,
         created_at=now,
         updated_at=now,
+        domain_id=domain_id,
     )
 
     requested_tag_ids = list(tag_ids or [])
@@ -864,6 +996,100 @@ def _bulk_ids(
     ):
         raise EntityRequestInvalid()
     return subjects, tags
+
+
+def set_entity_domain(
+    entity_id: str,
+    *,
+    domain_id: str | None,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+    user: UserRecord | None = None,
+) -> dict[str, Any]:
+    if domain_id is not None:
+        require_domain_exists(domain_id)
+    store = get_entity_store()
+    if user is not None and not _sees_every_definition(user):
+        require_entity(entity_id)
+        _require_visible(user, entity_id)
+
+    def _audit_assign(session: Any, changed: list[BusinessEntityRecord]) -> None:
+        for ent in changed:
+            persist_audit_event(
+                actor_user_id=actor_user_id,
+                actor_token_id=actor_token_id,
+                resource_type="entity",
+                resource_id=ent.id,
+                action="entity.domain_assign",
+                result="success",
+                detail={"domain_id": domain_id},
+                session=session,
+            )
+
+    entity = store.assign_domains(
+        [entity_id],
+        domain_id=domain_id,
+        now=utc_now(),
+        bulk=False,
+        after=_audit_assign,
+    )[0]
+    current = store.current_version(entity.id)
+    return _project_entity(entity, current, include_inbound=False, user=user)
+
+
+def bulk_set_entity_domain(
+    *,
+    entity_ids: list[str],
+    domain_id: str | None,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+    user: UserRecord | None = None,
+) -> list[dict[str, Any]]:
+    unique_ids = _collapse_ids(entity_ids)
+    if not unique_ids or len(unique_ids) > _BULK_SUBJECT_LIMIT:
+        raise EntityRequestInvalid(
+            f"Select between 1 and {_BULK_SUBJECT_LIMIT} entities per bulk domain update"
+        )
+    if domain_id is not None:
+        require_domain_exists(domain_id)
+    store = get_entity_store()
+    if user is not None and not _sees_every_definition(user):
+        visible = _visible_ids(user, unique_ids)
+        hidden = [eid for eid in unique_ids if eid not in visible]
+        if hidden:
+            raise EntityNotFound(
+                subjects=[{"kind": "entity", "id": eid} for eid in hidden]
+            )
+
+    def _audit_assign(session: Any, changed: list[BusinessEntityRecord]) -> None:
+        for ent in changed:
+            persist_audit_event(
+                actor_user_id=actor_user_id,
+                actor_token_id=actor_token_id,
+                resource_type="entity",
+                resource_id=ent.id,
+                action="entity.domain_assign",
+                result="success",
+                detail={"domain_id": domain_id},
+                session=session,
+            )
+
+    entities = store.assign_domains(
+        unique_ids,
+        domain_id=domain_id,
+        now=utc_now(),
+        bulk=True,
+        after=_audit_assign,
+    )
+    return [
+        _project_entity(
+            ent,
+            store.current_version(ent.id),
+            include_inbound=False,
+            user=user,
+        )
+        for ent in entities
+    ]
 
 
 def _collapse_ids(values: list[str]) -> list[str]:

@@ -48,6 +48,7 @@ The side nav carries only module structural navigation and **renders exactly the
 | Workbench | `workbench` | Home (`dashboard`) |
 | Administration | `admin` | Users, Roles, User Groups (`user-groups`), Subject Attributes (`subject-attributes`), Identity Providers (`identity-providers`), OAuth Clients (`oauth-clients`) |
 | Metadata | `metadata` | Sources (`sources`), Catalog (`catalog`), Type Mappings (`type-mappings`) |
+| Business Domains | `domain` | Business Domains (`domains`) |
 | Entity | `entity` | Entities (`entities`) |
 | Tags | `tags` | Tags (`tags`) |
 | Operations | `operations` | Jobs (`jobs`), Schedules (`schedules`), Host (`host`) |

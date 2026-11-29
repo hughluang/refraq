@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from backend.admin.audit import persist_audit_event
 from backend.admin.errors import AuthForbidden
@@ -27,6 +27,7 @@ from backend.channel.inbound_paths import (
 from backend.channel.ids import new_channel_id
 from backend.channel.nodes import list_node_types
 from backend.channel.nodes.spec import Problem
+from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.references import ChannelReferenceResolver
 from backend.channel.run_store import get_run_store
 from backend.channel.schedules import (
@@ -59,13 +60,19 @@ from backend.tags.api import (
     bulk_add_tags,
     bulk_remove_tags,
     clear_assignment,
+    expand_domain_ids,
+    list_assigned_subject_ids,
     list_subject_ids,
+    read_assignments_batch,
     replace_assignment,
+    require_domain_exists,
 )
 from backend.worker.api import withdraw_schedules_by_owner_ref
 
 __all__ = [
     "require_draft_permissions",
+    "bulk_set_channel_domain",
+    "channel_facets",
     "create_channel",
     "delete_channel",
     "get_channel",
@@ -79,6 +86,7 @@ __all__ = [
     "remove_channel_tags",
     "replace_channel_tags",
     "set_channel_active",
+    "set_channel_domain",
     "publish_channel",
     "referenced_source_displays",
     "save_draft",
@@ -94,7 +102,10 @@ def create_channel(
     actor_token_id: str | None,
     tag_ids: list[str] | None = None,
     names: list[str] | None = None,
+    domain_id: str | None = None,
 ) -> ChannelRecord:
+    if domain_id is not None:
+        require_domain_exists(domain_id)
     now = utc_now()
     record = ChannelRecord(
         id=new_channel_id(),
@@ -106,6 +117,7 @@ def create_channel(
         draft_updated_at=now,
         created_at=now,
         updated_at=now,
+        domain_id=domain_id,
     )
     requested_tag_ids = list(tag_ids or [])
     requested_names = list(names or [])
@@ -136,12 +148,16 @@ def create_channel(
     return get_channel_store().create(record, after=_bind)
 
 
-def _tag_subject_ids(tag_ids: list[str] | None) -> frozenset[str] | None:
-    """None omits the Tag predicate. A present list matches channels carrying any live id."""
+def _tag_subject_ids(
+    tag_ids: list[str] | None,
+    *,
+    match: Literal["any", "all"] = "any",
+) -> frozenset[str] | None:
+    """None omits the Tag predicate. A present list matches channels carrying live ids."""
 
     if tag_ids is None:
         return None
-    return frozenset(list_subject_ids(kind=KIND_CHANNEL, tag_ids=tag_ids))
+    return frozenset(list_subject_ids(kind=KIND_CHANNEL, tag_ids=tag_ids, match=match))
 
 
 def list_channels(
@@ -149,21 +165,202 @@ def list_channels(
     q: str | None,
     active: bool | None,
     tag_ids: list[str] | None = None,
+    tag_match: Literal["any", "all"] = "any",
     published_trigger_type: str | None = None,
+    trigger_type: str | None = None,
+    domain_id: str | None = None,
+    include_subdomains: bool = True,
+    uncategorized: bool = False,
+    untagged: bool = False,
+    health: str | None = None,
+    entity_id: str | None = None,
+    sort: str = "updated_desc",
     limit: int,
     offset: int,
 ) -> tuple[list[tuple[ChannelRecord, tuple[int, datetime, str | None] | None]], int]:
     needle = (q or "").strip() or None
-    records, total = get_channel_store().list_channels(
-        q=needle,
-        active=active,
-        subject_ids=_tag_subject_ids(tag_ids),
-        published_trigger_type=published_trigger_type,
-        limit=limit,
-        offset=offset,
+    domain_ids = (
+        expand_domain_ids(domain_id, include_subdomains=include_subdomains)
+        if domain_id is not None and not uncategorized
+        else None
     )
-    latest = get_channel_store().latest_versions([record.id for record in records])
+    store = get_channel_store()
+    if untagged:
+        records, _ = store.list_channels(
+            q=needle,
+            active=active,
+            subject_ids=_tag_subject_ids(tag_ids, match=tag_match),
+            published_trigger_type=published_trigger_type,
+            trigger_type=trigger_type,
+            domain_ids=domain_ids,
+            uncategorized=uncategorized,
+            health=health,
+            entity_id=entity_id,
+            sort=sort,
+            limit=10000,
+            offset=0,
+        )
+        assigned = list_assigned_subject_ids(kind=KIND_CHANNEL)
+        records = [record for record in records if record.id not in assigned]
+        total = len(records)
+        records = records[offset : offset + limit]
+    else:
+        records, total = store.list_channels(
+            q=needle,
+            active=active,
+            subject_ids=_tag_subject_ids(tag_ids, match=tag_match),
+            published_trigger_type=published_trigger_type,
+            trigger_type=trigger_type,
+            domain_ids=domain_ids,
+            uncategorized=uncategorized,
+            health=health,
+            entity_id=entity_id,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+    latest = store.latest_versions([record.id for record in records])
     return [(record, latest.get(record.id)) for record in records], total
+
+
+def channel_facets() -> dict[str, Any]:
+    store = get_channel_store()
+    all_channels = store.list_all_channels()
+    by_state = {
+        "active": 0,
+        "inactive": 0,
+        "failing": 0,
+        "never_published": 0,
+        "draft_ahead": 0,
+    }
+    by_trigger: dict[str, int] = {}
+    domain_counts: dict[str, int] = {}
+    uncategorized_count = 0
+
+    for channel in all_channels:
+        if channel.active:
+            by_state["active"] += 1
+        else:
+            by_state["inactive"] += 1
+        if channel.failure_streak >= PERSISTENT_FAILURE_STREAK:
+            by_state["failing"] += 1
+        if channel.published_version_number is None:
+            by_state["never_published"] += 1
+        if channel.draft_ahead:
+            by_state["draft_ahead"] += 1
+        eff_trigger = channel.published_trigger_type or channel.draft_trigger_type
+        if eff_trigger:
+            by_trigger[eff_trigger] = by_trigger.get(eff_trigger, 0) + 1
+        if channel.domain_id is None:
+            uncategorized_count += 1
+        else:
+            domain_counts[channel.domain_id] = domain_counts.get(channel.domain_id, 0) + 1
+
+    cids = [c.id for c in all_channels]
+    assignments = read_assignments_batch(kind=KIND_CHANNEL, subject_ids=cids)
+    untagged_count = 0
+    tag_counts: dict[str, tuple[str, int]] = {}
+    for cid in cids:
+        subj = assignments.get(cid)
+        if subj is None or not subj.tags:
+            untagged_count += 1
+            continue
+        for tag in subj.tags:
+            prev_name, prev_cnt = tag_counts.get(tag.id, (tag.name, 0))
+            tag_counts[tag.id] = (prev_name, prev_cnt + 1)
+
+    top_tags = [
+        {"id": tid, "name": name, "count": cnt}
+        for tid, (name, cnt) in sorted(
+            tag_counts.items(), key=lambda kv: (-kv[1][1], kv[1][0].lower(), kv[0])
+        )[:30]
+    ]
+    by_domain = [
+        {"domain_id": did, "count": cnt}
+        for did, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return {
+        "total": len(all_channels),
+        "by_state": by_state,
+        "by_trigger": by_trigger,
+        "by_domain": by_domain,
+        "uncategorized_count": uncategorized_count,
+        "untagged_count": untagged_count,
+        "top_tags": top_tags,
+    }
+
+
+def set_channel_domain(
+    *,
+    channel_id: str,
+    domain_id: str | None,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+) -> tuple[ChannelRecord, tuple[int, datetime, str | None] | None]:
+    if domain_id is not None:
+        require_domain_exists(domain_id)
+    store = get_channel_store()
+
+    def _audit_assign(session: Any, changed: list[ChannelRecord]) -> None:
+        for rec in changed:
+            persist_audit_event(
+                actor_user_id=actor_user_id,
+                actor_token_id=actor_token_id,
+                resource_type="channel",
+                resource_id=rec.id,
+                action="channel.domain_assign",
+                result="success",
+                detail={"domain_id": domain_id},
+                session=session,
+            )
+
+    record = store.assign_domains(
+        [channel_id],
+        domain_id=domain_id,
+        now=utc_now(),
+        bulk=False,
+        after=_audit_assign,
+    )[0]
+    latest = store.latest_versions([record.id]).get(record.id)
+    return record, latest
+
+
+def bulk_set_channel_domain(
+    *,
+    channel_ids: list[str],
+    domain_id: str | None,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+) -> list[tuple[ChannelRecord, tuple[int, datetime, str | None] | None]]:
+    unique_ids = _collapse_ids(channel_ids)
+    if not unique_ids or len(unique_ids) > _BULK_SUBJECT_LIMIT:
+        raise ChannelRequestInvalid()
+    if domain_id is not None:
+        require_domain_exists(domain_id)
+    store = get_channel_store()
+
+    def _audit_assign(session: Any, changed: list[ChannelRecord]) -> None:
+        for rec in changed:
+            persist_audit_event(
+                actor_user_id=actor_user_id,
+                actor_token_id=actor_token_id,
+                resource_type="channel",
+                resource_id=rec.id,
+                action="channel.domain_assign",
+                result="success",
+                detail={"domain_id": domain_id},
+                session=session,
+            )
+
+    records = store.assign_domains(
+        unique_ids,
+        domain_id=domain_id,
+        now=utc_now(),
+        bulk=True,
+        after=_audit_assign,
+    )
+    latest_map = store.latest_versions([rec.id for rec in records])
+    return [(rec, latest_map.get(rec.id)) for rec in records]
 
 
 def get_channel(

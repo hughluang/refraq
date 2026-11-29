@@ -247,6 +247,7 @@ class ChannelCreateRequest(BaseModel):
     name: str
     description: str | None = None
     tags: ChannelTagAssignmentIn | None = None
+    domain_id: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -348,6 +349,29 @@ class ChannelTagOut(BaseModel):
     name: str
 
 
+class ChannelDomainPathItemOut(BaseModel):
+    id: str
+    name: str
+
+
+class ChannelDomainRefOut(BaseModel):
+    id: str
+    name: str
+    path: list[ChannelDomainPathItemOut] = Field(default_factory=list)
+
+
+class ChannelEntityTargetOut(BaseModel):
+    entity_id: str
+    name: str | None = None
+    table_name: str | None = None
+    inaccessible: bool = False
+
+
+class ChannelEntityTargetsOut(BaseModel):
+    writes: list[ChannelEntityTargetOut] = Field(default_factory=list)
+    reads: list[ChannelEntityTargetOut] = Field(default_factory=list)
+
+
 class ChannelOut(BaseModel):
     id: str
     name: str
@@ -360,8 +384,52 @@ class ChannelOut(BaseModel):
     persistently_failing: bool
     tags: list[ChannelTagOut]
     tag_revision: int
+    domain: ChannelDomainRefOut | None = None
+    effective_trigger_type: str | None = None
+    draft_ahead: bool = False
+    entity_targets: ChannelEntityTargetsOut = Field(
+        default_factory=ChannelEntityTargetsOut
+    )
     created_at: Instant
     updated_at: Instant
+
+
+class ChannelDomainAssignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    domain_id: str | None = None
+
+
+class ChannelBulkDomainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel_ids: list[str]
+    domain_id: str | None = None
+
+
+class ChannelBulkDomainResponse(BaseModel):
+    items: list[ChannelOut]
+
+
+class ChannelFacetDomainOut(BaseModel):
+    domain_id: str
+    count: int
+
+
+class ChannelFacetTagOut(BaseModel):
+    id: str
+    name: str
+    count: int
+
+
+class ChannelFacetsResponse(BaseModel):
+    total: int
+    by_state: dict[str, int]
+    by_trigger: dict[str, int]
+    by_domain: list[ChannelFacetDomainOut]
+    uncategorized_count: int
+    untagged_count: int
+    top_tags: list[ChannelFacetTagOut]
 
 
 class ChannelResponse(BaseModel):

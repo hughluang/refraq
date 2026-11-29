@@ -7,15 +7,17 @@ transaction, so a caller that must undo a failed create does that itself.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from sqlalchemy.orm import Session
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
+from backend.tags.domain_store import get_domain_store
 from backend.tags.errors import (
+    DomainNotFound,
     TagAssignmentConflict,
     TagLimitExceeded,
     TagNameConflict,
@@ -23,7 +25,7 @@ from backend.tags.errors import (
 )
 from backend.tags.ids import new_tag_id
 from backend.tags.names import enforce_tag_name
-from backend.tags.records import TagRecord
+from backend.tags.records import DomainRecord, TagRecord
 from backend.tags.store import TagUnit, get_tag_store
 
 __all__ = [
@@ -31,6 +33,9 @@ __all__ = [
     "KIND_ENTITY",
     "TAG_LIMIT",
     "BulkAssignment",
+    "DomainBreadcrumb",
+    "DomainNotFound",
+    "DomainRef",
     "SubjectTag",
     "SubjectTags",
     "add_tags",
@@ -38,13 +43,18 @@ __all__ = [
     "bulk_remove_tags",
     "clear_assignment",
     "count_subjects",
+    "expand_domain_ids",
+    "list_assigned_subject_ids",
     "list_subject_ids",
     "bind_entity_assignment_listener",
     "bind_tag_rename_listener",
     "notify_tag_renamed",
     "read_assignment",
+    "read_assignments_batch",
+    "read_domain_refs_batch",
     "remove_tags",
     "replace_assignment",
+    "require_domain_exists",
     "resolve_or_create",
 ]
 
@@ -72,6 +82,19 @@ class BulkAssignment:
     id: str
     tags: tuple[SubjectTag, ...]
     tag_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class DomainBreadcrumb:
+    id: str
+    name: str
+
+
+@dataclass(frozen=True, slots=True)
+class DomainRef:
+    id: str
+    name: str
+    path: tuple[DomainBreadcrumb, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,17 +139,112 @@ def read_assignment(kind: str, subject_id: str) -> SubjectTags:
     )
 
 
+def read_assignments_batch(
+    *, kind: str, subject_ids: list[str]
+) -> dict[str, SubjectTags]:
+    _require_kind(kind)
+    if not subject_ids:
+        return {}
+
+    def work(view: TagUnit) -> dict[str, SubjectTags]:
+        raw = view.read_assignments_batch(kind, subject_ids)
+        all_tag_ids: set[str] = set()
+        for tag_ids, _rev in raw.values():
+            all_tag_ids.update(tag_ids)
+        records_by_id = view.get_tags_by_ids(all_tag_ids)
+        result: dict[str, SubjectTags] = {}
+        for sid, (tag_ids, revision) in raw.items():
+            records = [
+                records_by_id[tid] for tid in tag_ids if tid in records_by_id
+            ]
+            records.sort(key=lambda item: (item.name_key, item.id))
+            result[sid] = SubjectTags(
+                tags=tuple(SubjectTag(id=item.id, name=item.name) for item in records),
+                tag_revision=revision,
+            )
+        return result
+
+    return get_tag_store().run(work)
+
+
 def count_subjects(tag_id: str) -> tuple[int, int]:
     return get_tag_store().run(lambda view: view.count_kinds(tag_id))
 
 
-def list_subject_ids(*, kind: str, tag_ids: list[str]) -> list[str]:
-    """Subject ids that carry any of the live Tag ids. An unknown id matches nothing."""
+def list_assigned_subject_ids(*, kind: str) -> set[str]:
+    _require_kind(kind)
+    return get_tag_store().run(lambda view: view.list_assigned_subject_ids(kind))
+
+
+def list_subject_ids(
+    *, kind: str, tag_ids: list[str], match: Literal["any", "all"] = "any"
+) -> list[str]:
+    """Subject ids carrying any/all of the live Tag ids. An unknown id matches nothing."""
 
     _require_kind(kind)
+    unique_ids = set(tag_ids)
+    if not unique_ids:
+        return []
+    if match == "all":
+        return get_tag_store().run(
+            lambda view: view.subjects_with_all(kind, unique_ids)
+        )
     return get_tag_store().run(
-        lambda view: view.subjects_with_any(kind, set(tag_ids))
+        lambda view: view.subjects_with_any(kind, unique_ids)
     )
+
+
+def require_domain_exists(domain_id: str) -> DomainRecord:
+    record = get_domain_store().get(domain_id)
+    if record is None:
+        raise DomainNotFound()
+    return record
+
+
+def expand_domain_ids(
+    domain_id: str, *, include_subdomains: bool = True
+) -> frozenset[str]:
+    all_records = get_domain_store().list_all()
+    by_id = {rec.id: rec for rec in all_records}
+    if domain_id not in by_id:
+        return frozenset()
+    if not include_subdomains:
+        return frozenset({domain_id})
+    children: dict[str | None, list[str]] = {}
+    for rec in all_records:
+        children.setdefault(rec.parent_id, []).append(rec.id)
+    collected: set[str] = set()
+    stack = [domain_id]
+    while stack:
+        current = stack.pop()
+        if current in collected:
+            continue
+        collected.add(current)
+        stack.extend(children.get(current, []))
+    return frozenset(collected)
+
+
+def read_domain_refs_batch(domain_ids: Iterable[str]) -> dict[str, DomainRef]:
+    needed = {did for did in domain_ids if did}
+    if not needed:
+        return {}
+    all_records = get_domain_store().list_all()
+    by_id = {rec.id: rec for rec in all_records}
+    result: dict[str, DomainRef] = {}
+    for did in needed:
+        node = by_id.get(did)
+        if node is None:
+            continue
+        chain: list[DomainBreadcrumb] = []
+        cursor: DomainRecord | None = node
+        visited: set[str] = set()
+        while cursor is not None and cursor.id not in visited:
+            visited.add(cursor.id)
+            chain.append(DomainBreadcrumb(id=cursor.id, name=cursor.name))
+            cursor = by_id.get(cursor.parent_id) if cursor.parent_id else None
+        chain.reverse()
+        result[did] = DomainRef(id=node.id, name=node.name, path=tuple(chain))
+    return result
 
 
 def resolve_or_create(
