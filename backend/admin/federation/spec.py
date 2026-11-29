@@ -153,7 +153,9 @@ class OidcConfig:
         client_secret = str(data.get("client_secret") or "")
         raw_sso = data.get("console_sso_enabled")
         console_sso_enabled = (
-            bool(raw_sso) if raw_sso is not None else bool(client_id or client_secret)
+            bool(raw_sso)
+            if raw_sso is not None
+            else bool(client_id.strip() and client_secret)
         )
         raw_mode = data.get("admission_mode")
         if raw_mode in {"manual", "auto_all", "auto_groups"}:
