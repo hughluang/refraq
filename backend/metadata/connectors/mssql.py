@@ -95,12 +95,15 @@ class MssqlConnector:
         max_rows: int,
         timeout_sec: int,
         params: Sequence[Any] | None = None,
+        autocommit: bool = False,
     ):
-        eng = self._engine(endpoint, timeout_sec=timeout_sec)
+        eng = self._engine(endpoint, timeout_sec=timeout_sec, autocommit=autocommit)
         try:
             with eng.connect() as conn:
                 result = exec_author_sql(conn, sql, params)
-                return finish_statement(conn, result, max_rows=max_rows)
+                return finish_statement(
+                    conn, result, max_rows=max_rows, autocommit=autocommit
+                )
         except Exception as exc:  # noqa: BLE001
             raise query_endpoint_error(exc) from exc
         finally:
@@ -206,7 +209,13 @@ class MssqlConnector:
         finally:
             eng.dispose()
 
-    def _engine(self, endpoint: SourceEndpoint, *, timeout_sec: int | None = None):
+    def _engine(
+        self,
+        endpoint: SourceEndpoint,
+        *,
+        timeout_sec: int | None = None,
+        autocommit: bool = False,
+    ):
         mode = endpoint.ssl_mode or "disable"
         if mode != "disable" or endpoint.ssl_root_cert or endpoint.ssl_client_cert or endpoint.ssl_client_key:
             raise ConnectorError(
@@ -225,6 +234,14 @@ class MssqlConnector:
         if timeout_sec is not None:
             # pymssql: query timeout in seconds (not LOCK_TIMEOUT).
             connect_args["timeout"] = max(1, int(timeout_sec))
+        if autocommit:
+            connect_args["autocommit"] = True
+            return create_engine(
+                url,
+                pool_pre_ping=True,
+                connect_args=connect_args,
+                isolation_level="AUTOCOMMIT",
+            )
         return create_engine(url, pool_pre_ping=True, connect_args=connect_args)
 
 

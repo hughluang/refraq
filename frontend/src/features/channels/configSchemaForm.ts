@@ -6,7 +6,7 @@ export type SchemaObject = {
   items?: SchemaObject;
   enum?: string[];
   const?: string;
-  default?: string;
+  default?: string | number | boolean;
   description?: string;
   title?: string;
   minimum?: number;
@@ -65,6 +65,13 @@ export type FieldSpec = (
       description: string;
       minimum?: number;
       maximum?: number;
+    }
+  | {
+      kind: "boolean";
+      key: string;
+      required: boolean;
+      fallback: boolean;
+      description: string;
     }
   | {
       kind: "template";
@@ -127,6 +134,7 @@ export function defaultConfig(schema: SchemaObject): Record<string, unknown> {
   const config: Record<string, unknown> = {};
   for (const field of fieldsFromSchema(schema)) {
     if (field.kind === "integer" && !field.nullable) continue;
+    if (field.kind === "boolean" && !field.required) continue;
     config[field.key] = defaultValue(field);
   }
   return config;
@@ -203,6 +211,15 @@ function fieldFor(key: string, schema: SchemaObject, required: boolean): FieldSp
       description: schema.description ?? "",
       minimum: typeof schema.minimum === "number" ? schema.minimum : undefined,
       maximum: typeof schema.maximum === "number" ? schema.maximum : undefined,
+    };
+  }
+  if (typeName === "boolean") {
+    return {
+      kind: "boolean",
+      key,
+      required,
+      fallback: typeof schema.default === "boolean" ? schema.default : false,
+      description: schema.description ?? "",
     };
   }
   if (typeName === "array") {
@@ -365,6 +382,8 @@ function defaultValue(field: FieldSpec): unknown {
       return "";
     case "integer":
       return null;
+    case "boolean":
+      return field.fallback;
     case "templateMap":
       return {};
   }

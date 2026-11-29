@@ -12,6 +12,7 @@ import { JsonField } from "@/components/form/JsonField";
 import { MultiSelectField } from "@/components/form/MultiSelectField";
 import { NumberField } from "@/components/form/NumberField";
 import { SelectField } from "@/components/form/SelectField";
+import { SwitchField } from "@/components/form/SwitchField";
 import { TextField } from "@/components/form/TextField";
 import { canAuthorNodeType } from "@/features/channels/nodePermission";
 import { PythonCodeField } from "@/features/channels/PythonCodeField";
@@ -854,6 +855,20 @@ function ConfigField({
           else if (field.nullable) onChange(null);
           else onChange(undefined);
         }}
+      />
+    );
+  }
+  if (field.kind === "boolean") {
+    return (
+      <SwitchField
+        editable={editable}
+        {...labelProps}
+        description={fieldDescription(t, nodeType, field.key, field.description)}
+        notes={notes}
+        openSignal={openSignal}
+        bare={bare}
+        checked={typeof value === "boolean" ? value : field.fallback}
+        onChange={(event) => onChange(event.currentTarget.checked)}
       />
     );
   }

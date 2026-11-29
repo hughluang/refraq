@@ -775,3 +775,191 @@ def test_source_sql_renders_driver_values_as_json(
             "blob": "hi",
         }
     ]
+
+
+def test_finish_statement_skips_commit_and_rollback_when_autocommit() -> None:
+    from backend.metadata.connectors.base import finish_statement
+
+    class _TxConn:
+        def __init__(self) -> None:
+            self.commits = 0
+            self.rollbacks = 0
+
+        def commit(self) -> None:
+            self.commits += 1
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+
+    conn = _TxConn()
+    finish_statement(
+        conn, _Result(returns_rows=True, rowcount=-1, rows=[("A",)]), max_rows=10
+    )
+    assert (conn.commits, conn.rollbacks) == (1, 0)
+    finish_statement(
+        conn, _Result(returns_rows=True, rowcount=-1, rows=[("A",), ("B",)]), max_rows=1
+    )
+    assert (conn.commits, conn.rollbacks) == (1, 1)
+
+    auto_conn = _TxConn()
+    page = finish_statement(
+        auto_conn,
+        _Result(returns_rows=True, rowcount=-1, rows=[("A",), ("B",)]),
+        max_rows=1,
+        autocommit=True,
+    )
+    assert page.truncated is True
+    assert (auto_conn.commits, auto_conn.rollbacks) == (0, 0)
+
+
+def test_connectors_configure_autocommit_and_session_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[tuple[str, dict[str, object]]] = []
+
+    class _PgConn(_DriverConn):
+        def __init__(self) -> None:
+            super().__init__()
+            self.executed_sql: list[str] = []
+
+        def execute(self, statement: object, *args: object, **kwargs: object) -> _DriverResult:
+            del args, kwargs
+            self.executed_sql.append(str(getattr(statement, "text", statement)))
+            return _DriverResult()
+
+    def make_fake_create_engine(conn: _DriverConn):
+        def _fake(url: str, **kwargs: object) -> _DriverEngine:
+            created.append((str(url), dict(kwargs)))
+            return _DriverEngine(conn)
+
+        return _fake
+
+    mssql_conn = _DriverConn()
+    monkeypatch.setattr(
+        "backend.metadata.connectors.mssql.create_engine",
+        make_fake_create_engine(mssql_conn),
+    )
+    mssql_ep = SourceEndpoint(
+        engine="mssql",
+        host="db.example",
+        port=1433,
+        username="reader",
+        password="secret",
+        database_name="app",
+        schema_filter="dbo",
+        ssl_mode="disable",
+    )
+    MssqlConnector().run_statement(
+        mssql_ep, "EXEC dbo.p", max_rows=10, timeout_sec=5, autocommit=True
+    )
+    assert created[-1][1]["isolation_level"] == "AUTOCOMMIT"
+    assert created[-1][1]["connect_args"]["autocommit"] is True
+    assert created[-1][1]["connect_args"]["timeout"] == 5
+
+    pg_conn = _PgConn()
+    monkeypatch.setattr(
+        "backend.metadata.connectors.postgresql.create_engine",
+        make_fake_create_engine(pg_conn),
+    )
+    monkeypatch.setattr(
+        "backend.metadata.connectors.postgresql.event.listens_for",
+        lambda *_a, **_kw: (lambda fn: fn),
+    )
+    monkeypatch.setattr(
+        "backend.metadata.connectors.postgresql.tls_temp_files",
+        lambda ep: SimpleNamespace(__enter__=lambda: (), __exit__=lambda *a: False),
+    )
+    monkeypatch.setattr(
+        "backend.metadata.connectors.postgresql.postgres_connect_args",
+        lambda ep, paths: {},
+    )
+    pg_ep = SourceEndpoint(
+        engine="postgresql",
+        host="db.example",
+        port=5432,
+        username="reader",
+        password="secret",
+        database_name="app",
+        schema_filter="public",
+        ssl_mode="disable",
+    )
+    PostgresqlConnector().run_statement(
+        pg_ep, "CALL dbo.p()", max_rows=10, timeout_sec=5, autocommit=True
+    )
+    assert created[-1][1]["isolation_level"] == "AUTOCOMMIT"
+    assert pg_conn.executed_sql == ["SET SESSION statement_timeout = 5000"]
+
+    ora_conn = _DriverConn()
+    monkeypatch.setattr(
+        "backend.metadata.connectors.oracle.create_engine",
+        make_fake_create_engine(ora_conn),
+    )
+    ora_ep = SourceEndpoint(
+        engine="oracle",
+        host="db.example",
+        port=1521,
+        username="reader",
+        password="secret",
+        database_name="app",
+        schema_filter="APP",
+        ssl_mode="disable",
+    )
+    OracleConnector().run_statement(
+        ora_ep, "CALL p()", max_rows=10, timeout_sec=5, autocommit=True
+    )
+    assert created[-1][1]["isolation_level"] == "AUTOCOMMIT"
+
+
+def test_sql_node_forwards_and_validates_autocommit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, bool]] = []
+
+    def run(
+        statement: str,
+        *,
+        source: dict[str, object],
+        statement_timeout_sec: int,
+        autocommit: bool = False,
+    ) -> dict[str, object]:
+        del source, statement_timeout_sec
+        seen.append((statement, autocommit))
+        return {"rows": [], "count": 0, "rowcount": 0}
+
+    monkeypatch.setattr("backend.channel.nodes.read.sql.run_channel_sql", run)
+    execute = next(item.execute for item in list_node_types() if item.type_id == "read.sql")
+    hooks = FakeHooks(evaluate=lambda expr: expr)
+
+    ok = execute(
+        {
+            "id": "nd_sql",
+            "type": "read.sql",
+            "config": {
+                "source": {"kind": "source", "source_id": "src_1"},
+                "sql": "EXEC dbo.p",
+                "autocommit": True,
+            },
+        },
+        hooks,
+    )
+    assert ok.status == "succeeded"
+    assert seen == [("EXEC dbo.p", True)]
+
+    invalid = execute(
+        {
+            "id": "nd_sql",
+            "type": "read.sql",
+            "config": {
+                "source": {"kind": "source", "source_id": "src_1"},
+                "sql": "EXEC dbo.p",
+                "autocommit": "yes",
+            },
+        },
+        hooks,
+    )
+    assert invalid.status == "failed"
+    assert invalid.error_code == "CHANNEL_NODE_CONFIG_INVALID"
+    assert seen == [("EXEC dbo.p", True)]
+
+    with pytest.raises(SqlNotOneStatement):
+        prove_one_statement("SET XACT_ABORT ON; EXEC dbo.p", engine="mssql")

@@ -249,10 +249,13 @@ class EngineConnector(Protocol):
         max_rows: int,
         timeout_sec: int,
         params: Sequence[Any] | None = None,
+        autocommit: bool = False,
     ) -> StatementResult:
         """Execute one author statement and return the driver result.
 
         Commits when the result fits in ``max_rows``. Rolls back when it does not.
+        When ``autocommit`` is true, executes in driver autocommit mode without
+        explicit commit or rollback.
         Absent ``params`` are left off the driver call. A present sequence is bound.
         """
 
@@ -353,9 +356,21 @@ def exec_author_sql(conn: Any, sql: str, params: Sequence[Any] | None) -> Any:
     return conn.exec_driver_sql(sql, tuple(params))
 
 
-def finish_statement(conn: Any, result: Any, *, max_rows: int) -> StatementResult:
-    """Commit a statement that fits. Roll back when another row was waiting."""
+def finish_statement(
+    conn: Any,
+    result: Any,
+    *,
+    max_rows: int,
+    autocommit: bool = False,
+) -> StatementResult:
+    """Commit a statement that fits. Roll back when another row was waiting.
+
+    When ``autocommit`` is true, the driver manages commits per statement and
+    explicit commit/rollback is skipped.
+    """
     outcome = consume_statement(result, max_rows=max_rows)
+    if autocommit:
+        return outcome
     if outcome.truncated:
         conn.rollback()
     else:

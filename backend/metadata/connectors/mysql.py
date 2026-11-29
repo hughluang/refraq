@@ -262,7 +262,10 @@ class MysqlConnector:
         finally:
             eng.dispose()
 
-    def run_statement(self, endpoint, sql, *, max_rows, timeout_sec, params=None):
+    def run_statement(
+        self, endpoint, sql, *, max_rows, timeout_sec, params=None, autocommit=False
+    ):
+        del autocommit
         raise ConnectorError(
             "QUERY_ENDPOINT_FAILED", "MySQL author statements are unsupported"
         )

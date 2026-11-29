@@ -120,14 +120,18 @@ class PostgresqlConnector:
         max_rows: int,
         timeout_sec: int,
         params: Sequence[Any] | None = None,
+        autocommit: bool = False,
     ):
-        eng = self._engine(endpoint)
+        eng = self._engine(endpoint, autocommit=autocommit)
         try:
             with eng.connect() as conn:
                 timeout_ms = max(1, int(timeout_sec) * 1000)
-                conn.execute(text(f"SET LOCAL statement_timeout = {timeout_ms}"))
+                scope = "SESSION" if autocommit else "LOCAL"
+                conn.execute(text(f"SET {scope} statement_timeout = {timeout_ms}"))
                 result = exec_author_sql(conn, sql, params)
-                return finish_statement(conn, result, max_rows=max_rows)
+                return finish_statement(
+                    conn, result, max_rows=max_rows, autocommit=autocommit
+                )
         except Exception as exc:  # noqa: BLE001
             raise query_endpoint_error(exc) from exc
         finally:
@@ -237,7 +241,7 @@ class PostgresqlConnector:
         finally:
             eng.dispose()
 
-    def _engine(self, endpoint: SourceEndpoint):
+    def _engine(self, endpoint: SourceEndpoint, *, autocommit: bool = False):
         user = quote_plus(endpoint.username)
         password = quote_plus(endpoint.password)
         db = quote_plus(endpoint.database_name)
@@ -248,7 +252,13 @@ class PostgresqlConnector:
         tls_cm = tls_temp_files(endpoint)
         paths = tls_cm.__enter__()
         connect_args = postgres_connect_args(endpoint, paths)
-        eng = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        engine_kwargs: dict[str, Any] = {
+            "pool_pre_ping": True,
+            "connect_args": connect_args,
+        }
+        if autocommit:
+            engine_kwargs["isolation_level"] = "AUTOCOMMIT"
+        eng = create_engine(url, **engine_kwargs)
 
         @event.listens_for(eng, "connect")
         def _register_pg_catalog_adapters(dbapi_conn, _connection_record):  # noqa: ANN001

@@ -265,3 +265,45 @@ def test_sql_node_during_a_channel_run_stays_unattributed() -> None:
         finally:
             reset_entity_engine()
             reset_settings_cache()
+
+
+def test_entity_sql_autocommit_runs_non_tx_statement_and_resets_pool() -> None:
+    _skip_without_entity_database()
+    with bootstrapped_entity_database(_MAINTENANCE, "refraq_chsqla") as urls:
+        admin = create_engine(urls.admin_url)
+        with admin.begin() as conn:
+            conn.execute(text("CREATE TABLE entity_data.auto_probe (code text)"))
+            conn.execute(
+                text(
+                    f'ALTER TABLE entity_data.auto_probe OWNER TO "{ENTITY_OWNER_ROLE}"'
+                )
+            )
+        admin.dispose()
+        os.environ["ENTITY_DATABASE_URL"] = urls.owner_url
+        reset_settings_cache()
+        reset_entity_engine()
+        try:
+            # VACUUM cannot run inside a transaction block.
+            with pytest.raises(SqlReadError):
+                run_channel_sql(
+                    "VACUUM auto_probe",
+                    source=_ENTITY,
+                    statement_timeout_sec=30,
+                    autocommit=False,
+                )
+            vacuumed = run_channel_sql(
+                "VACUUM auto_probe",
+                source=_ENTITY,
+                statement_timeout_sec=30,
+                autocommit=True,
+            )
+            assert vacuumed == {"rows": [], "count": 0, "rowcount": None}
+            # Pooled connection must have reset session-scoped search_path after autocommit.
+            from backend.entity.entity_db import get_entity_engine
+
+            with get_entity_engine().connect() as conn:
+                path = conn.execute(text("SHOW search_path")).scalar_one()
+                assert "entity_data" not in str(path)
+        finally:
+            reset_entity_engine()
+            reset_settings_cache()

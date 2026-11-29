@@ -93,15 +93,18 @@ class OracleConnector:
         max_rows: int,
         timeout_sec: int,
         params: Sequence[Any] | None = None,
+        autocommit: bool = False,
     ):
-        eng = self._engine(endpoint)
+        eng = self._engine(endpoint, autocommit=autocommit)
         try:
             with eng.connect() as conn:
                 conn.connection.driver_connection.call_timeout = max(
                     1, int(timeout_sec) * 1000
                 )
                 result = exec_author_sql(conn, sql, params)
-                return finish_statement(conn, result, max_rows=max_rows)
+                return finish_statement(
+                    conn, result, max_rows=max_rows, autocommit=autocommit
+                )
         except Exception as exc:  # noqa: BLE001
             raise query_endpoint_error(exc) from exc
         finally:
@@ -204,7 +207,7 @@ class OracleConnector:
         finally:
             eng.dispose()
 
-    def _engine(self, endpoint: SourceEndpoint):
+    def _engine(self, endpoint: SourceEndpoint, *, autocommit: bool = False):
         mode = endpoint.ssl_mode or "disable"
         if mode != "disable" or endpoint.ssl_root_cert or endpoint.ssl_client_cert or endpoint.ssl_client_key:
             raise ConnectorError(
@@ -232,6 +235,8 @@ class OracleConnector:
             f"oracle+oracledb://{user}:{password}"
             f"@{endpoint.host}:{endpoint.port}/?service_name={service}"
         )
+        if autocommit:
+            return create_engine(url, pool_pre_ping=True, isolation_level="AUTOCOMMIT")
         return create_engine(url, pool_pre_ping=True)
 
 

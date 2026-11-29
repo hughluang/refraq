@@ -2859,6 +2859,8 @@
   "channels.config.fields.volume.dataset_query.statement_timeout_sec.description": "Seconds for the whole import. Default 300.",
   "channels.config.fields.read.sql.datasets": "Datasets",
   "channels.config.fields.read.sql.datasets.description": "SQL table aliases mapped to dataset references. Available only when source is entity. Each alias exposes _ord (1 to count), the table's only index.",
+  "channels.config.fields.read.sql.autocommit": "Autocommit",
+  "channels.config.fields.read.sql.autocommit.description": "Commit each statement automatically without an outer transaction. Default off rolls back on errors or row-limit overflow.",
   "channels.config.fields.volume.dataset_buffer.operation": "Operation",
   "channels.config.fields.volume.dataset_buffer.operation.description": "append adds rows to the named buffer; get returns its dataset reference.",
   "channels.config.fields.volume.dataset_buffer.name": "Name",
