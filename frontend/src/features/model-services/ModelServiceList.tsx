@@ -64,10 +64,11 @@ import { useConsolePagedList } from "@/hooks/useConsolePagedList";
 import { useListQuery } from "@/hooks/useListQuery";
 import { problemMessage } from "@/lib/problem";
 import type { PageQuery } from "@/lib/pagination";
+import type { LocaleKey } from "@/providers/locale-catalog";
 
 const PAGE_SIZE = 50;
 
-const ENTITY_INDEX_LABEL: Record<string, string> = {
+const ENTITY_INDEX_LABEL: Record<string, LocaleKey> = {
   none: "modelServices.entity.index.none",
   indexing: "modelServices.entity.index.indexing",
   ready: "modelServices.entity.index.ready",
@@ -124,7 +125,7 @@ function IndexStatusPanel({
 }: {
   titleId: string;
   title: string;
-  badge: { tone: ReturnType<typeof presentIndexStatus>["tone"]; labelKey: string };
+  badge: { tone: ReturnType<typeof presentIndexStatus>["tone"]; labelKey: LocaleKey };
   generation: number | null;
   coverage: ReactNode;
   progress: string | null;
