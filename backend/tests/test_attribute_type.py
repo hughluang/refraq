@@ -384,3 +384,55 @@ def test_reference_integer_uses_the_same_exact_numeric_rule() -> None:
         encode_inbound(ref, Decimal("2021"), target)
     with pytest.raises(EntityRowInvalid, match="must be an integer"):
         encode_inbound(ref, "2021.5", target, coerce_exact_numeric=True)
+
+
+def test_decimal_keeps_exact_scale_and_rejects_extra_digits() -> None:
+    encode = resolve("decimal").encode
+    decode = resolve("decimal").decode
+    wide_text = "1234567890123456789012345678.1234567890"
+    wide = _attr("decimal", precision=38, scale=10)
+    wide_value = encode(wide, wide_text)
+    assert format(wide_value, "f") == wide_text
+    assert wide_value.as_tuple().exponent == -10
+    assert decode(wide, wide_value) == wide_text
+
+    full_text = f"{'9' * 500}.{'9' * 500}"
+    full = _attr("decimal", precision=1000, scale=500)
+    full_value = encode(full, full_text)
+    assert format(full_value, "f") == full_text
+    assert full_value.as_tuple().exponent == -500
+    assert decode(full, full_value) == full_text
+
+    whole = _attr("decimal", precision=18, scale=0)
+    assert format(encode(whole, Decimal("2021.00")), "f") == "2021"
+    assert encode(whole, "2021.0000").as_tuple().exponent == 0
+    assert format(encode(whole, "2E+3"), "f") == "2000"
+    cents = _attr("decimal", precision=10, scale=2)
+    padded = encode(cents, "1.200")
+    assert format(padded, "f") == "1.20"
+    assert padded.as_tuple().exponent == -2
+    zero = Decimal("0.00").as_tuple()
+    assert encode(cents, "-0.000").as_tuple() == zero
+    assert encode(cents, "0E+1000").as_tuple() == zero
+
+    rejected = (
+        (wide, "0.12345678901"),
+        (whole, "2021.5"),
+        (_attr("decimal", precision=4, scale=2), "100"),
+        (_attr("decimal", precision=4, scale=2), "1234"),
+        (_attr("decimal", precision=2, scale=0), "1E+2"),
+        (_attr("decimal", precision=4, scale=4), "1"),
+        (_attr("decimal", precision=4, scale=4), "1.0000"),
+        (cents, "1e10000000"),
+        (cents, "1e-10000000"),
+        (cents, 10**5000),
+    )
+    for attr, raw in rejected:
+        with pytest.raises(EntityRowInvalid, match="exceeds precision/scale"):
+            encode(attr, raw)
+    for raw in (" 1.2 ", "1_000.5", "nope", True):
+        with pytest.raises(EntityRowInvalid, match="must be a decimal"):
+            encode(cents, raw)
+    for raw in (Decimal("NaN"), Decimal("Infinity"), float("nan"), float("inf")):
+        with pytest.raises(EntityRowInvalid, match="must be finite"):
+            encode(cents, raw)

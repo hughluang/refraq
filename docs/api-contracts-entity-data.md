@@ -266,7 +266,7 @@ Null-safe negation and operator rules: `ne` is SQL `IS DISTINCT FROM`. `not` com
 | reference | the snapshotted target Business Key type: `string` rules or `integer` rules | same as that type |
 | row_id | filter and single-row bodies; integer ≥ 1 | number |
 | business_key | single-row bodies and the default upsert key; encoded as the head Business Key attribute. A string value must not be blank or whitespace-only | not a column; the attribute value is returned under that attribute's name |
-| decimal | number or decimal string; over precision/scale → 422 | decimal string |
+| decimal | number or decimal string; trailing fractional zeros are ignored; integer digits above `precision - scale`, or a non-zero fractional digit above `scale`, → 422 | decimal string |
 | number | JSON number (reject bool, NaN, Inf) | number; NaN/Inf on read → null |
 | boolean | only `true` / `false` | boolean |
 | date | `YYYY-MM-DD` | same |
