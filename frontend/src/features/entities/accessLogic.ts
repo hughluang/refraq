@@ -102,9 +102,15 @@ function serializeLeaf(node: RuleLeaf): Record<string, unknown> {
 export function viewsStatusKey(input: {
   head_version_id: string | null;
   views: { state: "ready" | "pending" | "failed" };
-}): string {
+}):
+  | "entities.access.views.noHead"
+  | "entities.access.views.ready"
+  | "entities.access.views.pending"
+  | "entities.access.views.failed" {
   if (input.head_version_id == null) return "entities.access.views.noHead";
-  return `entities.access.views.${input.views.state}`;
+  if (input.views.state === "pending") return "entities.access.views.pending";
+  if (input.views.state === "failed") return "entities.access.views.failed";
+  return "entities.access.views.ready";
 }
 
 export function classifyAccessProblem(code: string | null | undefined): AccessProblem {
