@@ -12,15 +12,26 @@ type Times = {
   finished_at: string | null;
 };
 
-export function JobTimes({ job, detail = false }: { job: Times; detail?: boolean }) {
+export function JobTimes({
+  job,
+  detail = false,
+  inline = false,
+}: {
+  job: Times;
+  detail?: boolean;
+  inline?: boolean;
+}) {
   const t = useTranslate();
   const showInstant = useShowInstant();
-  return (
-    <Stack gap={2}>
-      {detail ? <Text size="xs">{t("jobs.fields.scheduled")}: {showInstant(job.scheduled_for)}</Text> : null}
-      <Text size="xs">{t("jobs.fields.created")}: {showInstant(job.created_at)}</Text>
-      <Text size="xs">{t("jobs.fields.started")}: {job.started_at === null ? t("jobs.notStarted") : showInstant(job.started_at)}</Text>
-      {detail ? <Text size="xs">{t("jobs.fields.finished")}: {showInstant(job.finished_at)}</Text> : null}
-    </Stack>
+  const color = inline ? "dimmed" : undefined;
+  const items = (
+    <>
+      {detail ? <Text size="xs" c={color}>{t("jobs.fields.scheduled")}: {showInstant(job.scheduled_for)}</Text> : null}
+      <Text size="xs" c={color}>{t("jobs.fields.created")}: {showInstant(job.created_at)}</Text>
+      <Text size="xs" c={color}>{t("jobs.fields.started")}: {job.started_at === null ? t("jobs.notStarted") : showInstant(job.started_at)}</Text>
+      {detail ? <Text size="xs" c={color}>{t("jobs.fields.finished")}: {showInstant(job.finished_at)}</Text> : null}
+    </>
   );
+  if (inline) return items;
+  return <Stack gap={2}>{items}</Stack>;
 }

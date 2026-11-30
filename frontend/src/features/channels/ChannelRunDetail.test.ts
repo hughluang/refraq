@@ -36,6 +36,7 @@ const bridges = vi.hoisted(() => ({
       execution?: { seq: number; node_id: string };
     }) => void;
     runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+    onInspectorOpenChange?: (open: boolean) => void;
   },
   browser: null as null | {
     reloadToken?: number;
@@ -88,6 +89,7 @@ vi.mock("@/features/channels/ChannelCanvas", () => ({
       execution?: { seq: number; node_id: string };
     }) => void;
     runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+    onInspectorOpenChange?: (open: boolean) => void;
   }) => {
     bridges.canvas = props;
     return createElement("div", { "data-testid": "run-detail-canvas" });
@@ -530,7 +532,7 @@ describe("ChannelRunDetail load feedback", () => {
     expect(screen.queryByText("user")).toBeNull();
   });
 
-  it("fills the viewport and keeps the index and inspector beside the canvas", async () => {
+  it("fills the viewport and gives the inspector the full stage instead of splitting with the graph", async () => {
     api.getRun.mockResolvedValue(detail("succeeded"));
     renderDetail();
 
@@ -543,19 +545,33 @@ describe("ChannelRunDetail load feedback", () => {
     expect(workspace.getAttribute("data-arrangement")).toBeTruthy();
     expect(workspace.className).toContain("channel-run-workspace");
     const canvas = screen.getByTestId("run-detail-canvas");
+    const graphCell = canvas.parentElement as HTMLElement;
     const table = screen.getByTestId("execution-table");
     const inspector = screen.getByTestId("run-detail-inspector");
     expect(workspace.contains(canvas)).toBe(true);
     expect(workspace.contains(table)).toBe(true);
     expect(canvas.contains(table)).toBe(false);
     expect(canvas.contains(inspector)).toBe(false);
-    expect(canvas.parentElement?.className).toContain("channel-run-workspace__graph");
+    expect(graphCell.className).toContain("channel-run-workspace__graph");
     expect(inspector.className).toContain("channel-run-workspace__inspector");
     expect(inspector.className).not.toContain("channel-node-config--detail");
-    expect(canvas.parentElement?.getAttribute("style") ?? "").not.toContain("32dvh");
+    expect(graphCell.getAttribute("style") ?? "").not.toContain("32dvh");
     expect(scroll.contains(workspace)).toBe(true);
     expect(workspace.getAttribute("data-index")).toBe("true");
     expect(workspace.getAttribute("data-inspector")).toBe("false");
+    expect(graphCell.hasAttribute("inert")).toBe(false);
+
+    await act(async () => {
+      bridges.canvas?.onInspectorOpenChange?.(true);
+    });
+    expect(workspace.getAttribute("data-inspector")).toBe("true");
+    expect(graphCell.hasAttribute("inert")).toBe(true);
+
+    await act(async () => {
+      bridges.canvas?.onInspectorOpenChange?.(false);
+    });
+    expect(workspace.getAttribute("data-inspector")).toBe("false");
+    expect(graphCell.hasAttribute("inert")).toBe(false);
   });
 
   it("reloads executions when a later poll changes the recorded run and not on the first load", async () => {
