@@ -313,8 +313,8 @@ export function ChannelRunDetail({
     >
     <Stack gap="sm" flex={1} mih={0} style={{ minHeight: 0, overflow: "hidden" }}>
       <LiveStatusAnnouncer text={t(presentJobStatus(detail.run.status).labelKey)} />
-      <Group gap="xs" wrap="wrap" align="center" style={{ minWidth: 0 }}>
-        <JobTimes job={detail.run} detail />
+      <Group gap="sm" wrap="wrap" align="center" style={{ minWidth: 0, rowGap: 4 }}>
+        <JobTimes job={detail.run} detail inline />
         <Text size="xs" c="dimmed">{t("jobs.fields.duration")}: {formatJobDuration(detail.run)}</Text>
         <Text size="xs" c="dimmed">{triggerLabel}</Text>
         {caller ? (
@@ -391,7 +391,7 @@ export function ChannelRunDetail({
             onToggleCollapsed={() => setIndexOpen((open) => !open)}
           />
         </div>
-        <div className="channel-run-workspace__graph">
+        <div className="channel-run-workspace__graph" inert={inspectorOpen}>
           <ChannelCanvas
             channelId={channelId}
             graph={graph}
