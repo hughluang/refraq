@@ -57,6 +57,7 @@ __all__ = [
     "entity_read_connection",
     "index_write_stage",
     "insert_row",
+    "query_in_rows",
     "query_keyset",
     "query_offset",
     "require_entity_capacity",
@@ -801,6 +802,38 @@ def query_keyset(
     if len(items) > limit:
         next_after = int(page[-1]["row_id"])
     return page, next_after
+
+
+def query_in_rows(
+    conn: Connection,
+    target: HeadTarget,
+    *,
+    fields: list[str],
+    compiled: CompiledFilter,
+    row_dependent: bool,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Fetch bounded rows for a leakproof ``in`` filter via profile_page when eligible."""
+    if limit < 1:
+        return []
+    if _page_through_profile(compiled, row_dependent):
+        return _profile_page_rows(
+            conn,
+            target,
+            fields=fields,
+            compiled=compiled,
+            limit=limit,
+            offset=0,
+            after=None,
+        )
+    where_sql, params = _where(compiled)
+    select_cols = ", ".join(ident(name) for name in fields)
+    sql = (
+        f"SELECT {select_cols} FROM {_read_from(target)}{where_sql} "
+        f"ORDER BY {ident('row_id')} ASC LIMIT :_limit"
+    )
+    rows = conn.execute(text(sql), {**params, "_limit": limit}).all()
+    return [decode_row(fields, tuple(row), target) for row in rows]
 
 
 def _page_through_profile(

@@ -923,3 +923,75 @@ def test_list_entities_tag_filter_stays_inside_visibility(client: TestClient) ->
 def test_unauthenticated_entities_are_401() -> None:
     with TestClient(app) as test_client:
         assert test_client.get("/entities").status_code == 401
+
+
+def test_title_attribute_authoring_and_publish_autoclear(client: TestClient) -> None:
+    body = _create_body(table_name="titled_items", name="Titled Items")
+    body["attributes"].append(
+        {
+            "name": "label",
+            "display_name": "Label",
+            "type": "string",
+            "config": {"max_length": 120},
+            "required": False,
+            "unique": False,
+            "indexed": False,
+            "business_key": False,
+            "description": "Display label",
+        }
+    )
+    body["attributes"].append(
+        {
+            "name": "qty",
+            "display_name": "Quantity",
+            "type": "integer",
+            "config": {},
+            "required": False,
+            "unique": False,
+            "indexed": False,
+            "business_key": False,
+            "description": "Count",
+        }
+    )
+
+    bad = client.post("/entities", json={**body, "title_attribute": "qty"})
+    assert bad.status_code == 422
+
+    created = client.post("/entities", json={**body, "title_attribute": "label"})
+    assert created.status_code == 201, created.text
+    entity = created.json()["entity"]
+    assert entity["title_attribute"] == "label"
+
+    pub = client.post(
+        f"/entities/{entity['id']}/versions/{entity['current_version']['id']}/publish"
+    )
+    assert pub.status_code == 201, pub.text
+
+    cleared = client.put(
+        f"/entities/{entity['id']}/title-attribute",
+        json={"title_attribute": None},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["entity"]["title_attribute"] is None
+
+    set_back = client.put(
+        f"/entities/{entity['id']}/title-attribute",
+        json={"title_attribute": "label"},
+    )
+    assert set_back.status_code == 200, set_back.text
+    assert set_back.json()["entity"]["title_attribute"] == "label"
+
+    opened = client.post(f"/entities/{entity['id']}/versions", json={})
+    assert opened.status_code == 201, opened.text
+    without_label = [a for a in body["attributes"] if a["name"] != "label"]
+    patched = client.patch(
+        f"/entities/{entity['id']}",
+        json={"attributes": without_label},
+    )
+    assert patched.status_code == 200, patched.text
+    next_ver_id = patched.json()["entity"]["current_version"]["id"]
+    repub = client.post(f"/entities/{entity['id']}/versions/{next_ver_id}/publish")
+    assert repub.status_code == 201, repub.text
+    fetched = client.get(f"/entities/{entity['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["entity"]["title_attribute"] is None

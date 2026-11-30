@@ -43,6 +43,8 @@ Shape is declared as `attributes` (§2.3). The list may be empty on an unpublish
 
 Display identity (`name`, `description`) is one set for the whole Entity. It is writable only while the current version is unpublished and the Entity is not deprecated. `table_name` never changes after create.
 
+An optional Entity-level `title_attribute` (`string | null`) may name one `string` or `text` attribute on the serving head (or the current version when never published) as the human-readable row label for display surfaces. It is writable on create, on unpublished `PATCH`, and on `PUT /entities/{id}/title-attribute` while the Entity is not deprecated (`entity:write`), including after publish without opening a new version. A successor publish that removes the named attribute or changes its type out of `string` / `text` clears `title_attribute` to `null` rather than blocking publish. Changing `title_attribute` writes one Management Audit Event (`entity.title_attribute_set`) and does not trigger view regeneration or `entity_embed`.
+
 The definition carries no source binding, extract SQL, transform, dependency graph, or lineage. Those are **Data Channel** concerns and are out of scope for this document.
 
 ### 2.3 Attributes

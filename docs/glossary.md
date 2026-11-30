@@ -536,6 +536,11 @@ Avoid many-to-one, many2one, **Join**, **Inbound Reference** as something the au
 The single attribute of an **Entity Version** marked `business_key`. It is `string` or `integer`, and the author sets `unique` and `required` on it. An **Entity Reference** stores that value. The **Entity Data API** may address a row by it, and it is the default match key of a **Data Channel** write node, which may instead name any other `unique` attribute. A version may declare none. `row_id` is not a Business Key and never a match key.
 Avoid a second business key on the same version, a composite key, treating `row_id` as the business identity, and implying `unique` or `required` when the flag is set.
 
+### Title Attribute
+
+An optional attribute name (`title_attribute`) on a **Business Entity** that names one `string` or `text` attribute of the Entity's serving head (or current version when never published) used by display surfaces to label rows alongside or ahead of the **Business Key**. Unlike shape attributes, `title_attribute` is Entity-level metadata rather than physical table DDL and can be changed on a published Entity without opening a new version.
+Avoid storing it as a foreign key or physical column property, pointing it at a `reference` or non-text attribute, or requiring a new version publish to change it.
+
 ### Inbound Reference
 
 A read-only fact that another **Business Entity**'s current version has an **Entity Reference** aimed at this one. It carries that entity's id and `table_name`, and the attribute name. Not an attribute, not saved, and not named on this entity.

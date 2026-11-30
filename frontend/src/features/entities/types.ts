@@ -22,6 +22,7 @@ export type ReferenceTarget = {
   name: string;
   table_name: string;
   business_key: string | null;
+  title_attribute?: string | null;
 };
 
 export type ReferenceSnapshot = {
@@ -50,6 +51,7 @@ export type EntityRecordFormValues = {
   table_name: string;
   name: string;
   description: string;
+  title_attribute: string | null;
   attributes: AttributeDraft[];
   change_log_enabled: boolean;
   /** Empty means never-expire. Any other draft is the text in the box. */
@@ -163,6 +165,7 @@ export type BusinessEntity = {
   table_name: string;
   name: string;
   description: string;
+  title_attribute?: string | null;
   deprecated_at: string | null;
   ever_published: boolean;
   current_version: CurrentVersionSummary | null;
@@ -196,6 +199,7 @@ export type EntityCreate = {
   table_name: string;
   name: string;
   description: string;
+  title_attribute?: string | null;
   attributes: EntityAttribute[];
   tags?: { tag_ids: string[]; names: string[] };
   domain_id?: string | null;
@@ -206,6 +210,7 @@ export type EntityCreate = {
 export type EntityPatch = {
   name?: string;
   description?: string;
+  title_attribute?: string | null;
   attributes?: EntityAttribute[];
   change_log_enabled?: boolean;
   change_log_retention_days?: number | null;

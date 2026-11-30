@@ -4,14 +4,15 @@ import { MantineProvider } from "@mantine/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { getDataRow } from "@/features/entities/accessApi";
+import { getDataRow, loadDataSchema } from "@/features/entities/accessApi";
 import { EntityDataColumns, EntityDataResults } from "@/features/entities/EntityDataResults";
 import type { DataSchema } from "@/features/entities/accessTypes";
 import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }) }));
 vi.mock("@refinedev/core", () => ({ useTranslate: () => (key: string, values?: { field?: string }) => values?.field ? key + " " + values.field : key }));
-vi.mock("@/features/entities/accessApi", () => ({ getDataRow: vi.fn() }));
+vi.mock("@/features/entities/accessApi", () => ({ getDataRow: vi.fn(), loadDataSchema: vi.fn() }));
 vi.mock("@/lib/copy-text", () => ({ copyText: vi.fn() }));
 vi.mock("@/providers/notification-provider", () => ({ presentConsoleNotification: vi.fn() }));
 
@@ -56,7 +57,7 @@ it("reads the whole record with the active narrow and copies only the presented 
   fireEvent.click(screen.getByRole("button", { name: "ORDER-17" }));
   const drawer = within(await screen.findByRole("dialog"));
   expect(await drawer.findByText("payload")).toBeTruthy();
-  expect(getDataRow).toHaveBeenCalledWith("orders", { row_id: 17, ...props.narrow });
+  expect(getDataRow).toHaveBeenCalledWith("orders", { row_id: 17, resolve_references: true, ...props.narrow });
   expect(drawer.getByText("entities.access.cell.withheld")).toBeTruthy();
   expect(drawer.queryByText(/unavailable/)).toBeNull();
   expect(drawer.queryByRole("button", { name: /copyValue private_note/ })).toBeNull();
@@ -88,7 +89,7 @@ it("opens an exact BIGINT row and preserves integer tokens and named keys in its
   fireEvent.click(screen.getByRole("button", { name: "9223372036854775807" }));
   const drawer = within(await screen.findByRole("dialog"));
   await drawer.findByText("payload");
-  expect(getDataRow).toHaveBeenCalledWith("orders", { row_id: rowId, ...props.narrow });
+  expect(getDataRow).toHaveBeenCalledWith("orders", { row_id: rowId, resolve_references: true, ...props.narrow });
   fireEvent.click(drawer.getByRole("button", { name: /copyValue payload/ }));
   expect(copyText).toHaveBeenCalledWith('{\n  "toString": "literal property",\n  "nested": [\n    9007199254740993\n  ]\n}');
 });
@@ -101,4 +102,88 @@ it("changes visibility without modifying the schema", () => {
   expect(onChange).toHaveBeenCalledWith(["private_note", "payload"]);
   fireEvent.change(screen.getByRole("textbox", { name: "entities.data.grid.findColumn" }), { target: { value: "pay" } });
   expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+});
+
+it("renders resolved reference labels and supports chained perspective drill-through", async () => {
+  const refSchema: DataSchema = {
+    entity: { id: "ent_orders", name: "Orders", table_name: "orders", writable: false },
+    business_key: "sku",
+    title_attribute: "sku",
+    attributes: [
+      { name: "sku", type: "string" },
+      {
+        name: "locator_id",
+        type: "reference",
+        target: {
+          entity_id: "ent_loc",
+          name: "Locators",
+          table_name: "locators",
+          business_key: "code",
+          title_attribute: "label",
+        },
+      },
+      {
+        name: "backup_locator_id",
+        type: "reference",
+        target: {
+          entity_id: "ent_loc",
+          name: "Locators",
+          table_name: "locators",
+          business_key: "code",
+          title_attribute: "label",
+        },
+      },
+    ],
+    withheld_field: "__withheld",
+  };
+  const locSchema: DataSchema = {
+    entity: { id: "ent_loc", name: "Locators", table_name: "locators", writable: false },
+    business_key: "code",
+    title_attribute: "label",
+    attributes: [
+      { name: "code", type: "string" },
+      { name: "label", type: "string" },
+    ],
+    withheld_field: "__withheld",
+  };
+  const refRow = { row_id: 1, sku: "ORDER-1", locator_id: "LOC-01", backup_locator_id: "LOC-99", __withheld: [] };
+  const references = {
+    locators: {
+      entity_id: "ent_loc",
+      name: "Locators",
+      table_name: "locators",
+      business_key: "code",
+      title_attribute: "label",
+      available: true,
+      resolved: [{ business_key: "LOC-01", row_id: 10, label: "Bin A1" }],
+    },
+  };
+  vi.mocked(loadDataSchema).mockResolvedValue(locSchema);
+  vi.mocked(getDataRow).mockResolvedValue({
+    row: { row_id: 10, code: "LOC-01", label: "Bin A1", __withheld: [] },
+  });
+
+  render(
+    <MantineProvider env="test">
+      <EntityDataResults
+        {...props}
+        schema={refSchema}
+        rows={[refRow]}
+        references={references}
+      />
+    </MantineProvider>,
+  );
+
+  expect(screen.getByText("Bin A1")).toBeTruthy();
+  expect(screen.getByText("LOC-01")).toBeTruthy();
+  expect(screen.getByText("entities.access.cell.inaccessibleRecord")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /Bin A1/ }));
+  const drawer = within(await screen.findByRole("dialog"));
+  expect(await drawer.findByText("code")).toBeTruthy();
+  expect(loadDataSchema).toHaveBeenCalledWith("locators", {});
+  expect(getDataRow).toHaveBeenCalledWith("locators", {
+    row_id: 10,
+    resolve_references: true,
+  });
 });

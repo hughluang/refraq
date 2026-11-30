@@ -72,6 +72,7 @@ from backend.entity.service import (
     require_version,
 )
 from backend.entity.store import get_entity_store
+from backend.entity.validate import TITLE_ATTRIBUTE_TYPES
 from backend.entity.table_name import (
     compose_physical_table_name,
     physical_table_name,
@@ -300,6 +301,13 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
                 updated_at=utc_now(),
             )
         )
+        if entity.title_attribute is not None and not any(
+            attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
+            for attr in attributes
+        ):
+            get_entity_store().set_title_attribute(
+                entity.id, title_attribute=None, now=utc_now()
+            )
     except Exception as exc:  # noqa: BLE001
         if isinstance(exc, EntityTableNameConflict):
             code = "ENTITY_TABLE_NAME_CONFLICT"

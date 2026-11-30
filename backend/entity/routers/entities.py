@@ -46,6 +46,7 @@ from backend.entity.schemas.entities import (
     EntityPatchRequest,
     EntityTagsReplaceRequest,
     EntityTagsReplaceResponse,
+    EntityTitleAttributeRequest,
     EntityVersionListResponse,
     EntityVersionOut,
     EntityVersionResponse,
@@ -70,6 +71,7 @@ from backend.entity.service import (
     remove_entity_tags,
     replace_entity_tags,
     set_entity_domain,
+    set_entity_title_attribute,
 )
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord
@@ -194,6 +196,7 @@ def http_create_entity(
         table_name=body.table_name,
         name=body.name,
         description=body.description,
+        title_attribute=body.title_attribute,
         attributes=attrs,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
@@ -216,6 +219,23 @@ def http_set_entity_domain(
     payload = set_entity_domain(
         entity_id,
         domain_id=body.domain_id,
+        actor_user_id=user.id,
+        actor_token_id=actor_token_id,
+        user=user,
+    )
+    return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
+
+
+@router.put("/entities/{entity_id}/title-attribute", response_model=BusinessEntityResponse)
+def http_set_entity_title_attribute(
+    entity_id: str,
+    body: EntityTitleAttributeRequest,
+    user: UserRecord = Depends(require_permission("entity:write")),
+    actor_token_id: str | None = Depends(get_actor_token_id),
+) -> BusinessEntityResponse:
+    payload = set_entity_title_attribute(
+        entity_id,
+        title_attribute=body.title_attribute,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
         user=user,
@@ -410,6 +430,8 @@ def http_patch_entity(
         entity_id=entity_id,
         name=body.name if "name" in provided else None,
         description=body.description if "description" in provided else None,
+        title_attribute=body.title_attribute if "title_attribute" in provided else None,
+        title_attribute_set="title_attribute" in provided,
         attributes=_attrs(body.attributes) if "attributes" in provided else None,
         change_log_enabled=body.change_log_enabled,
         change_log_retention_days=body.change_log_retention_days,

@@ -134,11 +134,35 @@ export type DataAttribute = {
     may_be_withheld: boolean;
     levels: { key: string; mode: unknown }[];
   };
-  target?: { entity_id: string; table_name: string; business_key: string | null } | null;
+  target?: {
+    entity_id: string;
+    name?: string;
+    table_name: string;
+    business_key: string | null;
+    title_attribute?: string | null;
+  } | null;
 };
 
+export type DataReferenceResolved = {
+  business_key: string | number | bigint;
+  row_id: number | bigint;
+  label: string | null;
+};
+
+export type DataReferenceGroup = {
+  entity_id: string;
+  name: string;
+  table_name: string;
+  business_key: string | null;
+  title_attribute: string | null;
+  available: boolean;
+  resolved: DataReferenceResolved[];
+};
+
+export type DataReferenceMap = Record<string, DataReferenceGroup>;
+
 export type DataSchema = {
-  entity: { table_name: string; writable: boolean; name: string };
+  entity: { table_name: string; writable: boolean; name: string; id?: string };
   head?: { version_id: string; version: number };
   row_id?: { type: string; operators: string[] };
   limits?: {
@@ -152,4 +176,5 @@ export type DataSchema = {
   withheld_field: string | null;
   access?: { policy_revision: number; narrowed: boolean };
   business_key: string | null;
+  title_attribute?: string | null;
 };

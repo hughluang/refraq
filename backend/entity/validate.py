@@ -21,18 +21,21 @@ TABLE_NAME_MAX_LEN = 63
 ATTRIBUTE_NAME_MAX_LEN = 63
 ATTRIBUTE_DISPLAY_NAME_MAX_LEN = 256
 REFERENCE_SELF = "self"
+TITLE_ATTRIBUTE_TYPES = frozenset({"string", "text"})
 
 __all__ = [
     "ATTRIBUTE_DISPLAY_NAME_MAX_LEN",
     "ATTRIBUTE_NAME_MAX_LEN",
     "TABLE_NAME_MAX_LEN",
     "REFERENCE_SELF",
+    "TITLE_ATTRIBUTE_TYPES",
     "bind_reference_self",
     "require_attribute_name",
     "require_attribute_type",
     "require_reference_targets",
     "require_table_name",
     "validate_shape",
+    "validate_title_attribute",
 ]
 
 
@@ -187,3 +190,26 @@ def _clean_description(description: str | None) -> str | None:
     if isinstance(description, str):
         return description
     return None
+
+
+def validate_title_attribute(
+    title_attribute: str | None,
+    attributes: list[AttributeRecord] | tuple[AttributeRecord, ...],
+) -> str | None:
+    """Validate and normalize ``title_attribute`` against a version's attributes."""
+    if title_attribute is None:
+        return None
+    cleaned = title_attribute.strip()
+    if not cleaned:
+        return None
+    by_name = {attr.name: attr for attr in attributes}
+    attr = by_name.get(cleaned)
+    if attr is None:
+        raise EntityAttributeInvalid(
+            f"title_attribute '{cleaned}' does not name an attribute on this entity"
+        )
+    if attr.type not in TITLE_ATTRIBUTE_TYPES:
+        raise EntityAttributeInvalid(
+            f"title_attribute '{cleaned}' must be of type string or text (got '{attr.type}')"
+        )
+    return cleaned

@@ -115,6 +115,7 @@ def _reference_target(
         "name": entity.name,
         "table_name": entity.table_name,
         "business_key": key_name,
+        "title_attribute": entity.title_attribute,
     }
 
 
@@ -145,6 +146,7 @@ def entity_out(
     domain_ref: DomainRef | None = None,
     domain_loaded: bool = False,
     channel_links: EntityChannelLinkSummary | None = None,
+    visible_attribute_names: set[str] | None = None,
 ) -> dict[str, Any]:
     store = get_entity_store()
     versions = store.list_all_versions(entity.id)
@@ -176,11 +178,19 @@ def entity_out(
     resolved_assignment = (
         assignment if assignment is not None else read_assignment("entity", entity.id)
     )
+    shown_title_attribute = entity.title_attribute
+    if (
+        shown_title_attribute is not None
+        and visible_attribute_names is not None
+        and shown_title_attribute not in visible_attribute_names
+    ):
+        shown_title_attribute = None
     payload: dict[str, Any] = {
         "id": entity.id,
         "table_name": entity.table_name,
         "name": entity.name,
         "description": entity.description,
+        "title_attribute": shown_title_attribute,
         "deprecated_at": entity.deprecated_at,
         "ever_published": ever_published(versions),
         "current_version": current_payload,

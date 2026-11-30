@@ -813,6 +813,7 @@ def test_schema_names_a_self_reference(client: TestClient) -> None:
         "name": "Self",
         "table_name": "self_link",
         "business_key": "sku",
+        "title_attribute": None,
     }
     assert by_name["parent_sku"]["operators"] == list(resolve("string").operators)
 

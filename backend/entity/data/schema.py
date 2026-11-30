@@ -19,8 +19,21 @@ from backend.entity.dictionaries.store import get_dictionary_store
 from backend.entity.records import AttributeRecord, attribute_to_dict
 from backend.entity.reference_binding import business_key_attr
 from backend.entity.store import EntityStore, get_entity_store
+from backend.entity.validate import TITLE_ATTRIBUTE_TYPES
 
-__all__ = ["build_schema"]
+__all__ = ["build_schema", "visible_title_attribute"]
+
+
+def visible_title_attribute(
+    entity_title: str | None,
+    attributes: tuple[AttributeRecord, ...] | list[AttributeRecord],
+) -> str | None:
+    if not entity_title:
+        return None
+    for attr in attributes:
+        if attr.name == entity_title and attr.type in TITLE_ATTRIBUTE_TYPES:
+            return entity_title
+    return None
 
 
 def build_schema(
@@ -28,6 +41,7 @@ def build_schema(
     *,
     page_limit_max: int,
     visible_entity_ids: frozenset[str] | None = None,
+    visible_target_titles: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Assemble the schema document.
 
@@ -37,7 +51,7 @@ def build_schema(
     """
     store = get_entity_store()
     attributes = [
-        _attribute_out(store, attr, target, visible_entity_ids)
+        _attribute_out(store, attr, target, visible_entity_ids, visible_target_titles)
         for attr in target.attributes
     ]
     key = business_key_attr(target.attributes)
@@ -58,6 +72,9 @@ def build_schema(
             "operators": list(resolve("integer").operators),
         },
         "business_key": key.name if key is not None else None,
+        "title_attribute": visible_title_attribute(
+            target.entity.title_attribute, target.attributes
+        ),
         "attributes": attributes,
         "limits": {
             "page_limit_default": PAGE_LIMIT_DEFAULT,
@@ -75,6 +92,7 @@ def _attribute_out(
     attr: AttributeRecord,
     target: HeadTarget,
     visible_entity_ids: frozenset[str] | None,
+    visible_target_titles: dict[str, str | None] | None,
 ) -> dict[str, Any]:
     payload = attribute_to_dict(attr)
     spec = resolve(attr.type)
@@ -82,7 +100,7 @@ def _attribute_out(
     payload["upsert_key"] = upsert_key_for(attr)
     if "target" in spec.reads:
         payload["target"] = _reference_target(
-            store, attr, target, visible_entity_ids
+            store, attr, target, visible_entity_ids, visible_target_titles
         )
     if "dictionary" in spec.reads:
         payload["dictionary"] = _dictionary_link(attr)
@@ -101,6 +119,7 @@ def _reference_target(
     attr: AttributeRecord,
     head: HeadTarget,
     visible_entity_ids: frozenset[str] | None,
+    visible_target_titles: dict[str, str | None] | None,
 ) -> dict[str, str | None] | None:
     entity_id = attr.target_entity_id
     if not entity_id:
@@ -111,11 +130,17 @@ def _reference_target(
     if visible_entity_ids is not None and entity.id not in visible_entity_ids:
         return None
     snap = reference_snapshot(attr, head)
+    title_attr = (
+        visible_target_titles.get(entity.id)
+        if visible_target_titles is not None
+        else entity.title_attribute
+    )
     return {
         "entity_id": entity.id,
         "name": entity.name,
         "table_name": entity.table_name,
         "business_key": snap["attribute"],
+        "title_attribute": title_attr,
     }
 
 

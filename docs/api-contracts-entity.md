@@ -101,7 +101,8 @@ Each list endpoint declares its default and max `limit`. HTTP rejects out-of-ran
     "entity_id": "ent_01HZX",
     "name": "Supplier",
     "table_name": "supplier",
-    "business_key": "code"
+    "business_key": "code",
+    "title_attribute": "supplier_name"
   }
 }
 ```
@@ -181,6 +182,7 @@ A config key that belongs to another type, an unknown config key, or a top-level
   "table_name": "material",
   "name": "Material",
   "description": "A stock-keeping material at SKU grain.",
+  "title_attribute": null,
   "deprecated_at": null,
   "ever_published": false,
   "current_version": {
@@ -317,7 +319,7 @@ Response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Items use t
 }
 ```
 
-Required: `table_name`, `name`, `description`, `attributes`. Optional: `tags`, an object `{ "tag_ids": [], "names": [] }`. Both arrays default to empty. Optional `change_log_enabled` defaults to `false`. Optional `change_log_retention_days` defaults to `null` (never-expire). A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. Any other field is `422 REQUEST_INVALID`. `change_log_enabled` and `change_log_retention_days` are accepted fields. They write the new version's draft only. They do not write the effective record, and they are not fields of the entity response.
+Required: `table_name`, `name`, `description`, `attributes`. Optional: `title_attribute` (`string | null`, default `null`, must name an attribute of type `string` or `text` in `attributes`), `tags`, an object `{ "tag_ids": [], "names": [] }`. Both arrays default to empty. Optional `change_log_enabled` defaults to `false`. Optional `change_log_retention_days` defaults to `null` (never-expire). A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. Any other field is `422 REQUEST_INVALID`. `change_log_enabled` and `change_log_retention_days` are accepted fields. They write the new version's draft only. They do not write the effective record, and they are not fields of the entity response.
 
 An omitted `tags`, or both arrays empty, leaves the new Entity with no Tags and `tag_revision` 1. `tag_ids` names existing Tags. `names` creates Tags in the same request. A rejected name or a set of more than ten leaves neither the Entity nor a new Tag. A name that folds onto an existing Tag attaches it and does not return `TAG_NAME_CONFLICT`. Two overlapping creates of one new name yield one Tag. The losing caller attaches that Tag. Neither response is `500`.
 
@@ -333,7 +335,7 @@ Success `200`: `{ "entity": { … } }`. Missing id is `404 ENTITY_NOT_FOUND`.
 
 ### 4.4 `PATCH /entities/{id}`
 
-Accepted fields: `name`, `description`, `attributes`, `change_log_enabled`, `change_log_retention_days`. Omitted fields stay unchanged. An omitted `change_log_retention_days` keeps the stored number. A present `null` sets never-expire. A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. `table_name`, `code`, and `tags` are rejected if present (`422 REQUEST_INVALID`). A rejected `tags` field leaves the Tag set and `tag_revision` unchanged.
+Accepted fields: `name`, `description`, `title_attribute`, `attributes`, `change_log_enabled`, `change_log_retention_days`. Omitted fields stay unchanged. `title_attribute`, when present, must be `null` or name an attribute of type `string` or `text` in the resulting version shape (`422 ENTITY_ATTRIBUTE_INVALID` otherwise). An omitted `change_log_retention_days` keeps the stored number. A present `null` sets never-expire. A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. `table_name`, `code`, and `tags` are rejected if present (`422 REQUEST_INVALID`). A rejected `tags` field leaves the Tag set and `tag_revision` unchanged.
 
 `attributes`, when present, is the full replacement set for the current unpublished version. Storage stays on that version; this is not an Entity-level shape field. Version-scoped clients may still `PATCH` §5.4. That version PATCH does not accept the change-log fields.
 
@@ -364,6 +366,14 @@ Success `200`: `{ "tags": [{ "id", "name" }], "tag_revision": N }`. Tags are ord
 Error order: unknown or invisible Entity `404 ENTITY_NOT_FOUND`; deprecated `422 ENTITY_DEPRECATED`; stale revision `409 TAG_ASSIGNMENT_CONFLICT`; an unknown `tag_ids` entry `404 TAG_NOT_FOUND`; an invalid name `422 TAG_NAME_INVALID`; more than ten `422 TAG_LIMIT_EXCEEDED`. A folded name attaches the existing Tag and does not change its stored display name.
 
 The call does not change the Entity or version `updated_at`. A committed set change writes one audit event, resource type `entity`, action `tags.replace`, detail `{ "tag_ids": [ ... ] }` in response order. Each inline create also writes a Tag create event. An unchanged set writes neither.
+
+### 4.4c `PUT /entities/{id}/title-attribute`
+
+Purpose: set or clear the Entity's `title_attribute` without opening a new version or regenerating access views.
+
+- Permission: `entity:write`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`. Deprecated Entity → `422 ENTITY_DEPRECATED`.
+- Body: `{ "title_attribute": string | null }`. Validated against the serving head's attributes when ever published, or the current version's attributes when never published; must name an attribute of type `string` or `text` (`422 ENTITY_ATTRIBUTE_INVALID` otherwise).
+- Success `200`: `{ "entity": { … } }`. Writes one Management Audit Event (`entity.title_attribute_set`) when changed. Note `title-attribute` is a definition subresource disjoint from Entity Data API verbs.
 
 ### 4.4b `POST /entities/tags/add` and `POST /entities/tags/remove`
 

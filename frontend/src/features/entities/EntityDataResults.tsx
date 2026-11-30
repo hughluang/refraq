@@ -1,24 +1,35 @@
 "use client";
 
 import {
-  ActionIcon, Button, Checkbox, Drawer, Group, Loader, NativeSelect,
-  Popover, Stack, Table, Text, TextInput, Tooltip, UnstyledButton,
+  Button, Checkbox, Group, NativeSelect, Popover, Stack, Table, Text, TextInput, UnstyledButton,
 } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ListTable, type ListTableList } from "@/components/display/ListTable";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { AdjustmentsIcon, CopyIcon, SearchIcon, SortAscIcon, SortDescIcon, SortIcon } from "@/components/icons";
-import { getDataRow } from "@/features/entities/accessApi";
+import { ArrowRightIcon, AdjustmentsIcon, SearchIcon, SortAscIcon, SortDescIcon, SortIcon } from "@/components/icons";
 import {
-  dataAccessExpired, isMaskedPresentation, withheldNames, type DataSchemaBody,
+  isMaskedPresentation, withheldNames, type DataSchemaBody,
 } from "@/features/entities/accessLogic";
-import type { DataAttribute, DataSchema, DataSort } from "@/features/entities/accessTypes";
+import type {
+  DataAttribute,
+  DataReferenceMap,
+  DataReferenceResolved,
+  DataSchema,
+  DataSort,
+} from "@/features/entities/accessTypes";
 import { attributeDisplayLabel, attributeTitle } from "@/features/entities/entityPresentation";
 import { stringifyEntityDataJson } from "@/features/entities/entityDataJson";
-import { copyText } from "@/lib/copy-text";
-import { presentConsoleNotification } from "@/providers/notification-provider";
+import {
+  RecordPerspectiveDrawer,
+  type PerspectiveSeed,
+} from "@/features/entities/RecordPerspectiveDrawer";
+import {
+  SchemaCache,
+  dictionaryCodeLabel,
+  indexReferenceGroup,
+  presentReferenceCell,
+} from "@/features/entities/referencePresentation";
 
 import styles from "./EntityDataResults.module.css";
 
@@ -100,97 +111,17 @@ function columnState(attribute: DataAttribute, t: Translate): string {
   return labels.join(" · ");
 }
 
-type DetailProps = {
-  rowId: RowId;
-  schema: DataSchema;
-  tableName: string;
-  narrow: DataSchemaBody;
-  onClose: () => void;
-  onDetailError: (error: unknown) => void;
-};
-
-function RecordDrawer({ rowId, schema, tableName, narrow, onClose, onDetailError }: DetailProps) {
-  const t = useTranslate();
-  const [row, setRow] = useState<Row | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const callbacks = useRef({ onDetailError, onClose, t });
-  callbacks.current = { onDetailError, onClose, t };
-  const narrowType = narrow.narrow?.type;
-  const narrowId = narrow.narrow?.id;
-  useEffect(() => {
-    let current = true;
-    setRow(null);
-    setFailed(false);
-    const scope = narrowType ? { narrow: { type: narrowType, ...(narrowId ? { id: narrowId } : {}) } } : {};
-    void getDataRow(tableName, { row_id: rowId, ...scope }).then(({ row: result }) => {
-      if (current) setRow(result);
-    }).catch((err: unknown) => {
-      if (!current) return;
-      if (dataAccessExpired(err)) {
-        callbacks.current.onClose();
-        callbacks.current.onDetailError(err);
-        return;
-      }
-      setFailed(true);
-      presentProblemNotification(callbacks.current.t, err);
-    });
-    return () => { current = false; };
-  }, [rowId, tableName, narrowType, narrowId, attempt]);
-
-  const withheld = row ? withheldNames(row, schema.withheld_field) : [];
-  const columns = [ROW_ID, ...schema.attributes];
-  async function copy(text: string) {
-    try {
-      await copyText(text);
-      presentConsoleNotification({ type: "success", title: t("common.copy.success") });
-    } catch {
-      presentConsoleNotification({ type: "error", title: t("common.copy.failed") });
-    }
-  }
-  return (
-    <Drawer opened onClose={onClose} position="right" size="min(32rem, 100vw)"
-      title={t("entities.data.grid.record", { id: String(rowId) })} closeButtonProps={{ "aria-label": t("form.dialog.close") }}>
-      {failed ? <Button type="button" variant="default" onClick={() => setAttempt((n) => n + 1)}>{t("common.retry")}</Button>
-        : !row ? <Loader size="sm" role="status" aria-label={t("entities.data.grid.loadingRecord")} />
-        : <dl className={styles.details}>
-          {columns.filter((attribute) => Object.hasOwn(row, attribute.name)).map((attribute) => {
-            const value = cellValue(row, attribute, withheld, t, true);
-            const state = columnState(attribute, t);
-            const title = attributeTitle(attribute);
-            const hasDisplayName = Boolean(attribute.display_name?.trim());
-            return (
-              <div key={attribute.name} className={styles.detailField}>
-                <dt>
-                  <Text span size="sm" fw={600}>{title}</Text>
-                  {hasDisplayName && <Text span size="xs" c="dimmed" ff="monospace">{attribute.name}</Text>}
-                  {state && <Text span size="xs" c="dimmed">{state}</Text>}
-                  {!value.muted && (
-                    <Tooltip label={t("entities.data.grid.copyValue", { field: title })}>
-                      <ActionIcon type="button" variant="subtle" size="sm" color="gray"
-                        aria-label={t("entities.data.grid.copyValue", { field: title })} onClick={() => void copy(value.text)}>
-                        <CopyIcon />
-                      </ActionIcon>
-                    </Tooltip>
-                  )}
-                </dt>
-                <dd data-json={attribute.type === "json" || undefined} data-muted={value.muted || undefined}>{value.text}</dd>
-              </div>
-            );
-          })}
-        </dl>}
-    </Drawer>
-  );
-}
-
 type ResultsProps = {
   schema: DataSchema | null;
   rows: Row[];
+  references?: DataReferenceMap;
   list: ListTableList;
   tableName: string;
   narrow: DataSchemaBody;
   visibleFields: string[] | null;
   sort: DataSort | null;
+  initialRowId?: RowId | null;
+  onOpenRow?: (rowId: RowId | null) => void;
   onSort: (sort: DataSort | null) => void;
   onPageSize: (size: number) => void;
   onDetailError: (error: unknown) => void;
@@ -199,12 +130,14 @@ type ResultsProps = {
 };
 
 export function EntityDataResults({
-  schema, rows, list, tableName, narrow, visibleFields, sort, onSort, onPageSize,
-  onDetailError, noMatchMessage, noMatchAction,
+  schema, rows, references, list, tableName, narrow, visibleFields, sort,
+  initialRowId, onOpenRow, onSort, onPageSize, onDetailError, noMatchMessage, noMatchAction,
 }: ResultsProps) {
   const t = useTranslate();
-  const [detailId, setDetailId] = useState<RowId | null>(null);
+  const [perspective, setPerspective] = useState<{ seed: PerspectiveSeed; nonce: number } | null>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
+  const schemaCacheRef = useRef<SchemaCache>(new SchemaCache());
+  const nextNonce = useRef(1);
   const pageSizeId = useId();
   const selected = visibleFields && new Set(visibleFields);
   const fields = (schema?.attributes ?? []).filter(({ name }) => !selected || selected.has(name));
@@ -215,8 +148,53 @@ export function EntityDataResults({
   const sizes = [...new Set([25, 50, 100, 200, list.pageSize])].filter((n) => n <= limit).sort((a, b) => a - b);
   const scopeKey = JSON.stringify([tableName, narrow.narrow?.type, narrow.narrow?.id, schema?.access?.policy_revision]);
 
+  useEffect(() => {
+    schemaCacheRef.current.clear();
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (!schema || initialRowId == null) return;
+    setPerspective((current) => {
+      if (
+        current &&
+        current.seed.tableName === tableName &&
+        "row_id" in current.seed.locator &&
+        String(current.seed.locator.row_id) === String(initialRowId)
+      ) {
+        return current;
+      }
+      return {
+        nonce: nextNonce.current++,
+        seed: {
+          tableName,
+          entityId: schema.entity.id,
+          entityName: schema.entity.name,
+          locator: { row_id: initialRowId },
+          narrow,
+          schema,
+        },
+      };
+    });
+  }, [initialRowId, narrow, schema, tableName]);
+
+  const indexedByTable = useMemo(() => {
+    const map = new Map<string, Map<string, DataReferenceResolved>>();
+    if (!references) return map;
+    for (const [table, group] of Object.entries(references)) {
+      map.set(table, indexReferenceGroup(group));
+    }
+    return map;
+  }, [references]);
+
+  function openSeed(seed: PerspectiveSeed, trigger: HTMLButtonElement | null, rootRowId?: RowId) {
+    opener.current = trigger;
+    if (rootRowId != null) onOpenRow?.(rootRowId);
+    setPerspective({ seed, nonce: nextNonce.current++ });
+  }
+
   function closeDetails() {
-    setDetailId(null);
+    setPerspective(null);
+    onOpenRow?.(null);
     window.requestAnimationFrame(() => {
       if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
     });
@@ -265,26 +243,147 @@ export function EntityDataResults({
             <Table.Tr key={String(rowId)}>
               {columns.map((attribute, index) => {
                 const value = cellValue(row, attribute, withheld, t);
+                const isWithheld = withheld.includes(attribute.name);
+                const rawVal = row[attribute.name];
+                const refCell =
+                  !isWithheld && attribute.type === "reference"
+                    ? presentReferenceCell({
+                        attribute,
+                        value: rawVal,
+                        references,
+                        indexedByTable,
+                      })
+                    : null;
+                const dictLabel = !isWithheld
+                  ? dictionaryCodeLabel(attribute, rawVal)
+                  : null;
+
                 return <Table.Td key={attribute.name}>
                   {index === 0 ? (
                     <UnstyledButton type="button" className={styles.recordLink}
                       title={t("entities.data.grid.openRecord", { id: String(rowId) })} onClick={(event) => {
-                        opener.current = event.currentTarget;
-                        setDetailId(rowId);
+                        const titleAttr = schema?.title_attribute;
+                        const rawTitle = titleAttr ? row[titleAttr] : null;
+                        openSeed(
+                          {
+                            tableName,
+                            entityId: schema?.entity.id,
+                            entityName: schema?.entity.name,
+                            locator: { row_id: rowId },
+                            narrow,
+                            schema,
+                            previewTitle:
+                              typeof rawTitle === "string" && rawTitle.trim()
+                                ? rawTitle.trim()
+                                : null,
+                          },
+                          event.currentTarget,
+                          rowId,
+                        );
                       }}>
                       {value.text}
                     </UnstyledButton>
-                  ) : <span className={styles.cell} data-muted={value.muted || undefined}
-                    data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{value.text}</span>}
+                  ) : refCell ? (
+                    refCell.kind === "resolved" ? (
+                      <UnstyledButton
+                        type="button"
+                        className={styles.refCellButton}
+                        title={
+                          refCell.titleText
+                            ? `${refCell.titleText} · ${refCell.keyText} (${refCell.targetName})`
+                            : `${refCell.keyText} (${refCell.targetName})`
+                        }
+                        onClick={(event) =>
+                          openSeed(
+                            {
+                              tableName: refCell.targetTable,
+                              entityId: refCell.targetEntityId,
+                              entityName: refCell.targetName,
+                              locator: { row_id: refCell.entry.row_id },
+                              narrow: refCell.targetTable === tableName ? narrow : {},
+                              previewTitle: refCell.titleText,
+                            },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        <span className={styles.refContent}>
+                          {refCell.titleText ? (
+                            <>
+                              <span className={styles.refTitle}>{refCell.titleText}</span>
+                              <span className={styles.refKey} data-secondary="true">
+                                {refCell.keyText}
+                              </span>
+                            </>
+                          ) : (
+                            <span className={styles.refTitle}>{refCell.keyText}</span>
+                          )}
+                          <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
+                        </span>
+                      </UnstyledButton>
+                    ) : refCell.kind === "inaccessible" ? (
+                      <span
+                        className={styles.refInaccessible}
+                        title={`${refCell.keyText} — ${t("entities.access.cell.inaccessibleRecord")}`}
+                      >
+                        <span className={styles.refKey}>{refCell.keyText}</span>
+                        <span className={styles.refMutedTag}>
+                          {t("entities.access.cell.inaccessibleRecord")}
+                        </span>
+                      </span>
+                    ) : refCell.clickable ? (
+                      <UnstyledButton
+                        type="button"
+                        className={styles.refCellButton}
+                        title={`${refCell.keyText} (${refCell.targetName})`}
+                        onClick={(event) =>
+                          openSeed(
+                            {
+                              tableName: refCell.targetTable,
+                              entityId: refCell.targetEntityId,
+                              entityName: refCell.targetName,
+                              locator: { business_key: rawVal as string | number | bigint },
+                              narrow: refCell.targetTable === tableName ? narrow : {},
+                            },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        <span className={styles.refContent}>
+                          <span className={styles.refTitle}>{refCell.keyText}</span>
+                          <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
+                        </span>
+                      </UnstyledButton>
+                    ) : (
+                      <span className={styles.cell}>{refCell.keyText}</span>
+                    )
+                  ) : dictLabel ? (
+                    <span className={styles.refContent} title={`${dictLabel.label} (${dictLabel.code})`}>
+                      <span className={styles.refTitle}>{dictLabel.label}</span>
+                      <span className={styles.refKey} data-secondary="true">
+                        {dictLabel.code}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className={styles.cell} data-muted={value.muted || undefined}
+                      data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{value.text}</span>
+                  )}
                 </Table.Td>;
               })}
             </Table.Tr>
           );
         })}
       </ListTable>
-      {schema && detailId != null && (
-        <RecordDrawer key={scopeKey + String(detailId)} rowId={detailId} schema={schema} tableName={tableName} narrow={narrow}
-          onClose={closeDetails} onDetailError={onDetailError} />
+      {schema && perspective != null && (
+        <RecordPerspectiveDrawer
+          key={`${scopeKey}:${perspective.nonce}`}
+          initialSeed={perspective.seed}
+          rootTableName={tableName}
+          rootNarrow={narrow}
+          schemaCache={schemaCacheRef.current}
+          onClose={closeDetails}
+          onDetailError={onDetailError}
+        />
       )}
     </div>
   );

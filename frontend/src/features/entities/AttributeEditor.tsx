@@ -1,10 +1,11 @@
 "use client";
 
-import { Button, Drawer, Group, Stack, Table, Text } from "@mantine/core";
+import { Badge, Button, Drawer, Group, Stack, Table, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState } from "react";
 
+import { RecordReference } from "@/components/display/RecordReference";
 import { FieldDisplay } from "@/components/form/FieldDisplay";
 import { NumberField } from "@/components/form/NumberField";
 import { SelectField } from "@/components/form/SelectField";
@@ -42,6 +43,8 @@ type DrawerState = {
   index: number | null;
   draft: AttributeDraft;
   issues: AttributeIssue[];
+  isTitleAttribute: boolean;
+  wasTitleAttribute: boolean;
 };
 
 type Props = {
@@ -101,10 +104,15 @@ export function AttributeEditor({
     const source = form.values.attributes[reveal.index];
     if (!source) return;
     const draft = { ...source };
+    const isTitle =
+      source.name.trim() !== "" &&
+      form.values.title_attribute === source.name;
     changeDrawer({
       kind: "edit",
       index: reveal.index,
       draft,
+      isTitleAttribute: isTitle,
+      wasTitleAttribute: isTitle,
       issues: attributeDraftIssues(
         draft,
         form.values.attributes.map((item) => item.name),
@@ -117,11 +125,16 @@ export function AttributeEditor({
     if (!editable || locked) return;
     const source = attributes[index];
     if (!source) return;
+    const isTitle =
+      source.name.trim() !== "" &&
+      form.values.title_attribute === source.name;
     changeDrawer({
       kind: "edit",
       index,
       draft: { ...source },
       issues: [],
+      isTitleAttribute: isTitle,
+      wasTitleAttribute: isTitle,
     });
   };
 
@@ -132,6 +145,8 @@ export function AttributeEditor({
       index: null,
       draft: { ...EMPTY_ATTRIBUTE },
       issues: [],
+      isTitleAttribute: false,
+      wasTitleAttribute: false,
     });
   };
 
@@ -153,6 +168,13 @@ export function AttributeEditor({
       form.insertListItem("attributes", drawer.draft);
     } else if (drawer.index != null) {
       form.replaceListItem("attributes", drawer.index, drawer.draft);
+    }
+    const supportsTitle =
+      drawer.draft.type === "string" || drawer.draft.type === "text";
+    if (drawer.isTitleAttribute && supportsTitle && drawer.draft.name.trim() !== "") {
+      form.setFieldValue("title_attribute", drawer.draft.name);
+    } else if (drawer.wasTitleAttribute) {
+      form.setFieldValue("title_attribute", null);
     }
     changeDrawer(null);
   };
@@ -244,7 +266,14 @@ export function AttributeEditor({
                   }
                 >
                   <Table.Td>
-                    <Text size="sm" ff="monospace">{attr.name}</Text>
+                    <Group gap="xs" wrap="wrap">
+                      <Text size="sm" ff="monospace">{attr.name}</Text>
+                      {attr.name && form.values.title_attribute === attr.name ? (
+                        <Badge size="xs" variant="light" tt="none">
+                          {t("entities.fields.titleAttribute")}
+                        </Badge>
+                      ) : null}
+                    </Group>
                   </Table.Td>
                   <Table.Td>
                     <Text size="sm" c={attr.display_name ? undefined : "dimmed"}>
@@ -262,7 +291,24 @@ export function AttributeEditor({
                     </Stack>
                   </Table.Td>
                   <Table.Td>
-                    {config ? <Text size="sm">{config}</Text> : null}
+                    {!editable &&
+                    attr.type === "reference" &&
+                    attr.target_entity_id &&
+                    attr.target_entity_id !== selfEntityId ? (
+                      <RecordReference
+                        name={
+                          attr.target_name ??
+                          attr.target_table_name ??
+                          attr.target_entity_id
+                        }
+                        recordKey={
+                          attr.target_table_name ?? attr.target_entity_id
+                        }
+                        href={`/console/entities/${attr.target_entity_id}`}
+                      />
+                    ) : config ? (
+                      <Text size="sm">{config}</Text>
+                    ) : null}
                     {attr.behind ? (
                       <Text size="xs" c="orange">
                         {t("entities.attributes.behind")}
@@ -302,6 +348,9 @@ export function AttributeEditor({
                         disabled={locked && drawer?.index !== index}
                         onClick={(event) => {
                           event.stopPropagation();
+                          if (attr.name && form.values.title_attribute === attr.name) {
+                            form.setFieldValue("title_attribute", null);
+                          }
                           form.removeListItem("attributes", index);
                           if (drawer?.kind === "edit" && drawer.index === index) {
                             changeDrawer(null);
@@ -360,9 +409,21 @@ export function AttributeEditor({
               data={typeOptions}
               allowDeselect={false}
               value={draft.type}
-              onChange={(value) =>
-                updateDraft({ type: (value ?? draft.type) as AttributeType })
-              }
+              onChange={(value) => {
+                const nextType = (value ?? draft.type) as AttributeType;
+                setDrawer((current) =>
+                  current
+                    ? {
+                        ...current,
+                        draft: { ...current.draft, type: nextType },
+                        isTitleAttribute:
+                          nextType === "string" || nextType === "text"
+                            ? current.isTitleAttribute
+                            : false,
+                      }
+                    : current,
+                );
+              }}
             />
             {draft.type === "user" ? (
               <Text size="sm" c="dimmed">
@@ -489,6 +550,21 @@ export function AttributeEditor({
                 updateDraft({ business_key: event.currentTarget.checked })
               }
               error={issueMessage("business_key")}
+            />
+            <SwitchField
+              editable={draft.type === "string" || draft.type === "text"}
+              label={t("entities.fields.titleAttribute")}
+              description={t("entities.fields.titleAttributeHint")}
+              checked={
+                Boolean(drawer?.isTitleAttribute) &&
+                (draft.type === "string" || draft.type === "text")
+              }
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setDrawer((current) =>
+                  current ? { ...current, isTitleAttribute: checked } : current,
+                );
+              }}
             />
             <TextareaField
               editable
