@@ -9,10 +9,15 @@ here calls the same lower-level steps and lets that error propagate.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from backend.admin.user_store import UserRecord
-from backend.entity.access.compiler import compile_policy
+from backend.entity.access.compiler import (
+    Shape,
+    compile_policy,
+    is_current_exposure_script,
+    predicate_depends_on_row,
+)
 from backend.entity.access.enforce import (
     DataAccess,
     _subject_outcome,
@@ -24,7 +29,11 @@ from backend.entity.access.plan import load_head, load_policy
 from backend.entity.access.service import _ensure_generated
 from backend.entity.access.store import get_access_store
 from backend.entity.data.head import resolve_head
-from backend.entity.ddl import ENTITY_ACCESS_SCHEMA, qualified_table
+from backend.entity.ddl import (
+    ENTITY_ACCESS_SCHEMA,
+    ENTITY_EXPOSURE_SCHEMA,
+    qualified_table,
+)
 from backend.entity.errors import EntityNotFound, EntitySqlInvalid
 from backend.entity.sql_gate import (
     EntitySqlError as GateSqlError,
@@ -57,7 +66,8 @@ class PreparedSql:
     ``outcome.shape.view_name``, ``revision``, and ``target.entity.id`` for
     the access log, and ``target.read_relation`` as the bound relation.
     ``views`` maps each bare Profile View name to that Entity's ``table_name``
-    so a database error can replace the view identifier.
+    so a database error can replace the view identifier. ``physical_names``
+    maps each bare physical table or head name the same way.
     """
 
     submitted_sql: str
@@ -66,6 +76,7 @@ class PreparedSql:
     partial_columns: tuple[PartialColumn, ...]
     decisions: tuple[DataAccess, ...]
     views: dict[str, str]
+    physical_names: dict[str, str] = field(default_factory=dict)
 
 
 def prepare_entity_sql(sql: str, user: UserRecord) -> PreparedSql:
@@ -109,7 +120,24 @@ def prepare_entity_sql(sql: str, user: UserRecord) -> PreparedSql:
         partial_columns=partial,
         decisions=tuple(decisions),
         views=views,
+        physical_names=_physical_names(decisions),
     )
+
+
+def _physical_names(decisions: list[DataAccess]) -> dict[str, str]:
+    """Map physical table and head names to Entity ``table_name`` for error text."""
+    found: dict[str, str] = {}
+    for access in decisions:
+        table_name = access.target.entity.table_name
+        names = (
+            access.target.physical_table,
+            access.full.physical_table,
+            access.head.physical,
+        )
+        for name in names:
+            if isinstance(name, str) and name and name != table_name:
+                found[name] = table_name
+    return found
 
 
 def _visible_relations(user: UserRecord) -> dict[str, str]:
@@ -174,7 +202,7 @@ def _decide_read(table_name: str, user: UserRecord) -> DataAccess:
     _ensure_generated(head, outcome, revision, user_id=user.id)
     names = shape_names(outcome)
     shaped = tuple(attr for attr in target.attributes if attr.name in names)
-    view = qualified_table(ENTITY_ACCESS_SCHEMA, outcome.shape.view_name)
+    view = _read_relation(entity.id, outcome.shape)
     narrowed = replace(target, attributes=shaped, read_relation=view)
     return DataAccess(
         user=user,
@@ -190,6 +218,33 @@ def _decide_read(table_name: str, user: UserRecord) -> DataAccess:
         action="read",
         started=started,
     )
+
+
+def _read_relation(entity_id: str, shape: Shape) -> str:
+    """Barrier view, or the open companion once its policy is stored."""
+
+    schema = ENTITY_ACCESS_SCHEMA
+    if (
+        not shape.force_empty
+        and not predicate_depends_on_row(shape)
+        and _exposure_ready(entity_id, shape.view_name)
+    ):
+        schema = ENTITY_EXPOSURE_SCHEMA
+    return qualified_table(schema, shape.view_name)
+
+
+def _exposure_ready(entity_id: str, view_name: str) -> bool:
+    """True when the stored script is the current open companion.
+
+    A barrier-only script is current for rebuild, but it has no companion view
+    to bind. Routing those reads at ``entity_exposure`` would miss the barrier.
+    """
+    for item in get_access_store().bindings(entity_id):
+        if item.view_name != view_name:
+            continue
+        sql = item.sql or ""
+        return ENTITY_EXPOSURE_SCHEMA in sql and is_current_exposure_script(sql)
+    return False
 
 
 def _not_found(table_name: str) -> EntityNotFound:

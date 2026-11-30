@@ -991,16 +991,25 @@ def _indexed_join_top_n_and_redteam_oracle(
         assert res["row_count"] == 0
     monkeypatch.undo()
 
-    # refraq_reader cannot query entity_exposure directly or call open_entity_sql without valid sig.
+    # The reader may select the open companion. Without a context the policy
+    # returns no rows. The physical table and the retired executor stay closed.
     line_views = [
         item.view_name
         for item in get_access_store().bindings(sql_world["lines_id"])
-        if item.view_name
+        if item.view_name and "CREATE POLICY" in (item.sql or "")
     ]
     assert line_views
     with get_entity_reader_engine().begin() as conn:
+        opened = conn.execute(
+            text(f'SELECT count(*) FROM entity_exposure."{line_views[0]}"')
+        ).scalar_one()
+        assert int(opened) == 0
         with pytest.raises(Exception):
-            conn.execute(text(f'SELECT * FROM entity_exposure."{line_views[0]}"'))
+            conn.execute(
+                text(f'SELECT * FROM entity_data."{sql_world["lines_physical"]}"')
+            )
+        with pytest.raises(Exception):
+            conn.execute(text("SELECT entity_access.open_entity_sql('SELECT 1')"))
         conn.rollback()
 
 
@@ -1009,13 +1018,12 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     from backend.entity.access.context import issue_contexts, load_shared_ring
     from backend.entity.entity_db import get_entity_reader_engine, get_entity_signer_engine
     from backend.entity.mcp.sql_prepare import prepare_entity_sql
-    from backend.entity.mcp.sql_run import _sign_open_sql
 
     lines = sql_world["lines"]
     run_sql = sql_world["run_sql"]
     secret = sql_world["combo_secret"]
 
-    # Duplicate column names and anonymous expressions through open_entity_sql.
+    # Duplicate column names and anonymous expressions through the bounded wrapper.
     dup = _ok(_call(run_sql, secret, sql=f"SELECT l.row_id, l.row_id FROM {lines} l ORDER BY l.row_id"))
     assert [col["name"] for col in dup["columns"]] == ["row_id", "row_id"]
     assert len(dup["rows"]) == 3
@@ -1030,25 +1038,34 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     assert empty["rows"] == []
     assert empty["row_count"] == 0
 
-    # Whole-view composite projection falls back cleanly to bound_sql.
+    # Whole-row composite projection is a normal result column.
     comp = _ok(_call(run_sql, secret, sql=f"SELECT l FROM {lines} l ORDER BY l.row_id LIMIT 1"))
     assert comp["row_count"] == 1
 
-    # Verify open_entity_sql launches a parallel worker for non-row-dependent views.
-    combo_user = get_user_store().get_user_by_id(sql_world["combo_id"])
+    # Direct execution of the open companion uses the physical index and workers.
+    combo_user = get_user_store().get_by_id(sql_world["combo_id"])
     assert combo_user is not None
     prepared = prepare_entity_sql(f"SELECT count(*) FROM {lines}", combo_user)
     shape = prepared.decisions[0].outcome.shape
     assert shape is not None
     view_name = shape.view_name
-    open_sql = f'SELECT DISTINCT pg_backend_pid() FROM entity_exposure."{view_name}"'
-    barrier_sql = f'SELECT DISTINCT pg_backend_pid() FROM entity_access."{view_name}"'
+    assert prepared.decisions[0].target.read_relation.startswith('"entity_exposure".')
+    owner = create_engine(os.environ["ENTITY_DATABASE_URL"])
+    try:
+        with owner.begin() as conn:
+            conn.execute(
+                text(
+                    f'INSERT INTO entity_data."{sql_world["lines_physical"]}" '
+                    "(line_no, order_sku, amount) "
+                    "SELECT 'P' || g::text, 'E-HIGH', 1 "
+                    "FROM generate_series(1, 2000) AS g"
+                )
+            )
+    finally:
+        owner.dispose()
     with get_entity_signer_engine().connect() as sconn:
         ring = load_shared_ring(sconn)
         sconn.rollback()
-    key = ring.current()
-    exp = int(datetime.now(timezone.utc).timestamp()) + 60
-    sig = _sign_open_sql(key, exp, 10, open_sql, barrier_sql, (view_name,))
     policies = tuple((d.policy, d.compiled) for d in prepared.decisions)
     token = issue_contexts(
         policies,
@@ -1059,37 +1076,43 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
         ttl_sec=60,
     )
     with get_entity_reader_engine().begin() as conn:
-        leader_pid = int(conn.execute(text("SELECT pg_backend_pid()")).scalar_one())
         conn.execute(text("SET TRANSACTION READ ONLY"))
         conn.execute(text("SELECT set_config('app.ctx', :token, true)"), {"token": token})
-        conn.execute(text("SET LOCAL debug_parallel_query = on"))
+        top_plan = "\n".join(
+            conn.execute(
+                text(
+                    "EXPLAIN SELECT line_no FROM "
+                    f'entity_exposure."{view_name}" ORDER BY row_id DESC LIMIT 1'
+                )
+            ).scalars()
+        )
+        assert "Index Scan Backward" in top_plan, top_plan
         conn.execute(text("SET LOCAL parallel_setup_cost = 0"))
         conn.execute(text("SET LOCAL parallel_tuple_cost = 0"))
         conn.execute(text("SET LOCAL min_parallel_table_scan_size = 0"))
         conn.execute(text("SET LOCAL max_parallel_workers_per_gather = 2"))
-        worker_pids = [
-            int(pid)
-            for pid in conn.execute(
-                text(
-                    'SELECT c0 FROM entity_access.open_entity_sql('
-                    ':open_sql, :barrier_sql, :views, :limit, :kid, :exp, :sig'
-                    ') AS _q("c0" integer)'
-                ),
-                {
-                    "open_sql": open_sql,
-                    "barrier_sql": barrier_sql,
-                    "views": [view_name],
-                    "limit": 10,
-                    "kid": key.kid,
-                    "exp": exp,
-                    "sig": sig,
-                },
+        plan = conn.execute(
+            text(
+                "EXPLAIN (ANALYZE, FORMAT JSON) "
+                f'SELECT count(*) FROM entity_exposure."{view_name}"'
             )
-            .scalars()
-            .all()
-        ]
+        ).scalar_one()
         conn.rollback()
-    assert worker_pids and any(pid != leader_pid for pid in worker_pids), (leader_pid, worker_pids)
+    document = json.loads(plan) if isinstance(plan, str) else plan
+    nodes: list[dict[str, object]] = []
+
+    def walk(node: dict[str, object]) -> None:
+        nodes.append(node)
+        for child in node.get("Plans") or []:
+            if isinstance(child, dict):
+                walk(child)
+
+    walk(document[0]["Plan"])
+    gather_nodes = [
+        node for node in nodes if node.get("Node Type") in ("Gather", "Gather Merge")
+    ]
+    assert gather_nodes, plan
+    assert any((node.get("Workers Launched") or 0) >= 1 for node in gather_nodes), plan
 
 
 def test_run_sql_on_postgresql(

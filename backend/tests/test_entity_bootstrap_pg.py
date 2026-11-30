@@ -126,7 +126,10 @@ def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls() -> None:
                     "p_limit IS NULL OR p_limit < 1 THEN",
                     "p_limit IS NULL OR p_limit < 1 OR p_limit > 201 THEN",
                 )
-                conn.exec_driver_sql(old_page)
+                dbapi = conn.connection.dbapi_connection
+                assert dbapi is not None
+                with dbapi.cursor() as cursor:
+                    cursor.execute(old_page)
                 conn.execute(
                     text(
                         f'CREATE TABLE public."{physical}" '
@@ -161,6 +164,30 @@ def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls() -> None:
                     "(regclass,text[],integer,integer,bigint,jsonb,text,text)'::regprocedure)"
                 )).scalar_one()
                 assert "p_limit >" not in definition
+                pattern = conn.execute(
+                    text(
+                        "SELECT pg_get_functiondef("
+                        "'entity_access.profile_filter(regclass,jsonb,text[],integer)'"
+                        "::regprocedure)"
+                    )
+                ).scalar_one()
+                assert "ILIKE" in pattern
+                assert "'%'" in pattern
+                assert "%%" not in pattern
+                retired = conn.execute(
+                    text(
+                        "SELECT to_regprocedure("
+                        "'entity_access.open_entity_sql(text,text,text[],integer,text,bigint,bytea)')"
+                    )
+                ).scalar_one()
+                assert retired is None
+                owner = conn.execute(
+                    text(
+                        "SELECT rolcanlogin FROM pg_roles "
+                        "WHERE rolname = 'refraq_open_exposure_owner'"
+                    )
+                ).scalar_one()
+                assert owner is False
         finally:
             admin.dispose()
 
@@ -651,14 +678,8 @@ def _assert_profile_page_stops_on_primary_key(admin_url: str, reader_url: str) -
                 )
             ).scalars().all()
             assert [int(r) for r in desc_rows] == [40, 30]
-            with pytest.raises(ProgrammingError, match="signature is invalid"):
-                conn.execute(
-                    text(
-                        "SELECT * FROM entity_access.open_entity_sql("
-                        "'SELECT 1', 'SELECT 1', ARRAY['page_probe'], "
-                        "10, 'k1', 9999999999, '\\x00'::bytea) AS _q(\"c0\" integer)"
-                    )
-                )
+            with pytest.raises(ProgrammingError):
+                conn.execute(text("SELECT entity_access.open_entity_sql('SELECT 1')"))
             conn.rollback()
     finally:
         reader.dispose()
@@ -748,7 +769,6 @@ def _assert_parallel_acl_and_barrier_scan(admin_url: str, reader_url: str) -> No
                 "subject_id",
                 "grant_active",
                 "rev_ok",
-                "sql_sig_ok",
                 "subject_text",
                 "subject_text_array",
                 "mask_partial",
@@ -759,6 +779,7 @@ def _assert_parallel_acl_and_barrier_scan(admin_url: str, reader_url: str) -> No
                 "mask_bucket",
             ):
                 assert by_name.get(fn_name) == {"s"}, (fn_name, by_name.get(fn_name))
+            assert "sql_sig_ok" not in by_name
             for fn_name in ("install_key", "ensure_signing_key"):
                 assert by_name.get(fn_name) == {"u"}, (fn_name, by_name.get(fn_name))
 
@@ -774,7 +795,6 @@ def _assert_parallel_acl_and_barrier_scan(admin_url: str, reader_url: str) -> No
             assert {str(name): str(par) for name, par in access_rows} == {
                 "profile_page": "u",
                 "profile_count": "u",
-                "open_entity_sql": "u",
             }
 
             conn.execute(

@@ -11,6 +11,7 @@ from backend.entity.access.compiler import (
     Binding,
     CompiledPolicy,
     compile_policy,
+    script_source_table,
     script_statements,
 )
 from backend.entity.access.plan import Head, load_head, load_policy
@@ -19,6 +20,7 @@ from backend.entity.access.store import get_access_store
 from backend.entity.ddl import (
     ENTITY_ACCESS_SCHEMA,
     ENTITY_EXPOSURE_SCHEMA,
+    ident,
     qualified_table,
 )
 from backend.entity.table_port import get_entity_table_port
@@ -35,16 +37,30 @@ __all__ = [
 READY = "ready"
 
 
-def _drop_view_pair(name: str) -> list[str]:
-    return [
+def _drop_view_pair(name: str, source_sql: str | None) -> list[str]:
+    statements = [
         f"DROP VIEW IF EXISTS {qualified_table(ENTITY_EXPOSURE_SCHEMA, name + '__gate')}",
         f"DROP VIEW IF EXISTS {qualified_table(ENTITY_EXPOSURE_SCHEMA, name)}",
         f"DROP VIEW IF EXISTS {qualified_table(ENTITY_ACCESS_SCHEMA, name)}",
     ]
+    if source_sql:
+        statements.append(f"DROP POLICY IF EXISTS {ident(name)} ON {source_sql}")
+    return statements
+
+
+def _source_sql(compiled: CompiledPolicy) -> str | None:
+    for binding in compiled.bindings:
+        found = script_source_table(binding.sql)
+        if found:
+            return found
+    return None
 
 
 def profile_view_statements(
-    compiled: CompiledPolicy, previous_names: list[str]
+    compiled: CompiledPolicy,
+    previous_names: list[str],
+    *,
+    source_sql: str | None = None,
 ) -> list[str]:
     """DROP every previous and new view, then CREATE, set owner, and grant."""
     creates: list[str] = []
@@ -52,8 +68,9 @@ def profile_view_statements(
     for binding in compiled.bindings:
         names.append(binding.view_name)
         creates.extend(script_statements(binding.view_name, binding.sql))
+    table = source_sql or _source_sql(compiled)
     drop_names = list(dict.fromkeys([*previous_names, *names]))
-    drops = [stmt for name in drop_names for stmt in _drop_view_pair(name)]
+    drops = [stmt for name in drop_names for stmt in _drop_view_pair(name, table)]
     return [*drops, *creates]
 
 
@@ -80,7 +97,9 @@ def rebuild_entity_views(entity_id: str) -> dict[str, Any]:
         return _result(revision, created=0, dropped=len(previous), compiled=None)
     compiled = compile_policy(load_policy(head, revision))
     statements = profile_view_statements(
-        compiled, [item.view_name for item in previous]
+        compiled,
+        [item.view_name for item in previous],
+        source_sql=head.source_sql or None,
     )
     get_entity_table_port().execute_ddl(statements)
     created = persist_ready(head, compiled, revision)
@@ -109,10 +128,18 @@ def restore_profile_views(
     scripts: list[tuple[str, str]], drop_names: list[str]
 ) -> None:
     """Put the previous ``(view_name, create script)`` pairs back after a publish failure."""
+    source = next(
+        (
+            found
+            for _name, script in scripts
+            if (found := script_source_table(script)) is not None
+        ),
+        None,
+    )
     drops = [
         stmt
         for name in dict.fromkeys(drop_names)
-        for stmt in _drop_view_pair(name)
+        for stmt in _drop_view_pair(name, source)
     ]
     creates: list[str] = []
     for view_name, script in scripts:

@@ -7,30 +7,24 @@ with no parameters.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
-import hmac
 import time
 from typing import Any
 
-from psycopg import errors as pg_errors, generators as pg_generators, pq as pg_pq
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from backend.admin.user_store import UserRecord
 from backend.core.db import map_platform_db_error
 from backend.core.errors import AppError, PlatformCapacityExceeded
-from backend.entity.access.compiler import predicate_depends_on_row
-from backend.entity.access.context import CONTEXT_TTL_SEC, KeyRing, SigningKey, issue_contexts
+from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
 from backend.entity.access.enforce import _signing_ring, append_sql_log
 from backend.entity.access.membership import person_of
-from backend.entity.ddl import ENTITY_EXPOSURE_SCHEMA, qualified_table
 from backend.entity.entity_db import get_entity_reader_engine
 from backend.entity.errors import EntitySqlFailed, EntitySqlTimeout
 from backend.entity.mcp.sql_encode import encode_sql_value
 from backend.entity.mcp.sql_errors import rewrite_sql_message
 from backend.entity.mcp.sql_prepare import PreparedSql, prepare_entity_sql
 from backend.entity.parameters import entity_query_max_rows, entity_query_timeout_sec
-from backend.entity.sql_gate import bind_entity_sql
 
 _SKIP_AUDIT = frozenset(
     {
@@ -61,10 +55,10 @@ def run_entity_sql(
     cap = int(entity_query_max_rows())
     limit = cap if max_rows is None else min(cap, max(1, int(max_rows)))
     ttl_sec = max(CONTEXT_TTL_SEC, timeout_sec + 30)
-    token, ring = _sign(prepared, user, request_id or "", ttl_sec)
+    token = _sign(prepared, user, request_id or "", ttl_sec)
     started = time.perf_counter()
     try:
-        presented = _execute(prepared, token, ring, limit, timeout_sec, ttl_sec)
+        presented = _execute(prepared, token, limit, timeout_sec)
     except AppError as exc:
         if exc.code not in _SKIP_AUDIT:
             _audit(prepared, user, pat_id, request_id, exc.code, None, started)
@@ -85,7 +79,7 @@ def _sign(
     user: UserRecord,
     request_id: str,
     ttl_sec: int,
-) -> tuple[str, KeyRing]:
+) -> str:
     person = prepared.decisions[0].person if prepared.decisions else person_of(user)
     try:
         ring = _signing_ring()
@@ -95,7 +89,7 @@ def _sign(
             raise mapped from exc
         raise
     policies = tuple((access.policy, access.compiled) for access in prepared.decisions)
-    token = issue_contexts(
+    return issue_contexts(
         policies,
         person,
         ring,
@@ -103,16 +97,13 @@ def _sign(
         request_id=request_id,
         ttl_sec=ttl_sec,
     )
-    return token, ring
 
 
 def _execute(
     prepared: PreparedSql,
     token: str,
-    ring: KeyRing,
     limit: int,
     timeout_sec: int,
-    ttl_sec: int,
 ) -> dict[str, Any]:
     engine = get_entity_reader_engine()
     try:
@@ -121,7 +112,7 @@ def _execute(
         mapped = map_platform_db_error(exc)
         raise (mapped or PlatformCapacityExceeded()) from exc
     try:
-        return _query(sa_conn, prepared, token, ring, limit, timeout_sec, ttl_sec)
+        return _query(sa_conn, prepared, token, limit, timeout_sec)
     finally:
         sa_conn.close()
 
@@ -130,10 +121,8 @@ def _query(
     sa_conn: Any,
     prepared: PreparedSql,
     token: str,
-    ring: KeyRing,
     limit: int,
     timeout_sec: int,
-    ttl_sec: int,
 ) -> dict[str, Any]:
     transaction = None
     body_error: BaseException | None = None
@@ -147,9 +136,7 @@ def _query(
         timeout_ms = int(timeout_sec) * 1000
         sa_conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
         raw = _driver(sa_conn)
-        description, fetched = execute_prepared_sql(
-            raw, prepared, ring, limit=limit, ttl_sec=ttl_sec
-        )
+        description, fetched = _execute_prepared_sql(raw, prepared, limit=limit)
         type_names = _load_type_names(raw, description)
         columns, rows, truncated = _present(
             description, fetched, type_names, prepared, limit
@@ -179,157 +166,25 @@ def _query(
                     raise
 
 
-@dataclass(frozen=True, slots=True)
-class _DescribedColumn:
-    name: str
-    type_code: int
-    typname: str | None = None
-
-
-def execute_prepared_sql(
+def _execute_prepared_sql(
     raw: Any,
     prepared: PreparedSql,
-    ring: KeyRing,
     *,
     limit: int,
-    ttl_sec: int,
 ) -> tuple[Any, list[Any]]:
-    """Run ``prepared`` through ``open_entity_sql`` when any shape is inlineable."""
-    inlineable = [
-        access
-        for access in prepared.decisions
-        if access.outcome.shape is not None
-        and not access.outcome.shape.force_empty
-        and not predicate_depends_on_row(access.outcome.shape)
-    ]
-    described = _describe_statement(raw, prepared.bound_sql) if inlineable else None
-    projected: list[tuple[str, str]] = []
-    if described:
-        type_info = _load_open_sql_types(raw, [oid for _, oid in described])
-        for index, (_name, oid) in enumerate(described):
-            info = type_info.get(oid)
-            if info is None or info[0] == "p" or info[1]:
-                projected = []
-                break
-            formatted, typname = info[2], info[3]
-            projected.append((f'"c{index}" {formatted}', typname))
-    if described is None or not projected:
-        return _execute_fallback(raw, prepared.bound_sql, limit)
-    column_defs = [defn for defn, _typname in projected]
-    column_typnames = [typname for _defn, typname in projected]
+    """Run the bound statement under the limit.
 
-    inline_ids = {access.target.entity.table_name for access in inlineable}
-    open_relations = {
-        access.target.entity.table_name: (
-            qualified_table(ENTITY_EXPOSURE_SCHEMA, access.outcome.shape.view_name)
-            if access.target.entity.table_name in inline_ids
-            and access.outcome.shape is not None
-            else access.target.read_relation
-        )
-        for access in prepared.decisions
-    }
-    open_sql = bind_entity_sql(prepared.submitted_sql, relations=open_relations).bound_sql
-    inline_views = tuple(
-        access.outcome.shape.view_name
-        for access in inlineable
-        if access.outcome.shape is not None
-    )
-    fetch_limit = int(limit) + 1
-    exp = int(time.time()) + int(ttl_sec)
-    key = ring.current()
-    sig = _sign_open_sql(key, exp, fetch_limit, open_sql, prepared.bound_sql, inline_views)
-    cols_sql = ", ".join(column_defs)
+    The signed context is already installed on this transaction. The wrapper
+    is one extended-protocol statement, so a literal ``%`` in the submitted
+    SQL is not a client placeholder.
+    """
+
+    bounded = f"SELECT * FROM ({prepared.bound_sql}) AS _q LIMIT {int(limit) + 1}"
     with raw.cursor() as cursor:
-        cursor.execute(
-            f"SELECT * FROM entity_access.open_entity_sql(%s, %s, %s, %s, %s, %s, %s) AS _q({cols_sql})",
-            (
-                open_sql,
-                prepared.bound_sql,
-                list(inline_views),
-                fetch_limit,
-                key.kid,
-                exp,
-                sig,
-            ),
-            binary=True,
-        )
-        fetched = cursor.fetchall()
-    description = [
-        _DescribedColumn(name=name, type_code=oid, typname=typname)
-        for (name, oid), typname in zip(described, column_typnames, strict=True)
-    ]
-    return description, list(fetched)
-
-
-def _execute_fallback(raw: Any, sql: str, limit: int) -> tuple[Any, list[Any]]:
-    with raw.cursor() as cursor:
-        _execute_bound(cursor, sql)
+        _execute_bound(cursor, bounded)
         description = cursor.description
-        fetched = cursor.fetchmany(limit + 1) if description else []
+        fetched = cursor.fetchall() if description else []
     return description, list(fetched)
-
-
-def _describe_statement(raw: Any, sql: str) -> list[tuple[str, int]] | None:
-    pgconn = getattr(raw, "pgconn", None)
-    wait = getattr(raw, "wait", None)
-    if pgconn is None or wait is None:
-        return None
-    encoding = getattr(getattr(raw, "info", None), "encoding", None) or "utf-8"
-    pgconn.send_prepare(b"", sql.encode(encoding))
-    prep_results = wait(pg_generators.execute(pgconn))
-    if not prep_results or prep_results[-1].status != pg_pq.ExecStatus.COMMAND_OK:
-        if prep_results:
-            raise pg_errors.error_from_result(prep_results[-1], encoding=encoding)
-        raise RuntimeError("prepare returned no result")
-    pgconn.send_describe_prepared(b"")
-    desc_results = wait(pg_generators.execute(pgconn))
-    if not desc_results or desc_results[-1].status != pg_pq.ExecStatus.COMMAND_OK:
-        if desc_results:
-            raise pg_errors.error_from_result(desc_results[-1], encoding=encoding)
-        raise RuntimeError("describe returned no result")
-    result = desc_results[-1]
-    columns: list[tuple[str, int]] = []
-    for index in range(result.nfields):
-        raw_name = result.fname(index)
-        name = raw_name.decode(encoding, "replace") if raw_name is not None else "?column?"
-        columns.append((name, int(result.ftype(index))))
-    return columns
-
-
-def _load_open_sql_types(raw: Any, oids: list[int]) -> dict[int, tuple[str, bool, str, str]]:
-    unique = list(dict.fromkeys(oid for oid in oids if oid))
-    if not unique:
-        return {}
-    with raw.cursor() as meta:
-        meta.execute(
-            "SELECT t.oid, t.typtype::text, "
-            "n.nspname = 'entity_access', "
-            "pg_catalog.format_type(t.oid, -1), "
-            "t.typname::text "
-            "FROM pg_catalog.pg_type t "
-            "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
-            "WHERE t.oid = ANY(%s)",
-            (unique,),
-        )
-        rows = meta.fetchall()
-    return {
-        int(oid): (str(typtype), bool(is_access), str(formatted), str(typname))
-        for oid, typtype, is_access, formatted, typname in rows
-    }
-
-
-def _sign_open_sql(
-    key: SigningKey,
-    exp: int,
-    limit: int,
-    open_sql: str,
-    barrier_sql: str,
-    views: tuple[str, ...],
-) -> bytes:
-    open_hash = hashlib.sha256(open_sql.encode("utf-8")).hexdigest()
-    barrier_hash = hashlib.sha256(barrier_sql.encode("utf-8")).hexdigest()
-    msg = f"{key.kid}:{exp}:{int(limit)}:{open_hash}:{barrier_hash}:{','.join(views)}"
-    return hmac.new(key.secret, msg.encode("utf-8"), hashlib.sha256).digest()
 
 
 def _execute_bound(cursor: Any, sql: str) -> None:
@@ -388,13 +243,14 @@ def _present(
     prepared: PreparedSql,
     limit: int,
 ) -> tuple[list[dict[str, str]], list[list[Any]], bool]:
-    physical = _physical_names(prepared)
     columns: list[dict[str, str]] = []
     raw_types: list[str] = []
     for column in description or []:
         oid = _column_oid(column)
         raw_type = type_names.get(oid or -1, "unknown")
-        shown = rewrite_sql_message(raw_type, prepared.views, physical=physical)
+        shown = rewrite_sql_message(
+            raw_type, prepared.views, physical=prepared.physical_names
+        )
         columns.append({"name": _column_name(column), "type": shown})
         raw_types.append(raw_type)
     truncated = len(fetched) > limit
@@ -407,21 +263,6 @@ def _present(
             ]
         )
     return columns, rows, truncated
-
-
-def _physical_names(prepared: PreparedSql) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for access in prepared.decisions:
-        table_name = access.target.entity.table_name
-        names = (
-            access.target.physical_table,
-            access.full.physical_table,
-            access.head.physical,
-        )
-        for name in names:
-            if isinstance(name, str) and name and name != table_name:
-                found[name] = table_name
-    return found
 
 
 def _column_name(column: Any) -> str:
@@ -485,7 +326,7 @@ def _map_execution_error(exc: BaseException, prepared: PreparedSql) -> Any:
         primary = rewrite_sql_message(
             _primary_message(exc),
             prepared.views,
-            physical=_physical_names(prepared),
+            physical=prepared.physical_names,
         )
         if state:
             primary = f"{primary} (SQLSTATE {state})"

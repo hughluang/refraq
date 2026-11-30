@@ -272,7 +272,7 @@ def _read_access() -> SimpleNamespace:
         revision=3,
         source_sql='entity_data."material"',
         head_version_id="ver",
-        attributes=(AttrFact("att_sku", "sku", "string"),),
+        attributes=(AttrFact("att_sku", "sku", "string", max_length=32),),
         ladders={},
         profiles=(ProfileSpec("p_sku", "sku", (("att_sku", "clear"),)),),
         grants=(

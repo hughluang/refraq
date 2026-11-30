@@ -44,6 +44,7 @@ from backend.entity.ddl import (
     ENTITY_ACCESS_SCHEMA,
     ENTITY_EXPOSURE_SCHEMA,
     EXPOSURE_OWNER_ROLE,
+    OPEN_EXPOSURE_OWNER_ROLE,
     OPEN_READER_ROLE,
     READER_ROLE,
     ident,
@@ -63,10 +64,10 @@ __all__ = [
     "compile_policy",
     "context_attribute_keys",
     "exposure_view_statements",
+    "is_current_exposure_script",
     "predicate_depends_on_row",
-
-
     "render_shape",
+    "script_source_table",
     "script_statements",
     "subject_outcome",
     "view_statements",
@@ -256,7 +257,16 @@ def compile_decisions(policy: Policy) -> CompiledPolicy:
 def compile_policy(policy: Policy) -> CompiledPolicy:
     """Decisions plus one binding per shape. Rendering is the only SQL door."""
     decided = compile_decisions(policy)
-    bindings = tuple(_binding(policy, shape) for shape in decided.shapes)
+    open_shapes = tuple(
+        shape
+        for shape in decided.shapes
+        if shape.action == "read"
+        and not shape.force_empty
+        and not predicate_depends_on_row(shape)
+    )
+    bindings = tuple(
+        _binding(policy, shape, open_shapes) for shape in decided.shapes
+    )
     return replace(decided, bindings=bindings)
 
 
@@ -364,6 +374,7 @@ def render_shape(
     at: datetime | None = None,
     carry: tuple[str, ...] = (),
     bind_subject: bool = False,
+    open_shapes: tuple[Shape, ...] | None = None,
 ) -> str:
     """Render one shape. Defaults match profile-view SQL.
 
@@ -387,8 +398,16 @@ def render_shape(
         return select
     statements = view_statements(shape.view_name, select)
     if not shape.force_empty and not predicate_depends_on_row(shape):
-        gate_select = _gate_select_sql(shape, policy)
-        statements.extend(exposure_view_statements(shape.view_name, select, gate_select))
+        siblings = open_shapes if open_shapes is not None else (shape,)
+        gate = _shape_gate_expr(shape, policy)
+        statements.extend(
+            exposure_view_statements(
+                shape.view_name,
+                _open_select_sql(shape, policy, gate, siblings),
+                gate,
+                policy.source_sql,
+            )
+        )
     return ";\n".join(statements) + ";"
 
 
@@ -401,67 +420,149 @@ def view_statements(view_name: str, select: str) -> list[str]:
     view = f"{ident(ENTITY_ACCESS_SCHEMA)}.{ident(view_name)}"
     return [
         f"CREATE VIEW {view} WITH (security_barrier = true) AS\n{select}",
-        f"GRANT SELECT ON {view} TO {ident(READER_ROLE)}, {ident(OPEN_READER_ROLE)}",
+        f"GRANT SELECT ON {view} TO {ident(READER_ROLE)}",
         f"ALTER VIEW {view} OWNER TO {ident(EXPOSURE_OWNER_ROLE)}",
     ]
 
 
 def exposure_view_statements(
-    view_name: str, select: str, gate_select: str
+    view_name: str, select: str, gate: str, source_sql: str
 ) -> list[str]:
-    """Unbarriered companion view and tableless gate view in ``entity_exposure``."""
+    """RLS policy and unbarriered companion view for one open shape.
+
+    The policy is the only row gate. The view projects columns and does not
+    repeat that predicate, so PostgreSQL can pull the base table into the
+    caller's plan while keeping non-leakproof expressions above the policy.
+    """
     view = f"{ident(ENTITY_EXPOSURE_SCHEMA)}.{ident(view_name)}"
-    gate = f"{ident(ENTITY_EXPOSURE_SCHEMA)}.{ident(view_name + '__gate')}"
-    open_reader = ident(OPEN_READER_ROLE)
-    owner = ident(EXPOSURE_OWNER_ROLE)
+    owner = ident(OPEN_EXPOSURE_OWNER_ROLE)
+    reader = ident(READER_ROLE)
     return [
+        f"CREATE POLICY {ident(view_name)} ON {source_sql} AS PERMISSIVE "
+        f"FOR SELECT TO {owner} USING ({gate})",
         f"CREATE VIEW {view} AS\n{select}",
-        f"GRANT SELECT ON {view} TO {open_reader}",
+        f"GRANT SELECT ON {view} TO {reader}",
         f"ALTER VIEW {view} OWNER TO {owner}",
-        f"CREATE VIEW {gate} AS\n{gate_select}",
-        f"GRANT SELECT ON {gate} TO {open_reader}",
-        f"ALTER VIEW {gate} OWNER TO {owner}",
     ]
+
+
+def is_current_exposure_script(script: str) -> bool:
+    """True when a stored profile script does not need a rebuild.
+
+    A barrier-only script has no ``entity_exposure`` companion and stays. An
+    open script must name the RLS view owner and include its policy.
+    """
+    if ENTITY_EXPOSURE_SCHEMA not in script:
+        return True
+    return OPEN_EXPOSURE_OWNER_ROLE in script and "CREATE POLICY" in script
+
+
+def script_source_table(script: str) -> str | None:
+    """Qualified table in the first ``CREATE POLICY ... ON ... AS PERMISSIVE`` clause."""
+    marker = "CREATE POLICY "
+    start = script.find(marker)
+    if start < 0:
+        return None
+    on = script.find(" ON ", start)
+    end = script.find(" AS PERMISSIVE", on)
+    if on < 0 or end < 0:
+        return None
+    return script[on + 4 : end]
 
 
 def script_statements(view_name: str, script: str) -> list[str]:
     """Inverse of ``render_shape(acl=True)`` for a stored script.
 
     Splits on the known grant/owner markers, never on ``;``: rule literals may contain it.
-    Accepts both legacy single-role scripts and current companion-exposure scripts.
+    Accepts a barrier-only script, the current policy-and-companion script, and the
+    retired companion-view script.
     """
     view = f"{ident(ENTITY_ACCESS_SCHEMA)}.{ident(view_name)}"
     create, grant, owner = view_statements(view_name, "")
-    legacy_grant = f"GRANT SELECT ON {view} TO {ident(READER_ROLE)}"
     if not script.startswith(create):
         raise ValueError(f"stored script is not a profile view script for '{view_name}'")
-    for active_grant in (grant, legacy_grant):
-        suffix = f";\n{active_grant};\n{owner};"
-        if script.endswith(suffix):
-            return [script[: -len(suffix)], active_grant, owner]
-    exp_create, exp_grant, exp_owner, gate_create, gate_grant, gate_owner = (
-        exposure_view_statements(view_name, "", "")
+    legacy_open_grant = (
+        f"GRANT SELECT ON {view} TO {ident(READER_ROLE)}, {ident(OPEN_READER_ROLE)}"
     )
+    for active_grant in (grant, legacy_open_grant):
+        suffix = f";\n{active_grant};\n{owner};"
+        if script.endswith(suffix) and "entity_exposure" not in script:
+            return [script[: -len(suffix)], active_grant, owner]
+    current = _script_policy_statements(view_name, script, create, grant, owner)
+    if current is not None:
+        return current
+    retired = _script_retired_exposure(view_name, script, create, legacy_open_grant, owner)
+    if retired is not None:
+        return retired
+    raise ValueError(f"stored script is not a profile view script for '{view_name}'")
+
+
+def _script_policy_statements(
+    view_name: str,
+    script: str,
+    create: str,
+    grant: str,
+    owner: str,
+) -> list[str] | None:
+    exposure = f"{ident(ENTITY_EXPOSURE_SCHEMA)}.{ident(view_name)}"
+    exp_create = f"CREATE VIEW {exposure} AS\n"
+    exp_grant = f"GRANT SELECT ON {exposure} TO {ident(READER_ROLE)}"
+    exp_owner = f"ALTER VIEW {exposure} OWNER TO {ident(OPEN_EXPOSURE_OWNER_ROLE)}"
+    mid = f";\n{grant};\n{owner};\n"
+    tail = f";\n{exp_grant};\n{exp_owner};"
+    pos = script.find(mid, len(create))
+    if pos < 0 or not script.endswith(tail) or "CREATE POLICY" not in script:
+        return None
+    rest = script[pos + len(mid) : -len(tail)]
+    split = rest.find(f";\n{exp_create}")
+    if split < 0:
+        return None
+    return [
+        script[:pos],
+        grant,
+        owner,
+        rest[:split],
+        exp_create + rest[split + len(f";\n{exp_create}") :],
+        exp_grant,
+        exp_owner,
+    ]
+
+
+def _script_retired_exposure(
+    view_name: str,
+    script: str,
+    create: str,
+    grant: str,
+    owner: str,
+) -> list[str] | None:
+    """Split a script that still names the retired gate companion views."""
+    exposure = f"{ident(ENTITY_EXPOSURE_SCHEMA)}.{ident(view_name)}"
+    gate = f"{ident(ENTITY_EXPOSURE_SCHEMA)}.{ident(view_name + '__gate')}"
+    open_reader = ident(OPEN_READER_ROLE)
+    barrier_owner = ident(EXPOSURE_OWNER_ROLE)
+    exp_create = f"CREATE VIEW {exposure} AS\n"
+    exp_grant = f"GRANT SELECT ON {exposure} TO {open_reader}"
+    exp_owner = f"ALTER VIEW {exposure} OWNER TO {barrier_owner}"
+    gate_create = f"CREATE VIEW {gate} AS\n"
+    gate_grant = f"GRANT SELECT ON {gate} TO {open_reader}"
+    gate_owner = f"ALTER VIEW {gate} OWNER TO {barrier_owner}"
     mid_one = f";\n{grant};\n{owner};\n{exp_create}"
     mid_two = f";\n{exp_grant};\n{exp_owner};\n{gate_create}"
     tail = f";\n{gate_grant};\n{gate_owner};"
     pos_one = script.find(mid_one, len(create))
     if pos_one < 0 or not script.endswith(tail):
-        raise ValueError(f"stored script is not a profile view script for '{view_name}'")
+        return None
     pos_two = script.find(mid_two, pos_one + len(mid_one))
     if pos_two < 0:
-        raise ValueError(f"stored script is not a profile view script for '{view_name}'")
-    barrier_create = script[:pos_one]
-    open_create = exp_create + script[pos_one + len(mid_one) : pos_two]
-    gate_body = gate_create + script[pos_two + len(mid_two) : -len(tail)]
+        return None
     return [
-        barrier_create,
+        script[:pos_one],
         grant,
         owner,
-        open_create,
+        exp_create + script[pos_one + len(mid_one) : pos_two],
         exp_grant,
         exp_owner,
-        gate_body,
+        gate_create + script[pos_two + len(mid_two) : -len(tail)],
         gate_grant,
         gate_owner,
     ]
@@ -659,7 +760,9 @@ def _columns(
     return tuple(chosen)
 
 
-def _binding(policy: Policy, shape: Shape) -> Binding:
+def _binding(
+    policy: Policy, shape: Shape, open_shapes: tuple[Shape, ...]
+) -> Binding:
     if (
         frozen_reference_bindings_cover(
             list(policy.source_attributes), policy.reference_snapshots
@@ -667,7 +770,7 @@ def _binding(policy: Policy, shape: Shape) -> Binding:
         is None
     ):
         raise EntityNotServing(_SERVING_HEAD_PREDATES)
-    sql = render_shape(shape, policy, acl=True)
+    sql = render_shape(shape, policy, acl=True, open_shapes=open_shapes)
     view_name = shape.view_name
     columns = tuple(
         {
@@ -765,8 +868,8 @@ def _select_sql(
     )
 
 
-def _gate_select_sql(shape: Shape, policy: Policy) -> str:
-    """Tableless 1-row context guard for a non-row-dependent Profile View."""
+def _shape_gate_expr(shape: Shape, policy: Policy) -> str:
+    """Boolean context gate for one open shape. It does not read the row."""
     attrs = {item.attribute_id: item for item in policy.attributes}
     flags = [
         _grant_flag(
@@ -793,8 +896,94 @@ def _gate_select_sql(shape: Shape, policy: Policy) -> str:
         bind_subject=False,
     )
     grant_or = "(" + " OR ".join(flags) + ")" if flags else "FALSE"
-    where = " AND ".join([*predicates, grant_or])
-    return f"SELECT COALESCE(({where}), false) AS ok"
+    return " AND ".join([*predicates, grant_or])
+
+
+def _open_select_sql(
+    shape: Shape,
+    policy: Policy,
+    gate: str,
+    open_shapes: tuple[Shape, ...],
+) -> str:
+    """Column projection with no row predicate. The RLS policy is the gate."""
+    attrs = {item.attribute_id: item for item in policy.attributes}
+    flags = {
+        grant.id: _grant_flag(
+            grant,
+            policy,
+            attrs,
+            acl=True,
+            active=None,
+            subject_values={},
+            subject_id=None,
+            at=None,
+        )
+        for grant in shape.grants
+    }
+    use_combo = not (
+        len(shape.profile_ids) <= 1
+        or (not shape.withheld and not any(column.row_varying for column in shape.columns))
+    )
+    pieces = ["t.row_id"]
+    for column in shape.columns:
+        if use_combo:
+            expr = _open_combo_expr(column, flags)
+        else:
+            mode = column.grant_modes[0][1] if column.grant_modes else CLEAR
+            expr = mask_sql(f"t.{ident(column.attr.name)}", mode, column.attr, acl=True)
+        if not _column_open_everywhere(column.attr.name, open_shapes):
+            expr = f"CASE WHEN ({gate}) THEN {expr} ELSE NULL END"
+        expr = _physical_output(expr, column, acl=True)
+        pieces.append(f"{expr} AS {ident(column.attr.name)}")
+    if use_combo and shape.withheld:
+        pieces.append(f"{_open_withheld_sql(shape, flags)} AS {ident('__withheld')}")
+    return "SELECT " + ", ".join(pieces) + f"\nFROM {policy.source_sql} AS t"
+
+
+def _column_open_everywhere(name: str, shapes: tuple[Shape, ...]) -> bool:
+    """True when every open shape projects this column with the same clear value."""
+    if not shapes:
+        return False
+    for shape in shapes:
+        column = next((item for item in shape.columns if item.attr.name == name), None)
+        if column is None or column.row_varying or column.may_be_withheld:
+            return False
+        if not column.grant_modes:
+            return False
+        if any(mode != CLEAR for _grant_id, mode in column.grant_modes):
+            return False
+    return True
+
+
+def _open_combo_expr(column: ColumnPlan, flags: dict[str, str]) -> str:
+    raw = f"t.{ident(column.attr.name)}"
+    if not column.row_varying:
+        mode = column.grant_modes[0][1] if column.grant_modes else CLEAR
+        return mask_sql(raw, mode, column.attr, acl=True)
+    whens = [
+        f"WHEN {flags[grant_id]} THEN {mask_sql(raw, mode, column.attr, acl=True)}"
+        for grant_id, mode in column.grant_modes
+        if grant_id in flags
+    ]
+    if not whens:
+        return mask_sql(raw, CLEAR, column.attr, acl=True)
+    return "CASE " + " ".join(whens) + " END"
+
+
+def _open_withheld_sql(shape: Shape, flags: dict[str, str]) -> str:
+    parts: list[str] = []
+    for column in shape.columns:
+        if not column.may_be_withheld:
+            continue
+        grant_ids = [grant_id for grant_id, _mode in column.grant_modes if grant_id in flags]
+        if not grant_ids:
+            parts.append(f"'{column.attr.name}'")
+            continue
+        cond = " OR ".join(flags[grant_id] for grant_id in grant_ids)
+        parts.append(f"CASE WHEN NOT ({cond}) THEN '{column.attr.name}' END")
+    if not parts:
+        return "ARRAY[]::text[]"
+    return "array_remove(ARRAY[" + ", ".join(parts) + "], NULL)"
 
 
 def _single_sql(

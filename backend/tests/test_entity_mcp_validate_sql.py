@@ -431,7 +431,7 @@ def test_prepare_returns_bound_sql_and_per_entity_access(world: dict[str, Any]) 
     view_name = access.outcome.shape.view_name
     assert prepared.views == {view_name: "ent_alpha"}
     assert view_name in prepared.bound_sql
-    assert "entity_access" in prepared.bound_sql
+    assert access.target.read_relation in prepared.bound_sql
     assert access.target.physical_table not in prepared.bound_sql
     assert access.target.read_relation
     assert "entity_data" not in prepared.bound_sql

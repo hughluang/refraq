@@ -119,12 +119,14 @@ def test_rule_literal_with_a_semicolon_stays_in_one_statement() -> None:
     compiled = compile_policy(_policy(grant, people=(person,)))
     statements = profile_view_statements(compiled, [])
     views = len(compiled.bindings)
-    # 3 DROP statements per view (gate, exposure, access) + 3 or 9 DDL statements per binding.
+    # Gate, exposure, and access drops, plus the shape policy when any binding
+    # carries one. Creates are 3 barrier statements or 7 policy statements.
     expected_creates = sum(
-        3 if ("entity_exposure" not in binding.sql) else 9
+        3 if ("entity_exposure" not in binding.sql) else 7
         for binding in compiled.bindings
     )
-    assert len(statements) == 3 * views + expected_creates
+    drops_each = 4 if any("CREATE POLICY" in item.sql for item in compiled.bindings) else 3
+    assert len(statements) == drops_each * views + expected_creates
     carrying = [item for item in statements if "GRANT SELECT ON x TO y" in item]
     assert carrying
     assert all(item.startswith("CREATE VIEW") for item in carrying)
@@ -140,6 +142,8 @@ def test_profile_view_sql_drops_and_creates_and_fences_revision() -> None:
     assert "CREATE OR REPLACE" not in sql
     assert "security_barrier = true" in sql
     assert "entity_exposure" in sql
+    assert "CREATE POLICY" in sql
+    assert '"refraq_open_exposure_owner"' in sql
     assert "acl.rev_ok('ent_customer', 4)" in sql
     assert hashlib.sha256(sql.encode()).hexdigest() == compiled.bindings[0].ddl_sha256
     statements = profile_view_statements(compiled, ["customer__p_old"])
@@ -148,13 +152,70 @@ def test_profile_view_sql_drops_and_creates_and_fences_revision() -> None:
     assert any("CREATE VIEW" in item and "CREATE OR REPLACE" not in item for item in statements)
     assert any('OWNER TO "refraq_exposure_owner"' in item for item in statements)
     assert any("GRANT SELECT" in item and '"refraq_reader"' in item for item in statements)
-    assert any("GRANT SELECT" in item and '"refraq_open_reader"' in item for item in statements)
+    assert any('OWNER TO "refraq_open_exposure_owner"' in item for item in statements)
+    assert any(item.startswith("CREATE POLICY") for item in statements)
+    assert any(item.startswith("DROP POLICY IF EXISTS") for item in statements)
     revised = compile_policy(replace(
         _policy(_grant("eag_user", "eap_a", "user", "user_1"), people=(person,)),
         revision=5,
     ))
     assert "acl.rev_ok('ent_customer', 5)" in revised.bindings[0].sql
     assert "acl.rev_ok('ent_customer', 4)" not in revised.bindings[0].sql
+
+
+def test_open_companion_guards_columns_that_are_not_clear_in_every_shape() -> None:
+    from backend.entity.access.compiler import script_statements
+
+    secret = AttrFact("att_secret", "secret", "string", max_length=32)
+    base = _policy(
+        _grant("eag_pub", "eap_a", "user", "user_1"),
+        _grant("eag_hid", "eap_b", "user", "user_2"),
+    )
+    compiled = compile_policy(
+        replace(
+            base,
+            attributes=(*base.attributes, secret),
+            profiles=(
+                ProfileSpec(
+                    "eap_a",
+                    "a",
+                    (("att_name", "clear"), ("att_secret", "clear")),
+                ),
+                ProfileSpec("eap_b", "b", (("att_name", "clear"),)),
+            ),
+        )
+    )
+    exposed = [
+        binding
+        for binding in compiled.bindings
+        if binding.action == "read" and "entity_exposure" in binding.sql
+    ]
+    assert len(exposed) == 2
+    for binding in exposed:
+        parts = script_statements(binding.view_name, binding.sql)
+        policy = next(part for part in parts if part.startswith("CREATE POLICY"))
+        view = next(part for part in parts if part.startswith('CREATE VIEW "entity_exposure"'))
+        assert "WHERE" not in view
+        assert "USING (" in policy
+        assert 'CAST(t."name" AS VARCHAR(32)) AS "name"' in view
+        if "att_secret" in binding.sql or '"secret"' in view:
+            if binding.profile_ids == ("eap_a",):
+                assert "CASE WHEN" in view and '"secret"' in view
+                assert 'ELSE NULL END AS VARCHAR(32)) AS "secret"' in view
+    public = next(binding for binding in exposed if binding.profile_ids == ("eap_a",))
+    hidden = next(binding for binding in exposed if binding.profile_ids == ("eap_b",))
+    public_view = next(
+        part
+        for part in script_statements(public.view_name, public.sql)
+        if part.startswith('CREATE VIEW "entity_exposure"')
+    )
+    hidden_view = next(
+        part
+        for part in script_statements(hidden.view_name, hidden.sql)
+        if part.startswith('CREATE VIEW "entity_exposure"')
+    )
+    assert "CASE WHEN" in public_view
+    assert '"secret"' not in hidden_view
 
 
 def test_script_statements_accepts_legacy_and_companion_scripts() -> None:
@@ -166,7 +227,7 @@ def test_script_statements_accepts_legacy_and_companion_scripts() -> None:
     )
     binding = compiled.bindings[0]
     parsed = script_statements(binding.view_name, binding.sql)
-    assert len(parsed) == 9
+    assert len(parsed) == 7
     assert ";\n".join(parsed) + ";" == binding.sql
     legacy = (
         f'CREATE VIEW "entity_access"."{binding.view_name}" WITH (security_barrier = true) AS\n'
@@ -175,6 +236,34 @@ def test_script_statements_accepts_legacy_and_companion_scripts() -> None:
         f'ALTER VIEW "entity_access"."{binding.view_name}" OWNER TO "refraq_exposure_owner";'
     )
     assert len(script_statements(binding.view_name, legacy)) == 3
+
+
+def test_stored_script_inspection_stays_with_the_compiler() -> None:
+    from backend.entity.access.compiler import (
+        is_current_exposure_script,
+        script_source_table,
+    )
+
+    person = Person("user_1", "role_1", ("grp_1",))
+    compiled = compile_policy(
+        _policy(_grant("eag_user", "eap_a", "user", "user_1"), people=(person,))
+    )
+    assert all(is_current_exposure_script(item.sql) for item in compiled.bindings)
+    binding = next(item for item in compiled.bindings if "entity_exposure" in item.sql)
+    assert script_source_table(binding.sql) == 'entity_data."customer__v1__ver"'
+    barrier = (
+        'CREATE VIEW "entity_access"."customer__p_x" '
+        "WITH (security_barrier = true) AS\n"
+        "SELECT 1 AS row_id;\n"
+        'GRANT SELECT ON "entity_access"."customer__p_x" TO "refraq_reader";\n'
+        'ALTER VIEW "entity_access"."customer__p_x" OWNER TO "refraq_exposure_owner";'
+    )
+    assert is_current_exposure_script(barrier)
+    assert script_source_table(barrier) is None
+    retired = binding.sql.replace(
+        '"refraq_open_exposure_owner"', '"refraq_exposure_owner"'
+    )
+    assert is_current_exposure_script(retired) is False
 
 
 def test_signed_context_roundtrip_and_key_rotation() -> None:
