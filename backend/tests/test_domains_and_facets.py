@@ -679,3 +679,478 @@ def test_domain_assign_store_conformance(
         reset_entity_store()
         reset_db_singletons()
         reset_settings_cache()
+
+
+def _create_entity_with_attrs(
+    tc: TestClient,
+    *,
+    table_name: str,
+    name: str,
+    domain_id: str | None = None,
+    extra_attrs: list[dict] | None = None,
+) -> dict:
+    attrs = [
+        {
+            "name": "id",
+            "type": "integer",
+            "required": True,
+            "unique": True,
+            "indexed": True,
+            "business_key": True,
+            "config": {},
+        },
+        *(extra_attrs or []),
+    ]
+    payload: dict = {
+        "table_name": table_name,
+        "name": name,
+        "description": f"{name} description",
+        "attributes": attrs,
+    }
+    if domain_id is not None:
+        payload["domain_id"] = domain_id
+    res = tc.post("/entities", json=payload)
+    assert res.status_code == 201, res.text
+    return res.json()["entity"]
+
+
+def _save_and_publish_channel(
+    tc: TestClient,
+    channel_id: str,
+    graph: dict,
+) -> None:
+    cur = tc.get(f"/channels/{channel_id}")
+    assert cur.status_code == 200, cur.text
+    rev = cur.json()["channel"]["draft_revision"]
+    saved = tc.put(
+        f"/channels/{channel_id}/draft",
+        json={"base_revision": rev, "graph": graph},
+    )
+    assert saved.status_code == 200, saved.text
+    pub_rev = saved.json()["draft_revision"]
+    pub = tc.post(
+        f"/channels/{channel_id}/publish",
+        json={"draft_revision": pub_rev},
+    )
+    assert pub.status_code == 201, pub.text
+
+
+def test_panorama_subdomains_references_calls_and_one_hop(
+    client: TestClient,
+) -> None:
+    # Hierarchy: root -> child_b (sort 2), child_a (sort 1) -> grandchild (sort 0)
+    root = client.post("/domains", json={"name": "Root", "sort_order": 0}).json()[
+        "domain"
+    ]
+    child_b = client.post(
+        "/domains",
+        json={"name": "Child B", "parent_id": root["id"], "sort_order": 2},
+    ).json()["domain"]
+    child_a = client.post(
+        "/domains",
+        json={"name": "Child A", "parent_id": root["id"], "sort_order": 1},
+    ).json()["domain"]
+    grandchild = client.post(
+        "/domains",
+        json={"name": "Grandchild", "parent_id": child_a["id"], "sort_order": 0},
+    ).json()["domain"]
+    outside_dom = client.post(
+        "/domains", json={"name": "Outside", "sort_order": 0}
+    ).json()["domain"]
+
+    # Entities:
+    # - e_target in child_a
+    # - e_source in grandchild, references e_target (in-domain) and itself (self-ref)
+    # - e_far_out in outside_dom (2-hop, only connected to e_out_in)
+    # - e_out_in in outside_dom, references e_target (1-hop inbound) AND e_far_out
+    e_target = _create_entity_with_attrs(
+        client,
+        table_name="customers",
+        name="Customers",
+        domain_id=child_a["id"],
+    )
+    e_source = _create_entity_with_attrs(
+        client,
+        table_name="orders",
+        name="Orders",
+        domain_id=grandchild["id"],
+        extra_attrs=[
+            {
+                "name": "customer_id",
+                "display_name": "Customer Ref",
+                "type": "reference",
+                "required": False,
+                "unique": False,
+                "indexed": False,
+                "business_key": False,
+                "config": {"target_entity_id": e_target["id"]},
+            }
+        ],
+    )
+    e_far_out = _create_entity_with_attrs(
+        client,
+        table_name="regions",
+        name="Regions",
+        domain_id=outside_dom["id"],
+    )
+    e_out_in = _create_entity_with_attrs(
+        client,
+        table_name="tickets",
+        name="Tickets",
+        domain_id=outside_dom["id"],
+        extra_attrs=[
+            {
+                "name": "cust_id",
+                "display_name": "Ticket Customer",
+                "type": "reference",
+                "required": False,
+                "unique": False,
+                "indexed": False,
+                "business_key": False,
+                "config": {"target_entity_id": e_target["id"]},
+            },
+            {
+                "name": "region_id",
+                "display_name": "Region",
+                "type": "reference",
+                "required": False,
+                "unique": False,
+                "indexed": False,
+                "business_key": False,
+                "config": {"target_entity_id": e_far_out["id"]},
+            },
+        ],
+    )
+
+    # Channels:
+    # - ch_far_callee (outside_dom), published trigger.subchannel
+    # - ch_outside_callee (outside_dom), published trigger.subchannel, calls ch_far_callee
+    # - ch_error_only (outside_dom), referenced only via settings.error_channel_id
+    # - ch_caller (child_b), manual trigger, calls ch_outside_callee, error_channel_id=ch_error_only
+    ch_far_callee = _create_channel(
+        client, name="Far Callee", domain_id=outside_dom["id"]
+    )
+    _save_and_publish_channel(
+        client,
+        ch_far_callee["id"],
+        {
+            "settings": {},
+            "nodes": [
+                {
+                    "id": "n1",
+                    "ref": "sub",
+                    "type": "trigger.subchannel",
+                    "name": "Sub",
+                    "position": {"x": 0, "y": 0},
+                    "config": {"input": []},
+                }
+            ],
+            "edges": [],
+        },
+    )
+
+    ch_outside_callee = _create_channel(
+        client, name="Outside Callee", domain_id=outside_dom["id"]
+    )
+    _save_and_publish_channel(
+        client,
+        ch_outside_callee["id"],
+        {
+            "settings": {},
+            "nodes": [
+                {
+                    "id": "n1",
+                    "ref": "sub",
+                    "type": "trigger.subchannel",
+                    "name": "Sub",
+                    "position": {"x": 0, "y": 0},
+                    "config": {"input": []},
+                },
+                {
+                    "id": "n2",
+                    "ref": "call_far",
+                    "type": "action.call_channel",
+                    "name": "Call Far",
+                    "position": {"x": 200, "y": 0},
+                    "config": {"channel_id": ch_far_callee["id"], "inputs": {}},
+                },
+            ],
+            "edges": [
+                {
+                    "id": "e1",
+                    "source": {"node_id": "n1", "port": "main"},
+                    "target": {"node_id": "n2", "port": "main"},
+                }
+            ],
+        },
+    )
+
+    ch_error_only = _create_channel(
+        client, name="Error Sink", domain_id=outside_dom["id"]
+    )
+    ch_caller = _create_channel(client, name="Root Caller", domain_id=child_b["id"])
+    caller_rev = client.get(f"/channels/{ch_caller['id']}").json()["channel"][
+        "draft_revision"
+    ]
+    put_caller = client.put(
+        f"/channels/{ch_caller['id']}/draft",
+        json={
+            "base_revision": caller_rev,
+            "graph": {
+                "settings": {"error_channel_id": ch_error_only["id"]},
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "ref": "trig",
+                        "type": "trigger.manual",
+                        "name": "Manual",
+                        "position": {"x": 0, "y": 0},
+                        "config": {},
+                    },
+                    {
+                        "id": "n2",
+                        "ref": "call_out",
+                        "type": "action.call_channel",
+                        "name": "Call Outside",
+                        "position": {"x": 200, "y": 0},
+                        "config": {
+                            "channel_id": ch_outside_callee["id"],
+                            "inputs": {},
+                        },
+                    },
+                    {
+                        "id": "n3",
+                        "ref": "wr_out",
+                        "type": "write.entity",
+                        "name": "Write Tickets",
+                        "position": {"x": 400, "y": 0},
+                        "config": {
+                            "entity_id": e_out_in["id"],
+                            "mode": "upsert",
+                            "key_mapping": {"id": "{{ nodes.trig.id }}"},
+                            "field_mappings": {},
+                        },
+                    },
+                ],
+                "edges": [
+                    {
+                        "id": "e1",
+                        "source": {"node_id": "n1", "port": "main"},
+                        "target": {"node_id": "n2", "port": "main"},
+                    }
+                ],
+            },
+        },
+    )
+    assert put_caller.status_code == 200, put_caller.text
+
+    # 1. include_subdomains=true (default)
+    res = client.get(f"/domains/{root['id']}/panorama")
+    assert res.status_code == 200, res.text
+    data = res.json()
+
+    # Depth-first subdomains: child_a (sort 1), grandchild (under child_a), child_b (sort 2)
+    assert [d["id"] for d in data["subdomains"]] == [
+        child_a["id"],
+        grandchild["id"],
+        child_b["id"],
+    ]
+
+    ent_by_id = {e["id"]: e for e in data["entities"]}
+    assert set(ent_by_id.keys()) == {
+        e_target["id"],
+        e_source["id"],
+        e_out_in["id"],
+    }
+    assert e_far_out["id"] not in ent_by_id
+    assert ent_by_id[e_target["id"]]["in_domain"] is True
+    assert ent_by_id[e_target["id"]]["domain"] == {
+        "id": child_a["id"],
+        "name": "Child A",
+    }
+    assert ent_by_id[e_source["id"]]["in_domain"] is True
+    assert ent_by_id[e_out_in["id"]]["in_domain"] is False
+    assert ent_by_id[e_out_in["id"]]["domain"] == {
+        "id": outside_dom["id"],
+        "name": "Outside",
+    }
+
+    assert data["entity_references"] == sorted(
+        [
+            {
+                "entity_id": e_source["id"],
+                "attribute_name": "customer_id",
+                "attribute_display_name": "Customer Ref",
+                "target_entity_id": e_target["id"],
+            },
+            {
+                "entity_id": e_out_in["id"],
+                "attribute_name": "cust_id",
+                "attribute_display_name": "Ticket Customer",
+                "target_entity_id": e_target["id"],
+            },
+        ],
+        key=lambda r: (r["entity_id"], r["attribute_name"]),
+    )
+
+    ch_by_id = {c["id"]: c for c in data["channels"]}
+    assert set(ch_by_id.keys()) == {ch_caller["id"], ch_outside_callee["id"]}
+    assert ch_far_callee["id"] not in ch_by_id
+    assert ch_error_only["id"] not in ch_by_id
+    assert ch_by_id[ch_caller["id"]]["in_domain"] is True
+    assert ch_by_id[ch_caller["id"]]["domain"] == {
+        "id": child_b["id"],
+        "name": "Child B",
+    }
+    assert ch_by_id[ch_outside_callee["id"]]["in_domain"] is False
+    assert ch_by_id[ch_outside_callee["id"]]["domain"] == {
+        "id": outside_dom["id"],
+        "name": "Outside",
+    }
+    assert data["channel_calls"] == [
+        {
+            "channel_id": ch_caller["id"],
+            "target_channel_id": ch_outside_callee["id"],
+        }
+    ]
+    edges = {(e["channel_id"], e["entity_id"], e["role"]) for e in data["edges"]}
+    assert (ch_caller["id"], e_out_in["id"], "write") in edges
+    assert all(e["entity_id"] != e_far_out["id"] for e in data["edges"])
+
+    # 2. include_subdomains=false -> subdomains: [], grandchild entity not in-domain
+    res_no_sub = client.get(
+        f"/domains/{root['id']}/panorama",
+        params={"include_subdomains": "false"},
+    )
+    assert res_no_sub.status_code == 200, res_no_sub.text
+    no_sub_data = res_no_sub.json()
+    assert no_sub_data["subdomains"] == []
+    assert no_sub_data["entities"] == []
+    assert no_sub_data["entity_references"] == []
+    assert no_sub_data["channels"] == []
+    assert no_sub_data["channel_calls"] == []
+
+
+def test_panorama_permission_scoping(client: TestClient) -> None:
+    from backend.admin.role_store import RoleRecord
+
+    roles = get_role_store()
+    roles.insert(
+        RoleRecord(
+            id="role_dom_ent",
+            key="dom_ent_reader",
+            name="Domain + Entity Reader",
+            permissions=["console:access", "domain:read", "entity:read"],
+        )
+    )
+    roles.insert(
+        RoleRecord(
+            id="role_dom_chn",
+            key="dom_chn_reader",
+            name="Domain + Channel Reader",
+            permissions=["console:access", "domain:read", "channel:read"],
+        )
+    )
+    users = get_user_store()
+    users.create_user(
+        account="dom-ent-user",
+        display_name="Dom Ent",
+        password_hash=hash_password("s3cret-pass"),
+        role_id="role_dom_ent",
+        status="active",
+    )
+    users.create_user(
+        account="dom-chn-user",
+        display_name="Dom Chn",
+        password_hash=hash_password("s3cret-pass"),
+        role_id="role_dom_chn",
+        status="active",
+    )
+
+    dom = client.post("/domains", json={"name": "Scoped"}).json()["domain"]
+    e1 = _create_entity_with_attrs(
+        client, table_name="scoped_t1", name="Scoped T1", domain_id=dom["id"]
+    )
+    _create_entity_with_attrs(
+        client,
+        table_name="scoped_t2",
+        name="Scoped T2",
+        domain_id=dom["id"],
+        extra_attrs=[
+            {
+                "name": "t1_id",
+                "display_name": "T1",
+                "type": "reference",
+                "required": False,
+                "unique": False,
+                "indexed": False,
+                "business_key": False,
+                "config": {"target_entity_id": e1["id"]},
+            }
+        ],
+    )
+    ch1 = _create_channel(client, name="Scoped Ch1", domain_id=dom["id"])
+    rev = client.get(f"/channels/{ch1['id']}").json()["channel"]["draft_revision"]
+    client.put(
+        f"/channels/{ch1['id']}/draft",
+        json={
+            "base_revision": rev,
+            "graph": {
+                "settings": {},
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "ref": "trig",
+                        "type": "trigger.manual",
+                        "name": "Manual",
+                        "position": {"x": 0, "y": 0},
+                        "config": {},
+                    },
+                    {
+                        "id": "n2",
+                        "ref": "wr",
+                        "type": "write.entity",
+                        "name": "Write",
+                        "position": {"x": 200, "y": 0},
+                        "config": {
+                            "entity_id": e1["id"],
+                            "mode": "upsert",
+                            "key_mapping": {"id": "{{ nodes.trig.id }}"},
+                            "field_mappings": {},
+                        },
+                    },
+                ],
+                "edges": [
+                    {
+                        "id": "e1",
+                        "source": {"node_id": "n1", "port": "out"},
+                        "target": {"node_id": "n2", "port": "in"},
+                    }
+                ],
+            },
+        },
+    )
+
+    # Caller with domain:read + entity:read (no channel:read)
+    res_ent_login = client.post(
+        "/auth/login", json={"account": "dom-ent-user", "password": "s3cret-pass"}
+    )
+    assert res_ent_login.status_code == 200
+    ent_only = client.get(f"/domains/{dom['id']}/panorama")
+    assert ent_only.status_code == 200, ent_only.text
+    ent_only_data = ent_only.json()
+    assert ent_only_data["channels"] == []
+    assert ent_only_data["edges"] == []
+    assert ent_only_data["channel_calls"] == []
+
+    # Caller with domain:read + channel:read (no entity:read)
+    res_chn_login = client.post(
+        "/auth/login", json={"account": "dom-chn-user", "password": "s3cret-pass"}
+    )
+    assert res_chn_login.status_code == 200
+    chn_only = client.get(f"/domains/{dom['id']}/panorama")
+    assert chn_only.status_code == 200, chn_only.text
+    chn_only_data = chn_only.json()
+    assert chn_only_data["entities"] == []
+    assert chn_only_data["entity_references"] == []
+    assert len(chn_only_data["channels"]) == 1

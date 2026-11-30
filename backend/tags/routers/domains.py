@@ -33,9 +33,11 @@ from backend.tags.schemas.domains import (
     DomainResponse,
     DomainTreeNodeOut,
     DomainTreeResponse,
+    PanoramaChannelCallOut,
     PanoramaChannelOut,
     PanoramaEdgeOut,
     PanoramaEntityOut,
+    PanoramaEntityReferenceOut,
 )
 
 router = APIRouter(tags=["domains"])
@@ -193,4 +195,12 @@ def http_domain_panorama(
             PanoramaChannelOut.model_validate(item) for item in payload["channels"]
         ],
         edges=[PanoramaEdgeOut.model_validate(item) for item in payload["edges"]],
+        entity_references=[
+            PanoramaEntityReferenceOut.model_validate(item)
+            for item in payload["entity_references"]
+        ],
+        channel_calls=[
+            PanoramaChannelCallOut.model_validate(item)
+            for item in payload["channel_calls"]
+        ],
     )

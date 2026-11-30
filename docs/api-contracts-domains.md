@@ -30,7 +30,16 @@ Returns `{ domains, uncategorized_entity_count, uncategorized_channel_count }`, 
 
 Permissions: `domain:read`. Query parameter: `include_subdomains` (boolean, default `true`).
 
-Returns `{ domain, path, subdomains, entities, channels, edges }`, where `edges` are `{ channel_id, entity_id, role: "write" | "read" }` derived from `channel_entity_refs`.
+Returns `{ domain, path, subdomains, entities, channels, edges, entity_references, channel_calls }`:
+
+- `domain`: the requested `DomainOut`.
+- `path`: ordered `{ id, name }` breadcrumbs from root to the requested domain.
+- `subdomains`: flat list of descendant `DomainOut` records in depth-first order (siblings ordered by `sort_order`, `name`, `id`), or `[]` when `include_subdomains` is `false`.
+- `entities[]`: in-scope visible entities followed by one-hop outside visible entities (sorted by `name`, `id`); each includes `in_domain` and `domain: { id, name } | null`.
+- `channels[]`: in-scope channels, cross-domain channels linked via `channel_entity_refs`, and call-only one-hop outside channels (sorted by `name`, `id`); each includes `in_domain` and `domain: { id, name } | null`.
+- `edges[]`: `{ channel_id, entity_id, role: "write" | "read" }` from `channel_entity_refs` whose channel and entity are both in this response. A one-hop neighbor may be an end. An entity or channel that is not already included is not added to satisfy an edge.
+- `entity_references[]`: `{ entity_id, attribute_name, attribute_display_name, target_entity_id }` from current-version `reference` attributes, filtered by entity and attribute visibility, sorted by `(entity_id, attribute_name)`.
+- `channel_calls[]`: `{ channel_id, target_channel_id }` from `action.call_channel` nodes on each channel's effective graph, sorted by `(channel_id, target_channel_id)`.
 
 ### 2.4 Entity & Channel Facets, Filters, and Domain Assignment
 

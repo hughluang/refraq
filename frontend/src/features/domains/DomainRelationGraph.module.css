@@ -1,0 +1,286 @@
+.canvas {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 24rem;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+  background: var(--mantine-color-body);
+}
+
+.tools {
+  position: absolute;
+  top: var(--mantine-spacing-xs);
+  left: var(--mantine-spacing-xs);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+}
+
+.legend {
+  position: absolute;
+  bottom: var(--mantine-spacing-xs);
+  left: var(--mantine-spacing-xs);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  max-width: calc(100% - 240px);
+  padding: 6px 10px;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-sm);
+  background: color-mix(in srgb, var(--mantine-color-body) 92%, transparent);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  pointer-events: none;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legendLineRef {
+  display: inline-block;
+  width: 18px;
+  border-top: 2px dashed var(--mantine-color-text);
+}
+
+.legendLineFlow {
+  display: inline-block;
+  width: 18px;
+  border-top: 2px solid var(--mantine-color-text);
+}
+
+.region {
+  width: 100%;
+  height: 100%;
+  border: 1px dashed var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 45%, transparent);
+  pointer-events: none;
+}
+
+.regionHeader {
+  padding: 6px 10px;
+  pointer-events: auto;
+}
+
+.regionButton {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: var(--mantine-radius-xs);
+  color: var(--mantine-color-text);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.regionButton:hover {
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-primary-color-filled);
+}
+
+.entityNode,
+.channelNode {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 6px 12px;
+  overflow: hidden;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+
+.entityNode {
+  border-radius: var(--mantine-radius-md);
+}
+
+.channelNode {
+  border-radius: var(--mantine-radius-xl);
+}
+
+.entityNode[data-inactive="true"],
+.channelNode[data-inactive="true"],
+.entityNode[data-outside="true"],
+.channelNode[data-outside="true"] {
+  color: color-mix(in srgb, var(--mantine-color-text) 62%, transparent);
+  border-color: color-mix(in srgb, var(--refraq-tone-neutral-border) 70%, transparent);
+  background: color-mix(in srgb, var(--mantine-color-body) 88%, transparent);
+}
+
+.entityNode[data-dimmed="true"],
+.channelNode[data-dimmed="true"] {
+  opacity: 0.2;
+}
+
+.entityNode[data-match="true"],
+.channelNode[data-match="true"],
+.entityNode[data-selected="true"],
+.channelNode[data-selected="true"] {
+  border-color: var(--mantine-primary-color-filled);
+  border-width: 2px;
+}
+
+.entityNode[data-selected="true"],
+.channelNode[data-selected="true"] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mantine-primary-color-filled) 24%, transparent);
+}
+
+.nodeTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nodeIcon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--mantine-color-dimmed);
+}
+
+.nodeName {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nodeSub {
+  font-size: 11px;
+  color: var(--mantine-color-dimmed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dangerMark {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--refraq-tone-danger);
+}
+
+.toolbar {
+  pointer-events: auto;
+}
+
+.popover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 260px;
+  padding: 10px 12px;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  box-shadow: var(--mantine-shadow-md);
+  color: var(--mantine-color-text);
+}
+
+.popoverKind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.popoverName {
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.3;
+}
+
+.popoverMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.popoverDescription {
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.attributeList {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.edgePopover {
+  position: absolute;
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.edgeLabel {
+  position: absolute;
+  max-width: 140px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mantine-color-body) 92%, transparent);
+  color: var(--mantine-color-text);
+  font-size: 11px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.canvas :global(.react-flow__controls) {
+  overflow: hidden;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-sm);
+  box-shadow: none;
+}
+
+.canvas :global(.react-flow__minimap) {
+  overflow: hidden;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-body);
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--mantine-spacing-sm);
+  flex: 1;
+  min-height: 18rem;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  padding: var(--mantine-spacing-xl);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .entityNode,
+  .channelNode {
+    transition: none;
+  }
+}

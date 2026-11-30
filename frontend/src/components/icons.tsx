@@ -5,7 +5,9 @@ import {
   IconAdjustments,
   IconAlertTriangle,
   IconApps,
+  IconArchive,
   IconArrowDown,
+  IconArrowRight,
   IconArrowUp,
   IconArrowBackUp,
   IconArrowForwardUp,
@@ -15,10 +17,15 @@ import {
   IconArrowsSplit2,
   IconArrowsSort,
   IconBan,
+  IconBinaryTree2,
   IconBolt,
   IconBook,
   IconBox,
   IconBrain,
+  IconBriefcase,
+  IconBuilding,
+  IconBuildingFactory2,
+  IconBuildingWarehouse,
   IconCalendarTime,
   IconChartBar,
   IconCheck,
@@ -32,6 +39,7 @@ import {
   IconClock,
   IconCode,
   IconClipboard,
+  IconCompass,
   IconCopy,
   IconCopyOff,
   IconCopyPlus,
@@ -54,12 +62,15 @@ import {
   IconKeyboard,
   IconLanguage,
   IconLayoutDashboard,
+  IconLayoutGrid,
   IconLayoutRows,
+  IconLayersLinked,
   IconList,
   IconListCheck,
   IconLock,
   IconMoon,
   IconNote,
+  IconPackage,
   IconPalette,
   IconPencil,
   IconPlayerPlayFilled,
@@ -71,7 +82,11 @@ import {
   IconSearch,
   IconSend,
   IconSettings,
+  IconShieldCheck,
   IconShieldLock,
+  IconShoppingCart,
+  IconSitemap,
+  IconSparkles,
   IconStack2,
   IconSun,
   IconTable,
@@ -79,6 +94,7 @@ import {
   IconTableImport,
   IconTablePlus,
   IconTrash,
+  IconTrendingUp,
   IconUserCircle,
   IconUsers,
   IconUsersGroup,
@@ -190,6 +206,23 @@ export const TagIcon = withDefaults(IconTag);
 export const TrashIcon = withDefaults(IconTrash);
 export const VariableIcon = withDefaults(IconVariable);
 export const WebhookIcon = withDefaults(IconWebhook);
+
+export const BuildingIcon = withDefaults(IconBuilding);
+export const FactoryIcon = withDefaults(IconBuildingFactory2);
+export const WarehouseIcon = withDefaults(IconBuildingWarehouse);
+export const ShoppingCartIcon = withDefaults(IconShoppingCart);
+export const PackageIcon = withDefaults(IconPackage);
+export const ShieldCheckIcon = withDefaults(IconShieldCheck);
+export const BriefcaseIcon = withDefaults(IconBriefcase);
+export const ArchiveIcon = withDefaults(IconArchive);
+export const SitemapIcon = withDefaults(IconSitemap);
+export const TopologyIcon = withDefaults(IconBinaryTree2);
+export const LayoutGridIcon = withDefaults(IconLayoutGrid);
+export const ArrowRightIcon = withDefaults(IconArrowRight);
+export const SparklesIcon = withDefaults(IconSparkles);
+export const CompassIcon = withDefaults(IconCompass);
+export const LayersLinkedIcon = withDefaults(IconLayersLinked);
+export const TrendingUpIcon = withDefaults(IconTrendingUp);
 
 /** Kebab-case Tabler names emitted by the Console Module catalog seed. */
 const MODULE_ICONS: Record<string, ReturnType<typeof withDefaults>> = {
