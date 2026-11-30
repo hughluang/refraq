@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, TypedDict
 import unicodedata
 
 from backend.admin.audit import persist_audit_event
@@ -20,6 +20,7 @@ from backend.tags.names import enforce_tag_name
 from backend.tags.records import DomainRecord
 
 __all__ = [
+    "DomainPanoramaPayload",
     "DomainPanoramaPort",
     "DomainTreeNode",
     "DomainUsagePort",
@@ -45,6 +46,14 @@ class DomainUsagePort(Protocol):
     ) -> tuple[dict[str, tuple[int, int]], tuple[int, int]]: ...
 
 
+class DomainPanoramaPayload(TypedDict):
+    entities: list[dict[str, Any]]
+    channels: list[dict[str, Any]]
+    edges: list[dict[str, str]]
+    entity_references: list[dict[str, Any]]
+    channel_calls: list[dict[str, str]]
+
+
 class DomainPanoramaPort(Protocol):
     def build_panorama(
         self,
@@ -53,7 +62,7 @@ class DomainPanoramaPort(Protocol):
         domain_ids: frozenset[str],
         include_entities: bool,
         include_channels: bool,
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]]]: ...
+    ) -> DomainPanoramaPayload: ...
 
 
 _usage_port: DomainUsagePort | None = None
@@ -304,31 +313,65 @@ def get_domain_panorama(
         children_map.setdefault(rec.parent_id, []).append(rec)
 
     domain_ids: set[str] = {domain_id}
+    subdomains: list[DomainRecord] = []
     if include_subdomains:
-        stack = [domain_id]
-        while stack:
-            curr = stack.pop()
-            for child in children_map.get(curr, []):
-                if child.id not in domain_ids:
-                    domain_ids.add(child.id)
-                    stack.append(child.id)
+        def _collect_descendants(parent_id: str) -> None:
+            children = sorted(
+                children_map.get(parent_id, []),
+                key=lambda r: (r.sort_order, r.name, r.id),
+            )
+            for child in children:
+                if child.id in domain_ids:
+                    continue
+                domain_ids.add(child.id)
+                subdomains.append(child)
+                _collect_descendants(child.id)
+
+        _collect_descendants(domain_id)
 
     entities: list[dict[str, Any]] = []
     channels: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
+    entity_references: list[dict[str, Any]] = []
+    channel_calls: list[dict[str, str]] = []
     if _panorama_port is not None:
-        entities, channels, edges = _panorama_port.build_panorama(
+        built = _panorama_port.build_panorama(
             user,
             domain_ids=frozenset(domain_ids),
             include_entities=include_entities,
             include_channels=include_channels,
         )
+        entities = built["entities"]
+        channels = built["channels"]
+        edges = built["edges"]
+        entity_references = built["entity_references"]
+        channel_calls = built["channel_calls"]
+
+    for ent in entities:
+        did = ent.get("domain_id")
+        dom_rec = by_id.get(did) if isinstance(did, str) else None
+        ent["domain"] = (
+            {"id": dom_rec.id, "name": dom_rec.name}
+            if dom_rec is not None
+            else None
+        )
+
+    for ch in channels:
+        did = ch.get("domain_id")
+        dom_rec = by_id.get(did) if isinstance(did, str) else None
+        ch["domain"] = (
+            {"id": dom_rec.id, "name": dom_rec.name}
+            if dom_rec is not None
+            else None
+        )
 
     return {
         "domain": root,
         "path": chain,
-        "subdomains": children_map.get(domain_id, []),
+        "subdomains": subdomains,
         "entities": entities,
         "channels": channels,
         "edges": edges,
+        "entity_references": entity_references,
+        "channel_calls": channel_calls,
     }

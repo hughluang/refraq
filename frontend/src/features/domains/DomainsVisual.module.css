@@ -1,0 +1,521 @@
+/* Ecosystem Hero Pipeline Banner */
+.ecosystemBanner {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-lg);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--mantine-color-blue-6) 6%, var(--mantine-color-body)) 0%,
+    var(--mantine-color-body) 52%,
+    color-mix(in srgb, var(--mantine-color-teal-6) 6%, var(--mantine-color-body)) 100%
+  );
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+.pipelineStage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mantine-color-body) 88%, var(--mantine-color-default-hover));
+  min-width: 0;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.pipelineStage:hover {
+  border-color: var(--mantine-color-blue-6);
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.pipelineConnector {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 28px;
+}
+
+.pipelineFlowSvg {
+  width: 100%;
+  height: 24px;
+  overflow: visible;
+}
+
+.pipelineFlowPath {
+  fill: none;
+  stroke: var(--refraq-tone-running);
+  stroke-width: 2;
+  stroke-dasharray: 6 6;
+  animation: domainFlowDash 1.4s linear infinite;
+}
+
+@keyframes domainFlowDash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.triageDock {
+  border: 1px solid color-mix(in srgb, var(--refraq-tone-warning) 45%, var(--refraq-tone-neutral-border));
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--refraq-tone-warning) 8%, var(--mantine-color-body));
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+.triagePulse {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--refraq-tone-warning);
+  animation: domainPulseGlow 2s ease-in-out infinite;
+}
+
+@keyframes domainPulseGlow {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.25);
+  }
+}
+
+/* Territory Island & Subdomain Tiles */
+.territoryIsland {
+  position: relative;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-left-width: 4px;
+  border-left-color: var(--domain-accent, var(--mantine-color-blue-6));
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  padding: var(--mantine-spacing-md);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.territoryIsland:hover {
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+.territoryHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  padding-bottom: var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--refraq-tone-neutral-border);
+}
+
+.territoryArchived {
+  opacity: 0.78;
+  border-left-color: var(--mantine-color-gray-6);
+  background: color-mix(in srgb, var(--mantine-color-gray-6) 4%, var(--mantine-color-body));
+}
+
+.subdomainGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--mantine-spacing-sm);
+  margin-top: var(--mantine-spacing-md);
+}
+
+.subdomainTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--domain-accent, var(--mantine-color-blue-6)) 4%, var(--mantine-color-body));
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+}
+
+.subdomainTile:hover {
+  border-color: var(--domain-accent, var(--mantine-color-blue-6));
+  transform: translateY(-2px);
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.tileArrow {
+  opacity: 0.45;
+  transition: transform 160ms ease, opacity 160ms ease;
+}
+
+.subdomainTile:hover .tileArrow {
+  opacity: 1;
+  transform: translateX(3px);
+}
+
+.emptyBlueprintSlot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-md);
+  margin-top: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border: 1px dashed var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 50%, transparent);
+}
+
+.capacityBar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--refraq-tone-neutral-muted);
+}
+
+.capacitySegmentEntity {
+  height: 100%;
+  background: var(--mantine-color-blue-6);
+  transition: width 240ms ease;
+}
+
+.capacitySegmentChannel {
+  height: 100%;
+  background: var(--mantine-color-teal-6);
+  transition: width 240ms ease;
+}
+
+/* Interactive Flow Canvas & Landscape Graph */
+.canvasShell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-lg);
+  background: var(--mantine-color-body);
+  overflow: hidden;
+  min-height: 460px;
+}
+
+.canvasToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--refraq-tone-neutral-border);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 45%, var(--mantine-color-body));
+}
+
+.canvasLegend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
+  border-top: 1px solid var(--refraq-tone-neutral-border);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 35%, var(--mantine-color-body));
+}
+
+.flowWorkbenchSplit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+  align-items: stretch;
+}
+
+.inspectorCard {
+  width: 100%;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  padding: var(--mantine-spacing-md);
+  box-shadow: var(--mantine-shadow-sm);
+}
+
+@media (min-width: 75em) {
+  .flowWorkbenchSplit {
+    flex-direction: row;
+  }
+
+  .inspectorCard {
+    width: 320px;
+    flex-shrink: 0;
+  }
+}
+
+.flowNode {
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  box-shadow: var(--mantine-shadow-xs);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.flowNodeRoot {
+  border-width: 2px;
+  border-color: var(--domain-accent, var(--mantine-color-blue-6));
+  background: color-mix(in srgb, var(--domain-accent, var(--mantine-color-blue-6)) 10%, var(--mantine-color-body));
+}
+
+.flowNodeDomain {
+  border-left-width: 3px;
+  border-left-color: var(--domain-accent, var(--mantine-color-teal-6));
+}
+
+.flowNodeEntity {
+  border-radius: 10px;
+  border-top: 2px solid var(--mantine-color-blue-6);
+  border-left-width: 1px;
+  box-shadow:
+    0 3px 0 0 color-mix(in srgb, var(--mantine-color-blue-6) 28%, var(--refraq-tone-neutral-border)),
+    var(--mantine-shadow-xs);
+}
+
+.flowNodeChannel {
+  border-radius: 22px;
+  border-left-width: 1px;
+  border-color: color-mix(in srgb, var(--mantine-color-teal-6) 42%, var(--refraq-tone-neutral-border));
+  background: color-mix(in srgb, var(--mantine-color-teal-6) 4%, var(--mantine-color-body));
+}
+
+.attrPipRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.attrPip {
+  display: inline-block;
+  width: 8px;
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--mantine-color-blue-6) 55%, var(--refraq-tone-neutral-border));
+}
+
+.flowParticle {
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+
+/* Interactive Vitality & Lens HUD Strip */
+.vitalHudStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vitalHudPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.vitalHudPill:hover {
+  border-color: var(--mantine-color-blue-6);
+  background: color-mix(in srgb, var(--mantine-color-blue-6) 5%, var(--mantine-color-body));
+}
+
+.vitalHudPillActive {
+  border-color: var(--mantine-primary-color-filled);
+  background: color-mix(in srgb, var(--mantine-primary-color-filled) 10%, var(--mantine-color-body));
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.vitalHudPillDanger {
+  border-color: color-mix(in srgb, var(--refraq-tone-danger) 45%, var(--refraq-tone-neutral-border));
+  color: var(--refraq-tone-danger);
+}
+
+.vitalHudPillDangerActive {
+  border-color: var(--refraq-tone-danger);
+  background: color-mix(in srgb, var(--refraq-tone-danger) 10%, var(--mantine-color-body));
+  color: var(--refraq-tone-danger);
+}
+
+.spatialParentCard {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
+  padding: 8px 10px;
+  border-radius: var(--mantine-radius-md);
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-left: 3px solid var(--domain-accent, var(--mantine-color-blue-6));
+  background: var(--mantine-color-body);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.spatialParentCard:hover {
+  border-color: var(--domain-accent, var(--mantine-color-blue-6));
+  transform: translateY(-1px);
+}
+
+.spatialParentCardActive {
+  border-color: var(--domain-accent, var(--mantine-color-blue-6));
+  background: color-mix(in srgb, var(--domain-accent, var(--mantine-color-blue-6)) 10%, var(--mantine-color-body));
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.edgePathFlowing {
+  fill: none;
+  stroke: var(--refraq-tone-running);
+  stroke-width: 2;
+  stroke-dasharray: 6 6;
+  animation: domainFlowDash 1.4s linear infinite;
+}
+
+.edgePathFailing {
+  fill: none;
+  stroke: var(--refraq-tone-danger);
+  stroke-width: 2.25;
+  stroke-dasharray: 5 4;
+  animation: domainFlowDash 1s linear infinite;
+}
+
+.edgePathPaused {
+  fill: none;
+  stroke: var(--refraq-tone-neutral);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 4;
+  opacity: 0.7;
+}
+
+.edgeRolePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: 999px;
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* Vitality & Health pulse dots */
+.vitalDotHealthy,
+.vitalDotAttention,
+.vitalDotIdle {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.vitalDotHealthy {
+  background: var(--refraq-tone-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--refraq-tone-success) 24%, transparent);
+  animation: domainPulseGlow 2.4s ease-in-out infinite;
+}
+
+.vitalDotAttention {
+  background: var(--refraq-tone-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--refraq-tone-danger) 24%, transparent);
+  animation: domainPulseGlow 1.5s ease-in-out infinite;
+}
+
+.vitalDotIdle {
+  background: var(--refraq-tone-neutral);
+}
+
+/* Blueprint Studio Preview (DomainRecord) */
+.studioGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
+  gap: var(--mantine-spacing-lg);
+  align-items: start;
+}
+
+@media (max-width: 62em) {
+  .studioGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.previewStage {
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-lg);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--domain-accent, var(--mantine-color-blue-6)) 6%, var(--mantine-color-body)) 0%,
+    var(--mantine-color-body) 100%
+  );
+  padding: var(--mantine-spacing-md);
+}
+
+.treePreviewBranch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  padding-left: var(--mantine-spacing-md);
+  border-left: 2px solid var(--refraq-tone-neutral-border);
+}
+
+.treePreviewActiveNode {
+  border: 1px solid var(--domain-accent, var(--mantine-color-blue-6));
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--domain-accent, var(--mantine-color-blue-6)) 10%, var(--mantine-color-body));
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+}
+
+.workflowSteps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-md);
+  background: color-mix(in srgb, var(--mantine-color-default-hover) 45%, var(--mantine-color-body));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pipelineFlowPath,
+  .triagePulse,
+  .edgePathFlowing,
+  .edgePathFailing,
+  .vitalDotHealthy,
+  .vitalDotAttention {
+    animation: none;
+  }
+
+  .flowParticle {
+    display: none;
+  }
+
+  .subdomainTile:hover,
+  .subdomainTile:hover .tileArrow,
+  .territoryIsland,
+  .pipelineStage,
+  .flowNode,
+  .capacitySegmentEntity,
+  .capacitySegmentChannel,
+  .vitalHudPill,
+  .spatialParentCard,
+  .spatialParentCard:hover {
+    transition: none;
+    transform: none;
+  }
+}

@@ -115,15 +115,23 @@ from backend.channel.routers.inbound_credentials import router as inbound_creden
 from backend.channel.entity_refs import entity_channel_link_counts
 from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.store import get_channel_store
+from backend.channel.subchannel import direct_callees
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
 from backend.entity.channel_links import bind_channel_link_port
 from backend.entity.lifecycle import entity_list_status
 from backend.entity.publish_confirmation import bind_write_target_port
-from backend.entity.service import _visible_ids as _visible_entity_ids
+from backend.entity.service import (
+    _definition as _entity_definition,
+    _visible_ids as _visible_entity_ids,
+)
 from backend.entity.store import get_entity_store
 from backend.entity.subject_displays import entity_subject_displays
-from backend.tags.domains import bind_domain_panorama_port, bind_domain_usage_port
+from backend.tags.domains import (
+    DomainPanoramaPayload,
+    bind_domain_panorama_port,
+    bind_domain_usage_port,
+)
 from backend.tags.subjects import bind_subject_display_port
 from backend.metadata.catalog_embed_jobs.schedule import ensure_catalog_embed_schedule
 from backend.entity.embed_jobs.schedule import ensure_entity_embed_schedule
@@ -223,13 +231,15 @@ class _DomainPanorama:
         domain_ids: frozenset[str],
         include_entities: bool,
         include_channels: bool,
-    ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, str]]]:
+    ) -> DomainPanoramaPayload:
         assert isinstance(user, UserRecord)
         ent_store = get_entity_store()
         ch_store = get_channel_store()
 
         entities_out: list[dict[str, object]] = []
-        visible_entity_ids: set[str] = set()
+        entity_references_out: list[dict[str, object]] = []
+        visible_in_scope_entity_ids: set[str] = set()
+        returned_entity_ids: set[str] = set()
         if include_entities:
             candidates = ent_store.list_entity_candidates(
                 q=None,
@@ -237,10 +247,99 @@ class _DomainPanorama:
                 subject_ids=None,
                 domain_ids=domain_ids,
             )
-            visible_entity_ids = _visible_entity_ids(user, [e.id for e in candidates])
-            for e in candidates:
-                if e.id not in visible_entity_ids:
+            visible_in_scope_entity_ids = set(
+                _visible_entity_ids(user, [e.id for e in candidates])
+            )
+            in_scope_entities = [
+                e for e in candidates if e.id in visible_in_scope_entity_ids
+            ]
+
+            raw_refs: list[tuple[str, str, str | None, str]] = []
+            candidate_outside_entity_ids: set[str] = set()
+
+            for e in in_scope_entities:
+                visible, _phys, names = _entity_definition(user, e.id)
+                if not visible:
                     continue
+                current = ent_store.current_version(e.id)
+                if current is None:
+                    continue
+                for attr in current.attributes:
+                    if attr.type != "reference" or not attr.target_entity_id:
+                        continue
+                    if names is not None and attr.name not in names:
+                        continue
+                    raw_refs.append(
+                        (e.id, attr.name, attr.display_name, attr.target_entity_id)
+                    )
+                    if attr.target_entity_id not in visible_in_scope_entity_ids:
+                        candidate_outside_entity_ids.add(attr.target_entity_id)
+
+            all_entities = ent_store.list_all_entities()
+            all_entities_by_id = {e.id: e for e in all_entities}
+            outside_inbound_entity_ids: set[str] = set()
+
+            if visible_in_scope_entity_ids:
+                for src in all_entities:
+                    if src.id in visible_in_scope_entity_ids:
+                        continue
+                    current = ent_store.current_version(src.id)
+                    if current is None:
+                        continue
+                    inbound_attrs = [
+                        attr
+                        for attr in current.attributes
+                        if attr.type == "reference"
+                        and attr.target_entity_id in visible_in_scope_entity_ids
+                    ]
+                    if not inbound_attrs:
+                        continue
+                    src_visible, _phys, src_names = _entity_definition(user, src.id)
+                    if not src_visible:
+                        continue
+                    kept_any = False
+                    for attr in inbound_attrs:
+                        if src_names is not None and attr.name not in src_names:
+                            continue
+                        assert attr.target_entity_id is not None
+                        raw_refs.append(
+                            (
+                                src.id,
+                                attr.name,
+                                attr.display_name,
+                                attr.target_entity_id,
+                            )
+                        )
+                        kept_any = True
+                    if kept_any:
+                        outside_inbound_entity_ids.add(src.id)
+
+            existing_outside_outbound = [
+                eid
+                for eid in candidate_outside_entity_ids
+                if eid in all_entities_by_id
+            ]
+            visible_outside_outbound = (
+                set(_visible_entity_ids(user, existing_outside_outbound))
+                if existing_outside_outbound
+                else set()
+            )
+            outside_entity_ids = (
+                visible_outside_outbound | outside_inbound_entity_ids
+            ) - visible_in_scope_entity_ids
+
+            outside_entities = sorted(
+                (
+                    all_entities_by_id[eid]
+                    for eid in outside_entity_ids
+                    if eid in all_entities_by_id
+                ),
+                key=lambda e: (e.name, e.id),
+            )
+            ordered_entities = [*in_scope_entities, *outside_entities]
+            returned_entity_ids = {e.id for e in ordered_entities}
+
+            for e in ordered_entities:
                 versions = ent_store.list_all_versions(e.id)
                 current = ent_store.current_version(e.id)
                 entities_out.append(
@@ -250,6 +349,7 @@ class _DomainPanorama:
                         "table_name": e.table_name,
                         "description": e.description,
                         "domain_id": e.domain_id,
+                        "in_domain": e.domain_id in domain_ids,
                         "status": entity_list_status(e, versions),
                         "publish_status": (
                             current.publish_status if current is not None else None
@@ -261,8 +361,29 @@ class _DomainPanorama:
                     }
                 )
 
+            seen_refs: set[tuple[str, str, str]] = set()
+            for src_id, attr_name, attr_display_name, tgt_id in raw_refs:
+                if src_id not in returned_entity_ids or tgt_id not in returned_entity_ids:
+                    continue
+                key = (src_id, attr_name, tgt_id)
+                if key in seen_refs:
+                    continue
+                seen_refs.add(key)
+                entity_references_out.append(
+                    {
+                        "entity_id": src_id,
+                        "attribute_name": attr_name,
+                        "attribute_display_name": attr_display_name,
+                        "target_entity_id": tgt_id,
+                    }
+                )
+            entity_references_out.sort(
+                key=lambda r: (str(r["entity_id"]), str(r["attribute_name"]))
+            )
+
         channels_out: list[dict[str, object]] = []
         edges_out: list[dict[str, str]] = []
+        channel_calls_out: list[dict[str, str]] = []
         if include_channels:
             in_domain_channels, _ = ch_store.list_channels(
                 q=None,
@@ -272,15 +393,16 @@ class _DomainPanorama:
                 limit=500,
                 offset=0,
             )
+            in_domain_channel_ids = {c.id for c in in_domain_channels}
             channel_map = {c.id: c for c in in_domain_channels}
 
             # Also pull external channels linked to visible entities in this domain
-            if visible_entity_ids:
+            if visible_in_scope_entity_ids:
                 pub_refs = ch_store.list_entity_refs(
-                    scope="published", entity_ids=list(visible_entity_ids)
+                    scope="published", entity_ids=list(visible_in_scope_entity_ids)
                 )
                 draft_refs = ch_store.list_entity_refs(
-                    scope="draft", entity_ids=list(visible_entity_ids)
+                    scope="draft", entity_ids=list(visible_in_scope_entity_ids)
                 )
                 for ref in [*pub_refs, *draft_refs]:
                     if ref.channel_id not in channel_map:
@@ -288,34 +410,84 @@ class _DomainPanorama:
                         if ch is not None:
                             channel_map[ch.id] = ch
 
-            latest_map = ch_store.latest_versions(list(channel_map.keys()))
-            for cid, ch in channel_map.items():
+            def _effective_graph(ch: object) -> object:
+                pub_num = getattr(ch, "published_version_number", None)
+                cid = getattr(ch, "id")
+                if pub_num is not None:
+                    ver = ch_store.get_version(cid, pub_num)
+                    if ver is not None:
+                        return ver.graph
+                return getattr(ch, "draft_graph", None)
+
+            raw_calls: set[tuple[str, str]] = set()
+            call_outside_map: dict[str, object] = {}
+
+            for ch in in_domain_channels:
+                for target_cid in direct_callees(_effective_graph(ch)):  # type: ignore[arg-type]
+                    if target_cid in in_domain_channel_ids:
+                        raw_calls.add((ch.id, target_cid))
+                    else:
+                        target_ch = channel_map.get(target_cid) or ch_store.get(target_cid)
+                        if target_ch is not None:
+                            raw_calls.add((ch.id, target_cid))
+                            if target_cid not in channel_map:
+                                call_outside_map[target_cid] = target_ch
+
+            for ch in ch_store.list_all_channels():
+                if ch.id in in_domain_channel_ids:
+                    continue
+                callees = direct_callees(_effective_graph(ch))  # type: ignore[arg-type]
+                for target_cid in callees:
+                    if target_cid in in_domain_channel_ids:
+                        raw_calls.add((ch.id, target_cid))
+                        if ch.id not in channel_map:
+                            call_outside_map[ch.id] = ch
+
+            call_only_outside = sorted(
+                call_outside_map.values(),
+                key=lambda c: (getattr(c, "name"), getattr(c, "id")),
+            )
+            ordered_channels = [*channel_map.values(), *call_only_outside]
+            returned_channel_ids = {getattr(c, "id") for c in ordered_channels}
+
+            latest_map = ch_store.latest_versions(list(returned_channel_ids))
+            for ch in ordered_channels:
+                cid = getattr(ch, "id")
                 latest = latest_map.get(cid)
                 eff_trigger = (
                     (latest[2] if latest is not None else None)
-                    or ch.published_trigger_type
-                    or ch.draft_trigger_type
+                    or ch.published_trigger_type  # type: ignore[attr-defined]
+                    or ch.draft_trigger_type  # type: ignore[attr-defined]
                 )
                 channels_out.append(
                     {
-                        "id": ch.id,
-                        "name": ch.name,
-                        "description": ch.description,
-                        "active": ch.active,
-                        "domain_id": ch.domain_id,
-                        "in_domain": ch.domain_id in domain_ids,
+                        "id": cid,
+                        "name": ch.name,  # type: ignore[attr-defined]
+                        "description": ch.description,  # type: ignore[attr-defined]
+                        "active": ch.active,  # type: ignore[attr-defined]
+                        "domain_id": ch.domain_id,  # type: ignore[attr-defined]
+                        "in_domain": ch.domain_id in domain_ids,  # type: ignore[attr-defined]
                         "effective_trigger_type": eff_trigger,
-                        "published_version_number": ch.published_version_number,
-                        "draft_ahead": ch.draft_ahead,
-                        "failure_streak": ch.failure_streak,
+                        "published_version_number": ch.published_version_number,  # type: ignore[attr-defined]
+                        "draft_ahead": ch.draft_ahead,  # type: ignore[attr-defined]
+                        "failure_streak": ch.failure_streak,  # type: ignore[attr-defined]
                         "persistently_failing": (
-                            ch.failure_streak >= PERSISTENT_FAILURE_STREAK
+                            ch.failure_streak >= PERSISTENT_FAILURE_STREAK  # type: ignore[attr-defined]
                         ),
                     }
                 )
 
-            if visible_entity_ids and channel_map:
-                all_cids = list(channel_map.keys())
+            channel_calls_out = [
+                {"channel_id": src_cid, "target_channel_id": tgt_cid}
+                for src_cid, tgt_cid in sorted(raw_calls)
+                if src_cid in returned_channel_ids and tgt_cid in returned_channel_ids
+            ]
+
+            # Edges stay between nodes this response already decided to draw.
+            # A one-hop neighbor can be an end. A further entity is not added
+            # just because a returned channel reads or writes it.
+            if returned_entity_ids and returned_channel_ids:
+                all_cids = list(returned_channel_ids)
                 pub_refs = ch_store.list_entity_refs(
                     scope="published", channel_ids=all_cids
                 )
@@ -323,16 +495,17 @@ class _DomainPanorama:
                     scope="draft", channel_ids=all_cids
                 )
                 seen_edges: set[tuple[str, str, str]] = set()
-                for cid, ch in channel_map.items():
+                for ch in ordered_channels:
+                    cid = getattr(ch, "id")
                     use_refs = (
                         pub_refs
-                        if ch.published_version_number is not None
+                        if getattr(ch, "published_version_number") is not None
                         else draft_refs
                     )
                     for ref in use_refs:
                         if ref.channel_id != cid:
                             continue
-                        if ref.entity_id not in visible_entity_ids:
+                        if ref.entity_id not in returned_entity_ids:
                             continue
                         key = (ref.channel_id, ref.entity_id, ref.role)
                         if key in seen_edges:
@@ -346,7 +519,13 @@ class _DomainPanorama:
                             }
                         )
 
-        return entities_out, channels_out, edges_out
+        return {
+            "entities": entities_out,
+            "channels": channels_out,
+            "edges": edges_out,
+            "entity_references": entity_references_out,
+            "channel_calls": channel_calls_out,
+        }
 
 
 bind_domain_panorama_port(_DomainPanorama())

@@ -71,6 +71,8 @@ class PanoramaEntityOut(BaseModel):
     table_name: str
     description: str
     domain_id: str | None = None
+    in_domain: bool
+    domain: DomainBreadcrumbOut | None
     status: Literal["not_serving", "serving", "deprecated"]
     publish_status: Literal["unpublished", "publishing", "published"] | None = None
     version: int | None = None
@@ -84,6 +86,7 @@ class PanoramaChannelOut(BaseModel):
     active: bool
     domain_id: str | None = None
     in_domain: bool
+    domain: DomainBreadcrumbOut | None
     effective_trigger_type: str | None = None
     published_version_number: int | None = None
     draft_ahead: bool = True
@@ -97,6 +100,18 @@ class PanoramaEdgeOut(BaseModel):
     role: Literal["write", "read"]
 
 
+class PanoramaEntityReferenceOut(BaseModel):
+    entity_id: str
+    attribute_name: str
+    attribute_display_name: str | None
+    target_entity_id: str
+
+
+class PanoramaChannelCallOut(BaseModel):
+    channel_id: str
+    target_channel_id: str
+
+
 class DomainPanoramaResponse(BaseModel):
     domain: DomainOut
     path: list[DomainBreadcrumbOut] = Field(default_factory=list)
@@ -104,3 +119,5 @@ class DomainPanoramaResponse(BaseModel):
     entities: list[PanoramaEntityOut] = Field(default_factory=list)
     channels: list[PanoramaChannelOut] = Field(default_factory=list)
     edges: list[PanoramaEdgeOut] = Field(default_factory=list)
+    entity_references: list[PanoramaEntityReferenceOut]
+    channel_calls: list[PanoramaChannelCallOut]

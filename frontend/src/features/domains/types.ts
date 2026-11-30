@@ -54,12 +54,19 @@ export type DomainPatchBody = {
   sort_order?: number;
 };
 
+export type PanoramaDomainRef = {
+  id: string;
+  name: string;
+};
+
 export type PanoramaEntity = {
   id: string;
   name: string;
   table_name: string;
   description: string;
   domain_id: string | null;
+  in_domain: boolean;
+  domain: PanoramaDomainRef | null;
   status: "not_serving" | "serving" | "deprecated";
   publish_status: "unpublished" | "publishing" | "published" | null;
   version: number | null;
@@ -73,6 +80,7 @@ export type PanoramaChannel = {
   active: boolean;
   domain_id: string | null;
   in_domain: boolean;
+  domain: PanoramaDomainRef | null;
   effective_trigger_type: string | null;
   published_version_number: number | null;
   draft_ahead: boolean;
@@ -86,6 +94,18 @@ export type PanoramaEdge = {
   role: "write" | "read";
 };
 
+export type PanoramaEntityReference = {
+  entity_id: string;
+  attribute_name: string;
+  attribute_display_name: string | null;
+  target_entity_id: string;
+};
+
+export type PanoramaChannelCall = {
+  channel_id: string;
+  target_channel_id: string;
+};
+
 export type DomainPanorama = {
   domain: Domain;
   path: DomainBreadcrumb[];
@@ -93,6 +113,8 @@ export type DomainPanorama = {
   entities: PanoramaEntity[];
   channels: PanoramaChannel[];
   edges: PanoramaEdge[];
+  entity_references: PanoramaEntityReference[];
+  channel_calls: PanoramaChannelCall[];
 };
 
 export type FlatDomainOption = {
