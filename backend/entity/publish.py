@@ -256,7 +256,9 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         compiled = compile_policy(load_policy(head, policy_revision))
         view_names = [item.view_name for item in compiled.bindings]
         view_statements = profile_view_statements(
-            compiled, [item.view_name for item in previous_bindings]
+            compiled,
+            [item.view_name for item in previous_bindings],
+            source_sql=head.source_sql or None,
         )
         port = get_entity_table_port()
         append_job_log(

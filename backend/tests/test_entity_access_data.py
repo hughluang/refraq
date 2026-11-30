@@ -252,7 +252,7 @@ def test_write_spanning_two_grants_is_denied() -> None:
     from backend.entity.data.head import HeadTarget
 
     now = datetime.now(timezone.utc)
-    sku = AttrFact("att_sku", "sku", "string")
+    sku = AttrFact("att_sku", "sku", "string", max_length=32)
     note = AttrFact("att_note", "note", "text")
     person = Person("user_1", "role_1", ())
     grants = (

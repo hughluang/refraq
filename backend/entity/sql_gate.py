@@ -3,34 +3,89 @@
 One PostgreSQL statement in, a bound statement or a rejection out. No database
 access. Profile View lookup stays with the caller, who passes each visible
 Entity ``table_name`` and the relation identifier to substitute.
+
+The statement is parsed by PostgreSQL's own parser (``libpg_query`` via
+``pglast``). Unquoted identifiers arrive already folded; quoted identifiers
+keep the spelling the caller wrote.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from sqlglot import exp, parse
-from sqlglot.errors import ParseError, SqlglotError, TokenError
-from sqlglot.optimizer.scope import Scope, traverse_scope
-
-from backend.core.sql_ast import READ_QUERY_ROOTS, WRITE_OR_DDL
-
-_DIALECT = "postgres"
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
-_WRITE_LABELS: tuple[tuple[type[exp.Expression], str], ...] = (
-    (exp.Insert, "INSERT"),
-    (exp.Update, "UPDATE"),
-    (exp.Delete, "DELETE"),
-    (exp.Drop, "DROP"),
-    (exp.Create, "CREATE"),
-    (exp.Alter, "ALTER"),
-    (exp.TruncateTable, "TRUNCATE"),
-    (exp.Merge, "MERGE"),
-    (exp.Copy, "COPY"),
+from pglast import ast, parse_sql
+from pglast.enums import (
+    LockClauseStrength,
+    LockWaitPolicy,
+    SetOperation,
+    TransactionStmtKind,
+    VariableSetKind,
 )
+from pglast.parser import ParseError, scan
+from pglast.stream import RawStream
+
+_LOCK_STRENGTH = {
+    LockClauseStrength.LCS_FORUPDATE: "FOR UPDATE",
+    LockClauseStrength.LCS_FORNOKEYUPDATE: "FOR NO KEY UPDATE",
+    LockClauseStrength.LCS_FORSHARE: "FOR SHARE",
+    LockClauseStrength.LCS_FORKEYSHARE: "FOR KEY SHARE",
+}
+_LOCK_WAIT = {
+    LockWaitPolicy.LockWaitSkip: "SKIP LOCKED",
+    LockWaitPolicy.LockWaitError: "NOWAIT",
+}
+_STATEMENT_LABELS = {
+    "InsertStmt": "INSERT",
+    "UpdateStmt": "UPDATE",
+    "DeleteStmt": "DELETE",
+    "MergeStmt": "MERGE",
+    "CopyStmt": "COPY",
+    "DropStmt": "DROP",
+    "TruncateStmt": "TRUNCATE",
+    "ExplainStmt": "EXPLAIN",
+    "VacuumStmt": "VACUUM",
+    "DoStmt": "DO",
+    "LockStmt": "LOCK",
+    "PrepareStmt": "PREPARE",
+    "ExecuteStmt": "EXECUTE",
+    "DeallocateStmt": "DEALLOCATE",
+    "CallStmt": "CALL",
+    "ListenStmt": "LISTEN",
+    "UnlistenStmt": "UNLISTEN",
+    "NotifyStmt": "NOTIFY",
+    "FetchStmt": "FETCH",
+    "GrantStmt": "GRANT",
+    "GrantRoleStmt": "GRANT",
+    "CreateStmt": "CREATE",
+    "AlterTableStmt": "ALTER",
+    "RenameStmt": "ALTER",
+    "IndexStmt": "CREATE",
+    "ViewStmt": "CREATE",
+    "CreateTableAsStmt": "CREATE",
+    "CreateSchemaStmt": "CREATE",
+    "VariableShowStmt": "SHOW",
+    "DeclareCursorStmt": "DECLARE",
+    "RefreshMatViewStmt": "REFRESH MATERIALIZED VIEW",
+    "CheckPointStmt": "CHECKPOINT",
+    "CommentStmt": "COMMENT",
+    "DiscardStmt": "DISCARD",
+    "ReindexStmt": "REINDEX",
+    "ClusterStmt": "CLUSTER",
+    "LoadStmt": "LOAD",
+}
+_TRANSACTION_LABELS = {
+    TransactionStmtKind.TRANS_STMT_BEGIN: "BEGIN",
+    TransactionStmtKind.TRANS_STMT_START: "START TRANSACTION",
+    TransactionStmtKind.TRANS_STMT_COMMIT: "COMMIT",
+    TransactionStmtKind.TRANS_STMT_ROLLBACK: "ROLLBACK",
+    TransactionStmtKind.TRANS_STMT_SAVEPOINT: "SAVEPOINT",
+    TransactionStmtKind.TRANS_STMT_RELEASE: "RELEASE",
+    TransactionStmtKind.TRANS_STMT_ROLLBACK_TO: "ROLLBACK",
+    TransactionStmtKind.TRANS_STMT_PREPARE: "PREPARE",
+    TransactionStmtKind.TRANS_STMT_COMMIT_PREPARED: "COMMIT",
+    TransactionStmtKind.TRANS_STMT_ROLLBACK_PREPARED: "ROLLBACK",
+}
 
 
 class EntitySqlError(Exception):
@@ -84,11 +139,55 @@ class EntitySqlBound:
     partial_columns: frozenset[EntitySqlColumn]
 
 
-@dataclass(frozen=True, slots=True)
-class _TableFact:
-    kind: str
-    source_key: str | None
-    entity: str | None
+@dataclass(slots=True)
+class _Scope:
+    parent: _Scope | None
+    entities: dict[str, str] = field(default_factory=dict)
+    blockers: set[str] = field(default_factory=set)
+
+
+@dataclass(slots=True)
+class _SqlText:
+    sql: str
+    tokens: tuple[object, ...]
+    relations: dict[int, str] = field(default_factory=dict)
+    aliases: dict[int, str] = field(default_factory=dict)
+    referenced: set[str] = field(default_factory=set)
+    columns: set[EntitySqlColumn] = field(default_factory=set)
+    varying: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    parsed_relations: dict[str, str] = field(default_factory=dict)
+
+
+class _BoundStream(RawStream):
+    """Serialize a rewritten statement, keeping caller relation text and alias spelling."""
+
+    def __init__(self, source: _SqlText) -> None:
+        super().__init__(special_functions=True)
+        self._source = source
+
+    def print_node(self, node, is_name=False, is_symbol=False):  # type: ignore[no-untyped-def]
+        if isinstance(node, ast.RangeVar):
+            relation = self._source.relations.get(id(node))
+            if relation is not None:
+                if not node.inh:
+                    self.write("ONLY ")
+                self.write(relation)
+                if node.alias is not None:
+                    self.write(" AS ")
+                    self.print_node(node.alias)
+                self.separator()
+                return
+        if isinstance(node, ast.Alias):
+            spelling = self._source.aliases.get(id(node))
+            if spelling is not None:
+                self.write(spelling)
+                self.separator()
+                if node.colnames:
+                    self.write(" ")
+                    with self.expression(True):
+                        self.print_name(node.colnames, ",")
+                return
+        super().print_node(node, is_name=is_name, is_symbol=is_symbol)
 
 
 def bind_entity_sql(
@@ -112,482 +211,414 @@ def bind_entity_sql(
     caller's canonical names.
     """
     statement = _parse_one(sql)
-    _reject_shape(statement, sql)
-    _reject_casts(statement)
-    _reject_functions(statement)
-    varying = {
-        name: frozenset(columns)
-        for name, columns in (row_varying_columns or {}).items()
-    }
-    referenced, columns = _bind(statement, relations, varying)
+    source = _SqlText(
+        sql=sql,
+        tokens=tuple(scan(sql)),
+        varying={
+            name: frozenset(columns)
+            for name, columns in (row_varying_columns or {}).items()
+        },
+    )
+    _reject_table_command(statement, source)
+    _reject_statement(statement)
+    _walk_reject(statement, source)
+    _bind_query(statement, None, set(), source, relations)
+    rendered = _BoundStream(source)(statement).strip()
     return EntitySqlBound(
-        bound_sql=statement.sql(dialect=_DIALECT),
-        entities=frozenset(referenced),
-        partial_columns=frozenset(columns),
+        bound_sql=rendered,
+        entities=frozenset(source.referenced),
+        partial_columns=frozenset(source.columns),
     )
 
 
-def _parse_one(sql: str) -> exp.Expression:
+def _parse_one(sql: str) -> ast.Node:
     if not sql.strip():
         raise EntitySqlInvalid("SQL statement is empty")
     try:
-        statements = [item for item in parse(sql, read=_DIALECT) if item is not None]
+        statements = parse_sql(sql)
     except ParseError as exc:
         raise EntitySqlInvalid(_plain_invalid_sql(exc)) from exc
-    except TokenError as exc:
-        raise EntitySqlInvalid(_plain_invalid_sql(exc)) from exc
-    real = [item for item in statements if not isinstance(item, exp.Semicolon)]
-    if not real:
+    if not statements:
         raise EntitySqlInvalid("SQL statement is empty")
-    if len(real) > 1:
+    if len(statements) > 1:
         raise EntitySqlInvalid("Multiple statements are not allowed")
-    return real[0]
+    return statements[0].stmt
 
 
-def _plain_invalid_sql(exc: SqlglotError) -> str:
-    """One English line. ``str(ParseError)`` appends a highlighted SQL snippet."""
-    if isinstance(exc, ParseError):
-        detail = _parse_error_detail(exc)
-    else:
-        detail = _token_error_detail(exc)
-    detail = _ANSI.sub("", detail)
-    detail = " ".join(detail.split())
+def _plain_invalid_sql(exc: ParseError) -> str:
+    detail = " ".join(str(exc).split())
     if not detail:
         detail = "SQL could not be parsed"
     return f"Invalid SQL: {detail}"
 
 
-def _token_error_detail(exc: TokenError) -> str:
-    """The cause names the missing closer. ``str(TokenError)`` quotes a truncated snippet."""
-    cause = exc.__cause__
-    if isinstance(cause, TokenError):
-        text = str(cause).strip()
-        if text:
-            return text
-    return str(exc)
+def _reject_table_command(statement: ast.Node, source: _SqlText) -> None:
+    """``TABLE name`` parses as ``SELECT * FROM name``. The keyword is the difference."""
+    if not isinstance(statement, ast.SelectStmt):
+        return
+    for token in source.tokens:
+        if token.name == "TABLE" and token.kind == "RESERVED_KEYWORD":  # type: ignore[attr-defined]
+            raise EntitySqlInvalid("TABLE is not allowed")
 
 
-def _parse_error_detail(exc: ParseError) -> str:
-    error = exc.errors[0] if exc.errors else None
-    if isinstance(error, dict):
-        description = str(error.get("description") or "").strip()
-        line = error.get("line")
-        column = error.get("col")
-        if description and line is not None and column is not None:
-            return f"{description} at line {line}, column {column}"
-        if description:
-            return description
-    return str(exc)
+def _reject_statement(statement: ast.Node) -> None:
+    if isinstance(statement, ast.SelectStmt):
+        return
+    raise EntitySqlInvalid(f"{_statement_label(statement)} is not allowed")
 
 
-def _reject_shape(statement: exp.Expression, sql: str) -> None:
-    if not isinstance(statement, READ_QUERY_ROOTS):
-        raise EntitySqlInvalid(f"{_statement_label(statement, sql)} is not allowed")
-    for node in statement.walk():
-        if isinstance(node, exp.Into):
-            raise EntitySqlInvalid("SELECT INTO is not allowed")
-        if isinstance(node, exp.Lock):
-            clause = node.sql(dialect=_DIALECT).strip()
-            raise EntitySqlInvalid(f"Row locking ({clause}) is not allowed")
-        if isinstance(node, (exp.Set, exp.Transaction, exp.Commit, exp.Rollback, exp.Command)):
-            raise EntitySqlInvalid(f"{_statement_label(node)} is not allowed")
-        if isinstance(node, WRITE_OR_DDL):
-            raise EntitySqlInvalid(f"{_statement_label(node)} is not allowed")
-
-
-def _statement_label(node: exp.Expression, sql: str | None = None) -> str:
-    if isinstance(node, exp.Command):
-        return str(node.this or "COMMAND")
-    if isinstance(node, exp.Set):
+def _statement_label(statement: ast.Node) -> str:
+    if isinstance(statement, ast.TransactionStmt):
+        return _TRANSACTION_LABELS.get(statement.kind, "TRANSACTION")
+    if isinstance(statement, ast.VariableSetStmt):
+        if statement.kind in (VariableSetKind.VAR_RESET, VariableSetKind.VAR_RESET_ALL):
+            return "RESET"
         return "SET"
-    if isinstance(node, exp.Transaction):
-        return "BEGIN"
-    if isinstance(node, exp.Commit):
-        return "COMMIT"
-    if isinstance(node, exp.Rollback):
-        return "ROLLBACK"
-    for kind, label in _WRITE_LABELS:
-        if isinstance(node, kind):
-            return label
-    if sql is not None:
-        return _leading_keyword(sql)
+    name = type(statement).__name__
+    label = _STATEMENT_LABELS.get(name)
+    if label is not None:
+        return label
+    if name.startswith("Create"):
+        return "CREATE"
+    if name.startswith("Alter"):
+        return "ALTER"
+    if name.startswith("Drop"):
+        return "DROP"
     return "SQL"
 
 
-def _leading_keyword(sql: str) -> str:
-    words = _leading_words(sql, 2)
-    if len(words) >= 2 and words[0] == "START" and words[1] == "TRANSACTION":
-        return "START TRANSACTION"
-    if not words:
-        return "SQL"
-    return words[0]
+def _walk_reject(node: object, source: _SqlText) -> None:
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _walk_reject(item, source)
+        return
+    if isinstance(node, ast.TypeCast):
+        _reject_cast(node)
+    elif isinstance(node, ast.FuncCall):
+        _reject_function(node, source)
+    elif isinstance(node, ast.ParamRef):
+        raise EntitySqlInvalid("Parameters are not allowed")
+    if not isinstance(node, ast.Node):
+        return
+    slots = getattr(type(node), "__slots__", None)
+    if not isinstance(slots, dict):
+        return
+    for name in slots:
+        _walk_reject(getattr(node, name), source)
 
 
-def _leading_words(sql: str, count: int) -> list[str]:
-    words: list[str] = []
-    index = 0
-    length = len(sql)
-    while index < length and len(words) < count:
-        if sql.startswith("--", index):
-            end = sql.find("\n", index)
-            index = length if end < 0 else end + 1
-            continue
-        if sql.startswith("/*", index):
-            end = sql.find("*/", index + 2)
-            index = length if end < 0 else end + 2
-            continue
-        char = sql[index]
-        if char.isspace():
-            index += 1
-            continue
-        if char.isalpha() or char == "_":
-            start = index
-            index += 1
-            while index < length and (sql[index].isalnum() or sql[index] == "_"):
-                index += 1
-            words.append(sql[start:index].upper())
-            continue
-        index += 1
-    return words
+def _reject_cast(node: ast.TypeCast) -> None:
+    names = _type_names(node.typeName)
+    if not names:
+        return
+    leaf = names[-1].lower()
+    if leaf == "oid" or leaf.startswith("reg"):
+        shown = ".".join(part.lower() for part in names)
+        raise EntitySqlInvalid(f"Cast to {shown} is not allowed")
 
 
-def _reject_casts(statement: exp.Expression) -> None:
-    for node in statement.walk():
-        if not isinstance(node, exp.Cast):
-            continue
-        label = _registry_cast(node.args.get("to"))
-        if label is not None:
-            raise EntitySqlInvalid(f"Cast to {label} is not allowed")
+def _type_names(type_name: ast.TypeName | None) -> list[str]:
+    if type_name is None or not type_name.names:
+        return []
+    return [item.sval for item in type_name.names if isinstance(item, ast.String)]
 
 
-def _registry_cast(target: exp.Expression | None) -> str | None:
-    if target is None:
-        return None
-    if type(target).__name__ == "ObjectIdentifier":
-        token = str(target.this).lower()
-        if token == "oid" or token.startswith("reg"):
-            return token
-        return None
-    if (
-        isinstance(target, exp.DataType)
-        and target.this == exp.DataType.Type.USERDEFINED
-    ):
-        label = _type_label(target.args.get("kind"))
-        leaf = label.rsplit(".", 1)[-1].strip('"')
-        if leaf == "oid" or leaf.startswith("reg"):
-            return label
-        return None
-    return None
+def _reject_function(node: ast.FuncCall, source: _SqlText) -> None:
+    """Reject a schema the caller wrote, then a blocked leaf name.
 
-
-def _type_label(node: exp.Expression | None) -> str:
-    if isinstance(node, exp.Identifier):
-        return node.this.lower()
-    if isinstance(node, exp.Dot):
-        return f"{_type_label(node.this)}.{_type_label(node.expression)}"
-    if node is None:
-        return "unknown"
-    return node.sql(dialect=_DIALECT).replace('"', "").lower()
-
-
-def _reject_functions(statement: exp.Expression) -> None:
-    for node in statement.walk():
-        if isinstance(node, exp.Func):
-            _reject_function(node)
-
-
-def _reject_function(node: exp.Func) -> None:
-    schema = _schema_of_call(node)
-    display = _function_display(node)
-    if schema:
+    The parser stores SQL syntax such as ``LIKE ... ESCAPE`` and ``SIMILAR TO``
+    as ``pg_catalog`` functions. Those nodes are not calls the caller wrote:
+    their source location is the syntax keyword. A missing location is rejected.
+    """
+    parts = [item.sval for item in node.funcname if isinstance(item, ast.String)]
+    if not parts:
+        return
+    if len(parts) > 1 and _caller_wrote_schema(source, node, parts[0]):
         raise EntitySqlInvalid(
-            f"Schema-qualified function {schema}.{display} is not allowed"
+            f"Schema-qualified function {'.'.join(parts)} is not allowed"
         )
-    names = _function_names(node)
-    if any(_blocked_function(name) for name in names):
-        shown = display if _blocked_function(display) else next(
-            name for name in names if _blocked_function(name)
-        )
-        raise EntitySqlInvalid(f"Function {shown} is not allowed")
+    if _blocked_function(parts[-1]):
+        raise EntitySqlInvalid(f"Function {parts[-1]} is not allowed")
 
 
-def _schema_of_call(node: exp.Func) -> str | None:
-    parent = node.parent
-    if isinstance(parent, exp.Dot) and parent.expression is node:
-        return _qualifier_label(parent.this)
-    if (
-        isinstance(parent, exp.Table)
-        and parent.this is node
-        and (parent.args.get("db") or parent.args.get("catalog"))
-    ):
-        return _table_qualifier(parent)
-    return None
-
-
-def _function_display(node: exp.Func) -> str:
-    if isinstance(node, exp.Anonymous):
-        return str(node.this).lower()
-    this = node.this
-    if isinstance(this, exp.Identifier):
-        return this.this.lower()
-    if isinstance(this, str) and this:
-        return this.lower()
-    words = _leading_words(node.sql(dialect=_DIALECT), 1)
-    if words:
-        return words[0].lower()
-    return node.sql_name().lower()
-
-
-def _function_names(node: exp.Func) -> list[str]:
-    names: list[str] = [_function_display(node)]
-    if not isinstance(node, exp.Anonymous):
-        names.append(node.sql_name().lower())
-        names.append(type(node).__name__.lower())
-    return [name for name in names if name]
+def _caller_wrote_schema(source: _SqlText, node: ast.FuncCall, schema: str) -> bool:
+    """True when the source token spells ``schema``. An unreadable location counts as written."""
+    location = node.location if isinstance(node.location, int) else None
+    raw = _token_text(source, location)
+    if raw is None:
+        return True
+    if len(raw) >= 2 and raw.startswith('"') and raw.endswith('"'):
+        return raw[1:-1].replace('""', '"') == schema
+    return raw.lower() == schema.lower()
 
 
 def _blocked_function(name: str) -> bool:
-    if name in {"set_config", "current_setting"}:
+    folded = name.lower()
+    if folded in {"set_config", "current_setting"}:
         return True
-    if name.startswith("pg_"):
+    if folded.startswith("pg_"):
         return True
-    if name.startswith("has_") and name.endswith("_privilege"):
+    if folded.startswith("has_") and folded.endswith("_privilege"):
         return True
-    if name.startswith("to_reg"):
+    if folded.startswith("to_reg"):
         return True
-    if name.startswith("lo_"):
+    if folded.startswith("lo_"):
         return True
-    if name.startswith("dblink"):
+    if folded.startswith("dblink"):
         return True
-    if name.startswith(
+    if folded.startswith(
         ("query_to_xml", "table_to_xml", "cursor_to_xml", "schema_to_xml", "database_to_xml")
     ):
         return True
     return False
 
 
-def _qualifier_label(node: exp.Expression) -> str:
-    if isinstance(node, exp.Identifier):
-        return node.this.lower()
-    if isinstance(node, exp.Dot):
-        return f"{_qualifier_label(node.this)}.{_qualifier_label(node.expression)}"
-    return node.sql(dialect=_DIALECT).replace('"', "").lower()
-
-
-def _table_qualifier(table: exp.Table) -> str:
-    parts: list[str] = []
-    for key in ("catalog", "db"):
-        ident = table.args.get(key)
-        if isinstance(ident, exp.Identifier):
-            parts.append(ident.this.lower())
-    return ".".join(parts)
-
-
-def _bind(
-    statement: exp.Expression,
+def _bind_query(
+    statement: ast.Node,
+    parent: _Scope | None,
+    ctes: set[str],
+    source: _SqlText,
     relations: Mapping[str, str],
-    varying: Mapping[str, frozenset[str]],
-) -> tuple[set[str], set[EntitySqlColumn]]:
-    scopes = list(traverse_scope(statement))
-    facts: dict[int, _TableFact] = {}
-    entity_maps: dict[int, dict[str, str]] = {}
-    blockers: dict[int, set[str]] = {}
-    referenced: set[str] = set()
-    parsed: dict[str, exp.Table] = {}
-
-    for scope in scopes:
-        entities: dict[str, str] = {}
-        blocked: set[str] = set()
-        cte_names = _cte_folded_names(scope)
-        for table in scope.tables:
-            fact = facts.get(id(table))
-            if fact is None:
-                fact = _classify_table(table, cte_names, relations, referenced, parsed)
-                facts[id(table)] = fact
-            if fact.kind == "entity" and fact.source_key and fact.entity:
-                entities[fact.source_key] = fact.entity
-            elif fact.source_key:
-                blocked.add(fact.source_key)
-        for key in scope.sources:
-            if key not in entities and key.lower() not in entities:
-                blocked.add(key)
-                blocked.add(key.lower())
-        entity_maps[id(scope)] = entities
-        blockers[id(scope)] = blocked
-
-    columns: set[EntitySqlColumn] = set()
-    for scope in scopes:
-        _collect_columns(scope, entity_maps, blockers, varying, columns)
-    return referenced, columns
-
-
-def _classify_table(
-    table: exp.Table,
-    cte_names: set[str],
-    relations: Mapping[str, str],
-    referenced: set[str],
-    parsed: dict[str, exp.Table],
-) -> _TableFact:
-    source_key = _source_key(table)
-    if not isinstance(table.this, exp.Identifier):
-        return _TableFact("function", source_key, None)
-    if table.args.get("db") or table.args.get("catalog"):
+) -> None:
+    if not isinstance(statement, ast.SelectStmt):
+        raise EntitySqlInvalid(f"{_statement_label(statement)} is not allowed")
+    if statement.valuesLists:
+        raise EntitySqlInvalid("VALUES is not allowed")
+    if statement.intoClause is not None:
+        raise EntitySqlInvalid("SELECT INTO is not allowed")
+    if statement.lockingClause:
         raise EntitySqlInvalid(
-            f"Schema-qualified relation {_relation_label(table)} is not allowed"
+            f"Row locking ({_lock_label(statement.lockingClause[0])}) is not allowed"
         )
-    folded = _fold_identifier(table.this)
-    if folded in cte_names:
-        return _TableFact("cte", source_key, None)
+    visible = set(ctes)
+    if statement.withClause is not None:
+        running = set(ctes)
+        for cte in statement.withClause.ctes:
+            body = set(running)
+            if statement.withClause.recursive:
+                body.add(cte.ctename)
+            _bind_query(cte.ctequery, parent, body, source, relations)
+            running.add(cte.ctename)
+        visible = running
+    if statement.op != SetOperation.SETOP_NONE:
+        _bind_query(statement.larg, parent, visible, source, relations)
+        _bind_query(statement.rarg, parent, visible, source, relations)
+        _walk_expr(statement.sortClause, parent, visible, source, relations)
+        _walk_expr(statement.limitOffset, parent, visible, source, relations)
+        _walk_expr(statement.limitCount, parent, visible, source, relations)
+        return
+    scope = _Scope(parent)
+    if statement.fromClause:
+        for item in statement.fromClause:
+            _register_from(item, scope, visible, source, relations)
+    for clause in (
+        statement.distinctClause,
+        statement.targetList,
+        statement.fromClause,
+        statement.whereClause,
+        statement.groupClause,
+        statement.havingClause,
+        statement.windowClause,
+        statement.sortClause,
+        statement.limitOffset,
+        statement.limitCount,
+    ):
+        _walk_expr(clause, scope, visible, source, relations)
+
+
+def _lock_label(clause: ast.LockingClause) -> str:
+    strength = _LOCK_STRENGTH.get(clause.strength, "FOR UPDATE")
+    extras: list[str] = []
+    if clause.lockedRels:
+        names = [rel.relname for rel in clause.lockedRels if rel.relname]
+        if names:
+            extras.append("OF " + ", ".join(names))
+    wait = _LOCK_WAIT.get(clause.waitPolicy)
+    if wait:
+        extras.append(wait)
+    if not extras:
+        return strength
+    return strength + " " + " ".join(extras)
+
+
+def _register_from(
+    item: object,
+    scope: _Scope,
+    ctes: set[str],
+    source: _SqlText,
+    relations: Mapping[str, str],
+) -> None:
+    if isinstance(item, ast.JoinExpr):
+        _register_from(item.larg, scope, ctes, source, relations)
+        _register_from(item.rarg, scope, ctes, source, relations)
+        if item.alias is not None and item.alias.aliasname:
+            scope.blockers.add(item.alias.aliasname)
+        return
+    if isinstance(item, ast.RangeTableSample):
+        _register_from(item.relation, scope, ctes, source, relations)
+        return
+    if isinstance(item, (ast.RangeSubselect, ast.RangeFunction)):
+        if item.alias is not None and item.alias.aliasname:
+            scope.blockers.add(item.alias.aliasname)
+        return
+    if not isinstance(item, ast.RangeVar):
+        return
+    _classify_range(item, scope, ctes, source, relations)
+
+
+def _classify_range(
+    table: ast.RangeVar,
+    scope: _Scope,
+    ctes: set[str],
+    source: _SqlText,
+    relations: Mapping[str, str],
+) -> None:
+    if table.schemaname or table.catalogname:
+        raise EntitySqlInvalid(
+            "Schema-qualified relation "
+            f"{_qualified_label(source, table.location, _name_count(table))} is not allowed"
+        )
+    folded = table.relname or ""
+    source_key = table.alias.aliasname if table.alias is not None and table.alias.aliasname else folded
+    if folded in ctes:
+        if source_key:
+            scope.blockers.add(source_key)
+        return
     relation = relations.get(folded)
     if relation is None:
-        raise EntitySqlNotFound(table.this.this)
-    _rewrite(table, relation, parsed)
-    referenced.add(folded)
-    return _TableFact("entity", source_key, folded)
+        raise EntitySqlNotFound(_written_name(source, table.location, folded))
+    _remember_relation(relation, source)
+    if table.alias is None:
+        spelling = _token_text(source, table.location) or folded
+        table.alias = ast.Alias(folded)
+        source.aliases[id(table.alias)] = spelling
+    source.relations[id(table)] = source.parsed_relations[relation]
+    source.referenced.add(folded)
+    if source_key:
+        scope.entities[source_key] = folded
 
 
-def _rewrite(table: exp.Table, relation_sql: str, parsed: dict[str, exp.Table]) -> None:
-    relation = _relation_table(relation_sql, parsed)
-    if table.args.get("alias") is None:
-        table.set("alias", exp.TableAlias(this=table.this.copy()))
-    table.set("this", relation.this.copy())
-    db = relation.args.get("db")
-    table.set("db", db.copy() if isinstance(db, exp.Expression) else None)
-    catalog = relation.args.get("catalog")
-    table.set("catalog", catalog.copy() if isinstance(catalog, exp.Expression) else None)
+def _name_count(table: ast.RangeVar) -> int:
+    count = 1
+    if table.schemaname:
+        count += 1
+    if table.catalogname:
+        count += 1
+    return count
 
 
-def _relation_table(text: str, parsed: dict[str, exp.Table]) -> exp.Table:
-    found = parsed.get(text)
-    if found is not None:
-        return found
-    table = _parse_relation(text)
-    parsed[text] = table
-    return table
+def _remember_relation(text: str, source: _SqlText) -> None:
+    if text in source.parsed_relations:
+        return
+    source.parsed_relations[text] = _parse_relation(text)
 
 
-def _parse_relation(text: str) -> exp.Table:
+def _parse_relation(text: str) -> str:
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"relation identifier is not a table: {text}")
     try:
-        statements = [
-            item
-            for item in parse(f"SELECT 1 FROM {text}", read=_DIALECT)
-            if item is not None and not isinstance(item, exp.Semicolon)
-        ]
-    except SqlglotError as exc:
+        statements = parse_sql(f"SELECT 1 FROM {text}")
+    except ParseError as exc:
         raise ValueError(f"relation identifier is not a table: {text}") from exc
-    source = statements[0].args.get("from_") if len(statements) == 1 else None
-    table = source.this if source is not None else None
+    if len(statements) != 1 or not isinstance(statements[0].stmt, ast.SelectStmt):
+        raise ValueError(f"relation identifier is not a table: {text}")
+    from_clause = statements[0].stmt.fromClause or ()
+    table = from_clause[0] if len(from_clause) == 1 else None
     if (
-        not isinstance(table, exp.Table)
-        or not isinstance(table.this, exp.Identifier)
-        or table.args.get("alias") is not None
-        or table.args.get("only")
+        not isinstance(table, ast.RangeVar)
+        or not table.relname
+        or table.alias is not None
+        or not table.inh
     ):
         raise ValueError(f"relation identifier is not a table: {text}")
-    return table
+    return text.strip()
 
 
-def _collect_columns(
-    scope: Scope,
-    entity_maps: dict[int, dict[str, str]],
-    blockers: dict[int, set[str]],
-    varying: Mapping[str, frozenset[str]],
-    found: set[EntitySqlColumn],
+def _walk_expr(
+    node: object,
+    scope: _Scope | None,
+    ctes: set[str],
+    source: _SqlText,
+    relations: Mapping[str, str],
 ) -> None:
-    expression = scope.expression
-    if isinstance(expression, exp.Select):
-        for projection in expression.selects:
-            node = _unwrap_projection(projection)
-            if isinstance(node, exp.Star):
-                _add_star(scope, None, entity_maps, blockers, varying, found)
-            elif isinstance(node, exp.Column) and node.name == "*":
-                _add_star(
-                    scope,
-                    _column_qualifier(node),
-                    entity_maps,
-                    blockers,
-                    varying,
-                    found,
-                )
-    for column in scope.columns:
-        if not isinstance(column, exp.Column) or column.name == "*":
-            continue
-        if column.args.get("db"):
-            raise EntitySqlInvalid(
-                f"Schema-qualified relation {_column_relation(column)} is not allowed"
-            )
-        name = (
-            _fold_identifier(column.this)
-            if isinstance(column.this, exp.Identifier)
-            else column.name.lower()
+    if node is None or isinstance(node, (str, int, float, bool)):
+        return
+    if isinstance(node, (list, tuple)):
+        for item in node:
+            _walk_expr(item, scope, ctes, source, relations)
+        return
+    if isinstance(node, ast.SelectStmt):
+        _bind_query(node, scope, ctes, source, relations)
+        return
+    if isinstance(node, ast.ColumnRef):
+        _attribute_column(node, scope, source)
+        return
+    if not isinstance(node, ast.Node):
+        return
+    slots = getattr(type(node), "__slots__", None)
+    if not isinstance(slots, dict):
+        return
+    for name in slots:
+        _walk_expr(getattr(node, name), scope, ctes, source, relations)
+
+
+def _attribute_column(node: ast.ColumnRef, scope: _Scope | None, source: _SqlText) -> None:
+    fields = node.fields or ()
+    names = [item.sval for item in fields if isinstance(item, ast.String)]
+    if len(fields) >= 3 and all(isinstance(item, ast.String) for item in fields):
+        raise EntitySqlInvalid(
+            "Schema-qualified relation "
+            f"{_qualified_label(source, node.location, 2)} is not allowed"
         )
-        qualifier = _column_qualifier(column)
-        if qualifier is not None:
-            entity = _lookup_qualified(scope, qualifier, entity_maps, blockers)
-            if entity is not None and name in varying.get(entity, frozenset()):
-                found.add(EntitySqlColumn(entity, name))
-            continue
-        for entity in _lookup_unqualified(scope, name, entity_maps, varying):
-            found.add(EntitySqlColumn(entity, name))
+    if any(isinstance(item, ast.A_Star) for item in fields):
+        qualifier = names[0] if names else None
+        _add_star(scope, qualifier, source)
+        return
+    if len(names) >= 2:
+        entity = _lookup_qualified(scope, names[-2])
+        column = names[-1]
+        if entity is not None and column in source.varying.get(entity, frozenset()):
+            source.columns.add(EntitySqlColumn(entity, column))
+        return
+    if len(names) == 1:
+        for entity in _lookup_unqualified(scope, names[0], source.varying):
+            source.columns.add(EntitySqlColumn(entity, names[0]))
 
 
-def _unwrap_projection(node: exp.Expression) -> exp.Expression:
-    for _ in range(5):
-        if isinstance(node, (exp.Alias, exp.Paren)):
-            node = node.this
-            continue
-        break
-    return node
-
-
-def _add_star(
-    scope: Scope,
-    qualifier: str | None,
-    entity_maps: dict[int, dict[str, str]],
-    blockers: dict[int, set[str]],
-    varying: Mapping[str, frozenset[str]],
-    found: set[EntitySqlColumn],
-) -> None:
+def _add_star(scope: _Scope | None, qualifier: str | None, source: _SqlText) -> None:
     if qualifier is None:
-        names = set(entity_maps.get(id(scope), {}).values())
+        names = set(scope.entities.values()) if scope is not None else set()
     else:
-        entity = _lookup_qualified(scope, qualifier, entity_maps, blockers)
+        entity = _lookup_qualified(scope, qualifier)
         names = set() if entity is None else {entity}
     for entity in names:
-        for column in varying.get(entity, frozenset()):
-            found.add(EntitySqlColumn(entity, column))
+        for column in source.varying.get(entity, frozenset()):
+            source.columns.add(EntitySqlColumn(entity, column))
 
 
-def _lookup_qualified(
-    scope: Scope,
-    key: str,
-    entity_maps: dict[int, dict[str, str]],
-    blockers: dict[int, set[str]],
-) -> str | None:
-    current: Scope | None = scope
+def _lookup_qualified(scope: _Scope | None, key: str) -> str | None:
+    current = scope
     while current is not None:
-        entities = entity_maps.get(id(current), {})
-        if key in entities:
-            return entities[key]
-        if key in blockers.get(id(current), ()):
+        if key in current.entities:
+            return current.entities[key]
+        if key in current.blockers:
             return None
         current = current.parent
     return None
 
 
 def _lookup_unqualified(
-    scope: Scope,
+    scope: _Scope | None,
     column: str,
-    entity_maps: dict[int, dict[str, str]],
     varying: Mapping[str, frozenset[str]],
 ) -> list[str]:
-    current: Scope | None = scope
+    current = scope
     while current is not None:
         hits: list[str] = []
         seen: set[str] = set()
-        for entity in entity_maps.get(id(current), {}).values():
+        for entity in current.entities.values():
             if entity in seen:
                 continue
             seen.add(entity)
@@ -599,80 +630,49 @@ def _lookup_unqualified(
     return []
 
 
-def _cte_folded_names(scope: Scope) -> set[str]:
-    names: set[str] = set()
-    for cte_scope in scope.cte_sources.values():
-        ident = _cte_identifier(cte_scope)
-        if ident is not None:
-            names.add(_fold_identifier(ident))
-    return names
-
-
-def _cte_identifier(cte_scope: Scope) -> exp.Identifier | None:
-    node: exp.Expression | None = cte_scope.expression
-    for _ in range(6):
-        if node is None:
-            return None
-        if isinstance(node, exp.CTE):
-            alias = node.args.get("alias")
-            ident = alias.this if alias is not None else None
-            if isinstance(ident, exp.Identifier):
-                return ident
-            return None
-        node = node.parent
-    return None
-
-
-def _source_key(table: exp.Table) -> str | None:
-    alias = table.args.get("alias")
-    if alias is not None and isinstance(alias.this, exp.Identifier):
-        return _fold_identifier(alias.this)
-    if isinstance(table.this, exp.Identifier):
-        return _fold_identifier(table.this)
-    if table.alias:
-        return table.alias.lower()
-    return None
-
-
-def _fold_identifier(identifier: exp.Identifier) -> str:
-    if identifier.quoted:
-        return identifier.this
-    return identifier.this.lower()
-
-
-def _relation_label(table: exp.Table) -> str:
+def _qualified_label(source: _SqlText, location: int | None, count: int) -> str:
+    index = _token_index(source, location)
+    if index is None:
+        return "unknown"
     parts: list[str] = []
-    for key in ("catalog", "db"):
-        ident = table.args.get(key)
-        if isinstance(ident, exp.Identifier):
-            parts.append(_sql_ident(ident))
-    if isinstance(table.this, exp.Identifier):
-        parts.append(_sql_ident(table.this))
+    cursor = index
+    for part in range(count):
+        if cursor >= len(source.tokens):
+            break
+        token = source.tokens[cursor]
+        parts.append(source.sql[token.start : token.end + 1])  # type: ignore[attr-defined]
+        cursor += 1
+        if part + 1 < count and cursor < len(source.tokens):
+            dot = source.tokens[cursor]
+            if dot.name == "ASCII_46":  # type: ignore[attr-defined]
+                cursor += 1
     return ".".join(parts)
 
 
-def _column_qualifier(column: exp.Column) -> str | None:
-    ident = column.args.get("table")
-    if isinstance(ident, exp.Identifier):
-        return _fold_identifier(ident)
-    if column.table:
-        return column.table.lower()
+def _written_name(source: _SqlText, location: int | None, fallback: str) -> str:
+    text = _token_text(source, location)
+    if text is None:
+        return fallback
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return text[1:-1].replace('""', '"')
+    return text
+
+
+def _token_text(source: _SqlText, location: int | None) -> str | None:
+    index = _token_index(source, location)
+    if index is None:
+        return None
+    token = source.tokens[index]
+    return source.sql[token.start : token.end + 1]  # type: ignore[attr-defined]
+
+
+def _token_index(source: _SqlText, location: int | None) -> int | None:
+    if location is None:
+        return None
+    for index, token in enumerate(source.tokens):
+        if token.start == location:  # type: ignore[attr-defined]
+            return index
     return None
-
-
-def _column_relation(column: exp.Column) -> str:
-    parts: list[str] = []
-    for key in ("db", "table"):
-        ident = column.args.get(key)
-        if isinstance(ident, exp.Identifier):
-            parts.append(_sql_ident(ident))
-    return ".".join(parts)
-
-
-def _sql_ident(identifier: exp.Identifier) -> str:
-    if identifier.quoted:
-        return f'"{identifier.this}"'
-    return identifier.this
 
 
 __all__ = [

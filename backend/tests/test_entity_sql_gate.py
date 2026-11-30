@@ -18,7 +18,7 @@ RELATIONS = {
     "invoices": '"entity_access"."invoices__p_ef56"',
 }
 VARYING = {
-    "orders": frozenset({"price", "region", "__withheld"}),
+        "orders": frozenset({"price", "region", "__withheld", "tags", "payload"}),
     "customers": frozenset({"name", "price"}),
     "invoices": frozenset({"amount"}),
 }
@@ -32,6 +32,8 @@ _ORDER_COLUMNS = frozenset(
         EntitySqlColumn("orders", "price"),
         EntitySqlColumn("orders", "region"),
         EntitySqlColumn("orders", "__withheld"),
+        EntitySqlColumn("orders", "tags"),
+        EntitySqlColumn("orders", "payload"),
     }
 )
 _CUSTOMER_COLUMNS = frozenset(
@@ -107,7 +109,7 @@ ACCEPT = (
     (
         "column alias list",
         "SELECT * FROM orders AS o(price, qty)",
-        f"SELECT * FROM {_ORDERS} AS o(price, qty)",
+        f"SELECT * FROM {_ORDERS} AS o (price, qty)",
         frozenset({"orders"}),
         _ORDER_COLUMNS,
     ),
@@ -130,7 +132,7 @@ ACCEPT = (
         "SELECT orders.* FROM orders JOIN customers ON orders.id = customers.id",
         (
             f"SELECT orders.* FROM {_ORDERS} AS orders "
-            f"JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
+            f"INNER JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
         ),
         frozenset({"orders", "customers"}),
         _ORDER_COLUMNS,
@@ -140,7 +142,7 @@ ACCEPT = (
         "SELECT * FROM orders JOIN customers ON orders.id = customers.id",
         (
             f"SELECT * FROM {_ORDERS} AS orders "
-            f"JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
+            f"INNER JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
         ),
         frozenset({"orders", "customers"}),
         _ORDER_COLUMNS | _CUSTOMER_COLUMNS,
@@ -150,7 +152,7 @@ ACCEPT = (
         "SELECT o.price, c.name FROM orders o JOIN customers c ON o.id = c.order_id",
         (
             f"SELECT o.price, c.name FROM {_ORDERS} AS o "
-            f"JOIN {_CUSTOMERS} AS c ON o.id = c.order_id"
+            f"INNER JOIN {_CUSTOMERS} AS c ON o.id = c.order_id"
         ),
         frozenset({"orders", "customers"}),
         _cols(("orders", "price"), ("customers", "name")),
@@ -160,7 +162,7 @@ ACCEPT = (
         "SELECT price FROM orders JOIN customers ON orders.id = customers.id",
         (
             f"SELECT price FROM {_ORDERS} AS orders "
-            f"JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
+            f"INNER JOIN {_CUSTOMERS} AS customers ON orders.id = customers.id"
         ),
         frozenset({"orders", "customers"}),
         _cols(("orders", "price"), ("customers", "price")),
@@ -168,14 +170,14 @@ ACCEPT = (
     (
         "count star is not a column star",
         "SELECT COUNT(*) FROM orders",
-        f"SELECT COUNT(*) FROM {_ORDERS} AS orders",
+        f"SELECT count(*) FROM {_ORDERS} AS orders",
         frozenset({"orders"}),
         frozenset(),
     ),
     (
         "aggregate names the column",
         "SELECT count(price) FROM orders",
-        f"SELECT COUNT(price) FROM {_ORDERS} AS orders",
+        f"SELECT count(price) FROM {_ORDERS} AS orders",
         frozenset({"orders"}),
         _cols(("orders", "price")),
     ),
@@ -183,7 +185,7 @@ ACCEPT = (
         "window",
         "SELECT sum(price) OVER (PARTITION BY region ORDER BY price) FROM orders",
         (
-            "SELECT SUM(price) OVER (PARTITION BY region ORDER BY price) "
+            "SELECT sum(price) OVER (PARTITION BY region ORDER BY price) "
             f"FROM {_ORDERS} AS orders"
         ),
         frozenset({"orders"}),
@@ -238,7 +240,7 @@ ACCEPT = (
         "SELECT sku FROM orders WHERE EXISTS (SELECT 1 FROM customers c WHERE c.id = orders.id)",
         (
             "SELECT sku FROM "
-            f"{_ORDERS} AS orders WHERE EXISTS("
+            f"{_ORDERS} AS orders WHERE EXISTS ("
             f"SELECT 1 FROM {_CUSTOMERS} AS c WHERE c.id = orders.id)"
         ),
         frozenset({"orders", "customers"}),
@@ -248,7 +250,7 @@ ACCEPT = (
         "lateral",
         "SELECT name FROM orders o JOIN LATERAL (SELECT name FROM customers c WHERE c.id = o.id) x ON true",
         (
-            f"SELECT name FROM {_ORDERS} AS o JOIN LATERAL "
+            f"SELECT name FROM {_ORDERS} AS o INNER JOIN LATERAL "
             f"(SELECT name FROM {_CUSTOMERS} AS c WHERE c.id = o.id) AS x ON TRUE"
         ),
         frozenset({"orders", "customers"}),
@@ -271,7 +273,7 @@ ACCEPT = (
     (
         "unquoted cte folds onto the entity name",
         "WITH Orders AS (SELECT 1 AS x) SELECT x FROM orders",
-        "WITH Orders AS (SELECT 1 AS x) SELECT x FROM orders",
+        "WITH orders AS (SELECT 1 AS x) SELECT x FROM orders",
         frozenset(),
         frozenset(),
     ),
@@ -311,7 +313,7 @@ ACCEPT = (
     (
         "unquoted name folds",
         "SELECT Price FROM Orders",
-        f"SELECT Price FROM {_ORDERS} AS Orders",
+        f"SELECT price FROM {_ORDERS} AS Orders",
         frozenset({"orders"}),
         _cols(("orders", "price")),
     ),
@@ -341,7 +343,7 @@ ACCEPT = (
         "SELECT * FROM orders o1 JOIN orders o2 ON o1.price = o2.price",
         (
             f"SELECT * FROM {_ORDERS} AS o1 "
-            f"JOIN {_ORDERS} AS o2 ON o1.price = o2.price"
+            f"INNER JOIN {_ORDERS} AS o2 ON o1.price = o2.price"
         ),
         frozenset({"orders"}),
         _ORDER_COLUMNS,
@@ -349,14 +351,14 @@ ACCEPT = (
     (
         "generate_series stays a function",
         "SELECT generate_series(1, 3)",
-        "SELECT GENERATE_SERIES(1, 3)",
+        "SELECT generate_series(1, 3)",
         frozenset(),
         frozenset(),
     ),
     (
         "table function",
         "SELECT * FROM generate_series(1, 3) g",
-        "SELECT * FROM GENERATE_SERIES(1, 3) AS g",
+        "SELECT * FROM generate_series(1, 3) AS g",
         frozenset(),
         frozenset(),
     ),
@@ -370,7 +372,7 @@ ACCEPT = (
     (
         "upper is allowed",
         "SELECT upper(price) FROM orders",
-        f"SELECT UPPER(price) FROM {_ORDERS} AS orders",
+        f"SELECT upper(price) FROM {_ORDERS} AS orders",
         frozenset({"orders"}),
         _cols(("orders", "price")),
     ),
@@ -397,10 +399,143 @@ ACCEPT = (
     ),
     (
         "with ordinality",
-        "SELECT * FROM orders WITH ORDINALITY",
-        f"SELECT * FROM {_ORDERS} WITH ORDINALITY AS orders",
+        "SELECT * FROM generate_series(1, 3) WITH ORDINALITY AS g",
+        "SELECT * FROM generate_series(1, 3) WITH ORDINALITY AS g",
+        frozenset(),
+        frozenset(),
+    ),
+    (
+        "extract",
+        "SELECT EXTRACT(YEAR FROM price) FROM orders",
+        f"SELECT EXTRACT(YEAR FROM price) FROM {_ORDERS} AS orders",
         frozenset({"orders"}),
-        _ORDER_COLUMNS,
+        _cols(("orders", "price")),
+    ),
+    (
+        "substring",
+        "SELECT SUBSTRING(region FROM 1 FOR 3) FROM orders",
+        f"SELECT substring(region FROM 1 FOR 3) FROM {_ORDERS} AS orders",
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "trim",
+        "SELECT TRIM(BOTH 'x' FROM region) FROM orders",
+        f"SELECT trim(BOTH 'x' FROM region) FROM {_ORDERS} AS orders",
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "filter",
+        "SELECT count(price) FILTER (WHERE region = 'east') FROM orders",
+        (
+            "SELECT count(price) FILTER (WHERE region = 'east') "
+            f"FROM {_ORDERS} AS orders"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "price"), ("orders", "region")),
+    ),
+    (
+        "distinct on",
+        "SELECT DISTINCT ON (region) price FROM orders",
+        f"SELECT DISTINCT ON (region) price FROM {_ORDERS} AS orders",
+        frozenset({"orders"}),
+        _cols(("orders", "price"), ("orders", "region")),
+    ),
+    (
+        "array subscript",
+        "SELECT tags[1] FROM orders",
+        f"SELECT (tags)[1] FROM {_ORDERS} AS orders",
+        frozenset({"orders"}),
+        _cols(("orders", "tags")),
+    ),
+    (
+        "json operator",
+        "SELECT payload->>'sku' FROM orders",
+        f"SELECT payload ->> 'sku' FROM {_ORDERS} AS orders",
+        frozenset({"orders"}),
+        _cols(("orders", "payload")),
+    ),
+    (
+        "like escape",
+        "SELECT region FROM orders WHERE region LIKE '%\\%%' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region LIKE pg_catalog.like_escape('%\\%%', '\\')"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "ilike escape",
+        "SELECT region FROM orders WHERE region ILIKE 'a' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region ILIKE pg_catalog.like_escape('a', '\\')"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "not like escape",
+        "SELECT region FROM orders WHERE region NOT LIKE 'a' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region NOT LIKE pg_catalog.like_escape('a', '\\')"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "not ilike escape",
+        "SELECT region FROM orders WHERE region NOT ILIKE 'a' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region NOT ILIKE pg_catalog.like_escape('a', '\\')"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "similar to",
+        "SELECT region FROM orders WHERE region SIMILAR TO 'a%'",
+        f"SELECT region FROM {_ORDERS} AS orders WHERE region SIMILAR TO 'a%'",
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "not similar to",
+        "SELECT region FROM orders WHERE region NOT SIMILAR TO 'a%'",
+        f"SELECT region FROM {_ORDERS} AS orders WHERE region NOT SIMILAR TO 'a%'",
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "similar to escape",
+        "SELECT region FROM orders WHERE region SIMILAR TO 'a%' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region SIMILAR TO 'a%' ESCAPE '\\'"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "not similar to escape",
+        "SELECT region FROM orders WHERE region NOT SIMILAR TO 'a%' ESCAPE '\\'",
+        (
+            f"SELECT region FROM {_ORDERS} AS orders "
+            "WHERE region NOT SIMILAR TO 'a%' ESCAPE '\\'"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "region")),
+    ),
+    (
+        "unqualified like_escape",
+        "SELECT like_escape('a', '\\')",
+        "SELECT like_escape('a', '\\')",
+        frozenset(),
+        frozenset(),
     ),
 )
 
@@ -565,6 +700,42 @@ INVALID = (
         "SELECT * FROM pg_catalog.generate_series(1, 3) g",
         "Schema-qualified function pg_catalog.generate_series is not allowed",
     ),
+    (
+        "SELECT pg_catalog.like_escape('a', '\\')",
+        "Schema-qualified function pg_catalog.like_escape is not allowed",
+    ),
+    (
+        "SELECT pg_catalog.similar_to_escape('a')",
+        "Schema-qualified function pg_catalog.similar_to_escape is not allowed",
+    ),
+    (
+        "SELECT region FROM orders WHERE region LIKE pg_catalog.like_escape('%', '\\')",
+        "Schema-qualified function pg_catalog.like_escape is not allowed",
+    ),
+    (
+        "SELECT region FROM orders WHERE region LIKE 'a' ESCAPE pg_catalog.like_escape('x', 'y')",
+        "Schema-qualified function pg_catalog.like_escape is not allowed",
+    ),
+    (
+        "SELECT region FROM orders WHERE region SIMILAR TO pg_catalog.similar_to_escape('a')",
+        "Schema-qualified function pg_catalog.similar_to_escape is not allowed",
+    ),
+    (
+        'SELECT "pg_catalog".like_escape(\'a\', \'\\\\\')',
+        "Schema-qualified function pg_catalog.like_escape is not allowed",
+    ),
+    (
+        'SELECT "PG_Catalog".upper(\'a\')',
+        "Schema-qualified function PG_Catalog.upper is not allowed",
+    ),
+    (
+        "SELECT Pg_Catalog.upper('a')",
+        "Schema-qualified function pg_catalog.upper is not allowed",
+    ),
+    (
+        'SELECT "pg""cat".upper(\'a\')',
+        'Schema-qualified function pg"cat.upper is not allowed',
+    ),
 )
 
 # sql, submitted name
@@ -617,10 +788,7 @@ def test_invalid_sql_names_the_parse_failure() -> None:
         bind_entity_sql("SELECT (", relations=RELATIONS)
     message = caught.value.message
     assert message == str(caught.value)
-    assert message == (
-        "Invalid SQL: Required keyword: 'this' missing for "
-        "<class 'sqlglot.expressions.core.Paren'> at line 1, column 8"
-    )
+    assert message == "Invalid SQL: syntax error at end of input"
     assert "\x1b" not in message
     assert "\n" not in message
     assert "\r" not in message
@@ -629,9 +797,18 @@ def test_invalid_sql_names_the_parse_failure() -> None:
 @pytest.mark.parametrize(
     ("sql", "message"),
     (
-        ("SELECT 'unterminated", "Invalid SQL: Missing ' from 1:7"),
-        ('SELECT "unterminated', 'Invalid SQL: Missing " from 1:7'),
-        ("SELECT $$unterminated", "Invalid SQL: Missing $$ from 1:7"),
+        (
+            "SELECT 'unterminated",
+            "Invalid SQL: unterminated quoted string at or near \"'unterminated\", at index 7",
+        ),
+        (
+            'SELECT "unterminated',
+            "Invalid SQL: unterminated quoted identifier at or near \"\"unterminated\", at index 7",
+        ),
+        (
+            "SELECT $$unterminated",
+            "Invalid SQL: unterminated dollar-quoted string at or near \"$$unterminated\", at index 7",
+        ),
     ),
 )
 def test_tokenizer_failure_is_invalid_sql(sql: str, message: str) -> None:

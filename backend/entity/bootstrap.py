@@ -38,6 +38,7 @@ from backend.entity.ddl import (
     ENTITY_OWNER_ROLE,
     EXPOSURE_OWNER_ROLE,
     EXPOSURE_POLICY,
+    OPEN_EXPOSURE_OWNER_ROLE,
     OPEN_READER_ROLE,
     OWNER_POLICY,
     READER_ROLE,
@@ -58,6 +59,7 @@ __all__ = [
     "open_entity_sql_statements",
     "profile_page_statements",
     "retire_channel_reader_statements",
+    "retire_open_reader_statements",
     "role_statements",
     "run_bootstrap",
     "schema_statements",
@@ -121,7 +123,7 @@ def role_statements(
     specs = (
         (ENTITY_OWNER_ROLE, f"LOGIN {common} NOINHERIT", owner_password),
         (EXPOSURE_OWNER_ROLE, f"NOLOGIN {common} NOINHERIT", None),
-        (OPEN_READER_ROLE, f"NOLOGIN {common} NOINHERIT", None),
+        (OPEN_EXPOSURE_OWNER_ROLE, f"NOLOGIN {common} NOINHERIT", None),
         (ACL_OWNER_ROLE, f"NOLOGIN {common} NOINHERIT", None),
         (READER_ROLE, f"LOGIN {common} NOINHERIT", reader_password),
         (SIGNER_ROLE, f"LOGIN {common} NOINHERIT", signer_password),
@@ -141,8 +143,22 @@ def role_statements(
         f"{_literal(READER_IDLE_IN_TRANSACTION_TIMEOUT)}",
         f"GRANT {ident(EXPOSURE_OWNER_ROLE)} TO {ident(ENTITY_OWNER_ROLE)} "
         "WITH INHERIT FALSE, SET TRUE",
+        f"GRANT {ident(OPEN_EXPOSURE_OWNER_ROLE)} TO {ident(ENTITY_OWNER_ROLE)} "
+        "WITH INHERIT FALSE, SET TRUE",
     ]
     return statements
+
+
+def retire_open_reader_statements(existing: frozenset[str]) -> list[str]:
+    """Drop objects of the retired open-reader role in this database, then the role.
+
+    ``DROP ROLE`` is last. Apply it only when no other database still depends on
+    the role; :func:`_retire_open_reader` makes that check.
+    """
+    if OPEN_READER_ROLE not in existing:
+        return []
+    role = ident(OPEN_READER_ROLE)
+    return [f"DROP OWNED BY {role}", f"DROP ROLE {role}"]
 
 
 def retire_channel_reader_statements(existing: frozenset[str]) -> list[str]:
@@ -168,7 +184,7 @@ def database_statements(database: str, *, has_public_schema: bool) -> list[str]:
 def schema_statements() -> list[str]:
     owner = ident(ENTITY_OWNER_ROLE)
     exposure = ident(EXPOSURE_OWNER_ROLE)
-    open_reader = ident(OPEN_READER_ROLE)
+    open_owner = ident(OPEN_EXPOSURE_OWNER_ROLE)
     reader = ident(READER_ROLE)
     signer = ident(SIGNER_ROLE)
     data = ident(ENTITY_DATA_SCHEMA)
@@ -193,17 +209,16 @@ def schema_statements() -> list[str]:
         f"REVOKE ALL ON SCHEMA {data}, {access}, {entity_exposure}, {acl}, {change_log} FROM PUBLIC",
         f"REVOKE ALL ON SCHEMA {dataset} FROM PUBLIC",
         f"REVOKE ALL ON SCHEMA {data} FROM {reader}",
-        f"REVOKE ALL ON SCHEMA {entity_exposure} FROM {reader}",
         f"REVOKE ALL ON SCHEMA {dataset} FROM {reader}",
         f"REVOKE ALL ON SCHEMA {change_log} FROM {reader}",
         f"REVOKE ALL ON SCHEMA {data}, {access}, {entity_exposure}, {dataset}, {change_log} FROM {signer}",
-        f"REVOKE ALL ON SCHEMA {data}, {dataset}, {change_log} FROM {open_reader}",
-        f"GRANT USAGE ON SCHEMA {data} TO {exposure}",
+        f"GRANT USAGE ON SCHEMA {data} TO {exposure}, {open_owner}",
         f"GRANT USAGE, CREATE ON SCHEMA {access} TO {exposure}",
         f"GRANT USAGE, CREATE ON SCHEMA {entity_exposure} TO {exposure}",
+        f"GRANT USAGE, CREATE ON SCHEMA {entity_exposure} TO {open_owner}",
         f"GRANT USAGE ON SCHEMA {access} TO {reader}",
-        f"GRANT USAGE ON SCHEMA {access}, {entity_exposure}, {acl} TO {open_reader}",
-        f"GRANT USAGE ON SCHEMA {acl} TO {owner}, {exposure}, {reader}",
+        f"GRANT USAGE ON SCHEMA {entity_exposure} TO {reader}",
+        f"GRANT USAGE ON SCHEMA {acl} TO {owner}, {exposure}, {open_owner}, {reader}",
         f"REVOKE ALL ON SCHEMA {acl} FROM {signer}",
         f"GRANT USAGE ON SCHEMA {acl} TO {signer}",
     ]
@@ -227,8 +242,9 @@ _READER_FUNCTIONS = (
     "acl.mask_bucket(double precision, numeric)",
 )
 _PRIVATE_FUNCTIONS = ("acl.ctx_payload()", "acl.subject_id()")
-_OPEN_READER_FUNCTIONS = (
+_RETIRED_SQL_SIG = (
     "acl.sql_sig_ok(text, bigint, integer, text, text, text[], bytea)",
+    "acl.sql_sig_ok(text, bigint, text, text, text[], bytea)",
 )
 _OWNER_FUNCTIONS = (
     "acl.install_key(text, bytea)",
@@ -457,45 +473,6 @@ BEGIN
 END
 $fn$
 """,
-    f"""
-CREATE OR REPLACE FUNCTION acl.sql_sig_ok(
-  p_kid text,
-  p_exp bigint,
-  p_limit integer,
-  p_open_sql text,
-  p_barrier_sql text,
-  p_views text[],
-  p_sig bytea
-) RETURNS boolean
-LANGUAGE plpgsql {_GUARD} AS $fn$
-DECLARE
-  signing_secret bytea;
-  msg text;
-BEGIN
-  IF p_kid IS NULL OR p_exp IS NULL OR p_limit IS NULL OR p_limit < 1
-     OR p_open_sql IS NULL OR p_barrier_sql IS NULL OR p_views IS NULL OR p_sig IS NULL THEN
-    RETURN false;
-  END IF;
-  IF p_exp::numeric <= extract(epoch FROM now()) THEN
-    RETURN false;
-  END IF;
-  SELECT k.secret INTO signing_secret
-  FROM acl.signing_keys AS k WHERE k.kid = p_kid;
-  IF signing_secret IS NULL THEN
-    RETURN false;
-  END IF;
-  msg := p_kid
-    || ':' || p_exp::text
-    || ':' || p_limit::text
-    || ':' || encode(acl.digest(convert_to(p_open_sql, 'UTF8'), 'sha256'), 'hex')
-    || ':' || encode(acl.digest(convert_to(p_barrier_sql, 'UTF8'), 'sha256'), 'hex')
-    || ':' || coalesce(array_to_string(p_views, ','), '');
-  RETURN acl.hmac(convert_to(msg, 'UTF8'), signing_secret, 'sha256') = p_sig;
-EXCEPTION WHEN OTHERS THEN
-  RETURN false;
-END
-$fn$
-""",
 )
 
 
@@ -526,26 +503,24 @@ def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
         f"REVOKE ALL ON ALL TABLES IN SCHEMA {acl} FROM {ident(SIGNER_ROLE)}",
         f"REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {acl} FROM PUBLIC",
         f"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {acl} TO {acl_owner}",
-        "DROP FUNCTION IF EXISTS acl.sql_sig_ok(text, bigint, text, text, text[], bytea)",
+        *(f"DROP FUNCTION IF EXISTS {signature}" for signature in _RETIRED_SQL_SIG),
     ]
     statements += [body.strip() for body in _FUNCTION_BODIES]
     for signature in (
         *_PRIVATE_FUNCTIONS,
-        *_OPEN_READER_FUNCTIONS,
         *_READER_FUNCTIONS,
         *_OWNER_FUNCTIONS,
     ):
         statements.append(f"ALTER FUNCTION {signature} OWNER TO {acl_owner}")
         statements.append(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
-    readers = f"{ident(EXPOSURE_OWNER_ROLE)}, {ident(READER_ROLE)}"
-    open_reader = ident(OPEN_READER_ROLE)
+    readers = (
+        f"{ident(EXPOSURE_OWNER_ROLE)}, {ident(OPEN_EXPOSURE_OWNER_ROLE)}, "
+        f"{ident(READER_ROLE)}"
+    )
     for signature in _PRIVATE_FUNCTIONS:
-        statements.append(f"REVOKE EXECUTE ON FUNCTION {signature} FROM {readers}, {open_reader}")
-    for signature in _OPEN_READER_FUNCTIONS:
         statements.append(f"REVOKE EXECUTE ON FUNCTION {signature} FROM {readers}")
-        statements.append(f"GRANT EXECUTE ON FUNCTION {signature} TO {open_reader}")
     for signature in _READER_FUNCTIONS:
-        statements.append(f"GRANT EXECUTE ON FUNCTION {signature} TO {readers}, {open_reader}")
+        statements.append(f"GRANT EXECUTE ON FUNCTION {signature} TO {readers}")
     for signature in _OWNER_FUNCTIONS:
         statements.append(
             f"GRANT EXECUTE ON FUNCTION {signature} TO {ident(ENTITY_OWNER_ROLE)}"
@@ -556,7 +531,6 @@ def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     )
     for signature in (
         *_PRIVATE_FUNCTIONS,
-        *_OPEN_READER_FUNCTIONS,
         *_READER_FUNCTIONS,
         "acl.install_key(text, bytea)",
     ):
@@ -568,7 +542,8 @@ def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     return statements
 
 
-# psycopg treats "%" as a placeholder, so each LIKE percent in this body is "%%".
+# Literal percents are written once. Bootstrap executes these strings with no
+# client placeholders, so "%" is not doubled.
 _PROFILE_PAGE_SQL = r"""
 CREATE OR REPLACE FUNCTION entity_access.profile_filter(
   p_view regclass,
@@ -716,13 +691,13 @@ BEGIN
     END IF;
     expr := 'replace(replace(replace($1 #>> '
       || pg_catalog.quote_literal(path_lit)
-      || ', E''\\'', E''\\\\''), ''%%'', E''\\%%''), ''_'', E''\\_'')';
+      || ', E''\\'', E''\\\\''), ''%'', E''\\%''), ''_'', E''\\_'')';
     IF op = 'contains' THEN
-      expr := page_col || ' ILIKE (''%%'' || ' || expr || ' || ''%%'') ESCAPE E''\\''';
+      expr := page_col || ' ILIKE (''%'' || ' || expr || ' || ''%'') ESCAPE E''\\''';
     ELSIF op = 'starts_with' THEN
-      expr := page_col || ' ILIKE (' || expr || ' || ''%%'') ESCAPE E''\\''';
+      expr := page_col || ' ILIKE (' || expr || ' || ''%'') ESCAPE E''\\''';
     ELSE
-      expr := page_col || ' ILIKE (''%%'' || ' || expr || ') ESCAPE E''\\''';
+      expr := page_col || ' ILIKE (''%'' || ' || expr || ') ESCAPE E''\\''';
     END IF;
     RETURN QUERY SELECT expr, 1, 0;
     RETURN;
@@ -1096,125 +1071,11 @@ def profile_page_statements() -> list[str]:
     return statements
 
 
-# psycopg treats "%" as a placeholder, so each literal percent in this body is "%%".
-_OPEN_ENTITY_SQL_FN = """
-CREATE OR REPLACE FUNCTION entity_access.open_entity_sql(
-  p_open_sql text,
-  p_barrier_sql text,
-  p_views text[],
-  p_limit integer,
-  p_kid text,
-  p_exp bigint,
-  p_sig bytea
-) RETURNS SETOF record
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-SET row_security = on
-AS $fn$
-DECLARE
-  v text;
-  barrier_oid regclass;
-  open_oid regclass;
-  gate_oid regclass;
-  kind "char";
-  nsp text;
-  rel_owner text;
-  gate_ok boolean;
-  use_open boolean := true;
-BEGIN
-  IF pg_catalog.current_setting('transaction_read_only') IS DISTINCT FROM 'on' THEN
-    RAISE EXCEPTION 'entity sql requires a read-only transaction' USING ERRCODE = '25006';
-  END IF;
-  IF p_limit IS NULL OR p_limit < 1 THEN
-    RAISE EXCEPTION 'entity sql limit must be positive' USING ERRCODE = '22023';
-  END IF;
-  IF NOT acl.sql_sig_ok(p_kid, p_exp, p_limit, p_open_sql, p_barrier_sql, p_views, p_sig) THEN
-    RAISE EXCEPTION 'entity sql signature is invalid' USING ERRCODE = '42501';
-  END IF;
-  IF p_views IS NULL OR pg_catalog.cardinality(p_views) = 0 THEN
-    use_open := false;
-  ELSE
-    FOREACH v IN ARRAY p_views LOOP
-      IF v IS NULL OR v !~ '^[A-Za-z_][A-Za-z0-9_]*%%$' THEN
-        RAISE EXCEPTION 'profile view name is not an identifier' USING ERRCODE = '22023';
-      END IF;
-      barrier_oid := pg_catalog.to_regclass('entity_access.' || pg_catalog.quote_ident(v));
-      IF barrier_oid IS NULL THEN
-        RAISE EXCEPTION 'profile view %% does not exist', v USING ERRCODE = '42P01';
-      END IF;
-      SELECT c.relkind, n.nspname, r.rolname
-        INTO kind, nsp, rel_owner
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-      WHERE c.oid = barrier_oid;
-      IF kind IS DISTINCT FROM 'v'
-         OR nsp IS DISTINCT FROM 'entity_access'
-         OR rel_owner IS DISTINCT FROM 'refraq_exposure_owner' THEN
-        RAISE EXCEPTION 'view is not an exposure profile' USING ERRCODE = '42501';
-      END IF;
-      IF NOT pg_catalog.has_table_privilege(session_user, barrier_oid, 'SELECT') THEN
-        RAISE EXCEPTION 'profile view is not selectable' USING ERRCODE = '42501';
-      END IF;
-      open_oid := pg_catalog.to_regclass('entity_exposure.' || pg_catalog.quote_ident(v));
-      gate_oid := pg_catalog.to_regclass('entity_exposure.' || pg_catalog.quote_ident(v || '__gate'));
-      IF open_oid IS NULL OR gate_oid IS NULL THEN
-        use_open := false;
-        EXIT;
-      END IF;
-      SELECT c.relkind, n.nspname, r.rolname
-        INTO kind, nsp, rel_owner
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-      WHERE c.oid = open_oid;
-      IF kind IS DISTINCT FROM 'v'
-         OR nsp IS DISTINCT FROM 'entity_exposure'
-         OR rel_owner IS DISTINCT FROM 'refraq_exposure_owner' THEN
-        RAISE EXCEPTION 'companion exposure view is invalid' USING ERRCODE = '42501';
-      END IF;
-      SELECT c.relkind, n.nspname, r.rolname
-        INTO kind, nsp, rel_owner
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-      JOIN pg_catalog.pg_roles r ON r.oid = c.relowner
-      WHERE c.oid = gate_oid;
-      IF kind IS DISTINCT FROM 'v'
-         OR nsp IS DISTINCT FROM 'entity_exposure'
-         OR rel_owner IS DISTINCT FROM 'refraq_exposure_owner' THEN
-        RAISE EXCEPTION 'companion gate view is invalid' USING ERRCODE = '42501';
-      END IF;
-      EXECUTE 'SELECT ok FROM entity_exposure.' || pg_catalog.quote_ident(v || '__gate')
-        INTO gate_ok;
-      IF gate_ok IS NOT TRUE THEN
-        use_open := false;
-        EXIT;
-      END IF;
-    END LOOP;
-  END IF;
-  IF use_open THEN
-    RETURN QUERY EXECUTE 'SELECT * FROM (' || p_open_sql || ') AS _q LIMIT ' || p_limit::text;
-  ELSE
-    RETURN QUERY EXECUTE 'SELECT * FROM (' || p_barrier_sql || ') AS _q LIMIT ' || p_limit::text;
-  END IF;
-  RETURN;
-END
-$fn$
-""".strip()
-
-
 def open_entity_sql_statements() -> list[str]:
-    """Least-privilege set-returning executor for signed non-row-dependent Entity SQL."""
-    open_reader = ident(OPEN_READER_ROLE)
-    reader = ident(READER_ROLE)
-    sig = "entity_access.open_entity_sql(text, text, text[], integer, text, bigint, bytea)"
+    """Drop the retired set-returning Entity SQL executor. Idempotent."""
     return [
+        "DROP FUNCTION IF EXISTS entity_access.open_entity_sql(text, text, text[], integer, text, bigint, bytea)",
         "DROP FUNCTION IF EXISTS entity_access.open_entity_sql(text, text, text[], text, bigint, bytea)",
-        _OPEN_ENTITY_SQL_FN,
-        f"ALTER FUNCTION {sig} OWNER TO {open_reader}",
-        f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC",
-        f"GRANT EXECUTE ON FUNCTION {sig} TO {reader}",
     ]
 
 
@@ -1375,6 +1236,7 @@ def _converge(
                 "names": [
                     ENTITY_OWNER_ROLE,
                     EXPOSURE_OWNER_ROLE,
+                    OPEN_EXPOSURE_OWNER_ROLE,
                     OPEN_READER_ROLE,
                     ACL_OWNER_ROLE,
                     READER_ROLE,
@@ -1399,6 +1261,9 @@ def _converge(
     )
     _apply(conn, database_statements(database, has_public_schema=has_public))
     _apply(conn, schema_statements())
+    _apply(conn, open_entity_sql_statements())
+    _retire_legacy_exposure(conn)
+    _retire_open_reader(conn, existing)
     pgcrypto_schema = conn.execute(
         text(
             "SELECT n.nspname FROM pg_extension e "
@@ -1407,8 +1272,6 @@ def _converge(
     ).scalar()
     _apply(conn, acl_statements(pgcrypto_schema=pgcrypto_schema))
     _apply(conn, profile_page_statements())
-    _apply(conn, open_entity_sql_statements())
-    _grant_existing_exposure_views(conn)
     relations = _legacy_relations(conn, legacy_schema)
     occupied = frozenset(_relation_names(conn, ENTITY_DATA_SCHEMA, ("r", "v", "m", "p", "f")))
     _apply(conn, move_statements(legacy_schema, relations, occupied=occupied))
@@ -1424,30 +1287,74 @@ def _converge(
     )
 
 
-def _apply(conn: Connection, statements: list[str]) -> None:
-    # exec_driver_sql does not bind ":name". psycopg still treats "%" as a
-    # placeholder, so a literal percent in a statement is written "%%".
-    for sql in statements:
-        conn.exec_driver_sql(sql)
-
-
-def _grant_existing_exposure_views(conn: Connection) -> None:
-    """Ensure refraq_open_reader can fall back to pre-existing barrier views."""
-    views = conn.execute(
+def _retire_open_reader(conn: Connection, existing: frozenset[str]) -> None:
+    """Drop this database's open-reader objects. Drop the role when nothing else uses it."""
+    statements = retire_open_reader_statements(existing)
+    if not statements:
+        return
+    _apply(conn, statements[:1])
+    role = ident(OPEN_READER_ROLE)
+    elsewhere = conn.execute(
         text(
-            "SELECT c.relname FROM pg_class c "
+            "SELECT count(*) FROM pg_catalog.pg_shdepend dependency "
+            "WHERE dependency.refclassid = 'pg_catalog.pg_authid'::regclass "
+            "AND dependency.refobjid = ("
+            "SELECT oid FROM pg_catalog.pg_authid WHERE rolname = :role) "
+            "AND dependency.dbid IS NOT NULL "
+            "AND dependency.dbid <> ("
+            "SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())"
+        ),
+        {"role": OPEN_READER_ROLE},
+    ).scalar_one()
+    if int(elsewhere or 0) != 0:
+        return
+    members = conn.execute(
+        text(
+            "SELECT member.rolname "
+            "FROM pg_catalog.pg_auth_members membership "
+            "JOIN pg_catalog.pg_roles granted ON granted.oid = membership.roleid "
+            "JOIN pg_catalog.pg_roles member ON member.oid = membership.member "
+            "WHERE granted.rolname = :role"
+        ),
+        {"role": OPEN_READER_ROLE},
+    ).scalars()
+    _apply(conn, [f"REVOKE {role} FROM {ident(str(name))}" for name in members])
+    _apply(conn, statements[1:])
+
+
+def _apply(conn: Connection, statements: list[str]) -> None:
+    """Run parameterless DDL. ``%`` stays literal; psycopg is not given parameters."""
+    if not statements:
+        return
+    dbapi = conn.connection.dbapi_connection
+    assert dbapi is not None
+    with dbapi.cursor() as cursor:
+        for sql in statements:
+            cursor.execute(sql)
+
+
+def _retire_legacy_exposure(conn: Connection) -> None:
+    """Drop companion views left by the set-returning executor.
+
+    Gate views and exposure views owned by the barrier-view owner are the old
+    shape. Views owned by ``refraq_open_exposure_owner`` stay.
+    """
+    rows = conn.execute(
+        text(
+            "SELECT c.relname, r.rolname FROM pg_class c "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
             "JOIN pg_roles r ON r.oid = c.relowner "
-            "WHERE n.nspname = :schema AND c.relkind = 'v' AND r.rolname = :owner "
+            "WHERE n.nspname = :schema AND c.relkind = 'v' "
             "ORDER BY c.relname"
         ),
-        {"schema": ENTITY_ACCESS_SCHEMA, "owner": EXPOSURE_OWNER_ROLE},
-    ).scalars()
-    open_reader = ident(OPEN_READER_ROLE)
-    for name in views:
-        conn.exec_driver_sql(
-            f"GRANT SELECT ON {qualified_table(ENTITY_ACCESS_SCHEMA, str(name))} TO {open_reader}"
-        )
+        {"schema": ENTITY_EXPOSURE_SCHEMA},
+    )
+    drops = [
+        f"DROP VIEW IF EXISTS {qualified_table(ENTITY_EXPOSURE_SCHEMA, str(name))}"
+        for name, owner in rows
+        if str(name).endswith("__gate") or str(owner) == EXPOSURE_OWNER_ROLE
+    ]
+    _apply(conn, drops)
 
 
 def _relation_names(conn: Connection, schema: str, kinds: tuple[str, ...]) -> list[str]:

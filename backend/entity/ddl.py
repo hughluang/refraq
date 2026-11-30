@@ -20,6 +20,7 @@ __all__ = [
     "ENTITY_OWNER_ROLE",
     "EXPOSURE_OWNER_ROLE",
     "EXPOSURE_POLICY",
+    "OPEN_EXPOSURE_OWNER_ROLE",
     "OPEN_READER_ROLE",
     "OWNER_POLICY",
     "READER_ROLE",
@@ -63,6 +64,9 @@ ENTITY_SCHEMAS = (
 
 ENTITY_OWNER_ROLE = "refraq_entity_owner"
 EXPOSURE_OWNER_ROLE = "refraq_exposure_owner"
+# Owns unbarriered companion views. Table RLS, not a barrier view, gates rows.
+OPEN_EXPOSURE_OWNER_ROLE = "refraq_open_exposure_owner"
+# Retired login-less role from the set-returning Entity SQL executor.
 OPEN_READER_ROLE = "refraq_open_reader"
 ACL_OWNER_ROLE = "refraq_acl_owner"
 READER_ROLE = "refraq_reader"
@@ -154,6 +158,8 @@ def table_security_statements(schema: str, table: str) -> list[str]:
         f"CREATE POLICY {ident(OWNER_POLICY)} ON {q} AS PERMISSIVE "
         f"FOR ALL TO {ident(ENTITY_OWNER_ROLE)} USING (true) WITH CHECK (true)",
         f"GRANT SELECT ON {q} TO {ident(EXPOSURE_OWNER_ROLE)}",
+        # No blanket policy for this role: each open shape adds its own USING clause.
+        f"GRANT SELECT ON {q} TO {ident(OPEN_EXPOSURE_OWNER_ROLE)}",
     ]
 
 

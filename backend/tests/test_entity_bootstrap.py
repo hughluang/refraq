@@ -12,6 +12,7 @@ from backend.entity.bootstrap import (
     open_entity_sql_statements,
     profile_page_statements,
     retire_channel_reader_statements,
+    retire_open_reader_statements,
     role_statements,
     schema_statements,
     secure_existing_table_statements,
@@ -21,6 +22,7 @@ from backend.entity.ddl import (
     ENTITY_OWNER_ROLE,
     ENTITY_SCHEMAS,
     EXPOSURE_OWNER_ROLE,
+    OPEN_EXPOSURE_OWNER_ROLE,
     OPEN_READER_ROLE,
     READER_ROLE,
     ident,
@@ -65,10 +67,12 @@ def test_schema_statements_hide_entity_data_from_the_reader() -> None:
     for name in ENTITY_SCHEMAS:
         assert f"CREATE SCHEMA IF NOT EXISTS {ident(name)}" in sql
     assert f'REVOKE ALL ON SCHEMA "entity_data" FROM "{READER_ROLE}"' in sql
-    assert f'REVOKE ALL ON SCHEMA "entity_data", "channel_dataset", "entity_change_log" FROM "{OPEN_READER_ROLE}"' in sql
-    assert f'REVOKE ALL ON SCHEMA "entity_exposure" FROM "{READER_ROLE}"' in sql
+    assert f'GRANT USAGE ON SCHEMA "entity_exposure" TO "{READER_ROLE}"' in sql
+    assert f'GRANT USAGE ON SCHEMA "entity_data" TO "{EXPOSURE_OWNER_ROLE}", "{OPEN_EXPOSURE_OWNER_ROLE}"' in sql
+    assert f'GRANT USAGE, CREATE ON SCHEMA "entity_exposure" TO "{OPEN_EXPOSURE_OWNER_ROLE}"' in sql
     assert f'GRANT USAGE ON SCHEMA "entity_access" TO "{READER_ROLE}"' in sql
-    assert f'GRANT USAGE ON SCHEMA "entity_access", "entity_exposure", "acl" TO "{OPEN_READER_ROLE}"' in sql
+    assert f'GRANT USAGE ON SCHEMA "acl" TO "{ENTITY_OWNER_ROLE}", "{EXPOSURE_OWNER_ROLE}", "{OPEN_EXPOSURE_OWNER_ROLE}", "{READER_ROLE}"' in sql
+    assert OPEN_READER_ROLE not in sql
     assert "refraq_channel_reader" not in sql
     assert 'CREATE ON SCHEMA "entity_data"' not in sql
 
@@ -109,14 +113,13 @@ def test_acl_statements_are_definer_stable_and_fail_closed() -> None:
     assert not any(
         stmt.startswith("GRANT EXECUTE ON FUNCTION acl.ctx_payload()") for stmt in sql
     )
-    sig_ok_grant = next(
-        stmt
-        for stmt in sql
-        if stmt.startswith("GRANT EXECUTE ON FUNCTION acl.sql_sig_ok(")
+    assert not any("sql_sig_ok" in stmt and stmt.startswith("CREATE ") for stmt in sql)
+    assert any(stmt.startswith("DROP FUNCTION IF EXISTS acl.sql_sig_ok(") for stmt in sql)
+    grant_active = next(
+        stmt for stmt in sql if stmt.startswith("GRANT EXECUTE ON FUNCTION acl.grant_active(")
     )
-    assert OPEN_READER_ROLE in sig_ok_grant
-    assert READER_ROLE not in sig_ok_grant
-    assert EXPOSURE_OWNER_ROLE not in sig_ok_grant
+    assert OPEN_EXPOSURE_OWNER_ROLE in grant_active
+    assert READER_ROLE in grant_active
     assert f'OWNER TO "{ACL_OWNER_ROLE}"' in text
     moved = "\n".join(acl_statements(pgcrypto_schema="public"))
     assert "ALTER EXTENSION pgcrypto SET SCHEMA \"acl\"" in moved
@@ -154,15 +157,17 @@ def test_profile_page_is_definer_and_granted_only_to_the_reader() -> None:
     )
 
 
-def test_open_entity_sql_is_owned_by_open_reader_and_granted_to_reader() -> None:
+def test_open_entity_sql_is_retired() -> None:
     sql = open_entity_sql_statements()
-    text = "\n".join(sql)
-    assert "SECURITY DEFINER" in text
-    assert "RETURNS SETOF record" in text
-    assert "RETURN QUERY EXECUTE" in text
-    assert "acl.sql_sig_ok(" in text
-    assert f'OWNER TO "{OPEN_READER_ROLE}"' in text
-    assert f'GRANT EXECUTE ON FUNCTION entity_access.open_entity_sql(text, text, text[], integer, text, bigint, bytea) TO "{READER_ROLE}"' in text
+    assert sql == [
+        "DROP FUNCTION IF EXISTS entity_access.open_entity_sql(text, text, text[], integer, text, bigint, bytea)",
+        "DROP FUNCTION IF EXISTS entity_access.open_entity_sql(text, text, text[], text, bigint, bytea)",
+    ]
+    assert retire_open_reader_statements(frozenset()) == []
+    assert retire_open_reader_statements(frozenset({OPEN_READER_ROLE})) == [
+        f'DROP OWNED BY "{OPEN_READER_ROLE}"',
+        f'DROP ROLE "{OPEN_READER_ROLE}"',
+    ]
 
 
 def test_move_and_secure_statements() -> None:
@@ -191,3 +196,5 @@ def test_move_and_secure_statements() -> None:
     assert 'TO "refraq_exposure_owner" USING (true)' in secured
     assert 'FOR ALL TO "refraq_entity_owner"' in secured
     assert 'OWNER TO "refraq_entity_owner"' in secured
+    assert f'GRANT SELECT ON "entity_data"."stem__v1__0123456789abcdef" TO "{OPEN_EXPOSURE_OWNER_ROLE}"' in secured
+    assert "refraq_open_exposure_owner\" USING (true)" not in secured

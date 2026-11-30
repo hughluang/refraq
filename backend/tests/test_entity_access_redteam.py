@@ -229,6 +229,7 @@ def test_customer_channels_share_one_shape() -> None:
         None,
         outcome,
         policy.revision,
+        page_limit_max=100,
     )
     assert [item["name"] for item in preview["attributes"]] == names
     projected = project_subject(compiled, policy, people["liu"], _rows())
