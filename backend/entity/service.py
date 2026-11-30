@@ -59,6 +59,7 @@ from backend.entity.lifecycle import (
     entity_list_status,
     ever_published,
     is_deprecated,
+    latest_published_of,
     status_filter_selection,
 )
 from backend.entity.present import entity_out, version_out
@@ -94,10 +95,12 @@ from backend.entity.table_name import (
     table_present,
 )
 from backend.entity.validate import (
+    TITLE_ATTRIBUTE_TYPES,
     bind_reference_self,
     require_reference_targets,
     require_table_name,
     validate_shape,
+    validate_title_attribute,
 )
 from backend.jobs.store import get_job_store
 
@@ -122,6 +125,7 @@ __all__ = [
     "require_entity",
     "require_version",
     "set_entity_domain",
+    "set_entity_title_attribute",
 ]
 
 _VERSION_ID_ATTEMPTS = 5
@@ -175,7 +179,9 @@ def _project_entity(
     channel_links: EntityChannelLinkSummary | None = None,
 ) -> dict[str, Any]:
     if see_physical is None:
-        _visible, see_physical, _names = _definition(user, entity.id)
+        _visible, see_physical, visible_names = _definition(user, entity.id)
+    else:
+        visible_names = None
     physical = None
     alignment = None
     if current is not None:
@@ -195,6 +201,7 @@ def _project_entity(
         domain_ref=domain_ref,
         domain_loaded=domain_loaded,
         channel_links=channel_links,
+        visible_attribute_names=visible_names,
     )
 
 
@@ -543,6 +550,7 @@ def create_entity(
     table_name: str,
     name: str,
     description: str,
+    title_attribute: str | None = None,
     attributes: list[AttributeRecord],
     actor_user_id: str | None,
     actor_token_id: str | None,
@@ -559,6 +567,7 @@ def create_entity(
         require_domain_exists(domain_id)
     entity_id = new_entity_id()
     attrs = _require_writable_shape(attributes, entity_id=entity_id, previous=[])
+    cleaned_title_attribute = validate_title_attribute(title_attribute, attrs)
     now = utc_now()
     entity = BusinessEntityRecord(
         id=entity_id,
@@ -569,6 +578,7 @@ def create_entity(
         created_at=now,
         updated_at=now,
         domain_id=domain_id,
+        title_attribute=cleaned_title_attribute,
     )
 
     requested_tag_ids = list(tag_ids or [])
@@ -623,6 +633,8 @@ def patch_entity(
     entity_id: str,
     name: str | None,
     description: str | None,
+    title_attribute: str | None = None,
+    title_attribute_set: bool = False,
     attributes: list[AttributeRecord] | None = None,
     actor_user_id: str | None,
     actor_token_id: str | None,
@@ -676,6 +688,22 @@ def patch_entity(
         new_enabled != current.change_log_enabled
         or new_retention != current.change_log_retention_days
     )
+    new_title_attribute = entity.title_attribute
+    if title_attribute_set:
+        cleaned_title = validate_title_attribute(title_attribute, proposed.attributes)
+        if cleaned_title != entity.title_attribute:
+            changed_fields.append("title_attribute")
+            new_title_attribute = cleaned_title
+    elif (
+        shape_changed
+        and entity.title_attribute is not None
+        and not any(
+            attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
+            for attr in proposed.attributes
+        )
+    ):
+        changed_fields.append("title_attribute")
+        new_title_attribute = None
     if not changed_fields and not shape_changed and not log_changed:
         return _project_entity(entity, current, include_inbound=True)
     store = get_entity_store()
@@ -686,6 +714,7 @@ def patch_entity(
             entity,
             name=new_name,
             description=new_description,
+            title_attribute=new_title_attribute,
             updated_at=now,
         )
         if changed_fields
@@ -1035,6 +1064,51 @@ def set_entity_domain(
     )[0]
     current = store.current_version(entity.id)
     return _project_entity(entity, current, include_inbound=False, user=user)
+
+
+def set_entity_title_attribute(
+    entity_id: str,
+    *,
+    title_attribute: str | None,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+    user: UserRecord | None = None,
+) -> dict[str, Any]:
+    entity = require_entity(entity_id)
+    if user is not None and not _sees_every_definition(user):
+        _require_visible(user, entity_id)
+    if is_deprecated(entity):
+        raise EntityDeprecated()
+    store = get_entity_store()
+    versions = store.list_all_versions(entity_id)
+    head = (
+        latest_published_of(versions)
+        if ever_published(versions)
+        else current_version_of(versions)
+    )
+    attrs = head.attributes if head is not None else []
+    cleaned = validate_title_attribute(title_attribute, attrs)
+
+    def _audit_title(session: Any, updated: BusinessEntityRecord) -> None:
+        persist_audit_event(
+            actor_user_id=actor_user_id,
+            actor_token_id=actor_token_id,
+            resource_type="entity",
+            resource_id=updated.id,
+            action="entity.title_attribute_set",
+            result="success",
+            detail={"title_attribute": cleaned},
+            session=session,
+        )
+
+    updated = store.set_title_attribute(
+        entity_id,
+        title_attribute=cleaned,
+        now=utc_now(),
+        after=_audit_title,
+    )
+    current = current_version_of(versions)
+    return _project_entity(updated, current, include_inbound=False, user=user)
 
 
 def bulk_set_entity_domain(

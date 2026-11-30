@@ -27,13 +27,14 @@ import {
   narrowBody,
   type DataSchemaBody,
 } from "./accessLogic";
-import type { DataSchema } from "./accessTypes";
+import type { DataReferenceMap, DataSchema } from "./accessTypes";
 import { EntityDataColumns, EntityDataResults } from "./EntityDataResults";
 import { stringifyEntityDataJson } from "./entityDataJson";
 import { EntityDataQueryControls } from "./EntityDataQueryControls";
 import { compileDataQuery, EMPTY_DATA_QUERY, writeDataQuery } from "./entityDataQuery";
 import {
   changeDataPage,
+  changeDataRow,
   clearDataOptions,
   readDataLocation,
   updateDataLocation,
@@ -309,6 +310,7 @@ function ScopedData({
   const [result, setResult] = useState<{
     items: Record<string, unknown>[];
     total: number;
+    references?: DataReferenceMap;
     request: string;
   } | null>(null);
   const [busy, setBusy] = useState(ready);
@@ -329,6 +331,7 @@ function ScopedData({
   useEffect(() => setRejected(null), [search, fields]);
   const rows = result?.request === requestKey ? result.items : [];
   const total = result?.request === requestKey ? result.total : 0;
+  const references = result?.request === requestKey ? result.references : undefined;
 
   const fail = useCallback(
     (err: unknown) => {
@@ -367,15 +370,26 @@ function ScopedData({
     let current = true;
     setBusy(true);
     setFailure(false);
-    void queryDataRows(tableName, { ...body, ...narrow })
+    void queryDataRows(tableName, { ...body, ...narrow, resolve_references: true })
       .then((page) => {
         if (!current) return;
-        const lastPage = Math.max(1, pageCountOf(page.total, options.size));
+        if (page.total == null) {
+          setFailure(true);
+          setBusy(false);
+          return;
+        }
+        const pageTotal = page.total;
+        const lastPage = Math.max(1, pageCountOf(pageTotal, options.size));
         if (options.page > lastPage) {
           changeDataPage(lastPage);
           return;
         }
-        setResult({ items: page.items, total: page.total, request: requestKey });
+        setResult({
+          items: page.items,
+          total: pageTotal,
+          references: page.references,
+          request: requestKey,
+        });
         setBusy(false);
       })
       .catch((err: unknown) => {
@@ -484,10 +498,13 @@ function ScopedData({
             ])}
             schema={schema}
             rows={rows}
+            references={references}
             tableName={tableName}
             narrow={narrow}
             visibleFields={fields}
             sort={options.sort}
+            initialRowId={options.dataRow}
+            onOpenRow={changeDataRow}
             onDetailError={fail}
             onSort={(sort) =>
               updateDataLocation((params) => {

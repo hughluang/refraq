@@ -53,6 +53,7 @@ class BusinessEntityRecord:
     created_at: datetime
     updated_at: datetime
     domain_id: str | None = None
+    title_attribute: str | None = None
 
 
 @dataclass

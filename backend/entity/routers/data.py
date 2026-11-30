@@ -82,7 +82,7 @@ async def http_get(
     request: Request,
     user: UserRecord = Depends(require_permission("entity:data_read")),
 ) -> dict[str, Any]:
-    return {"row": data_service.get_row(table_name, await _json_object(request), user)}
+    return data_service.get_row_response(table_name, await _json_object(request), user)
 
 
 @router.post("/entities/{table_name}/update")

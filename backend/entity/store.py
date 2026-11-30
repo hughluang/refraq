@@ -102,6 +102,15 @@ class EntityStore(Protocol):
         after: Callable[[Session | None, list[BusinessEntityRecord]], None] | None = None,
     ) -> list[BusinessEntityRecord]: ...
 
+    def set_title_attribute(
+        self,
+        entity_id: str,
+        *,
+        title_attribute: str | None,
+        now: datetime,
+        after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+    ) -> BusinessEntityRecord: ...
+
     def save_entity_and_version(
         self,
         entity: BusinessEntityRecord,
@@ -338,6 +347,32 @@ class MemoryEntityStore:
                     self._entities.update(snapshots)
                     raise
             return [_clone_entity(self._entities[eid]) for eid in ordered_ids]
+
+    def set_title_attribute(
+        self,
+        entity_id: str,
+        *,
+        title_attribute: str | None,
+        now: datetime,
+        after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+    ) -> BusinessEntityRecord:
+        with self._lock:
+            current = self._entities.get(entity_id)
+            if current is None:
+                raise EntityNotFound()
+            if current.title_attribute == title_attribute:
+                return _clone_entity(current)
+            updated = _clone_entity(current)
+            updated.title_attribute = title_attribute
+            updated.updated_at = now
+            self._entities[entity_id] = updated
+            if after is not None:
+                try:
+                    after(None, _clone_entity(updated))
+                except Exception:
+                    self._entities[entity_id] = current
+                    raise
+            return _clone_entity(updated)
 
     def save_entity_and_version(
         self,
@@ -725,6 +760,32 @@ class SqlEntityStore:
                 after(session, changed_records)
             return [_entity_from_row(by_id[eid]) for eid in ordered_ids]
 
+    def set_title_attribute(
+        self,
+        entity_id: str,
+        *,
+        title_attribute: str | None,
+        now: datetime,
+        after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+    ) -> BusinessEntityRecord:
+        with session_scope() as session:
+            row = session.scalar(
+                select(BusinessEntityRow)
+                .where(BusinessEntityRow.id == entity_id)
+                .with_for_update()
+            )
+            if row is None:
+                raise EntityNotFound()
+            if row.title_attribute == title_attribute:
+                return _entity_from_row(row)
+            row.title_attribute = title_attribute
+            row.updated_at = now
+            session.flush()
+            record = _entity_from_row(row)
+            if after is not None:
+                after(session, record)
+            return record
+
     def save_entity_and_version(
         self,
         entity: BusinessEntityRecord,
@@ -829,6 +890,7 @@ class SqlEntityStore:
 def _write_entity_row(row: BusinessEntityRow, entity: BusinessEntityRecord) -> None:
     row.name = entity.name
     row.description = entity.description
+    row.title_attribute = entity.title_attribute
     row.deprecated_at = entity.deprecated_at
     row.domain_id = entity.domain_id
     row.updated_at = entity.updated_at
@@ -928,6 +990,7 @@ def _clone_entity(record: BusinessEntityRecord) -> BusinessEntityRecord:
         created_at=record.created_at,
         updated_at=record.updated_at,
         domain_id=record.domain_id,
+        title_attribute=record.title_attribute,
     )
 
 
@@ -941,6 +1004,7 @@ def _entity_from_row(row: BusinessEntityRow) -> BusinessEntityRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         domain_id=row.domain_id,
+        title_attribute=row.title_attribute,
     )
 
 
@@ -950,6 +1014,7 @@ def _entity_to_row(record: BusinessEntityRecord) -> BusinessEntityRow:
         table_name=record.table_name,
         name=record.name,
         description=record.description,
+        title_attribute=record.title_attribute,
         deprecated_at=record.deprecated_at,
         domain_id=record.domain_id,
         created_at=record.created_at,

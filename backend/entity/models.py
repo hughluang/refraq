@@ -31,6 +31,7 @@ class BusinessEntityRow(Base):
     table_name: Mapped[str] = mapped_column(String(63), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    title_attribute: Mapped[str | None] = mapped_column(String(63), nullable=True)
     deprecated_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     domain_id: Mapped[str | None] = mapped_column(
         String(64),

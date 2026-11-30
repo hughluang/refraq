@@ -88,3 +88,105 @@
 .detailField dd[data-json] {
   font-family: var(--mantine-font-family-monospace);
 }
+
+.refCellButton,
+.drawerRefLink {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--mantine-color-anchor);
+  font: inherit;
+  text-align: start;
+}
+
+.refCellButton:hover .refTitle,
+.refCellButton:focus-visible .refTitle,
+.drawerRefLink:hover .refTitle,
+.drawerRefLink:focus-visible .refTitle {
+  text-decoration: underline;
+}
+
+.refContent {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.refTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.refKey {
+  font-family: var(--mantine-font-family-monospace);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.refKey[data-secondary] {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.refArrow {
+  flex-shrink: 0;
+  align-self: center;
+  opacity: 0.7;
+}
+
+.refInaccessible {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.refMutedTag {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perspectiveHeader {
+  min-width: 0;
+  width: 100%;
+}
+
+.breadcrumbs {
+  overflow: hidden;
+  min-width: 0;
+}
+
+.crumbButton {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-anchor);
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+
+.crumbButton:hover,
+.crumbButton:focus-visible {
+  text-decoration: underline;
+}
+
+.crumbSep {
+  color: var(--mantine-color-dimmed);
+  flex-shrink: 0;
+}
+
+.perspectiveBody {
+  max-height: calc(100dvh - 8rem);
+  overflow-y: auto;
+}

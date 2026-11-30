@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { DisplayField } from "@/components/display/DisplayField";
 import { ListTable } from "@/components/display/ListTable";
+import { RecordReference } from "@/components/display/RecordReference";
 import { RowActions, type RowActionVerb } from "@/components/display/RowActions";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { localListSession } from "@/lib/list-state";
@@ -295,7 +296,14 @@ function VersionShape({
                 return (
                   <Table.Tr key={attr.name}>
                     <Table.Td>
-                      <Text size="sm" ff="monospace">{attr.name}</Text>
+                      <Group gap="xs" wrap="wrap">
+                        <Text size="sm" ff="monospace">{attr.name}</Text>
+                        {entity.title_attribute === attr.name ? (
+                          <Badge size="xs" variant="light" tt="none">
+                            {t("entities.fields.titleAttribute")}
+                          </Badge>
+                        ) : null}
+                      </Group>
                     </Table.Td>
                     <Table.Td>
                       <Text size="sm" c={attr.display_name ? undefined : "dimmed"}>
@@ -313,7 +321,23 @@ function VersionShape({
                       </Stack>
                     </Table.Td>
                     <Table.Td>
-                      {config ? <Text size="sm">{config}</Text> : null}
+                      {attr.type === "reference" &&
+                      attr.target_entity_id &&
+                      attr.target_entity_id !== entity.id ? (
+                        <RecordReference
+                          name={
+                            attr.target_name ??
+                            attr.target_table_name ??
+                            attr.target_entity_id
+                          }
+                          recordKey={
+                            attr.target_table_name ?? attr.target_entity_id
+                          }
+                          href={`/console/entities/${attr.target_entity_id}`}
+                        />
+                      ) : config ? (
+                        <Text size="sm">{config}</Text>
+                      ) : null}
                       {attr.behind ? (
                         <Text size="xs" c="orange">
                           {t("entities.attributes.behind")}

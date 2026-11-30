@@ -38,6 +38,7 @@ import {
 } from "@/lib/filterOperators";
 import { useEntryZone } from "@/hooks/useFormatInstant";
 import { instantToWall, wallToInstant } from "@/lib/wall-time";
+import { ReferenceFilterInput } from "./ReferenceFilterInput";
 import classes from "./EntityDataQueryControls.module.css";
 
 const key = "entities.data.query.";
@@ -131,6 +132,14 @@ function ValueInput({
         onChange={(v) => onChange(v ?? "")}
       />
     );
+  }
+  if (
+    domain === "field" &&
+    field.type === "reference" &&
+    field.target?.table_name &&
+    field.target?.business_key
+  ) {
+    return <ReferenceFilterInput field={field} {...props} />;
   }
   return (
     <TextInput

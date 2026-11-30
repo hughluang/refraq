@@ -27,6 +27,10 @@ from backend.entity.data.paging import (
     resolve_offset_query,
     resolve_sort,
 )
+from backend.entity.data.references import (
+    resolve_references_for_rows,
+    visible_target_titles_for,
+)
 from backend.entity.data.schema import build_schema
 from backend.entity.data import sql as data_sql
 from backend.entity.data.values import (
@@ -48,6 +52,7 @@ __all__ = [
     "delete_row",
     "delete_where_rows",
     "get_row",
+    "get_row_response",
     "query_rows",
     "schema_for",
     "update_row",
@@ -66,10 +71,14 @@ def schema_for(
             raise EntityRequestInvalid(
                 f"Unknown top-level key(s): {', '.join(sorted(unknown))}"
             )
+        visible_ids = _visible_reference_targets(access)
         schema = build_schema(
             access.target,
             page_limit_max=resolve_int("entity_page_limit_max").value,
-            visible_entity_ids=_visible_reference_targets(access),
+            visible_entity_ids=visible_ids,
+            visible_target_titles=visible_target_titles_for(
+                access.target, access.person, visible_ids
+            ),
         )
         _annotate_schema(schema, access)
         access.log(row_count=None, outcome_code="ok", verb="schema")
@@ -148,9 +157,18 @@ def create_many_rows(
 def get_row(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
+    return get_row_response(table_name, body, user)["row"]
+
+
+def get_row_response(
+    table_name: str, body: dict[str, Any], user: UserRecord
+) -> dict[str, Any]:
     access = begin_data(table_name, user, body, action="read", for_write=False)
     try:
-        column, value = _locator(body, access.target, verb="get")
+        column, value = _locator(
+            body, access.target, verb="get", extra={"resolve_references"}
+        )
+        resolve_refs = _read_resolve_references(body)
         with data_sql.entity_read_connection(read_context(access)) as conn:
             row = data_sql.select_by_column(
                 conn,
@@ -160,7 +178,10 @@ def get_row(
                 withheld_field=access.outcome.withheld_field,
             )
         access.log(row_count=1, outcome_code="ok", verb="get")
-        return row
+        response: dict[str, Any] = {"row": row}
+        if resolve_refs:
+            response["references"] = resolve_references_for_rows(access, [row])
+        return response
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="get")
         raise
@@ -235,13 +256,14 @@ def query_rows(
             raise EntityRequestInvalid("unknown top-level key")
         known = {
             "filters", "fields", "sort", "limit", "offset",
-            "include_total", "after_row_id", "narrow",
+            "include_total", "after_row_id", "narrow", "resolve_references",
         }
         unknown = set(body) - known
         if unknown:
             raise EntityRequestInvalid(
                 f"Unknown top-level key(s): {', '.join(sorted(unknown))}"
             )
+        resolve_refs = _read_resolve_references(body)
         keyset = "after_row_id" in body
         if keyset and "sort" in body:
             raise EntityRequestInvalid("after_row_id cannot be combined with sort")
@@ -272,11 +294,16 @@ def query_rows(
                     after_row_id=after,
                 )
             access.log(row_count=len(items), outcome_code="ok", verb="query")
-            return {
+            response: dict[str, Any] = {
                 "items": items,
                 "limit": limit,
                 "next_after_row_id": next_after,
             }
+            if resolve_refs:
+                response["references"] = resolve_references_for_rows(
+                    access, items, fields=fields
+                )
+            return response
         limit, offset, include_total = resolve_offset_query(body, maximum=page_limit_max)
         with data_sql.entity_read_connection(ctx) as conn:
             items, total = data_sql.query_offset(
@@ -291,12 +318,17 @@ def query_rows(
                 sort=sort,
             )
         access.log(row_count=len(items), outcome_code="ok", verb="query")
-        return {
+        offset_response: dict[str, Any] = {
             "items": items,
             "total": total,
             "limit": limit,
             "offset": offset,
         }
+        if resolve_refs:
+            offset_response["references"] = resolve_references_for_rows(
+                access, items, fields=fields
+            )
+        return offset_response
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="query")
         raise
@@ -545,6 +577,13 @@ def _resolve_fields(raw: Any, target: HeadTarget) -> list[str]:
         seen.add(item)
         out.append(item)
     return out
+
+
+def _read_resolve_references(body: dict[str, Any]) -> bool:
+    raw = body.get("resolve_references", False)
+    if not isinstance(raw, bool):
+        raise EntityRequestInvalid("resolve_references must be a boolean")
+    return raw
 
 
 def _forbid_keys(

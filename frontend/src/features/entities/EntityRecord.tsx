@@ -48,6 +48,7 @@ import {
   EntityTagsControl,
   type EntityTagsControlHandle,
 } from "@/features/entities/EntityTagsControl";
+import { EntityTitleAttributeControl } from "@/features/entities/EntityTitleAttributeControl";
 import {
   createEntity,
   deleteEntity,
@@ -60,6 +61,7 @@ import {
   patchEntity,
   publishVersion,
   setEntityDomain,
+  setEntityTitleAttribute,
 } from "@/features/entities/api";
 import { EntityPublishConfirm } from "@/features/entities/EntityPublishConfirm";
 import { ACCESS_MANAGE_PERMISSION, DATA_READ_PERMISSION, DROP_TABLE_PERMISSION } from "@/features/entities/constants";
@@ -218,6 +220,7 @@ export function EntityRecord(props: Props) {
       table_name: "",
       name: "",
       description: "",
+      title_attribute: null,
       attributes: [],
       change_log_enabled: false,
       change_log_retention_days: "",
@@ -280,6 +283,7 @@ export function EntityRecord(props: Props) {
         table_name: loaded.table_name,
         name: loaded.name,
         description: loaded.description,
+        title_attribute: loaded.title_attribute ?? null,
         attributes: version ? draftsFromVersion(version) : [],
         change_log_enabled: version?.change_log_enabled ?? false,
         change_log_retention_days: retentionDraft(version?.change_log_retention_days),
@@ -369,6 +373,7 @@ export function EntityRecord(props: Props) {
           table_name: values.table_name.trim(),
           name: values.name.trim(),
           description: values.description.trim(),
+          title_attribute: values.title_attribute,
           attributes: attributesFromDrafts(values.attributes),
           tags: tagsControl.current?.flush() ?? tagDraft,
           domain_id: domainDraftId,
@@ -385,6 +390,7 @@ export function EntityRecord(props: Props) {
       await patchEntity(entityId, {
         name: values.name.trim(),
         description: values.description.trim(),
+        title_attribute: values.title_attribute,
         attributes: attributesFromDrafts(values.attributes),
         change_log_enabled: values.change_log_enabled,
         change_log_retention_days: retentionDays(values.change_log_retention_days),
@@ -767,6 +773,45 @@ export function EntityRecord(props: Props) {
                       ? { ...current, domain: res.entity.domain }
                       : current,
                   );
+                }}
+              />
+            )}
+            {mode === "create" ? (
+              <EntityTitleAttributeControl
+                mode="create"
+                canWrite={Boolean(canWrite?.can)}
+                attributes={form.values.attributes}
+                value={form.values.title_attribute}
+                onChange={(next) => form.setFieldValue("title_attribute", next)}
+              />
+            ) : (
+              <EntityTitleAttributeControl
+                mode="record"
+                canWrite={
+                  Boolean(canWrite?.can) &&
+                  entity != null &&
+                  !entity.deprecated_at
+                }
+                attributes={form.values.attributes}
+                value={entity?.title_attribute}
+                onSave={async (next) => {
+                  if (!entityId) return;
+                  const res = await setEntityTitleAttribute(entityId, next);
+                  setEntity((current) =>
+                    current
+                      ? {
+                          ...current,
+                          title_attribute: res.entity.title_attribute,
+                        }
+                      : current,
+                  );
+                  if (!form.isDirty()) {
+                    form.setValues({
+                      ...form.values,
+                      title_attribute: res.entity.title_attribute ?? null,
+                    });
+                    form.markSaved();
+                  }
                 }}
               />
             )}

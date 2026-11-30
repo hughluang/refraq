@@ -5,6 +5,7 @@ import type {
   AccessProfile,
   AccessRestriction,
   AccessSummary,
+  DataReferenceMap,
   DataSchema,
   DataSort,
   PreviewAccessResponse,
@@ -211,6 +212,8 @@ export type DataQueryBody = DataSchemaBody & {
   fields?: string[];
   limit?: number;
   offset?: number;
+  include_total?: boolean;
+  resolve_references?: boolean;
 };
 
 export function loadDataSchema(tableName: string, body: DataSchemaBody) {
@@ -224,9 +227,10 @@ export function loadDataSchema(tableName: string, body: DataSchemaBody) {
 export function queryDataRows(tableName: string, body: DataQueryBody) {
   return apiClient<{
     items: Record<string, unknown>[];
-    total: number;
+    total: number | null;
     limit: number;
     offset: number;
+    references?: DataReferenceMap;
   }>(`/entities/${tableName}/query`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -235,11 +239,21 @@ export function queryDataRows(tableName: string, body: DataQueryBody) {
   });
 }
 
-export function getDataRow(tableName: string, body: DataSchemaBody & { row_id: number | bigint }) {
-  return apiClient<{ row: Record<string, unknown> }>(`/entities/${tableName}/get`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: stringifyEntityDataJson(body),
-    parseJson: parseEntityDataJson,
-  });
+export type DataRowLocator =
+  | { row_id: number | bigint }
+  | { business_key: string | number | bigint };
+
+export function getDataRow(
+  tableName: string,
+  body: DataSchemaBody & DataRowLocator & { resolve_references?: boolean },
+) {
+  return apiClient<{ row: Record<string, unknown>; references?: DataReferenceMap }>(
+    `/entities/${tableName}/get`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stringifyEntityDataJson(body),
+      parseJson: parseEntityDataJson,
+    },
+  );
 }

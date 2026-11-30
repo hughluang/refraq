@@ -144,6 +144,14 @@ export function patchEntity(id: string, body: EntityPatch) {
   });
 }
 
+export function setEntityTitleAttribute(id: string, titleAttribute: string | null) {
+  return apiClient<{ entity: BusinessEntity }>(`/entities/${id}/title-attribute`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title_attribute: titleAttribute }),
+  });
+}
+
 export function addEntityTags(body: { entity_ids: string[]; tag_ids: string[] }) {
   return apiClient<{ subjects: { id: string; tags: EntityTag[]; tag_revision: number }[] }>(
     "/entities/tags/add",

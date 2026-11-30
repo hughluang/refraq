@@ -12,7 +12,12 @@ from backend.core.request_id import get_request_id
 from backend.core.runtime import current_process_role
 from backend.core.time import utc_now
 from backend.entity.access.actor_token import current_actor_token_id
-from backend.entity.access.context import KeyRing, issue_context, load_shared_ring
+from backend.entity.access.context import (
+    KeyRing,
+    issue_context,
+    issue_contexts,
+    load_shared_ring,
+)
 from backend.entity.access.compiler import (
     CompiledPolicy,
     Outcome,
@@ -43,6 +48,7 @@ __all__ = [
     "append_sql_log",
     "begin_data",
     "read_context",
+    "read_contexts",
     "read_view",
     "require_write_grant",
     "reset_signing_ring",
@@ -323,6 +329,31 @@ def read_context(access: DataAccess) -> str | None:
         ring,
         action=access.action,
         narrow=access.narrow,
+        request_id=get_request_id() or "",
+    )
+
+
+def read_contexts(
+    policies: list[tuple[Policy, CompiledPolicy]],
+    person: Person,
+    *,
+    action: str = "read",
+) -> str | None:
+    """Sign one combined context across multiple Entity policies."""
+    if not policies or get_settings().store_backend != "persistent":
+        return None
+    try:
+        ring = _signing_ring()
+    except Exception as exc:
+        mapped = map_platform_db_error(exc)
+        if mapped is not None:
+            raise mapped from exc
+        raise
+    return issue_contexts(
+        policies,
+        person,
+        ring,
+        action=action,
         request_id=get_request_id() or "",
     )
 

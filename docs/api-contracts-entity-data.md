@@ -147,6 +147,7 @@ Schema is read-only metadata plus Dictionary; it does not open an entity-databas
     "operators": ["eq", "ne", "in", "gt", "gte", "lt", "lte", "is_null"]
   },
   "business_key": "sku",
+  "title_attribute": "sku",
   "attributes": [
     {
       "name": "sku",
@@ -179,8 +180,9 @@ Rules:
 - `head` does not expose the physical table name.
 - `row_id` is separate from `attributes`.
 - Top-level `business_key` is the head attribute name marked `business_key`, or `null` when the head has none.
+- Top-level `title_attribute` is the Entity's `title_attribute` when that attribute is present in the caller's compiled `attributes` shape and has type `string` or `text`, otherwise `null` (so hidden column names never leak).
 - Attribute objects keep the definition attribute keys (`docs/api-contracts-entity.md` §3.1): `name`, `display_name`, `type`, `required`, `unique`, `indexed`, `business_key`, `description`, `config`.
-- Additional keys: `operators`; `upsert_key` (true when `unique` and type is not `number` or `json`, **including** `boolean`); for `dictionary`, `dictionary` plus `codes` as `[{ "code", "label", "writable" }]`; for `reference`, `target` as on definition reads except that `target.business_key` is the attribute name stored in the head reference snapshot, `target` is `null` when the caller has no effective `read` grant on the target Entity, and `operators` are the operators of the snapshotted target Business Key type (`string` or `integer`). `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible, because the caller is already reading that Entity.
+- Additional keys: `operators`; `upsert_key` (true when `unique` and type is not `number` or `json`, **including** `boolean`); for `dictionary`, `dictionary` plus `codes` as `[{ "code", "label", "writable" }]`; for `reference`, `target` as on definition reads (`{ entity_id, name, table_name, business_key, title_attribute }`) except that `target.business_key` is the attribute name stored in the head reference snapshot and `target.title_attribute` is filtered to the caller's readable target shape, `target` is `null` when the caller has no effective `read` grant on the target Entity, and `operators` are the operators of the snapshotted target Business Key type (`string` or `integer`). `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible, because the caller is already reading that Entity.
 - `limits.page_limit_default` stays 50. `limits.page_limit_max` is the effective System Parameter value at read time; 200 in the example is the seed, not a fixed ceiling. Clients must still handle a later parameter change before their query.
 - `limits.row_write_max` is 1000 and is shared by `create-many` and conditional writes.
 
@@ -193,6 +195,7 @@ Rules:
 - Every write is attributed to one **Access Grant** and may write only columns that grant presents in `clear`; otherwise `403 ENTITY_ACCESS_WRITE_DENIED` (`docs/api-contracts-entity-access.md` §5.4).
 - `fields` is query-only and may include `row_id`. Empty `fields` → `422`. Write responses and get return the full row of the caller's shape. Query items return the requested `fields`, or that full row when `fields` is omitted. When the shape's `withheld_field` is `"__withheld"`, get, query, and write rows include `"__withheld": [names]` (an empty array when no cell on that row is withheld), including a query whose `fields` list does not name it. A shape that does not withhold omits the key. Withheld cells are `null`.
 - Write responses do not carry `head.version_id`. Callers that need drift detection call schema again.
+- `get` and `query` accept an optional boolean `resolve_references` (default `false`; non-boolean → `422 REQUEST_INVALID`). When `true`, `row` / `items` keep their exact scalar values and the response adds top-level `"references"`, keyed by readable target `table_name`, each entry `{ "entity_id", "name", "table_name", "business_key", "title_attribute", "available", "resolved": [{ "business_key", "row_id", "label" }] }`. Resolution is strictly 1-hop (`depth = 1`), skips masked or withheld source cells, deduplicates keys across rows and columns per target Entity, reads through the caller's target **Profile View** (`narrow` inherited on self-references, omitted on cross-entity targets), and sets `available: false` (never failing the outer read) when a target Entity is pending, over combination limit, or not serving.
 
 ### 6.1 create-many
 

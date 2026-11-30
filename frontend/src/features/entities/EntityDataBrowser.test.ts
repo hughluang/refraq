@@ -171,7 +171,11 @@ describe("EntityDataBrowser", () => {
     renderBrowser();
 
     expect(await screen.findByText(seenAt)).toBeTruthy();
-    expect(queryDataRows).toHaveBeenCalledWith("material", { limit: 50, offset: 0 });
+    expect(queryDataRows).toHaveBeenCalledWith("material", {
+      limit: 50,
+      offset: 0,
+      resolve_references: true,
+    });
   });
 
   it("loads the full view when the tab is visible", async () => {
@@ -181,7 +185,11 @@ describe("EntityDataBrowser", () => {
     expect(screen.queryByText("entities.data.narrowHint")).toBeNull();
     expect(await screen.findByText("ABC")).toBeTruthy();
     expect(loadDataSchema).toHaveBeenCalledWith("material", {});
-    expect(queryDataRows).toHaveBeenCalledWith("material", { limit: 50, offset: 0 });
+    expect(queryDataRows).toHaveBeenCalledWith("material", {
+      limit: 50,
+      offset: 0,
+      resolve_references: true,
+    });
     expect(screen.getByText("common.showing")).toBeTruthy();
   });
 
@@ -207,6 +215,7 @@ describe("EntityDataBrowser", () => {
       limit: 50,
       offset: 0,
       narrow: { type: "role", id: "role_operator" },
+      resolve_references: true,
     });
     expect(listAccountGroups).not.toHaveBeenCalled();
   });
@@ -264,6 +273,7 @@ describe("EntityDataBrowser", () => {
       limit: 50,
       offset: 0,
       narrow: { type: "group", id: "grp_east" },
+      resolve_references: true,
     });
   });
 
@@ -395,7 +405,11 @@ describe("EntityDataBrowser", () => {
     fireEvent.click(screen.getByRole("button", { name: "2" }));
 
     await waitFor(() => {
-      expect(queryDataRows).toHaveBeenCalledWith("material", { limit: 50, offset: 50 });
+      expect(queryDataRows).toHaveBeenCalledWith("material", {
+        limit: 50,
+        offset: 50,
+        resolve_references: true,
+      });
     });
     expect(loadDataSchema).toHaveBeenCalledTimes(1);
   });
@@ -475,7 +489,10 @@ describe("EntityDataBrowser", () => {
     expect(await screen.findByText("ABC")).toBeTruthy();
     expect(queryDataRows).toHaveBeenCalledExactlyOnceWith("material", {
       filters: { field: "sku", op: "eq", value: "ABC" },
-      sort: { field: "sku", direction: "desc" }, limit: 50, offset: 50,
+      sort: { field: "sku", direction: "desc" },
+      limit: 50,
+      offset: 50,
+      resolve_references: true,
     });
   });
 
@@ -490,7 +507,10 @@ describe("EntityDataBrowser", () => {
     fireEvent.click(reset);
     expect(await screen.findByText("ABC")).toBeTruthy();
     expect(queryDataRows).toHaveBeenCalledExactlyOnceWith("material", {
-      limit: 50, offset: 0, narrow: { type: "user" },
+      limit: 50,
+      offset: 0,
+      narrow: { type: "user" },
+      resolve_references: true,
     });
     expect(window.location.search).toContain("tab=data");
   });

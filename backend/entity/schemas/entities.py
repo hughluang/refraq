@@ -94,6 +94,7 @@ class ReferenceTargetOut(BaseModel):
     name: str
     table_name: str
     business_key: str | None = None
+    title_attribute: str | None = None
 
 
 class ReferenceSnapshotOut(BaseModel):
@@ -236,6 +237,7 @@ class BusinessEntityOut(BaseModel):
     table_name: str
     name: str
     description: str
+    title_attribute: str | None = None
     deprecated_at: Instant | None = None
     ever_published: bool = False
     current_version: CurrentVersionOut | None = None
@@ -351,6 +353,7 @@ class EntityCreateRequest(BaseModel):
     table_name: str = Field(min_length=1)
     name: str = Field(min_length=1, max_length=256)
     description: str = Field(min_length=1)
+    title_attribute: str | None = None
     attributes: list[AttributeIn]
     tags: EntityTagAssignmentIn | None = None
     domain_id: str | None = None
@@ -361,6 +364,12 @@ class EntityCreateRequest(BaseModel):
     @classmethod
     def _retention_days(cls, value: Any) -> int | None:
         return _change_log_retention_days(value)
+
+
+class EntityTitleAttributeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title_attribute: str | None = None
 
 
 class EntityDomainAssignRequest(BaseModel):
@@ -406,6 +415,7 @@ class EntityPatchRequest(BaseModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=256)
     description: str | None = Field(default=None, min_length=1)
+    title_attribute: str | None = None
     attributes: list[AttributeIn] | None = None
     change_log_enabled: bool | None = None
     change_log_retention_days: int | None = None
