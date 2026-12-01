@@ -4,7 +4,7 @@
 
 This document records the current environment variables and the expected local-development and site-install conventions.
 
-These conventions serve the **Management Console**, **Management Foundation**, and the **metadata foundation** phase (secrets master key, Celery worker/beat). Data Product catalog capabilities may add further variables later.
+These conventions serve the **Management Console**, **Management Foundation**, and the **metadata foundation** phase (secrets master key, Celery worker/beat).
 
 ### 1.1 Optional Capture Deployment Boundary
 

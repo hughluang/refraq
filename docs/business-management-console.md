@@ -9,7 +9,7 @@ It defines what the console business base must provide. It does not prescribe vi
 Related boundaries:
 
 - **Management Foundation** (login, session, users, roles, permissions) is the enabling layer: `docs/business-login-auth.md`.
-- Console shell mounts modules by nav group. Metadata modules mount under `metadata` (`docs/business-metadata.md`); **Business Entity** mounts under `entity` as module `entities` (`docs/business-entity.md`) and is not under the `metadata` group; platform **Job** / **Scheduled Task** modules mount under `operations` (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`). Data Product catalog modules stay out of scope here.
+- Console shell mounts modules by nav group. Metadata modules mount under `metadata` (`docs/business-metadata.md`); **Business Domain** mounts under `domain` as module `domains` (`docs/business-domains.md`) and is not under the `metadata` group; **Business Entity** mounts under `entity` as module `entities` (`docs/business-entity.md`) and is not under the `metadata` group; platform **Job** / **Scheduled Task** modules mount under `operations` (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`).
 - Permission decisions are authoritative in the backend; frontend show/hide only improves UX: `docs/architecture.md`.
 - Identity Provider business rules: `docs/business-identity-providers.md`; its API is `docs/api-contracts-identity-providers.md`.
 - Site Branding and Brand Attribution: `docs/business-branding.md`; HTTP: `docs/api-contracts-branding.md`.
@@ -22,7 +22,7 @@ Related boundaries:
 3. **Navigation is generated from "module catalog × permission decisions"** on the backend. No permission means no entry; a deep-link visit without permission must get an explainable unauthorized state.
 4. **Frontend and backend share one permission language** (resource + action); UI filtering is not a security boundary.
 5. **Foundation modules are always present**; access differs only by Permission. They have no runtime enable/disable state, and the top-level catalog is code-seeded, not DB menu CRUD.
-6. **Management master data (users / roles / Identity Providers) and platform settings** stay in their own zones, separate from the `metadata` group, the `operations` group, and future Data Product primary nav. **User PAT** is managed inside **Account Center** (identity-only module `tokens`; not a sidebar entry).
+6. **Management master data (users / roles / Identity Providers) and platform settings** stay in their own zones, separate from the `metadata` group, the `domain` group, and the `operations` group. **User PAT** is managed inside **Account Center** (identity-only module `tokens`; not a sidebar entry).
 7. **A new module appears by extending the backend seed** (identity + nav) and adding frontend pages/adapters — without rewriting the top-bar / side-nav duty narrative.
 
 ## 3. Information Architecture
@@ -54,11 +54,10 @@ The side nav carries only module structural navigation and **renders exactly the
 | Operations | `operations` | Jobs (`jobs`), Schedules (`schedules`), Host (`host`) |
 | Platform settings | `settings` | System parameters (`settings`), Site branding (`branding`), Model Services (`model-services`), Webhooks (`webhooks`), Email Accounts (`email-accounts`), HTTP Accounts (`http-accounts`), Inbound Credentials (`inbound-credentials`) |
 
-- The `entity` group sits after `metadata`. The `tags` group is the module `tags` alone. Its `group_order` is 26 and its `module_order` is 25, so the group renders between the Entity group and the Channel group. A caller who cannot list Tags sees the Entity group followed by the Channel group. The `operations` group sits after `channel` and before `settings`. Module field details: `docs/business-metadata.md`, `docs/business-entity.md`, `docs/business-tags.md`, `docs/business-user-tokens.md`, `docs/business-jobs.md`, `docs/business-scheduled-tasks.md`.
+- The `domain` group sits after `metadata` and before `entity`. The `tags` group is the module `tags` alone. Its `group_order` is 26 and its `module_order` is 25, so the group renders between the Entity group and the Channel group. A caller who cannot list Tags sees the Entity group followed by the Channel group. The `operations` group sits after `channel` and before `settings`. Module field details: `docs/business-metadata.md`, `docs/business-domains.md`, `docs/business-entity.md`, `docs/business-tags.md`, `docs/business-user-tokens.md`, `docs/business-jobs.md`, `docs/business-scheduled-tasks.md`.
 - Module `entities` is registered under nav group `entity`. It is not mounted under `metadata`. Its record carries the access control tab and the data page (`docs/business-entity-access.md` §19); they are tabs of that module, not modules of their own.
 - Modules `user-groups` and `subject-attributes` map list/show to `users:read` and create/edit/delete to `users:write`.
 - About is a top-bar user-menu utility, not structural navigation. It carries **Brand Attribution**, is not a Console Module, and is never permission-filtered.
-- Data products and Governance groups (and any persona composer) are reserved for later and not implemented. The hide-vs-empty policy for empty future groups is deferred.
 
 - Desktop navigation has an expanded width and an icon rail. The choice is stored per browser. Below the `sm` breakpoint the same entries open as an overlay that closes on pathname change and on Escape.
 - The header order is menu (narrow only), brand mark, command palette trigger, color scheme, language, account menu. Account Center, About, and sign-out stay in the account menu. A skip-to-content link is the first focusable control.
@@ -87,7 +86,8 @@ flowchart TB
   subgraph SideNav["Side nav · structural navigation"]
     G1["Workbench"]
     G2["Administration · users/roles/user-groups/subject-attributes/identity-providers/oauth-clients"]
-    G3["Metadata · sources/catalog/domains/type-mappings"]
+    G3["Metadata · sources/catalog/type-mappings"]
+    G_Domain["Business Domains · domains"]
     G4["Entity · entities"]
     G5["Operations · jobs/schedules"]
     G6["Platform settings"]
@@ -111,7 +111,7 @@ flowchart TB
 
 ### 3.5 Command Palette, Home, and Color Scheme
 
-The command palette opens from the header trigger and from Ctrl+K or Cmd+K, including while focus is in a field. It lists this **User**'s recent record visits in this browser (the latest eight), permitted **Console Navigation** modules, create actions for modules that have a create route and create permission, and records from the list endpoints the actor may list: Users, Roles, Sources, Entities, Dictionaries, Tags, Channels, and User Groups, five each. Tags appear only for a caller who may open the Tag module. Record search waits 250 ms and labels each hit by its module. A failed module is omitted. A response for an older query is ignored. The palette also toggles the color scheme, toggles navigation width, changes the UI language through the account locale, and opens **Account Center**. It lists the keyboard shortcuts.
+The command palette opens from the header trigger and from Ctrl+K or Cmd+K, including while focus is in a field. It lists this **User**'s recent record visits in this browser (the latest eight), permitted **Console Navigation** modules, create actions for modules that have a create route and create permission, and records from the list endpoints the actor may list: Users, Roles, Sources, Business Domains, Entities, Dictionaries, Tags, Channels, and User Groups, five each. Tags appear only for a caller who may open the Tag module; Business Domains appear only for a caller who may open the Business Domain module. Record search waits 250 ms and labels each hit by its module. A failed module is omitted. A response for an older query is ignored. The palette also toggles the color scheme, toggles navigation width, changes the UI language through the account locale, and opens **Account Center**. It lists the keyboard shortcuts.
 
 Management Console home shows those recent records and the permitted navigation groups as entry points, each with an icon and a label. A User with no recent visits sees the entry points only. Recent visits are stored per User id in this browser and cleared at sign-out.
 
@@ -140,7 +140,7 @@ Rules:
 - Identity-only pages (for example **Account Center**, User PAT module `tokens`) register with `routes.list` null so they stay out of Console Navigation but remain in module-identities for `PageCanAccess`.
 - Authenticated visits under `/console/*` always enter the Console shell. When the path matches a catalog route, the shell applies the mapped Permission. When it does not, the shell shows a page-not-found state inside the shell: the heading says the page is missing, the explanation says the path is not a registered Console route, and a link returns to the console home. That state is not a permission refusal and not a bare framework 404. A permission refusal is a separate state: one sentence names the **Console Module** by its label and links to the console home. It does not show a raw permission key. Identity-only modules without a registered page route (for example `tokens`) do not claim a URL; legacy paths such as `/console/tokens` are treated as unregistered, not redirected to Account Center.
 - Leaving a console page with unsaved changes asks in a console dialog for link, hook, account-menu, and sign-out navigation. A query-only change on the same path is not leaving. Browser Back and Forward are not intercepted: the App Router exposes no cancellable event for them.
-- Adding a metadata or later Data Product module means extending the backend seed and adding pages — not rewriting the shell duty narrative.
+- Adding a module means extending the backend seed and adding pages — not rewriting the shell duty narrative.
 
 ## 5. Platform Settings (System Parameters)
 

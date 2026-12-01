@@ -59,6 +59,8 @@ Collection lists use the **Offset Page** envelope `{ "items", "total", "limit", 
   "draft_revision": 12,
   "draft_updated_at": "2026-10-09T08:00:00Z",
   "latest_version": { "number": 3, "published_at": "2026-10-08T09:30:00Z", "trigger_type": "trigger.manual" },
+  "domain_id": null,
+  "domain": null,
   "tags": [{ "id": "tag_01ABC", "name": "finance" }],
   "tag_revision": 2,
   "created_at": "2026-10-01T02:00:00Z",
@@ -662,10 +664,10 @@ On `succeeded` only:
 ### 5.2 `POST /channels`
 
 ```json
-{ "name": "Material master", "description": null, "tags": { "tag_ids": [], "names": [] } }
+{ "name": "Material master", "description": null, "domain_id": null, "tags": { "tag_ids": [], "names": [] } }
 ```
 
-`name` is required. `description` and `tags` are optional. `tag_ids` and `names` both default to empty. Any other field is `422 REQUEST_INVALID`.
+`name` is required. `description`, `domain_id`, and `tags` are optional. `tag_ids` and `names` both default to empty. Any other field is `422 REQUEST_INVALID`.
 
 An omitted `tags`, or both arrays empty, leaves the new channel with no Tags and `tag_revision` 1. `tag_ids` names existing Tags. `names` creates Tags in the same request. A rejected name or a set of more than ten leaves neither the channel nor a new Tag. A name that folds onto an existing Tag attaches it and does not return `TAG_NAME_CONFLICT`.
 
@@ -673,7 +675,9 @@ An omitted `tags`, or both arrays empty, leaves the new channel with no Tags and
 
 ### 5.3 `GET /channels`
 
-Query: `q` (optional case-insensitive substring of `name`; a blank or whitespace-only value is the same as omitting it; `%` and `_` match themselves), `active` (`true` | `false` | omitted), `published_trigger_type` (optional node type string matching the trigger of each channel's latest published version, such as `trigger.subchannel`), `tag_id` (repeatable), `limit` (default 50, max 200), `offset` (default 0). Ordered by `created_at DESC`, `id DESC`. `total` counts the filtered set.
+Query: `q` (optional case-insensitive substring of `name`; a blank or whitespace-only value is the same as omitting it; `%` and `_` match themselves), `active` (`true` | `false` | omitted), `published_trigger_type` (optional node type string matching the trigger of each channel's latest published version, such as `trigger.subchannel`), `tag_id` (repeatable), `domain_id` (optional domain id), `include_subdomains` (boolean, default `true`), `uncategorized` (boolean, optional), `limit` (default 50, max 200), `offset` (default 0). Ordered by `created_at DESC`, `id DESC`. `total` counts the filtered set.
+
+`GET /channels/facets` (`channel:read`) returns `{ total, by_state, by_trigger, by_domain, uncategorized_count, untagged_count, top_tags }` using SQL aggregation (global for anyone with `channel:read`).
 
 Repeat `tag_id` to keep channels that carry any listed Tag. The condition combines with `q` and `active`: a channel must match every condition that is present. Omit `tag_id` to apply no Tag predicate. An id that is not a live Tag matches no channel and does not fail the list; other ids in the same query still match. The predicate is applied with `q` and `active` before paging. `total` counts that filtered set. Omitted `active` does not hide inactive channels.
 
@@ -683,7 +687,15 @@ The Console list omits `active` until the operator chooses active only or inacti
 
 ### 5.4 `PATCH /channels/{id}`
 
-Any subset of `name` and `description`. Present `description` `null` clears it. `200` `{ "channel": { … } }`. Does not touch the draft or versions. A changed channel name rewrites the name of the synced schedule row without another publish. A description-only change leaves that schedule name as stored. A `tags` field is `422 REQUEST_INVALID` and leaves the Tag set and `tag_revision` unchanged.
+Any subset of `name` and `description`. Present `description` `null` clears it. `200` `{ "channel": { … } }`. Does not touch the draft or versions. A changed channel name rewrites the name of the synced schedule row without another publish. A description-only change leaves that schedule name as stored. `domain_id` and `tags` are `422 REQUEST_INVALID` and leave the domain and Tag set unchanged.
+
+### 5.4c `PUT /channels/{id}/domain` and `POST /channels/domain`
+
+Purpose: assign or clear `domain_id` (`null` moves to **Uncategorized**). Permission: `channel:write`.
+
+- `PUT /channels/{id}/domain`: body `{ "domain_id": string | null }`. Unknown `domain_id` is `404 DOMAIN_NOT_FOUND`. Returns `200 { "channel": { … } }`.
+- `POST /channels/domain`: bulk assignment body `{ "channel_ids": string[], "domain_id": string | null }`.
+- Allowed while a draft run is queued or running and whether active or inactive. Does not change `draft_revision`, `draft_updated_at`, or `updated_at`, and writes audit action `channel.domain_assign`.
 
 ### 5.4a `PUT /channels/{id}/tags`
 

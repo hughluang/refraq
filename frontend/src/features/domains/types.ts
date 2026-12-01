@@ -44,43 +44,65 @@ export type DomainCreateBody = {
   name: string;
   description?: string | null;
   parent_id?: string | null;
-  sort_order?: number;
 };
 
 export type DomainPatchBody = {
   name?: string;
   description?: string | null;
   parent_id?: string | null;
-  sort_order?: number;
 };
 
-export type PanoramaDomainRef = {
+export type DomainReorderBody = {
+  parent_id: string | null;
+  ordered_ids: string[];
+};
+
+export type DomainReorderResponse = {
+  domains: Domain[];
+};
+
+export type DomainTransferBody = {
+  target_domain_id: string | null;
+  move_subdomains: boolean;
+  move_entities: boolean;
+  move_channels: boolean;
+  delete_source: boolean;
+};
+
+export type DomainTransferResponse = {
+  moved_subdomain_count: number;
+  moved_entity_count: number;
+  moved_channel_count: number;
+  deleted: boolean;
+};
+
+export type RelationDomainRef = {
   id: string;
   name: string;
 };
 
-export type PanoramaEntity = {
+export type RelationEntity = {
   id: string;
   name: string;
   table_name: string;
   description: string;
   domain_id: string | null;
   in_domain: boolean;
-  domain: PanoramaDomainRef | null;
+  domain: RelationDomainRef | null;
   status: "not_serving" | "serving" | "deprecated";
   publish_status: "unpublished" | "publishing" | "published" | null;
   version: number | null;
   attribute_count: number;
 };
 
-export type PanoramaChannel = {
+export type RelationChannel = {
   id: string;
   name: string;
   description: string | null;
   active: boolean;
   domain_id: string | null;
   in_domain: boolean;
-  domain: PanoramaDomainRef | null;
+  domain: RelationDomainRef | null;
   effective_trigger_type: string | null;
   published_version_number: number | null;
   draft_ahead: boolean;
@@ -88,33 +110,47 @@ export type PanoramaChannel = {
   persistently_failing: boolean;
 };
 
-export type PanoramaEdge = {
+export type RelationChannelEntityEdge = {
   channel_id: string;
   entity_id: string;
-  role: "write" | "read";
+  role: "read" | "write";
 };
 
-export type PanoramaEntityReference = {
+export type RelationEntityReference = {
   entity_id: string;
   attribute_name: string;
   attribute_display_name: string | null;
   target_entity_id: string;
 };
 
-export type PanoramaChannelCall = {
+export type RelationChannelCall = {
   channel_id: string;
   target_channel_id: string;
 };
 
-export type DomainPanorama = {
+export type DomainRelationsResponse = {
   domain: Domain;
   path: DomainBreadcrumb[];
-  subdomains: Domain[];
-  entities: PanoramaEntity[];
-  channels: PanoramaChannel[];
-  edges: PanoramaEdge[];
-  entity_references: PanoramaEntityReference[];
-  channel_calls: PanoramaChannelCall[];
+  entities: RelationEntity[];
+  channels: RelationChannel[];
+  edges: RelationChannelEntityEdge[];
+  entity_references: RelationEntityReference[];
+  channel_calls: RelationChannelCall[];
+  isolated_entity_count: number;
+  isolated_channel_count: number;
+};
+
+export type DomainCoupling = {
+  source_domain_id: string;
+  target_domain_id: string;
+  entity_reference_count: number;
+  channel_read_count: number;
+  channel_write_count: number;
+  channel_call_count: number;
+};
+
+export type DomainCouplingsResponse = {
+  couplings: DomainCoupling[];
 };
 
 export type FlatDomainOption = {

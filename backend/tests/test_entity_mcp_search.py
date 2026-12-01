@@ -469,6 +469,7 @@ def world() -> World:
 
 def test_search_entities_is_appended_after_the_existing_tools() -> None:
     assert [spec.name for spec in MCP_TOOLS] == [
+        "list_domains",
         "list_entities",
         "describe_entity",
         "list_dictionary_codes",
@@ -536,7 +537,15 @@ def test_search_entities_ranks_readable_serving_rows_by_cosine(
     assert by_name["ent_flat"]["score"] == 0.0
     assert by_name["ent_flip"]["score"] == -1.0
     alpha = by_name["ent_alpha"]
-    assert set(alpha) == {"table_name", "name", "description", "tags", "score"}
+    assert set(alpha) == {
+        "table_name",
+        "name",
+        "description",
+        "domain",
+        "tags",
+        "score",
+    }
+    assert alpha["domain"] is None
     assert alpha["name"] == "ent_alpha"
     assert alpha["description"] == "Serving definition for ent_alpha"
     assert alpha["tags"] == [{"id": world.tag_id, "name": "Ledger"}]
@@ -764,3 +773,138 @@ def test_search_does_not_enter_admission(
         monkeypatch.setattr(search_mod, "await_admitted", _boom)
     payload = _call(world.secrets["reader"], query_text="alpha", limit=1)
     assert _names(payload) == ["ent_alpha"]
+
+
+def test_search_entities_domain_filters_and_rename_without_reembed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.domains.service import create_domain, update_domain
+    from backend.domains.store import reset_domain_store
+    from backend.entity.projection import current_projection
+
+    reset_domain_store()
+    try:
+        _ready()
+        actor_id = "usr_domain_test"
+        root = create_domain(
+            name="Commerce",
+            description=None,
+            parent_id=None,
+            actor_user_id=actor_id,
+            actor_token_id=None,
+        )
+        child = create_domain(
+            name="Checkout",
+            description=None,
+            parent_id=root.id,
+            actor_user_id=actor_id,
+            actor_token_id=None,
+        )
+
+        store = get_entity_store()
+        alpha_id = world.entities["ent_alpha"]
+        bravo_id = world.entities["ent_bravo"]
+        alpha_before = canonical_text(alpha_id)
+        proj_before = current_projection(alpha_id)
+        assert proj_before is not None
+
+        alpha_rec = store.get_entity(alpha_id)
+        bravo_rec = store.get_entity(bravo_id)
+        assert alpha_rec is not None and bravo_rec is not None
+        store.save_entity(replace(alpha_rec, domain_id=root.id))
+        store.save_entity(replace(bravo_rec, domain_id=child.id))
+
+        # canonical_text and projection remain unchanged by domain assignment.
+        assert canonical_text(alpha_id) == alpha_before
+        assert current_projection(alpha_id) == proj_before
+
+        sink: list[list[str]] = []
+        _install_embed(monkeypatch, sink)
+
+        # Parent with subdomains (default True).
+        with_subs = _call(
+            world.secrets["reader"], query_text="alpha", domain_id=root.id
+        )
+        assert _names(with_subs) == ["ent_alpha", "ent_bravo"]
+        by_name = {item["table_name"]: item for item in with_subs["items"]}
+        assert by_name["ent_alpha"]["domain"] == {
+            "id": root.id,
+            "name": "Commerce",
+            "path": [{"id": root.id, "name": "Commerce"}],
+        }
+        assert by_name["ent_bravo"]["domain"] == {
+            "id": child.id,
+            "name": "Checkout",
+            "path": [
+                {"id": root.id, "name": "Commerce"},
+                {"id": child.id, "name": "Checkout"},
+            ],
+        }
+
+        # Parent without subdomains.
+        direct_only = _call(
+            world.secrets["reader"],
+            query_text="alpha",
+            domain_id=root.id,
+            include_subdomains=False,
+        )
+        assert _names(direct_only) == ["ent_alpha"]
+
+        # Uncategorized excludes ent_alpha and ent_bravo.
+        uncat = _call(
+            world.secrets["reader"], query_text="alpha", uncategorized=True
+        )
+        assert "ent_alpha" not in _names(uncat)
+        assert "ent_bravo" not in _names(uncat)
+        assert all(item["domain"] is None for item in uncat["items"])
+
+        # Unknown domain_id -> DOMAIN_NOT_FOUND.
+        missing = _call(
+            world.secrets["reader"], query_text="alpha", domain_id="dom_missing"
+        )
+        assert missing["error"]["code"] == "DOMAIN_NOT_FOUND"
+
+        # uncategorized + domain_id -> REQUEST_INVALID.
+        conflict = _call(
+            world.secrets["reader"],
+            query_text="alpha",
+            domain_id=root.id,
+            uncategorized=True,
+        )
+        assert conflict["error"]["code"] == "REQUEST_INVALID"
+
+        # Rename root domain -> search returns same entities with updated path and no re-embed.
+        update_domain(
+            root.id,
+            name="Retail",
+            name_set=True,
+            description=None,
+            description_set=False,
+            parent_id=None,
+            parent_id_set=False,
+            actor_user_id=actor_id,
+            actor_token_id=None,
+        )
+        assert canonical_text(alpha_id) == alpha_before
+        assert current_projection(alpha_id) == proj_before
+
+        sink.clear()
+        after_rename = _call(
+            world.secrets["reader"], query_text="alpha", domain_id=root.id
+        )
+        assert _names(after_rename) == ["ent_alpha", "ent_bravo"]
+        # Only the query was embedded; no entity re-embed occurred.
+        assert sink == [["alpha"]]
+        renamed_by_name = {
+            item["table_name"]: item for item in after_rename["items"]
+        }
+        assert renamed_by_name["ent_bravo"]["domain"] == {
+            "id": child.id,
+            "name": "Checkout",
+            "path": [
+                {"id": root.id, "name": "Retail"},
+                {"id": child.id, "name": "Checkout"},
+            ],
+        }
+    finally:
+        reset_domain_store()

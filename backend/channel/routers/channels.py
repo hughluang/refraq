@@ -93,12 +93,12 @@ from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.run_store import get_run_store
 from backend.channel.store import ChannelRecord, ChannelVersionRecord, get_channel_store
 from backend.core.pagination import PageBounds, PageParams, page_params
+from backend.domains.api import read_domain_refs_batch
 from backend.entity.subject_displays import entity_subject_displays
 from backend.tags.api import (
     KIND_CHANNEL,
     read_assignment,
     read_assignments_batch,
-    read_domain_refs_batch,
 )
 
 router = APIRouter(tags=["channels"])

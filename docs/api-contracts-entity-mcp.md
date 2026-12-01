@@ -95,7 +95,7 @@ Deprecated, not-serving, pending, and combination-limit states use the Entity Da
 
 `describe_entity`, `list_dictionary_codes`, `get_row`, and `query_rows` do not advertise `narrow`. A non-null `narrow` on those tools is `REQUEST_INVALID` with message `narrow is not accepted`, before admission. The other tools have no `narrow` argument.
 
-All eight tools have `execution` `read`, including `run_sql` and `search_entities`. `read` does not mean the tool skips audit or maintenance effects. `tools/list` copies that class onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is advisory and is not this class; it does not replace the gate or the read-only transaction.
+All nine tools have `execution` `read`, including `run_sql`, `search_entities`, and `list_domains`. `read` does not mean the tool skips audit or maintenance effects. `tools/list` copies that class onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is advisory and is not this class; it does not replace the gate or the read-only transaction.
 
 ## 4. Tool Catalog
 
@@ -103,6 +103,7 @@ Order, Permission `entity:data_read` on every row:
 
 | Tool | Purpose |
 | --- | --- |
+| `list_domains` | Read-only list of Business Domains with readable serving Entity counts |
 | `list_entities` | Offset Page of serving Entities the caller can read |
 | `describe_entity` | One Entity as the caller can read it |
 | `list_dictionary_codes` | Offset Page of one dictionary attribute's codes |
@@ -118,13 +119,21 @@ The admission pool does not copy context. `get_row`, `query_rows`, and `run_sql`
 
 ## 5. Discovery Tools
 
+### 5.0 `list_domains`
+
+Arguments: none.
+
+Result: `{ "items": [{ "id", "name", "description", "parent_id", "path": [{ "id", "name" }], "direct_entity_count", "entity_count" }] }`, ordered depth-first in sibling order (`sort_order`, `name_key`, `id`). `direct_entity_count` and `entity_count` (subtree) count serving Entities the caller can read (`read` grant).
+
 ### 5.1 `list_entities`
 
-Arguments: `query_text` (optional), `limit` (optional), `offset` (optional).
+Arguments: `query_text` (optional), `domain_id` (optional), `include_subdomains` (optional boolean, default `true`), `uncategorized` (optional boolean), `limit` (optional), `offset` (optional).
+
+`domain_id` and `uncategorized` narrow the candidate set with SQL before listing. An unknown `domain_id` is `DOMAIN_NOT_FOUND`. Passing `uncategorized: true` together with `domain_id` is `REQUEST_INVALID`.
 
 Result is an **Offset Page** `{ "items", "total", "limit", "offset" }`. `limit` defaults to 50. A supplied value is clamped to the integers 1 through 200, and the clamped value is echoed. `offset` below 0 is 0.
 
-Each item is `{ "table_name", "name", "description", "tags" }`. `tags` is `[{ "id", "name" }]`, the same Tag assignment the Entity HTTP projection uses.
+Each item is `{ "table_name", "name", "description", "domain", "tags" }`. `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null`. `tags` is `[{ "id", "name" }]`, the same Tag assignment the Entity HTTP projection uses.
 
 The page includes Entities whose list status is `serving` (a serving head with a publishing successor is `serving`) and on which the caller holds an effective `read` grant. Order is `table_name` ascending.
 
@@ -137,6 +146,7 @@ Argument: `table_name`.
 The body is the Entity Data API outbound schema for the caller's un-narrowed read shape (`docs/api-contracts-entity-data.md` §5, `docs/api-contracts-entity-access.md` §5.2), then:
 
 - `entity.writable` is omitted
+- `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null`
 - each attribute omits `writable` and `upsert_key`
 - `limits.row_write_max` is omitted
 - a dictionary attribute's `codes` are at most 50 objects `{ "code", "label", "active" }`, in snapshot order, where `active` is that schema code's `writable`; `codes_truncated` is true when the snapshot has more than 50 codes, otherwise false
@@ -159,7 +169,9 @@ Codes come from the head snapshot only, with current labels. `active` is the sch
 
 ### 5.4 `search_entities`
 
-Arguments: `query_text` (required), `limit` (optional).
+Arguments: `query_text` (required), `domain_id` (optional), `include_subdomains` (optional boolean, default `true`), `uncategorized` (optional boolean), `limit` (optional).
+
+`domain_id` and `uncategorized` narrow the candidate set with SQL before vector ranking. An unknown `domain_id` is `DOMAIN_NOT_FOUND`. Passing `uncategorized: true` together with `domain_id` is `REQUEST_INVALID`. Domain names are not part of the embedded text (`docs/business-entity.md` §8), so renaming or moving a domain takes effect immediately without re-embedding.
 
 `query_text` is trimmed. Empty or whitespace-only text is `REQUEST_INVALID` with message `query_text is required`. Longer than 2000 characters is `REQUEST_INVALID` with message `query_text must be at most 2000 characters`. `limit` defaults to 10. A supplied value must be an integer from 1 through 50. A boolean, a non-integer, or a value outside that range is `REQUEST_INVALID` with message `limit must be an integer from 1 through 50`. Out-of-range limits are not clamped.
 
@@ -169,7 +181,7 @@ Before ranking, the call requires an in-use embedding service with a URL, an ope
 
 When the index is ready and no currently readable Entity has a current projection, the result is `{ "items": [] }` and the embedding endpoint is not called.
 
-Otherwise the result is `{ "items": [ … ] }` ordered by `score` descending, then `table_name` ascending. Each item is `{ "table_name", "name", "description", "tags", "score" }`. `tags` is the same `[{ "id", "name" }]` assignment as §5.1. `score` is cosine similarity. It is not a confidence and not a probability. There is no score cutoff, including no distance cutoff, and there is no `offset`, `total`, or further page. A concurrent grant or definition change may return fewer than `limit` items. The tool does not fill the count with a stale row.
+Otherwise the result is `{ "items": [ … ] }` ordered by `score` descending, then `table_name` ascending. Each item is `{ "table_name", "name", "description", "domain", "tags", "score" }`. `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null` and `tags` is the same `[{ "id", "name" }]` assignment as §5.1. `score` is cosine similarity. It is not a confidence and not a probability. There is no score cutoff, including no distance cutoff, and there is no `offset`, `total`, or further page. A concurrent grant or definition change may return fewer than `limit` items. The tool does not fill the count with a stale row.
 
 A model call that fails, or that does not return one usable vector, is `ENTITY_SEARCH_EMBED_FAILED`. A generation or control revision that changes during the call is `MODEL_SERVICE_GENERATION_MISMATCH` or `MODEL_SERVICE_CONTROL_REVISION_MISMATCH`. The tool does not fall back to `list_entities` or to a lexical rank. A hit does not authorize `describe_entity`, a row read, or SQL.
 
@@ -316,6 +328,7 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 | `ENTITY_SQL_TIMEOUT` | 504 | `run_sql` canceled by `statement_timeout` (`57014`) |
 | `ENTITY_SQL_FAILED` | 502 | Database error during `run_sql` that is not a timeout and not `PLATFORM_CAPACITY_EXCEEDED`; `message` includes the SQLSTATE when one is present |
 | `ENTITY_NOT_FOUND` | 404 | Unknown or invisible `table_name`, same message |
+| `DOMAIN_NOT_FOUND` | 404 | Unknown `domain_id` on `list_entities` or `search_entities` |
 | `ENTITY_DEPRECATED` | 422 | Deprecated Entity |
 | `ENTITY_NOT_SERVING` | 422 | No serving head |
 | `ENTITY_ACCESS_PENDING` | 503 | Views do not match the policy revision, or the combination view is still being generated |
@@ -347,11 +360,11 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 
 `run_sql` appends one record per referenced Entity, all with the same `request_id`, the same PAT id, verb `sql`, that Entity's effective grant ids, Profile View name, and policy revision, the statement's returned `row_count` (null when the statement failed), the outcome code (`ok` or the Problem Code), the duration, `sql_sha256` (SHA-256 hex of the UTF-8 bytes of the submitted SQL), and `statement_summary` (the submitted SQL truncated to 200 characters). Non-SQL verbs store null in both SQL columns.
 
-`validate_sql` writes nothing. A gate rejection, an unknown or invisible name, a statement that references no Entity, `PLATFORM_CAPACITY_EXCEEDED`, and an admission rejection write no `sql` record. `list_entities` and `search_entities` write no Entity Access Log record. Reads do not write a Management Audit Event.
+`validate_sql` writes nothing. A gate rejection, an unknown or invisible name, a statement that references no Entity, `PLATFORM_CAPACITY_EXCEEDED`, and an admission rejection write no `sql` record. `list_domains`, `list_entities`, and `search_entities` write no Entity Access Log record. Reads do not write a Management Audit Event.
 
 ## 12. Non-Goals
 
-1. Entity writes, Business Entity authoring, versions, access management, and Dictionary management on this host.
+1. Entity writes, Business Entity authoring, versions, access management, Dictionary management, and Business Domain writes on this host.
 2. The entity Change Log on this host.
 3. An HTTP endpoint for Entity SQL, and a Console SQL workbench.
 4. A semantic layer, metric definitions, saved queries, or natural-language SQL inside the platform. The caller writes the SQL. `search_entities` ranks definition text; it does not produce SQL.

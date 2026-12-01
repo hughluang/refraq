@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { buildDomainGraph, nodeMatchesQuery } from "./domainGraph";
-import type { DomainPanorama } from "./types";
+import {
+  buildDomainGraph,
+  countEdgeKindDegrees,
+  extractOneHopNeighborhood,
+  FOCUS_MODE_THRESHOLD,
+  HUB_LABEL_DEGREE_LIMIT,
+  nodeMatchesQuery,
+} from "./domainGraph";
+import type { DomainRelationsResponse } from "./types";
 
 const baseDomain = {
   id: "dom-root",
@@ -13,15 +20,12 @@ const baseDomain = {
   updated_at: "2026-01-01T00:00:00Z",
 };
 
-function makePanorama(overrides?: Partial<DomainPanorama>): DomainPanorama {
+function makeRelations(
+  overrides?: Partial<DomainRelationsResponse>,
+): DomainRelationsResponse {
   return {
     domain: baseDomain,
     path: [{ id: "dom-root", name: "Supply Chain" }],
-    subdomains: [
-      { ...baseDomain, id: "dom-sub", name: "Logistics", parent_id: "dom-root", sort_order: 1 },
-      { ...baseDomain, id: "dom-grand", name: "Warehousing", parent_id: "dom-sub", sort_order: 0 },
-      { ...baseDomain, id: "dom-too-deep", name: "Bins", parent_id: "dom-grand", sort_order: 3 },
-    ],
     entities: [
       {
         id: "e-root",
@@ -61,6 +65,19 @@ function makePanorama(overrides?: Partial<DomainPanorama>): DomainPanorama {
         publish_status: "published",
         version: 2,
         attribute_count: 4,
+      },
+      {
+        id: "e-iso",
+        name: "IsolatedNote",
+        table_name: "notes",
+        description: "No relations",
+        domain_id: "dom-root",
+        in_domain: true,
+        domain: { id: "dom-root", name: "Supply Chain" },
+        status: "serving",
+        publish_status: "published",
+        version: 1,
+        attribute_count: 1,
       },
     ],
     channels: [
@@ -117,95 +134,167 @@ function makePanorama(overrides?: Partial<DomainPanorama>): DomainPanorama {
         attribute_display_name: "Parent Order",
         target_entity_id: "e-root",
       },
+      {
+        entity_id: "e-root",
+        attribute_name: "customer_id",
+        attribute_display_name: "Customer",
+        target_entity_id: "e-out",
+      },
     ],
-    channel_calls: [
-      { channel_id: "c-in", target_channel_id: "c-out" },
-    ],
+    channel_calls: [{ channel_id: "c-in", target_channel_id: "c-out" }],
+    isolated_entity_count: 1,
+    isolated_channel_count: 0,
     ...overrides,
   };
 }
 
 describe("buildDomainGraph", () => {
-  it("nests direct subdomains and grandchildren up to two levels via parent_id", () => {
-    const graph = buildDomainGraph(makePanorama());
-    expect(graph.regions).toEqual([
-      { id: "dom-sub", name: "Logistics", parentId: null },
-      { id: "dom-grand", name: "Warehousing", parentId: "dom-sub" },
-    ]);
+  it("excludes isolated nodes when includeIsolated is false and keeps them when true", () => {
+    const hidden = buildDomainGraph(makeRelations(), {
+      includeIsolated: false,
+    });
+    expect(hidden.nodes.some((n) => n.id === "e-iso")).toBe(false);
+
+    const shown = buildDomainGraph(makeRelations(), {
+      includeIsolated: true,
+    });
+    expect(shown.nodes.some((n) => n.id === "e-iso")).toBe(true);
   });
 
-  it("places root and outside nodes at root and subdomain nodes in their region", () => {
-    const graph = buildDomainGraph(makePanorama());
-    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  it("filters by relation kind and cross-domain edges", () => {
+    const entityOnly = buildDomainGraph(makeRelations(), {
+      filter: "entity_references",
+    });
+    expect(
+      entityOnly.edges.every((e) => e.kind === "entity_reference"),
+    ).toBe(true);
+    expect(entityOnly.nodes.some((n) => n.kind === "channel")).toBe(false);
 
-    expect(byId.get("e-root")?.parentId).toBeNull();
-    expect(byId.get("e-root")?.inDomain).toBe(true);
-    expect(byId.get("e-root")?.dimmed).toBe(false);
+    const channelOnly = buildDomainGraph(makeRelations(), {
+      filter: "channel_relations",
+    });
+    expect(
+      channelOnly.edges.every(
+        (e) => e.kind === "channel_entity" || e.kind === "channel_call",
+      ),
+    ).toBe(true);
+    expect(channelOnly.nodes.some((n) => n.id === "e-sub")).toBe(false);
 
-    expect(byId.get("e-sub")?.parentId).toBe("dom-grand");
-    expect(byId.get("e-sub")?.dimmed).toBe(true);
-
-    expect(byId.get("e-out")?.parentId).toBeNull();
-    expect(byId.get("e-out")?.inDomain).toBe(false);
-    expect(byId.get("e-out")?.domainName).toBe("CRM");
-    expect(byId.get("e-out")?.dimmed).toBe(true);
-
-    expect(byId.get("c-in")?.parentId).toBe("dom-sub");
-    expect(byId.get("c-out")?.parentId).toBeNull();
-    expect(byId.get("c-out")?.inDomain).toBe(false);
-    expect(byId.get("c-out")?.domainName).toBeNull();
-    expect(byId.get("c-out")?.failing).toBe(true);
-    expect(byId.get("c-out")?.dimmed).toBe(true);
+    const crossDomain = buildDomainGraph(makeRelations(), {
+      filter: "cross_domain",
+    });
+    expect(crossDomain.edges.length).toBeGreaterThan(0);
+    // Self-reference on e-root has same domainId on both ends, so it is dropped.
+    expect(
+      crossDomain.edges.some(
+        (e) => e.source === "e-root" && e.target === "e-root",
+      ),
+    ).toBe(false);
   });
 
-  it("aggregates entity references, keeps self-references, adds channel calls, and orients flow edges", () => {
-    const graph = buildDomainGraph(makePanorama());
+  it("aggregates entity references, keeps self-references, and builds one-hop neighbors", () => {
+    const graph = buildDomainGraph(makeRelations());
 
     const refSubToRoot = graph.edges.find(
-      (e) => e.kind === "reference" && e.source === "e-sub" && e.target === "e-root",
+      (e) =>
+        e.kind === "entity_reference" &&
+        e.source === "e-sub" &&
+        e.target === "e-root",
     );
     expect(refSubToRoot?.attributes).toEqual(["Order", "backup_order_id"]);
 
     const selfRef = graph.edges.find(
-      (e) => e.kind === "reference" && e.source === "e-root" && e.target === "e-root",
+      (e) =>
+        e.kind === "entity_reference" &&
+        e.source === "e-root" &&
+        e.target === "e-root",
     );
     expect(selfRef?.attributes).toEqual(["Parent Order"]);
 
-    const callEdge = graph.edges.find(
-      (e) => e.kind === "reference" && e.source === "c-in" && e.target === "c-out",
-    );
-    expect(callEdge).toBeDefined();
-
-    const flowEdges = graph.edges.filter((e) => e.kind === "flow");
-    expect(flowEdges).toEqual([
-      { id: "flow:write:c-in->e-root", kind: "flow", source: "c-in", target: "e-root", attributes: [] },
-      { id: "flow:read:e-root->c-in", kind: "flow", source: "e-root", target: "c-in", attributes: [] },
-      { id: "flow:read:e-root->c-out", kind: "flow", source: "e-root", target: "c-out", attributes: [] },
-    ]);
-  });
-
-  it("builds undirected one-hop neighbor index across all edge kinds", () => {
-    const graph = buildDomainGraph(makePanorama());
     expect(Array.from(graph.neighbors.get("e-root") ?? []).sort()).toEqual([
       "c-in",
       "c-out",
+      "e-out",
       "e-root",
       "e-sub",
     ]);
-    expect(Array.from(graph.neighbors.get("c-in") ?? []).sort()).toEqual([
+  });
+
+  it("extracts one-hop neighborhood for focus mode above threshold", () => {
+    expect(FOCUS_MODE_THRESHOLD).toBe(60);
+    const full = buildDomainGraph(makeRelations());
+    const sub = extractOneHopNeighborhood(full, "c-in");
+
+    expect(sub.nodes.map((n) => n.id).sort()).toEqual([
+      "c-in",
       "c-out",
       "e-root",
     ]);
+    expect(
+      sub.edges.every((e) => e.source === "c-in" || e.target === "c-in"),
+    ).toBe(true);
   });
 
-  it("matches search on entity name, table_name, description, and channel name case-insensitively", () => {
-    const graph = buildDomainGraph(makePanorama());
+  it("matches search on entity name, table_name, description, domainName, and channel name", () => {
+    const graph = buildDomainGraph(makeRelations());
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
     expect(nodeMatchesQuery(byId.get("e-root")!, "SALES_ORDERS")).toBe(true);
     expect(nodeMatchesQuery(byId.get("e-root")!, "purchase")).toBe(true);
+    expect(nodeMatchesQuery(byId.get("e-out")!, "CRM")).toBe(true);
     expect(nodeMatchesQuery(byId.get("c-in")!, "erp")).toBe(true);
-    expect(nodeMatchesQuery(byId.get("c-in")!, "orders")).toBe(false);
+    expect(nodeMatchesQuery(byId.get("c-in")!, "unrelated_term")).toBe(false);
     expect(nodeMatchesQuery(byId.get("c-in")!, "   ")).toBe(true);
+  });
+
+  it("counts incident edge degrees per kind so hubs suppress resting edge labels", () => {
+    const refs = Array.from({ length: 6 }, (_, i) => ({
+      entity_id: `e-src-${i}`,
+      attribute_name: "hub_id",
+      attribute_display_name: "Hub",
+      target_entity_id: "e-hub",
+    }));
+    const entities = [
+      {
+        id: "e-hub",
+        name: "Hub",
+        table_name: "hub",
+        description: "",
+        domain_id: "dom-root",
+        in_domain: true,
+        domain: { id: "dom-root", name: "Supply Chain" },
+        status: "serving" as const,
+        publish_status: "published" as const,
+        version: 1,
+        attribute_count: 1,
+      },
+      ...refs.map((r) => ({
+        id: r.entity_id,
+        name: r.entity_id,
+        table_name: r.entity_id,
+        description: "",
+        domain_id: "dom-root",
+        in_domain: true,
+        domain: { id: "dom-root", name: "Supply Chain" },
+        status: "serving" as const,
+        publish_status: "published" as const,
+        version: 1,
+        attribute_count: 1,
+      })),
+    ];
+    const graph = buildDomainGraph(
+      makeRelations({
+        entities,
+        channels: [],
+        edges: [],
+        channel_calls: [],
+        entity_references: refs,
+      }),
+    );
+
+    const degrees = countEdgeKindDegrees(graph.edges, "entity_reference");
+    expect(degrees.get("e-hub")).toBe(6);
+    expect(degrees.get("e-hub")!).toBeGreaterThan(HUB_LABEL_DEGREE_LIMIT);
+    expect(degrees.get("e-src-0")).toBe(1);
   });
 });

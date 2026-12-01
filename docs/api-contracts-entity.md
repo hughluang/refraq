@@ -198,6 +198,8 @@ A config key that belongs to another type, an unknown config key, or a top-level
   },
   "created_at": "2026-09-10T04:00:00Z",
   "updated_at": "2026-09-10T04:00:00Z",
+  "domain_id": null,
+  "domain": null,
   "tags": [],
   "tag_revision": 1
 }
@@ -290,7 +292,9 @@ Every read endpoint in §4 and §5 applies definition visibility (`docs/api-cont
 
 ### 4.1 `GET /entities`
 
-**Offset Page** (`created_at DESC`, `id DESC`). Query params: `q` (literal substring of `table_name` or `name`), `status` (repeatable), `tag_id` (repeatable), `limit` (default **50**, max **200**), `offset` (default **0**).
+**Offset Page** (`created_at DESC`, `id DESC`). Query params: `q` (literal substring of `table_name` or `name`), `status` (repeatable), `tag_id` (repeatable), `domain_id` (optional domain id), `include_subdomains` (boolean, default `true`), `uncategorized` (boolean, optional), `limit` (default **50**, max **200**), `offset` (default **0**).
+
+`GET /entities/facets` (`entity:read`) returns `{ total, by_status, by_publish_status, by_domain, uncategorized_count, untagged_count, top_tags }` computed with SQL aggregation.
 
 `status` is `not_serving`, `serving`, or `deprecated`. Omit it to apply no entity-status predicate, so deprecated entities stay in the page. Repeat it to keep entities whose derived entity status is any listed value. Derived status is **deprecated** when `deprecated_at` is set; otherwise **serving** when any version is `published`; otherwise **not_serving**. All three values match the omitted predicate. Duplicate values are one value. Any other value is `422 REQUEST_INVALID`. When `q` is also present, an entity must match both.
 
@@ -319,7 +323,7 @@ Response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Items use t
 }
 ```
 
-Required: `table_name`, `name`, `description`, `attributes`. Optional: `title_attribute` (`string | null`, default `null`, must name an attribute of type `string` or `text` in `attributes`), `tags`, an object `{ "tag_ids": [], "names": [] }`. Both arrays default to empty. Optional `change_log_enabled` defaults to `false`. Optional `change_log_retention_days` defaults to `null` (never-expire). A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. Any other field is `422 REQUEST_INVALID`. `change_log_enabled` and `change_log_retention_days` are accepted fields. They write the new version's draft only. They do not write the effective record, and they are not fields of the entity response.
+Required: `table_name`, `name`, `description`, `attributes`. Optional: `title_attribute` (`string | null`, default `null`, must name an attribute of type `string` or `text` in `attributes`), `domain_id` (`string | null`, default `null`), `tags`, an object `{ "tag_ids": [], "names": [] }`. Both arrays default to empty. Optional `change_log_enabled` defaults to `false`. Optional `change_log_retention_days` defaults to `null` (never-expire). A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. Any other field is `422 REQUEST_INVALID`. `change_log_enabled` and `change_log_retention_days` are accepted fields. They write the new version's draft only. They do not write the effective record, and they are not fields of the entity response.
 
 An omitted `tags`, or both arrays empty, leaves the new Entity with no Tags and `tag_revision` 1. `tag_ids` names existing Tags. `names` creates Tags in the same request. A rejected name or a set of more than ten leaves neither the Entity nor a new Tag. A name that folds onto an existing Tag attaches it and does not return `TAG_NAME_CONFLICT`. Two overlapping creates of one new name yield one Tag. The losing caller attaches that Tag. Neither response is `500`.
 
@@ -335,7 +339,7 @@ Success `200`: `{ "entity": { … } }`. Missing id is `404 ENTITY_NOT_FOUND`.
 
 ### 4.4 `PATCH /entities/{id}`
 
-Accepted fields: `name`, `description`, `title_attribute`, `attributes`, `change_log_enabled`, `change_log_retention_days`. Omitted fields stay unchanged. `title_attribute`, when present, must be `null` or name an attribute of type `string` or `text` in the resulting version shape (`422 ENTITY_ATTRIBUTE_INVALID` otherwise). An omitted `change_log_retention_days` keeps the stored number. A present `null` sets never-expire. A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. `table_name`, `code`, and `tags` are rejected if present (`422 REQUEST_INVALID`). A rejected `tags` field leaves the Tag set and `tag_revision` unchanged.
+Accepted fields: `name`, `description`, `title_attribute`, `attributes`, `change_log_enabled`, `change_log_retention_days`. Omitted fields stay unchanged. `title_attribute`, when present, must be `null` or name an attribute of type `string` or `text` in the resulting version shape (`422 ENTITY_ATTRIBUTE_INVALID` otherwise). An omitted `change_log_retention_days` keeps the stored number. A present `null` sets never-expire. A retention that is not `null` or a whole number of days of at least 1 is `422 REQUEST_INVALID`. `table_name`, `code`, `domain_id`, and `tags` are rejected if present (`422 REQUEST_INVALID`). A rejected `tags` field leaves the Tag set and `tag_revision` unchanged.
 
 `attributes`, when present, is the full replacement set for the current unpublished version. Storage stays on that version; this is not an Entity-level shape field. Version-scoped clients may still `PATCH` §5.4. That version PATCH does not accept the change-log fields.
 
@@ -374,6 +378,14 @@ Purpose: set or clear the Entity's `title_attribute` without opening a new versi
 - Permission: `entity:write`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`. Deprecated Entity → `422 ENTITY_DEPRECATED`.
 - Body: `{ "title_attribute": string | null }`. Validated against the serving head's attributes when ever published, or the current version's attributes when never published; must name an attribute of type `string` or `text` (`422 ENTITY_ATTRIBUTE_INVALID` otherwise).
 - Success `200`: `{ "entity": { … } }`. Writes one Management Audit Event (`entity.title_attribute_set`) when changed. Note `title-attribute` is a definition subresource disjoint from Entity Data API verbs.
+
+### 4.4d `PUT /entities/{id}/domain` and `POST /entities/domain`
+
+Purpose: assign or clear `domain_id` (`null` moves to **Uncategorized**). Permission: `entity:write`.
+
+- `PUT /entities/{id}/domain`: body `{ "domain_id": string | null }`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`; deprecated Entity → `422 ENTITY_DEPRECATED`; unknown `domain_id` → `404 DOMAIN_NOT_FOUND`. Returns `200 { "entity": { … } }`.
+- `POST /entities/domain`: bulk assignment body `{ "entity_ids": string[], "domain_id": string | null }`.
+- Changing `domain_id` does not change `updated_at` or `draft_revision`, does not enqueue `entity_embed`, and writes audit action `entity.domain_assign`.
 
 ### 4.4b `POST /entities/tags/add` and `POST /entities/tags/remove`
 

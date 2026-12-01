@@ -116,6 +116,7 @@ def test_catalog_names_match_registered_tools() -> None:
     registered = list(asyncio.run(MCPServer.list_tools(mcp)))
     assert {tool.name for tool in registered} == {spec.name for spec in MCP_TOOLS}
     assert [spec.name for spec in MCP_TOOLS] == [
+        "list_domains",
         "list_entities",
         "describe_entity",
         "list_dictionary_codes",
@@ -125,7 +126,7 @@ def test_catalog_names_match_registered_tools() -> None:
         "run_sql",
         "search_entities",
     ]
-    assert [spec.permission for spec in MCP_TOOLS] == ["entity:data_read"] * 8
+    assert [spec.permission for spec in MCP_TOOLS] == ["entity:data_read"] * 9
     for tool in registered:
         assert tool.annotations is not None
         assert tool.annotations.read_only_hint is True
@@ -197,6 +198,7 @@ def test_tools_list_requires_entity_data_read(client: TestClient) -> None:
         assert response.status_code == 200, response.text
         payload = _jsonrpc_result(response)
         assert [tool["name"] for tool in payload["tools"]] == [
+            "list_domains",
             "list_entities",
             "describe_entity",
             "list_dictionary_codes",

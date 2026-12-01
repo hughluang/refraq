@@ -11,18 +11,24 @@ from datetime import datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
-from sqlalchemy import delete, exists, false, func, or_, select
+from sqlalchemy import case, delete, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.channel.errors import ChannelDraftConflict, ChannelNotFound
-from backend.channel.models import ChannelEntityRefRow, ChannelRow, ChannelVersionRow
+from backend.channel.models import (
+    ChannelCallRefRow,
+    ChannelEntityRefRow,
+    ChannelRow,
+    ChannelVersionRow,
+)
 from backend.core.config import get_settings
 from backend.core.db import session_scope
-from backend.tags.api import DomainNotFound
+from backend.domains.api import DomainNotFound
 
 __all__ = [
+    "ChannelCallRef",
     "ChannelEntityRef",
     "ChannelRecord",
     "ChannelStore",
@@ -78,6 +84,13 @@ class ChannelEntityRef:
     role: str
 
 
+@dataclass(frozen=True, slots=True)
+class ChannelCallRef:
+    channel_id: str
+    scope: str
+    target_channel_id: str
+
+
 @dataclass
 class ChannelVersionRecord:
     channel_id: str
@@ -116,7 +129,17 @@ class ChannelStore(Protocol):
 
     def list_all_channels(self) -> list[ChannelRecord]: ...
 
-    def count_by_domain(self, domain_id: str) -> int: ...
+    def list_channel_ids(self) -> list[str]: ...
+
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int: ...
+
+    def count_by_domain_grouped(self) -> tuple[dict[str, int], int]: ...
+
+    def facet_summary(
+        self, *, persistent_failure_streak: int
+    ) -> tuple[int, dict[str, int], dict[str, int]]: ...
 
     def list_entity_refs(
         self,
@@ -125,6 +148,20 @@ class ChannelStore(Protocol):
         channel_ids: list[str] | None = None,
         entity_ids: list[str] | None = None,
     ) -> list[ChannelEntityRef]: ...
+
+    def list_effective_entity_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        entity_ids: Sequence[str] | None = None,
+    ) -> list[ChannelEntityRef]: ...
+
+    def list_effective_call_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        target_channel_ids: Sequence[str] | None = None,
+    ) -> list[ChannelCallRef]: ...
 
     def save(self, record: ChannelRecord) -> ChannelRecord: ...
 
@@ -137,6 +174,15 @@ class ChannelStore(Protocol):
         bulk: bool = False,
         after: Callable[[Session | None, list[ChannelRecord]], None] | None = None,
     ) -> list[ChannelRecord]: ...
+
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int: ...
 
     def delete(
         self,
@@ -221,6 +267,25 @@ def _extract_entity_refs(graph: Mapping[str, Any] | None) -> list[tuple[str, str
     return sorted(refs)
 
 
+def _extract_call_refs(graph: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(graph, Mapping):
+        return []
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list):
+        return []
+    targets: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, Mapping) or node.get("type") != "action.call_channel":
+            continue
+        config = node.get("config")
+        if not isinstance(config, Mapping):
+            continue
+        target_id = config.get("channel_id")
+        if isinstance(target_id, str) and target_id:
+            targets.add(target_id)
+    return sorted(targets)
+
+
 def _clone_version(record: ChannelVersionRecord) -> ChannelVersionRecord:
     return ChannelVersionRecord(
         channel_id=record.channel_id,
@@ -252,6 +317,7 @@ class MemoryChannelStore:
         self._channels: dict[str, ChannelRecord] = {}
         self._versions: dict[tuple[str, int], ChannelVersionRecord] = {}
         self._entity_refs: set[tuple[str, str, str, str]] = set()
+        self._call_refs: set[tuple[str, str, str]] = set()
         self._lock = threading.Lock()
 
     def _sync_refs_locked(
@@ -264,6 +330,13 @@ class MemoryChannelStore:
         }
         for entity_id, role in _extract_entity_refs(graph):
             self._entity_refs.add((channel_id, scope, entity_id, role))
+        self._call_refs = {
+            ref
+            for ref in self._call_refs
+            if not (ref[0] == channel_id and ref[1] == scope)
+        }
+        for target_id in _extract_call_refs(graph):
+            self._call_refs.add((channel_id, scope, target_id))
 
     def create(
         self,
@@ -368,11 +441,57 @@ class MemoryChannelStore:
         with self._lock:
             return [_clone_channel(row) for row in self._channels.values()]
 
-    def count_by_domain(self, domain_id: str) -> int:
+    def list_channel_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._channels.keys())
+
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int:
         with self._lock:
             return sum(
                 1 for row in self._channels.values() if row.domain_id == domain_id
             )
+
+    def count_by_domain_grouped(self) -> tuple[dict[str, int], int]:
+        by_domain: dict[str, int] = {}
+        uncategorized = 0
+        with self._lock:
+            for row in self._channels.values():
+                if row.domain_id is None:
+                    uncategorized += 1
+                else:
+                    by_domain[row.domain_id] = by_domain.get(row.domain_id, 0) + 1
+        return by_domain, uncategorized
+
+    def facet_summary(
+        self, *, persistent_failure_streak: int
+    ) -> tuple[int, dict[str, int], dict[str, int]]:
+        by_state = {
+            "active": 0,
+            "inactive": 0,
+            "failing": 0,
+            "never_published": 0,
+            "draft_ahead": 0,
+        }
+        by_trigger: dict[str, int] = {}
+        with self._lock:
+            channels = list(self._channels.values())
+        for row in channels:
+            if row.active:
+                by_state["active"] += 1
+            else:
+                by_state["inactive"] += 1
+            if row.failure_streak >= persistent_failure_streak:
+                by_state["failing"] += 1
+            if row.published_version_number is None:
+                by_state["never_published"] += 1
+            if row.draft_ahead:
+                by_state["draft_ahead"] += 1
+            eff_trigger = row.published_trigger_type or row.draft_trigger_type
+            if eff_trigger:
+                by_trigger[eff_trigger] = by_trigger.get(eff_trigger, 0) + 1
+        return len(channels), by_state, by_trigger
 
     def list_entity_refs(
         self,
@@ -393,6 +512,70 @@ class MemoryChannelStore:
             if (scope is None or sc == scope)
             and (cid_set is None or cid in cid_set)
             and (eid_set is None or eid in eid_set)
+        ]
+
+    def list_effective_entity_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        entity_ids: Sequence[str] | None = None,
+    ) -> list[ChannelEntityRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if entity_ids is not None and not entity_ids:
+            return []
+        cid_set = set(channel_ids) if channel_ids is not None else None
+        eid_set = set(entity_ids) if entity_ids is not None else None
+        with self._lock:
+            effective_scopes = {
+                cid: (
+                    "published"
+                    if ch.published_version_number is not None
+                    else "draft"
+                )
+                for cid, ch in self._channels.items()
+            }
+            refs = list(self._entity_refs)
+        return [
+            ChannelEntityRef(
+                channel_id=cid, scope=sc, entity_id=eid, role=role
+            )
+            for (cid, sc, eid, role) in refs
+            if sc == effective_scopes.get(cid)
+            and (cid_set is None or cid in cid_set)
+            and (eid_set is None or eid in eid_set)
+        ]
+
+    def list_effective_call_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        target_channel_ids: Sequence[str] | None = None,
+    ) -> list[ChannelCallRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if target_channel_ids is not None and not target_channel_ids:
+            return []
+        cid_set = set(channel_ids) if channel_ids is not None else None
+        tid_set = set(target_channel_ids) if target_channel_ids is not None else None
+        with self._lock:
+            effective_scopes = {
+                cid: (
+                    "published"
+                    if ch.published_version_number is not None
+                    else "draft"
+                )
+                for cid, ch in self._channels.items()
+            }
+            refs = list(self._call_refs)
+        return [
+            ChannelCallRef(
+                channel_id=cid, scope=sc, target_channel_id=tid
+            )
+            for (cid, sc, tid) in refs
+            if sc == effective_scopes.get(cid)
+            and (cid_set is None or cid in cid_set)
+            and (tid_set is None or tid in tid_set)
         ]
 
     def save(self, record: ChannelRecord) -> ChannelRecord:
@@ -441,6 +624,23 @@ class MemoryChannelStore:
                     raise
             return [_clone_channel(self._channels[cid]) for cid in ordered_ids]
 
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int:
+        with self._lock:
+            moved = 0
+            for row in self._channels.values():
+                if row.domain_id == source_domain_id:
+                    row.domain_id = target_domain_id
+                    row.updated_at = now
+                    moved += 1
+            return moved
+
     @contextmanager
     def lock_channel(
         self, channel_id: str
@@ -467,6 +667,10 @@ class MemoryChannelStore:
                 ref for ref in self._entity_refs if ref[0] == channel_id
             }
             self._entity_refs -= removed_refs
+            removed_call_refs = {
+                ref for ref in self._call_refs if ref[0] == channel_id
+            }
+            self._call_refs -= removed_call_refs
             if after is not None:
                 try:
                     after(None)
@@ -474,6 +678,7 @@ class MemoryChannelStore:
                     self._channels[channel_id] = existing
                     self._versions.update(removed)
                     self._entity_refs |= removed_refs
+                    self._call_refs |= removed_call_refs
                     raise
             return True
 
@@ -617,6 +822,20 @@ def _sync_sql_refs(
                 role=role,
             )
         )
+    session.execute(
+        delete(ChannelCallRefRow).where(
+            ChannelCallRefRow.channel_id == channel_id,
+            ChannelCallRefRow.scope == scope,
+        )
+    )
+    for target_id in _extract_call_refs(graph):
+        session.add(
+            ChannelCallRefRow(
+                channel_id=channel_id,
+                scope=scope,
+                target_channel_id=target_id,
+            )
+        )
 
 
 def _channel_order_by(sort: str):
@@ -758,16 +977,105 @@ class SqlChannelStore:
             rows = session.scalars(select(ChannelRow)).all()
             return [_channel_from_row(row) for row in rows]
 
-    def count_by_domain(self, domain_id: str) -> int:
+    def list_channel_ids(self) -> list[str]:
         with session_scope() as session:
+            return list(session.scalars(select(ChannelRow.id)).all())
+
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int:
+        def _run(sess: Session) -> int:
             return int(
-                session.scalar(
+                sess.scalar(
                     select(func.count())
                     .select_from(ChannelRow)
                     .where(ChannelRow.domain_id == domain_id)
                 )
                 or 0
             )
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
+
+    def count_by_domain_grouped(self) -> tuple[dict[str, int], int]:
+        by_domain: dict[str, int] = {}
+        uncategorized = 0
+        with session_scope() as session:
+            rows = session.execute(
+                select(ChannelRow.domain_id, func.count()).group_by(
+                    ChannelRow.domain_id
+                )
+            ).all()
+        for domain_id, cnt in rows:
+            if domain_id is None:
+                uncategorized += int(cnt)
+            else:
+                by_domain[str(domain_id)] = int(cnt)
+        return by_domain, uncategorized
+
+    def facet_summary(
+        self, *, persistent_failure_streak: int
+    ) -> tuple[int, dict[str, int], dict[str, int]]:
+        with session_scope() as session:
+            counts_row = session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(
+                        func.sum(case((ChannelRow.active.is_(True), 1), else_=0)), 0
+                    ),
+                    func.coalesce(
+                        func.sum(case((ChannelRow.active.is_(False), 1), else_=0)), 0
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (
+                                    ChannelRow.failure_streak
+                                    >= persistent_failure_streak,
+                                    1,
+                                ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (ChannelRow.published_version_number.is_(None), 1),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case((ChannelRow.draft_ahead.is_(True), 1), else_=0)
+                        ),
+                        0,
+                    ),
+                )
+            ).one()
+            eff_trig = func.coalesce(
+                ChannelRow.published_trigger_type, ChannelRow.draft_trigger_type
+            )
+            trig_rows = session.execute(
+                select(eff_trig, func.count())
+                .where(eff_trig.is_not(None))
+                .group_by(eff_trig)
+            ).all()
+        total = int(counts_row[0] or 0)
+        by_state = {
+            "active": int(counts_row[1] or 0),
+            "inactive": int(counts_row[2] or 0),
+            "failing": int(counts_row[3] or 0),
+            "never_published": int(counts_row[4] or 0),
+            "draft_ahead": int(counts_row[5] or 0),
+        }
+        by_trigger = {str(trig): int(cnt) for trig, cnt in trig_rows if trig}
+        return total, by_state, by_trigger
 
     def list_entity_refs(
         self,
@@ -795,6 +1103,77 @@ class SqlChannelStore:
                     scope=row.scope,
                     entity_id=row.entity_id,
                     role=row.role,
+                )
+                for row in rows
+            ]
+
+    def list_effective_entity_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        entity_ids: Sequence[str] | None = None,
+    ) -> list[ChannelEntityRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if entity_ids is not None and not entity_ids:
+            return []
+        effective_scope = case(
+            (ChannelRow.published_version_number.is_not(None), "published"),
+            else_="draft",
+        )
+        with session_scope() as session:
+            stmt = (
+                select(ChannelEntityRefRow)
+                .join(ChannelRow, ChannelRow.id == ChannelEntityRefRow.channel_id)
+                .where(ChannelEntityRefRow.scope == effective_scope)
+            )
+            if channel_ids is not None:
+                stmt = stmt.where(ChannelEntityRefRow.channel_id.in_(channel_ids))
+            if entity_ids is not None:
+                stmt = stmt.where(ChannelEntityRefRow.entity_id.in_(entity_ids))
+            rows = session.scalars(stmt).all()
+            return [
+                ChannelEntityRef(
+                    channel_id=row.channel_id,
+                    scope=row.scope,
+                    entity_id=row.entity_id,
+                    role=row.role,
+                )
+                for row in rows
+            ]
+
+    def list_effective_call_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        target_channel_ids: Sequence[str] | None = None,
+    ) -> list[ChannelCallRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if target_channel_ids is not None and not target_channel_ids:
+            return []
+        effective_scope = case(
+            (ChannelRow.published_version_number.is_not(None), "published"),
+            else_="draft",
+        )
+        with session_scope() as session:
+            stmt = (
+                select(ChannelCallRefRow)
+                .join(ChannelRow, ChannelRow.id == ChannelCallRefRow.channel_id)
+                .where(ChannelCallRefRow.scope == effective_scope)
+            )
+            if channel_ids is not None:
+                stmt = stmt.where(ChannelCallRefRow.channel_id.in_(channel_ids))
+            if target_channel_ids is not None:
+                stmt = stmt.where(
+                    ChannelCallRefRow.target_channel_id.in_(target_channel_ids)
+                )
+            rows = session.scalars(stmt).all()
+            return [
+                ChannelCallRef(
+                    channel_id=row.channel_id,
+                    scope=row.scope,
+                    target_channel_id=row.target_channel_id,
                 )
                 for row in rows
             ]
@@ -861,6 +1240,34 @@ class SqlChannelStore:
             if after is not None:
                 after(session, changed_records)
             return [_channel_from_row(by_id[cid]) for cid in ordered_ids]
+
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int:
+        def _run(sess: Session) -> int:
+            stmt = (
+                update(ChannelRow)
+                .where(ChannelRow.domain_id == source_domain_id)
+                .values(domain_id=target_domain_id, updated_at=now)
+            )
+            try:
+                res = sess.execute(stmt)
+                sess.flush()
+            except IntegrityError as exc:
+                if _is_channel_domain_fk_violation(exc):
+                    raise DomainNotFound() from exc
+                raise
+            return int(res.rowcount or 0)
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
 
     @contextmanager
     def lock_channel(

@@ -475,13 +475,40 @@ Permission: `query:run`. Distinct from Catalog Sample.
 ### Metadata Nav Group
 
 The Console Navigation group with stable id `metadata` for Sources, catalog browsing, and Type Mappings.
-Avoid mounting these modules under Administration or a Data products group.
+Avoid mounting these modules under Administration.
 Avoid mounting **Job** or **Scheduled Task** modules here — those belong to the **Operations Nav Group**.
 
 ### Management Audit Event
 
 A persisted record of a sensitive management-plane action (who, when, resource, action, result) for metadata and related credentials.
 Avoid treating it as a full platform SIEM or a substitute for application access logs.
+
+## Business Domain
+
+### Business Domain
+
+An architecture boundary container (`dom_` plus 12 lowercase hex characters) organized as an unlimited-depth tree (`parent_id` adjacency list) that owns **Business Entity** and **Data Channel** assets by single-ownership assignment. It exists and is in effect upon creation; any node may own assets directly. Rules: `docs/business-domains.md`.
+Avoid using it as a permission boundary or **Entity Access Control** scope, storing an owner, status, lifecycle, icon, color, or `code` on it, or modeling pipelines or `channel -> domain -> entity` flow through it.
+
+### Uncategorized
+
+The state of a **Business Entity** or **Data Channel** that has no assigned **Business Domain** (`domain_id IS NULL`), and the corresponding Console inbox for reviewing and bulk-assigning unassigned records.
+Avoid creating a synthetic domain row for unassigned records.
+
+### Domain Relations
+
+The directed dependency and cross-domain coupling view (`GET /domains/{id}/relations`) for a **Business Domain** (optionally including descendants), showing current-version **Entity Reference**s, **Data Channel** read/write edges, and `action.call_channel` edges.
+Avoid "Domain Panorama", swimlanes, pipeline columns, or nested subdomain boxes.
+
+### Domain Landscape
+
+The deterministic dark-sky overview visualization on `/console/domains` that renders top-level **Business Domain**s as nebulae sized by subtree volume, subdomains as nested sub-clusters, **Business Entity** and **Data Channel** assets as stars, **Uncategorized** assets as a separate diffuse cloud, and rolled-up cross-domain couplings as arcs.
+Avoid force simulations, interactive star targets, or particle flows.
+
+### Domain Transfer
+
+A single-transaction operation (`POST /domains/{id}/transfer`) that moves direct child domains, direct **Business Entity** records, and direct **Data Channel** records from a source **Business Domain** to a target domain or **Uncategorized**, optionally deleting the source afterwards.
+Avoid merging or renaming colliding child domains, or moving transitive descendants independently of their parent.
 
 ## Entity Layer
 

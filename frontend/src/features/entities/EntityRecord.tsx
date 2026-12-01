@@ -8,6 +8,7 @@ import {
   usePermissions,
   useTranslate,
 } from "@refinedev/core";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DisplayField } from "@/components/display/DisplayField";
@@ -190,10 +191,9 @@ export function EntityRecord(props: Props) {
     tag_ids: [],
     names: [],
   });
+  const searchParams = useSearchParams();
   const [domainDraftId, setDomainDraftId] = useState<string | null>(() =>
-    mode === "create" && typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("domain_id")
-      : null,
+    mode === "create" ? searchParams.get("domain_id") : null,
   );
   const tagsControl = useRef<EntityTagsControlHandle>(null);
 

@@ -12,8 +12,8 @@ from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
 from backend.admin.user_store import get_user_store
 from backend.channel.write_targets import incompatible_writers
+from backend.domains.store import reset_domain_store
 from backend.main import app
-from backend.tags.domain_store import reset_domain_store
 
 
 @pytest.fixture
@@ -101,31 +101,31 @@ def _create_channel(
 
 
 def test_domain_tree_depth_cycle_and_in_use(client: TestClient) -> None:
-    d1 = client.post("/domains", json={"name": "Commerce", "sort_order": 1})
+    d1 = client.post("/domains", json={"name": "Commerce"})
     assert d1.status_code == 201, d1.text
     dom1 = d1.json()["domain"]
 
     d2 = client.post(
         "/domains",
-        json={"name": "Orders", "parent_id": dom1["id"], "sort_order": 1},
+        json={"name": "Orders", "parent_id": dom1["id"]},
     )
     assert d2.status_code == 201, d2.text
     dom2 = d2.json()["domain"]
 
     d3 = client.post(
         "/domains",
-        json={"name": "Refunds", "parent_id": dom2["id"], "sort_order": 1},
+        json={"name": "Refunds", "parent_id": dom2["id"]},
     )
     assert d3.status_code == 201, d3.text
     dom3 = d3.json()["domain"]
 
-    # Depth 4 rejected
+    # Depth 4 is allowed (no business depth limit)
     d4 = client.post(
         "/domains",
-        json={"name": "Too Deep", "parent_id": dom3["id"]},
+        json={"name": "Disputes", "parent_id": dom3["id"]},
     )
-    assert d4.status_code == 422
-    assert d4.json()["code"] == "DOMAIN_DEPTH_EXCEEDED"
+    assert d4.status_code == 201, d4.text
+    dom4 = d4.json()["domain"]
 
     # Cycle rejected
     cyc = client.patch(f"/domains/{dom1['id']}", json={"parent_id": dom2["id"]})
@@ -138,11 +138,12 @@ def test_domain_tree_depth_cycle_and_in_use(client: TestClient) -> None:
     assert del_parent.json()["code"] == "DOMAIN_IN_USE"
 
     # Delete leaf succeeds
-    del_leaf = client.delete(f"/domains/{dom3['id']}")
+    del_leaf = client.delete(f"/domains/{dom4['id']}")
     assert del_leaf.status_code == 204
+    assert client.delete(f"/domains/{dom3['id']}").status_code == 204
 
 
-def test_entities_channels_facets_and_panorama(client: TestClient) -> None:
+def test_entities_channels_facets_and_relations(client: TestClient) -> None:
     root_dom = client.post("/domains", json={"name": "Finance"}).json()["domain"]
     sub_dom = client.post(
         "/domains", json={"name": "Billing", "parent_id": root_dom["id"]}
@@ -324,15 +325,18 @@ def test_entities_channels_facets_and_panorama(client: TestClient) -> None:
     assert fin_node["entity_count"] == 1
     assert fin_node["channel_count"] == 1
 
-    # Domain Panorama (Finance includes Billing subdomain + cross-domain ch_ext)
-    pano = client.get(f"/domains/{root_dom['id']}/panorama")
-    assert pano.status_code == 200, pano.text
-    pano_data = pano.json()
-    assert [e["id"] for e in pano_data["entities"]] == [e_sub["id"]]
-    ch_map = {c["id"]: c for c in pano_data["channels"]}
+    # Panorama is removed with no alias
+    assert client.get(f"/domains/{root_dom['id']}/panorama").status_code == 404
+
+    # Domain Relations (Finance includes Billing subdomain + cross-domain ch_ext)
+    rel = client.get(f"/domains/{root_dom['id']}/relations")
+    assert rel.status_code == 200, rel.text
+    rel_data = rel.json()
+    assert [e["id"] for e in rel_data["entities"]] == [e_sub["id"]]
+    ch_map = {c["id"]: c for c in rel_data["channels"]}
     assert ch_map[ch_sub["id"]]["in_domain"] is True
     assert ch_map[ch_ext["id"]]["in_domain"] is False
-    edges = {(e["channel_id"], e["entity_id"], e["role"]) for e in pano_data["edges"]}
+    edges = {(e["channel_id"], e["entity_id"], e["role"]) for e in rel_data["edges"]}
     assert (ch_sub["id"], e_sub["id"], "write") in edges
     assert (ch_ext["id"], e_sub["id"], "read") in edges
 
@@ -501,11 +505,11 @@ def test_domain_assign_store_conformance(
         BusinessEntityRecord,
         EntityVersionRecord,
     )
+    from backend.domains.errors import DomainNotFound
+    from backend.domains.ids import new_domain_id
+    from backend.domains.records import DomainRecord
+    from backend.domains.store import get_domain_store, reset_domain_store
     from backend.entity.store import get_entity_store, reset_entity_store
-    from backend.tags.domain_store import get_domain_store, reset_domain_store
-    from backend.tags.errors import DomainNotFound
-    from backend.tags.ids import new_domain_id
-    from backend.tags.records import DomainRecord
 
     if backend_mode == "sql":
         db_url = os.getenv(
@@ -735,28 +739,29 @@ def _save_and_publish_channel(
     assert pub.status_code == 201, pub.text
 
 
-def test_panorama_subdomains_references_calls_and_one_hop(
+def test_relations_subdomains_references_calls_and_one_hop(
     client: TestClient,
 ) -> None:
-    # Hierarchy: root -> child_b (sort 2), child_a (sort 1) -> grandchild (sort 0)
-    root = client.post("/domains", json={"name": "Root", "sort_order": 0}).json()[
-        "domain"
-    ]
+    # Hierarchy: root -> child_a, child_b (reordered) -> grandchild
+    root = client.post("/domains", json={"name": "Root"}).json()["domain"]
     child_b = client.post(
         "/domains",
-        json={"name": "Child B", "parent_id": root["id"], "sort_order": 2},
+        json={"name": "Child B", "parent_id": root["id"]},
     ).json()["domain"]
     child_a = client.post(
         "/domains",
-        json={"name": "Child A", "parent_id": root["id"], "sort_order": 1},
+        json={"name": "Child A", "parent_id": root["id"]},
     ).json()["domain"]
+    reordered = client.post(
+        "/domains/reorder",
+        json={"parent_id": root["id"], "ordered_ids": [child_a["id"], child_b["id"]]},
+    )
+    assert reordered.status_code == 200, reordered.text
     grandchild = client.post(
         "/domains",
-        json={"name": "Grandchild", "parent_id": child_a["id"], "sort_order": 0},
+        json={"name": "Grandchild", "parent_id": child_a["id"]},
     ).json()["domain"]
-    outside_dom = client.post(
-        "/domains", json={"name": "Outside", "sort_order": 0}
-    ).json()["domain"]
+    outside_dom = client.post("/domains", json={"name": "Outside"}).json()["domain"]
 
     # Entities:
     # - e_target in child_a
@@ -945,16 +950,10 @@ def test_panorama_subdomains_references_calls_and_one_hop(
     assert put_caller.status_code == 200, put_caller.text
 
     # 1. include_subdomains=true (default)
-    res = client.get(f"/domains/{root['id']}/panorama")
+    res = client.get(f"/domains/{root['id']}/relations")
     assert res.status_code == 200, res.text
     data = res.json()
-
-    # Depth-first subdomains: child_a (sort 1), grandchild (under child_a), child_b (sort 2)
-    assert [d["id"] for d in data["subdomains"]] == [
-        child_a["id"],
-        grandchild["id"],
-        child_b["id"],
-    ]
+    assert "subdomains" not in data
 
     ent_by_id = {e["id"]: e for e in data["entities"]}
     assert set(ent_by_id.keys()) == {
@@ -1017,21 +1016,20 @@ def test_panorama_subdomains_references_calls_and_one_hop(
     assert (ch_caller["id"], e_out_in["id"], "write") in edges
     assert all(e["entity_id"] != e_far_out["id"] for e in data["edges"])
 
-    # 2. include_subdomains=false -> subdomains: [], grandchild entity not in-domain
+    # 2. include_subdomains=false -> grandchild entity not in-domain
     res_no_sub = client.get(
-        f"/domains/{root['id']}/panorama",
+        f"/domains/{root['id']}/relations",
         params={"include_subdomains": "false"},
     )
     assert res_no_sub.status_code == 200, res_no_sub.text
     no_sub_data = res_no_sub.json()
-    assert no_sub_data["subdomains"] == []
     assert no_sub_data["entities"] == []
     assert no_sub_data["entity_references"] == []
     assert no_sub_data["channels"] == []
     assert no_sub_data["channel_calls"] == []
 
 
-def test_panorama_permission_scoping(client: TestClient) -> None:
+def test_relations_permission_scoping(client: TestClient) -> None:
     from backend.admin.role_store import RoleRecord
 
     roles = get_role_store()
@@ -1136,7 +1134,7 @@ def test_panorama_permission_scoping(client: TestClient) -> None:
         "/auth/login", json={"account": "dom-ent-user", "password": "s3cret-pass"}
     )
     assert res_ent_login.status_code == 200
-    ent_only = client.get(f"/domains/{dom['id']}/panorama")
+    ent_only = client.get(f"/domains/{dom['id']}/relations")
     assert ent_only.status_code == 200, ent_only.text
     ent_only_data = ent_only.json()
     assert ent_only_data["channels"] == []
@@ -1148,9 +1146,15 @@ def test_panorama_permission_scoping(client: TestClient) -> None:
         "/auth/login", json={"account": "dom-chn-user", "password": "s3cret-pass"}
     )
     assert res_chn_login.status_code == 200
-    chn_only = client.get(f"/domains/{dom['id']}/panorama")
+    chn_only = client.get(f"/domains/{dom['id']}/relations")
     assert chn_only.status_code == 200, chn_only.text
     chn_only_data = chn_only.json()
     assert chn_only_data["entities"] == []
     assert chn_only_data["entity_references"] == []
-    assert len(chn_only_data["channels"]) == 1
+    assert chn_only_data["isolated_channel_count"] == 1
+    assert chn_only_data["channels"] == []
+    chn_only_iso = client.get(
+        f"/domains/{dom['id']}/relations", params={"include_isolated": "true"}
+    )
+    assert chn_only_iso.status_code == 200, chn_only_iso.text
+    assert len(chn_only_iso.json()["channels"]) == 1

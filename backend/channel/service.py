@@ -51,6 +51,7 @@ from backend.channel.subchannel import (
 )
 from backend.channel.variables import get_variable_store
 from backend.core.time import format_instant, utc_now
+from backend.domains.api import expand_domain_ids, require_domain_exists
 from backend.jobs.store import get_job_store
 from backend.metadata.source_access import ACCESS_LEVELS, effective_level
 from backend.metadata.source_statements import source_identity
@@ -60,12 +61,10 @@ from backend.tags.api import (
     bulk_add_tags,
     bulk_remove_tags,
     clear_assignment,
-    expand_domain_ids,
     list_assigned_subject_ids,
     list_subject_ids,
     read_assignments_batch,
     replace_assignment,
-    require_domain_exists,
 )
 from backend.worker.api import withdraw_schedules_by_owner_ref
 
@@ -225,38 +224,11 @@ def list_channels(
 
 def channel_facets() -> dict[str, Any]:
     store = get_channel_store()
-    all_channels = store.list_all_channels()
-    by_state = {
-        "active": 0,
-        "inactive": 0,
-        "failing": 0,
-        "never_published": 0,
-        "draft_ahead": 0,
-    }
-    by_trigger: dict[str, int] = {}
-    domain_counts: dict[str, int] = {}
-    uncategorized_count = 0
-
-    for channel in all_channels:
-        if channel.active:
-            by_state["active"] += 1
-        else:
-            by_state["inactive"] += 1
-        if channel.failure_streak >= PERSISTENT_FAILURE_STREAK:
-            by_state["failing"] += 1
-        if channel.published_version_number is None:
-            by_state["never_published"] += 1
-        if channel.draft_ahead:
-            by_state["draft_ahead"] += 1
-        eff_trigger = channel.published_trigger_type or channel.draft_trigger_type
-        if eff_trigger:
-            by_trigger[eff_trigger] = by_trigger.get(eff_trigger, 0) + 1
-        if channel.domain_id is None:
-            uncategorized_count += 1
-        else:
-            domain_counts[channel.domain_id] = domain_counts.get(channel.domain_id, 0) + 1
-
-    cids = [c.id for c in all_channels]
+    total, by_state, by_trigger = store.facet_summary(
+        persistent_failure_streak=PERSISTENT_FAILURE_STREAK
+    )
+    domain_counts, uncategorized_count = store.count_by_domain_grouped()
+    cids = store.list_channel_ids()
     assignments = read_assignments_batch(kind=KIND_CHANNEL, subject_ids=cids)
     untagged_count = 0
     tag_counts: dict[str, tuple[str, int]] = {}
@@ -280,7 +252,7 @@ def channel_facets() -> dict[str, Any]:
         for did, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     return {
-        "total": len(all_channels),
+        "total": total,
         "by_state": by_state,
         "by_trigger": by_trigger,
         "by_domain": by_domain,

@@ -22,20 +22,24 @@ export function DomainAssignModal({
   opened,
   count,
   tree,
-  initialDomainId = null,
+  initialDomainId,
   countKind = "entity",
   saving = false,
   onClose,
   onConfirm,
 }: Props) {
   const t = useTranslate();
-  const [selectedId, setSelectedId] = useState<string | null>(initialDomainId);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    initialDomainId ?? null,
+  );
   const [uncategorized, setUncategorized] = useState(initialDomainId === null);
+  const [hasChoice, setHasChoice] = useState(initialDomainId !== undefined);
 
   useEffect(() => {
     if (opened) {
-      setSelectedId(initialDomainId);
+      setSelectedId(initialDomainId ?? null);
       setUncategorized(initialDomainId === null);
+      setHasChoice(initialDomainId !== undefined);
     }
   }, [opened, initialDomainId]);
 
@@ -52,15 +56,17 @@ export function DomainAssignModal({
         </Text>
         <DomainTreeSelect
           tree={tree}
-          value={selectedId}
-          uncategorized={uncategorized}
+          value={hasChoice ? selectedId : null}
+          uncategorized={hasChoice && uncategorized}
           countKind={countKind}
           allowAll={false}
           allowUncategorized
+          placeholder={t("domains.selectPlaceholder")}
           size="sm"
           onChange={(next) => {
             setSelectedId(next.domainId);
             setUncategorized(next.uncategorized);
+            setHasChoice(true);
           }}
         />
         <Group justify="flex-end" gap="xs">
@@ -70,7 +76,11 @@ export function DomainAssignModal({
           <Button
             size="xs"
             loading={saving}
-            onClick={() => void onConfirm(uncategorized ? null : selectedId)}
+            disabled={!hasChoice}
+            onClick={() => {
+              if (!hasChoice) return;
+              void onConfirm(uncategorized ? null : selectedId);
+            }}
           >
             {t("actions.save")}
           </Button>

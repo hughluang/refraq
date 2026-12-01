@@ -121,6 +121,10 @@ Deleting a never-published Entity removes its assignments in that same successfu
 
 The Entity list shows each Entity's Tags. Repeatable `tag_id` keeps Entities that carry any of those Tags. That condition combines with the name query and the entity-status filter. Omitting `tag_id` applies no Tag condition. An id that is not a live Tag matches no Entity and does not fail the list; other ids in the same request still match. The condition is applied with the name query and the entity-status filter, before paging. `total` counts that set. A caller who does not see every definition still sees only the visible Entities of that set.
 
+### 2.8 Business Domain
+
+Each Business Entity has an optional `domain_id` foreign key (`null` means **Uncategorized**). An operator with `entity:write` may assign or clear the domain on create, or in place on show and edit (`PUT /entities/{id}/domain`, `POST /entities/domain`). Assignment is allowed while the current version is `unpublished`, `publishing`, or `published`, and is refused when deprecated (`ENTITY_DEPRECATED`). Changing `domain_id` does not change `updated_at` or `draft_revision` and does not enqueue `entity_embed`. `PATCH` does not accept `domain_id`.
+
 ## 3. Entity Version, Save, And Publish
 
 ### 3.1 A Version Is One Published Shape
@@ -234,7 +238,7 @@ It is refused while a **Data Channel** references any version, rejected with `EN
 | Permission | Grants |
 | --- | --- |
 | `entity:read` | Read Business Entity definitions, versions, and attributes, and read **Dictionaries**. Which Entities and attributes a holder sees follows `docs/business-entity-access.md` §12 |
-| `entity:write` | Create and save unpublished definitions, publish, open versions, deprecate, delete a never-published definition, and replace the Entity's Tags, including an inline Tag name; create, update, and delete **Dictionaries**. Inline Tag creation does not require `tag:write` |
+| `entity:write` | Create and save unpublished definitions, publish, open versions, deprecate, delete a never-published definition, assign or clear the Entity's **Business Domain**, and replace the Entity's Tags, including an inline Tag name; create, update, and delete **Dictionaries**. Inline Tag creation does not require `tag:write` |
 | `entity:drop_table` | Enqueue an **Entity Table** drop (§5) |
 | `entity:access_manage` | Manage presentation ladders, **Access Profile**s, **Access Grant**s, and **Access Restriction**s (`docs/business-entity-access.md`) |
 | `entity:data_read` | Master switch for **Entity Data API** schema, get, and query (`docs/api-contracts-entity-data.md`); data is reached only through an effective **Access Grant** |
@@ -252,7 +256,7 @@ Entity status is derived, not stored. It is **Deprecated** when `deprecated_at` 
 
 The list shows entity status and the current version's publish status. The page title shows entity status. Each version row shows that version's publish status, attribute count, created time, and latest publish Job, including after the Entity is deprecated. While the Entity is not deprecated, the row for the metadata head — the latest published version that still has a table — is marked in use. A row action opens a read-only view of that version's saved attributes. The overview shows the current version's publish Job and does not repeat a version status.
 
-The Console list filters by entity status. The control opens on **Not in service** and **In service** and sends that selection as `status`. The list API applies an entity-status predicate only when `status` is present. The same list shows each row's Tags and filters by Tag. The control searches the Tag vocabulary as the operator types and does not create a Tag. Each selected id is sent as `tag_id`. Choosing no Tag omits that parameter. The opening request stays **Not in service** and **In service**, with no Tag id. An operator who can read Entities can search and select Tags without `tag:read`.
+The Console list filters by entity status. The control opens on **Not in service** and **In service** and sends that selection as `status`. The list API applies an entity-status predicate only when `status` is present. The same list shows each row's Tags and Business Domain (linked to the domain when `domain:read` is held, otherwise plain text), filters by Tag and by Business Domain (`domain_id`, `include_subdomains`, `uncategorized`), and does not group rows in memory. The Tag control searches the Tag vocabulary as the operator types and does not create a Tag. Each selected id is sent as `tag_id`. Choosing no Tag omits that parameter. The opening request stays **Not in service** and **In service**, with no Tag id. An operator who can read Entities can search and select Tags without `tag:read`.
 
 The Dictionary list shows status: **Available** when `deprecated_at` is null, otherwise **Deprecated**. The list filters by that status. The control opens on **Available** and sends that selection as `status`. The list API applies a dictionary-status predicate only when `status` is present.
 
@@ -277,7 +281,7 @@ Where a **Data Channel** module mounts is out of scope for this document.
 
 Entity owns the text it submits, the rows in `entity_embeddings`, and the ready bit on `entity_index_state`. Both tables live on the platform metadata database. They are not stored in the entity database and they are not Catalog embedding rows. `entity` does not import `metadata`.
 
-The projected text is `table_name`, `name`, `description`, and Tag names, in assignment order `(name_key, id)`. Blank parts are omitted. Attributes, dictionary codes, relation targets, business rows, masked values, and hidden schema are not part of the text. The platform does not generate a summary.
+The projected text is `table_name`, `name`, `description`, and Tag names, in assignment order `(name_key, id)`. Blank parts are omitted. Domain names, attributes, dictionary codes, relation targets, business rows, masked values, and hidden schema are not part of the text, so renaming or moving a Business Domain takes effect immediately without re-embedding. The platform does not generate a summary.
 
 A name change, a description change, a Tag assignment change, a Tag rename, a successful publish that moves the serving head, and deprecation delete that Entity's projection row immediately and enqueue one `entity_embed` sweep. The delete does not call the model. Authoring and publication do not wait for the model. A stale head, content hash, generation, or processing contract cannot become the current row.
 
@@ -291,7 +295,7 @@ A Job whose captured generation or control revision is no longer current cannot 
 
 ## 9. Management Audit
 
-Persist a **Management Audit Event** for: Business Entity create, definition save, version open, publish enqueue, deprecate, definition delete, and table drop enqueue; and for **Dictionary** create, update, and delete. A committed Tag-set change writes one event with resource type `entity`, action `tags.replace`, and the resulting Tag ids. An inline Tag create also writes the Tag create event. A replacement that does not change the set writes neither. A Tag change does not write a definition-save event. Each event records actor, **Instant**, resource, action, and result. Access policy changes and the Entity Access Log follow `docs/business-entity-access.md` §16.
+Persist a **Management Audit Event** for: Business Entity create, definition save, version open, publish enqueue, deprecate, definition delete, and table drop enqueue; for **Business Domain** assignment (`entity.domain_assign`); and for **Dictionary** create, update, and delete. A committed Tag-set change writes one event with resource type `entity`, action `tags.replace`, and the resulting Tag ids. An inline Tag create also writes the Tag create event. A replacement that does not change the set writes neither. A Tag change does not write a definition-save event. Each event records actor, **Instant**, resource, action, and result. Access policy changes and the Entity Access Log follow `docs/business-entity-access.md` §16.
 
 ## 10. Non-Goals
 

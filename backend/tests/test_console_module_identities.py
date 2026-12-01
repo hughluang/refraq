@@ -239,8 +239,8 @@ EXPECTED_IDENTITIES = {
         "label_key": "domains.title",
         "routes": {
             "list": "/console/domains",
-            "create": "/console/domains/new",
-            "edit": "/console/domains/:id/edit",
+            "create": None,
+            "edit": None,
             "show": "/console/domains/:id",
             "aliases": [],
         },

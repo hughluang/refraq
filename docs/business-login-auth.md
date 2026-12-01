@@ -181,6 +181,7 @@ Fixed Permission catalog (Foundation + metadata foundation extensions):
 - `identity_providers:read` / `identity_providers:write`
 - `oauth_client:read` / `oauth_client:write`
 - `model_services:read` / `model_services:write`
+- `domain:read` / `domain:write`
 - `entity:read` / `entity:write` / `entity:drop_table`
 - `entity:access_manage`
 - `entity:data_read` / `entity:data_write`
@@ -204,6 +205,7 @@ Rules:
 - Metadata permission meanings: `docs/business-metadata.md` §6; User PAT: `docs/business-user-tokens.md`
 - Data Channel permission meanings: `docs/business-data-channel.md` §11. `channel:code_write` and `channel:source_query` are not implied by `channel:write`. `webhook:read` and `webhook:write`, `email_account:read` and `email_account:write`, `http_account:read` and `http_account:write`, and `inbound_credential:read` and `inbound_credential:write`, are not implied by `channel:write` and are not seeded onto `operator`
 - Tag permission meanings: `docs/business-tags.md` §5. `tag:read` and `tag:write` are not implied by `entity:read`, `entity:write`, `channel:read`, or `channel:write`, and are not seeded onto `operator`
+- Business Domain permission meanings: `docs/business-domains.md` §7. `domain:read` and `domain:write` are not implied by `entity:read`, `entity:write`, `channel:read`, or `channel:write`, and are not seeded onto `operator`
 - Session absolute lifetime and idle window used at login are the **effective** values of `admin_session_ttl_hours` (seeded 12) and `admin_session_idle_minutes` (seeded 30). There is no env fallback. Changing either parameter does not rewrite existing sessions — see `docs/business-system-parameters.md` and `docs/api-contracts-settings.md`
 
 ## 9. Route Protection Rule

@@ -1,14 +1,15 @@
 "use client";
 
-import { Anchor, Badge, Group, Stack, Text } from "@mantine/core";
+import { Anchor, Badge, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { VersionsIcon } from "@/components/icons";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
+import { DomainIcon } from "@/features/domains/DomainIcon";
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
+import { truncateMiddlePath } from "@/features/domains/treeUtils";
 import type { DomainRef, DomainTreeNode } from "@/features/domains/types";
 
 type Props =
@@ -18,6 +19,7 @@ type Props =
       countKind: "entity" | "channel";
       draftDomainId: string | null;
       onDraftChange: (domainId: string | null) => void;
+      inline?: boolean;
     }
   | {
       mode: "record";
@@ -25,10 +27,11 @@ type Props =
       countKind: "entity" | "channel";
       domain: DomainRef | null | undefined;
       onSaveDomain: (domainId: string | null) => Promise<void>;
+      inline?: boolean;
     };
 
 export function RecordDomainControl(props: Props) {
-  const { mode, canWrite, countKind } = props;
+  const { mode, canWrite, countKind, inline = false } = props;
   const domain = mode === "record" ? props.domain : null;
   const t = useTranslate();
   const { open } = useNotification();
@@ -79,61 +82,84 @@ export function RecordDomainControl(props: Props) {
     }
   }
 
+  const fullPath = domain ? domain.path.map((p) => p.name).join(" / ") : null;
+  const displayPath = fullPath ? truncateMiddlePath(fullPath) : null;
+
+  const badgeEl =
+    domain && displayPath ? (
+      <Badge
+        size="sm"
+        variant="light"
+        color="gray"
+        tt="none"
+        leftSection={<DomainIcon size={12} />}
+      >
+        {displayPath}
+      </Badge>
+    ) : null;
+
+  const badgeWithTooltip =
+    badgeEl && fullPath && displayPath !== fullPath ? (
+      <Tooltip label={fullPath} withArrow>
+        {badgeEl}
+      </Tooltip>
+    ) : (
+      badgeEl
+    );
+
+  const content = canWrite ? (
+    <Group gap="xs" wrap="wrap">
+      <DomainTreeSelect
+        tree={tree}
+        value={currentId}
+        uncategorized={currentId === null}
+        countKind={countKind}
+        allowAll={false}
+        allowUncategorized
+        placeholder={t("domains.uncategorized")}
+        size="xs"
+        onChange={(next) => {
+          if (!saving) void handleSelect(next);
+        }}
+      />
+      {mode !== "create" && domain && canOpenDomain && (
+        <Anchor href={`/console/domains/${domain.id}`} size="xs">
+          {t("domains.openDomain")}
+        </Anchor>
+      )}
+    </Group>
+  ) : domain ? (
+    canOpenDomain ? (
+      <Anchor href={`/console/domains/${domain.id}`}>{badgeWithTooltip}</Anchor>
+    ) : (
+      badgeWithTooltip
+    )
+  ) : inline ? (
+    <Badge
+      size="sm"
+      variant="light"
+      color="gray"
+      tt="none"
+      leftSection={<DomainIcon size={12} />}
+    >
+      {t("domains.uncategorized")}
+    </Badge>
+  ) : (
+    <Text size="xs" c="dimmed">
+      {t("domains.uncategorized")}
+    </Text>
+  );
+
+  if (inline) {
+    return content;
+  }
+
   return (
     <Stack gap={4}>
       <Text size="xs" fw={600} c="dimmed">
         {t("domains.fieldLabel")}
       </Text>
-      {canWrite ? (
-        <Group gap="xs" wrap="wrap">
-          <DomainTreeSelect
-            tree={tree}
-            value={currentId}
-            uncategorized={currentId === null}
-            countKind={countKind}
-            allowAll={false}
-            allowUncategorized
-            placeholder={t("domains.uncategorized")}
-            size="xs"
-            onChange={(next) => {
-              if (!saving) void handleSelect(next);
-            }}
-          />
-          {mode !== "create" && domain && canOpenDomain && (
-            <Anchor href={`/console/domains/${domain.id}`} size="xs">
-              {t("domains.openPanorama")}
-            </Anchor>
-          )}
-        </Group>
-      ) : domain ? (
-        canOpenDomain ? (
-          <Anchor href={`/console/domains/${domain.id}`}>
-            <Badge
-              size="sm"
-              variant="light"
-              color="gray"
-              tt="none"
-              leftSection={<VersionsIcon size={12} />}
-            >
-              {domain.path.map((p) => p.name).join(" / ")}
-            </Badge>
-          </Anchor>
-        ) : (
-          <Badge
-            size="sm"
-            variant="light"
-            color="gray"
-            tt="none"
-            leftSection={<VersionsIcon size={12} />}
-          >
-            {domain.path.map((p) => p.name).join(" / ")}
-          </Badge>
-        )
-      ) : (
-        <Text size="xs" c="dimmed">
-          {t("domains.uncategorized")}
-        </Text>
-      )}
+      {content}
     </Stack>
   );
 }

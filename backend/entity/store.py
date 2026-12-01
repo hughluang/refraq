@@ -5,17 +5,18 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
-from sqlalchemy import ColumnElement, and_, exists, false, func, not_, or_, select
+from sqlalchemy import ColumnElement, and_, case, exists, false, func, not_, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.config import get_settings
 from backend.core.db import session_scope
-from backend.tags.api import DomainNotFound
+from backend.domains.api import DomainNotFound
 from backend.entity.errors import (
     EntityNotFound,
     EntityTableNameDup,
@@ -32,12 +33,21 @@ from backend.entity.records import (
 )
 
 __all__ = [
+    "EntityReferenceAttr",
     "EntityStore",
     "MemoryEntityStore",
     "SqlEntityStore",
     "get_entity_store",
     "reset_entity_store",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class EntityReferenceAttr:
+    entity_id: str
+    attribute_name: str
+    attribute_display_name: str | None
+    target_entity_id: str
 
 
 class EntityStore(Protocol):
@@ -68,7 +78,26 @@ class EntityStore(Protocol):
         match_description: bool = False,
     ) -> list[BusinessEntityRecord]: ...
 
-    def count_by_domain(self, domain_id: str) -> int: ...
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int: ...
+
+    def count_by_domain_grouped(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[dict[str, int], int]: ...
+
+    def facet_summary(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[int, dict[str, int], dict[str, int]]: ...
+
+    def list_entity_ids(self) -> list[str]: ...
+
+    def list_current_reference_attrs(
+        self,
+        *,
+        entity_ids: Sequence[str] | None = None,
+        target_entity_ids: Sequence[str] | None = None,
+    ) -> list[EntityReferenceAttr]: ...
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -101,6 +130,15 @@ class EntityStore(Protocol):
         bulk: bool = False,
         after: Callable[[Session | None, list[BusinessEntityRecord]], None] | None = None,
     ) -> list[BusinessEntityRecord]: ...
+
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int: ...
 
     def set_title_attribute(
         self,
@@ -226,9 +264,104 @@ class MemoryEntityStore:
             items.sort(key=lambda item: (item.created_at, item.id), reverse=True)
         return items
 
-    def count_by_domain(self, domain_id: str) -> int:
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int:
         with self._lock:
             return sum(1 for item in self._entities.values() if item.domain_id == domain_id)
+
+    def count_by_domain_grouped(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[dict[str, int], int]:
+        if entity_ids is not None and not entity_ids:
+            return {}, 0
+        allowed = set(entity_ids) if entity_ids is not None else None
+        by_domain: dict[str, int] = {}
+        uncategorized = 0
+        with self._lock:
+            for item in self._entities.values():
+                if allowed is not None and item.id not in allowed:
+                    continue
+                if item.domain_id is None:
+                    uncategorized += 1
+                else:
+                    by_domain[item.domain_id] = by_domain.get(item.domain_id, 0) + 1
+        return by_domain, uncategorized
+
+    def facet_summary(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[int, dict[str, int], dict[str, int]]:
+        by_status = {"not_serving": 0, "serving": 0, "deprecated": 0}
+        by_publish_status = {"unpublished": 0, "publishing": 0, "published": 0}
+        if entity_ids is not None and not entity_ids:
+            return 0, by_status, by_publish_status
+        allowed = set(entity_ids) if entity_ids is not None else None
+        with self._lock:
+            entities = [
+                item
+                for item in self._entities.values()
+                if allowed is None or item.id in allowed
+            ]
+            versions_by_entity: dict[str, list[EntityVersionRecord]] = {}
+            for version in self._versions.values():
+                if allowed is not None and version.entity_id not in allowed:
+                    continue
+                versions_by_entity.setdefault(version.entity_id, []).append(version)
+        for entity in entities:
+            versions = versions_by_entity.get(entity.id, [])
+            st = entity_list_status(entity, versions)
+            by_status[st] = by_status.get(st, 0) + 1
+            if versions:
+                current = max(versions, key=lambda item: (item.version, item.id))
+                by_publish_status[current.publish_status] = (
+                    by_publish_status.get(current.publish_status, 0) + 1
+                )
+        return len(entities), by_status, by_publish_status
+
+    def list_entity_ids(self) -> list[str]:
+        with self._lock:
+            return list(self._entities.keys())
+
+    def list_current_reference_attrs(
+        self,
+        *,
+        entity_ids: Sequence[str] | None = None,
+        target_entity_ids: Sequence[str] | None = None,
+    ) -> list[EntityReferenceAttr]:
+        if entity_ids is not None and not entity_ids:
+            return []
+        if target_entity_ids is not None and not target_entity_ids:
+            return []
+        eid_set = set(entity_ids) if entity_ids is not None else None
+        tid_set = set(target_entity_ids) if target_entity_ids is not None else None
+        with self._lock:
+            latest: dict[str, EntityVersionRecord] = {}
+            for version in self._versions.values():
+                if eid_set is not None and version.entity_id not in eid_set:
+                    continue
+                prev = latest.get(version.entity_id)
+                if prev is None or (version.version, version.id) > (
+                    prev.version,
+                    prev.id,
+                ):
+                    latest[version.entity_id] = version
+        found: list[EntityReferenceAttr] = []
+        for eid, version in latest.items():
+            for attr in version.attributes:
+                if attr.type != "reference" or not attr.target_entity_id:
+                    continue
+                if tid_set is not None and attr.target_entity_id not in tid_set:
+                    continue
+                found.append(
+                    EntityReferenceAttr(
+                        entity_id=eid,
+                        attribute_name=attr.name,
+                        attribute_display_name=attr.display_name,
+                        target_entity_id=attr.target_entity_id,
+                    )
+                )
+        found.sort(key=lambda item: (item.entity_id, item.attribute_name))
+        return found
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -347,6 +480,23 @@ class MemoryEntityStore:
                     self._entities.update(snapshots)
                     raise
             return [_clone_entity(self._entities[eid]) for eid in ordered_ids]
+
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int:
+        with self._lock:
+            moved = 0
+            for item in self._entities.values():
+                if item.domain_id == source_domain_id:
+                    item.domain_id = target_domain_id
+                    item.updated_at = now
+                    moved += 1
+            return moved
 
     def set_title_attribute(
         self,
@@ -621,15 +771,170 @@ class SqlEntityStore:
             )
             return [_entity_from_row(row) for row in rows]
 
-    def count_by_domain(self, domain_id: str) -> int:
-        with session_scope() as session:
+    def count_by_domain(
+        self, domain_id: str, *, session: Session | None = None
+    ) -> int:
+        def _run(sess: Session) -> int:
             return int(
-                session.execute(
+                sess.execute(
                     select(func.count())
                     .select_from(BusinessEntityRow)
                     .where(BusinessEntityRow.domain_id == domain_id)
                 ).scalar_one()
             )
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
+
+    def count_by_domain_grouped(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[dict[str, int], int]:
+        if entity_ids is not None and not entity_ids:
+            return {}, 0
+        by_domain: dict[str, int] = {}
+        uncategorized = 0
+        with session_scope() as session:
+            stmt = select(BusinessEntityRow.domain_id, func.count()).group_by(
+                BusinessEntityRow.domain_id
+            )
+            if entity_ids is not None:
+                stmt = stmt.where(BusinessEntityRow.id.in_(entity_ids))
+            rows = session.execute(stmt).all()
+        for domain_id, cnt in rows:
+            if domain_id is None:
+                uncategorized += int(cnt)
+            else:
+                by_domain[str(domain_id)] = int(cnt)
+        return by_domain, uncategorized
+
+    def facet_summary(
+        self, *, entity_ids: Sequence[str] | None = None
+    ) -> tuple[int, dict[str, int], dict[str, int]]:
+        by_status = {"not_serving": 0, "serving": 0, "deprecated": 0}
+        by_publish_status = {"unpublished": 0, "publishing": 0, "published": 0}
+        if entity_ids is not None and not entity_ids:
+            return 0, by_status, by_publish_status
+        has_published = exists(
+            select(1).where(
+                EntityVersionRow.entity_id == BusinessEntityRow.id,
+                EntityVersionRow.publish_status == PUBLISHED,
+            )
+        )
+        status_expr = case(
+            (BusinessEntityRow.deprecated_at.is_not(None), "deprecated"),
+            (has_published, "serving"),
+            else_="not_serving",
+        )
+        latest_ver = (
+            select(
+                EntityVersionRow.entity_id.label("entity_id"),
+                EntityVersionRow.publish_status.label("publish_status"),
+            )
+            .distinct(EntityVersionRow.entity_id)
+            .order_by(
+                EntityVersionRow.entity_id,
+                EntityVersionRow.version.desc(),
+                EntityVersionRow.id.desc(),
+            )
+        )
+        if entity_ids is not None:
+            latest_ver = latest_ver.where(EntityVersionRow.entity_id.in_(entity_ids))
+        latest_sub = latest_ver.subquery()
+        with session_scope() as session:
+            status_stmt = select(status_expr, func.count()).select_from(
+                BusinessEntityRow
+            )
+            if entity_ids is not None:
+                status_stmt = status_stmt.where(BusinessEntityRow.id.in_(entity_ids))
+            status_rows = session.execute(status_stmt.group_by(status_expr)).all()
+            pub_rows = session.execute(
+                select(latest_sub.c.publish_status, func.count()).group_by(
+                    latest_sub.c.publish_status
+                )
+            ).all()
+        total = 0
+        for st, cnt in status_rows:
+            c = int(cnt)
+            total += c
+            if st in by_status:
+                by_status[st] = c
+        for ps, cnt in pub_rows:
+            if ps in by_publish_status:
+                by_publish_status[ps] = int(cnt)
+        return total, by_status, by_publish_status
+
+    def list_entity_ids(self) -> list[str]:
+        with session_scope() as session:
+            return list(session.scalars(select(BusinessEntityRow.id)).all())
+
+    def list_current_reference_attrs(
+        self,
+        *,
+        entity_ids: Sequence[str] | None = None,
+        target_entity_ids: Sequence[str] | None = None,
+    ) -> list[EntityReferenceAttr]:
+        if entity_ids is not None and not entity_ids:
+            return []
+        if target_entity_ids is not None and not target_entity_ids:
+            return []
+        latest_sub = (
+            select(
+                EntityVersionRow.entity_id.label("entity_id"),
+                EntityVersionRow.attributes.label("attributes"),
+            )
+            .distinct(EntityVersionRow.entity_id)
+            .order_by(
+                EntityVersionRow.entity_id,
+                EntityVersionRow.version.desc(),
+                EntityVersionRow.id.desc(),
+            )
+        )
+        if entity_ids is not None:
+            latest_sub = latest_sub.where(EntityVersionRow.entity_id.in_(entity_ids))
+        latest_cte = latest_sub.cte("latest_entity_versions")
+        elem = func.jsonb_array_elements(latest_cte.c.attributes).table_valued("value")
+        attr_name_expr = func.jsonb_extract_path_text(elem.c.value, "name")
+        attr_display_expr = func.jsonb_extract_path_text(elem.c.value, "display_name")
+        attr_type_expr = func.jsonb_extract_path_text(elem.c.value, "type")
+        target_id_expr = func.coalesce(
+            func.jsonb_extract_path_text(elem.c.value, "config", "target_entity_id"),
+            func.jsonb_extract_path_text(elem.c.value, "target_entity_id"),
+        )
+        stmt = (
+            select(
+                latest_cte.c.entity_id,
+                attr_name_expr.label("attribute_name"),
+                attr_display_expr.label("attribute_display_name"),
+                target_id_expr.label("target_entity_id"),
+            )
+            .select_from(latest_cte.join(elem, true()))
+            .where(attr_type_expr == "reference")
+            .where(target_id_expr.is_not(None))
+            .where(target_id_expr != "")
+        )
+        if target_entity_ids is not None:
+            stmt = stmt.where(target_id_expr.in_(target_entity_ids))
+        stmt = stmt.order_by(
+            latest_cte.c.entity_id,
+            attr_name_expr,
+        )
+        with session_scope() as session:
+            rows = session.execute(stmt).all()
+        return [
+            EntityReferenceAttr(
+                entity_id=str(row.entity_id),
+                attribute_name=str(row.attribute_name),
+                attribute_display_name=(
+                    str(row.attribute_display_name)
+                    if row.attribute_display_name is not None
+                    else None
+                ),
+                target_entity_id=str(row.target_entity_id),
+            )
+            for row in rows
+        ]
 
     def membership_sources(
         self, entity_ids: frozenset[str]
@@ -759,6 +1064,34 @@ class SqlEntityStore:
             if after is not None:
                 after(session, changed_records)
             return [_entity_from_row(by_id[eid]) for eid in ordered_ids]
+
+    def reassign_domain(
+        self,
+        *,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Session | None = None,
+    ) -> int:
+        def _run(sess: Session) -> int:
+            stmt = (
+                update(BusinessEntityRow)
+                .where(BusinessEntityRow.domain_id == source_domain_id)
+                .values(domain_id=target_domain_id, updated_at=now)
+            )
+            try:
+                res = sess.execute(stmt)
+                sess.flush()
+            except IntegrityError as exc:
+                if _is_entity_domain_fk_violation(exc):
+                    raise DomainNotFound() from exc
+                raise
+            return int(res.rowcount or 0)
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
 
     def set_title_attribute(
         self,

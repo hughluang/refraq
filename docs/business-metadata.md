@@ -13,7 +13,7 @@ Related boundaries:
 - Platform **Job**: `docs/business-jobs.md`. Platform **Scheduled Task**: `docs/business-scheduled-tasks.md`.
 - Console shell and module registration contract: `docs/business-management-console.md`.
 - Terminology: `docs/glossary.md`.
-- This phase does **not** define Business Entity, Data Product catalog, Serving delivery, or Access Contract marketplace workflows.
+- This phase does **not** define Business Entity, Serving delivery, or Access Contract marketplace workflows.
 
 These rules are the working source of truth for this document.
 
@@ -21,7 +21,7 @@ These rules are the working source of truth for this document.
 
 ### 2.1 Gap
 
-Foundation P0 delivered people, permissions, and Console mount contract. Product identity still requires an authoritative in-product path from registered data origins to governed data outputs. Without Source registration, collection, MCP inside refraq, later Entity and Data Product work has no substrate.
+Foundation P0 delivered people, permissions, and Console mount contract. Product identity still requires an authoritative in-product path from registered data origins to governed data outputs. Without Source registration, collection, and MCP inside refraq, later Business Entity work has no substrate.
 
 ### 2.2 Confirmed Direction
 
@@ -29,7 +29,7 @@ Foundation P0 delivered people, permissions, and Console mount contract. Product
 2. **Empty rebuild** — do not migrate or dual-read legacy `dbmeta` data; operators re-register Sources and re-collect.
 3. **Phase north star** — metadata capability face comparable to structure + semantics + join + controlled query, plus companion base (secrets, Celery worker/beat, User PAT, management audit, permissions, `metadata` nav). **Job** / **Scheduled Task** delivered with that companion base remain platform mechanisms; Console modules `jobs` / `schedules` mount under **Operations**, not Metadata.
 4. **Deliver in slices A→B→C→D** with companion base started alongside A — not a single big-bang milestone.
-5. **Defer** Entity, Data Product catalog, Serving, Access marketplace, Client management, and Console P1 cosmetics (scope/search/theme/notifications).
+5. **Defer** Entity, Serving, Access marketplace, Client management, and Console P1 cosmetics (scope/search/theme/notifications).
 6. **Source is the catalog owner** — not limited to enterprise systems; `kind` leaves room for later non-live origins (for example CSV).
 
 ## 3. Principles
@@ -622,7 +622,6 @@ Full platform audit of every login/Settings/Users path is out of scope for this 
 ## 15. Non-Goals
 
 - Business Entity model and UI
-- Data Product catalog / discovery / owners marketplace
 - Serving / delivery layers
 - Access request and contract approval workflows
 - Client / machine-token management APIs

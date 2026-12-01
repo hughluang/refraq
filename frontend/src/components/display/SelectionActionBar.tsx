@@ -3,11 +3,13 @@
 import { Button, Group, Paper, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 
-import { CloseIcon, TagIcon, VersionsIcon } from "@/components/icons";
+import { CloseIcon, TagIcon } from "@/components/icons";
+import { DomainIcon } from "@/features/domains/DomainIcon";
 
 type Props = {
   selectedCount: number;
   onMoveDomain?: () => void;
+  onRemoveDomain?: () => void;
   onAddTags?: () => void;
   onRemoveTags?: () => void;
   onClear: () => void;
@@ -16,6 +18,7 @@ type Props = {
 export function SelectionActionBar({
   selectedCount,
   onMoveDomain,
+  onRemoveDomain,
   onAddTags,
   onRemoveTags,
   onClear,
@@ -35,10 +38,20 @@ export function SelectionActionBar({
               size="xs"
               variant="light"
               color="blue"
-              leftSection={<VersionsIcon size={14} />}
+              leftSection={<DomainIcon size={14} />}
               onClick={onMoveDomain}
             >
               {t("domains.moveToDomain")}
+            </Button>
+          )}
+          {onRemoveDomain && (
+            <Button
+              size="xs"
+              variant="light"
+              color="gray"
+              onClick={onRemoveDomain}
+            >
+              {t("domains.removeFromDomain")}
             </Button>
           )}
           {onAddTags && (

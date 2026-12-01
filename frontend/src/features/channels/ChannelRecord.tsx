@@ -896,20 +896,6 @@ function ChannelExisting({
             );
           }}
         />
-        <Box mt="xs">
-          <RecordDomainControl
-            mode="record"
-            canWrite={Boolean(canWrite?.can)}
-            countKind="channel"
-            domain={channel.domain}
-            onSaveDomain={async (nextDomainId) => {
-              const res = await setChannelDomain(channelId, nextDomainId);
-              setChannel((current) =>
-                current ? { ...current, domain: res.channel.domain } : current,
-              );
-            }}
-          />
-        </Box>
       </Box>
     </>
   );
@@ -954,6 +940,19 @@ function ChannelExisting({
           {channel.persistently_failing ? (
             <StatusBadge tone="warning" labelKey="channels.persistentlyFailing" />
           ) : null}
+          <RecordDomainControl
+            inline
+            mode="record"
+            canWrite={Boolean(canWrite?.can)}
+            countKind="channel"
+            domain={channel.domain}
+            onSaveDomain={async (nextDomainId) => {
+              const res = await setChannelDomain(channelId, nextDomainId);
+              setChannel((current) =>
+                current ? { ...current, domain: res.channel.domain } : current,
+              );
+            }}
+          />
           <Group gap={4} wrap="nowrap">
             <Button
               variant="subtle"

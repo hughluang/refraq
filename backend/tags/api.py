@@ -7,7 +7,7 @@ transaction, so a caller that must undo a failed create does that itself.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, TypeVar
 
@@ -15,9 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
-from backend.tags.domain_store import get_domain_store
 from backend.tags.errors import (
-    DomainNotFound,
     TagAssignmentConflict,
     TagLimitExceeded,
     TagNameConflict,
@@ -25,7 +23,7 @@ from backend.tags.errors import (
 )
 from backend.tags.ids import new_tag_id
 from backend.tags.names import enforce_tag_name
-from backend.tags.records import DomainRecord, TagRecord
+from backend.tags.records import TagRecord
 from backend.tags.store import TagUnit, get_tag_store
 
 __all__ = [
@@ -33,9 +31,6 @@ __all__ = [
     "KIND_ENTITY",
     "TAG_LIMIT",
     "BulkAssignment",
-    "DomainBreadcrumb",
-    "DomainNotFound",
-    "DomainRef",
     "SubjectTag",
     "SubjectTags",
     "add_tags",
@@ -43,7 +38,6 @@ __all__ = [
     "bulk_remove_tags",
     "clear_assignment",
     "count_subjects",
-    "expand_domain_ids",
     "list_assigned_subject_ids",
     "list_subject_ids",
     "bind_entity_assignment_listener",
@@ -51,10 +45,8 @@ __all__ = [
     "notify_tag_renamed",
     "read_assignment",
     "read_assignments_batch",
-    "read_domain_refs_batch",
     "remove_tags",
     "replace_assignment",
-    "require_domain_exists",
     "resolve_or_create",
 ]
 
@@ -82,19 +74,6 @@ class BulkAssignment:
     id: str
     tags: tuple[SubjectTag, ...]
     tag_revision: int
-
-
-@dataclass(frozen=True, slots=True)
-class DomainBreadcrumb:
-    id: str
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
-class DomainRef:
-    id: str
-    name: str
-    path: tuple[DomainBreadcrumb, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,59 +171,6 @@ def list_subject_ids(
     return get_tag_store().run(
         lambda view: view.subjects_with_any(kind, unique_ids)
     )
-
-
-def require_domain_exists(domain_id: str) -> DomainRecord:
-    record = get_domain_store().get(domain_id)
-    if record is None:
-        raise DomainNotFound()
-    return record
-
-
-def expand_domain_ids(
-    domain_id: str, *, include_subdomains: bool = True
-) -> frozenset[str]:
-    all_records = get_domain_store().list_all()
-    by_id = {rec.id: rec for rec in all_records}
-    if domain_id not in by_id:
-        return frozenset()
-    if not include_subdomains:
-        return frozenset({domain_id})
-    children: dict[str | None, list[str]] = {}
-    for rec in all_records:
-        children.setdefault(rec.parent_id, []).append(rec.id)
-    collected: set[str] = set()
-    stack = [domain_id]
-    while stack:
-        current = stack.pop()
-        if current in collected:
-            continue
-        collected.add(current)
-        stack.extend(children.get(current, []))
-    return frozenset(collected)
-
-
-def read_domain_refs_batch(domain_ids: Iterable[str]) -> dict[str, DomainRef]:
-    needed = {did for did in domain_ids if did}
-    if not needed:
-        return {}
-    all_records = get_domain_store().list_all()
-    by_id = {rec.id: rec for rec in all_records}
-    result: dict[str, DomainRef] = {}
-    for did in needed:
-        node = by_id.get(did)
-        if node is None:
-            continue
-        chain: list[DomainBreadcrumb] = []
-        cursor: DomainRecord | None = node
-        visited: set[str] = set()
-        while cursor is not None and cursor.id not in visited:
-            visited.add(cursor.id)
-            chain.append(DomainBreadcrumb(id=cursor.id, name=cursor.name))
-            cursor = by_id.get(cursor.parent_id) if cursor.parent_id else None
-        chain.reverse()
-        result[did] = DomainRef(id=node.id, name=node.name, path=tuple(chain))
-    return result
 
 
 def resolve_or_create(
