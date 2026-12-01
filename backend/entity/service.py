@@ -71,22 +71,24 @@ from backend.entity.records import (
     attribute_to_dict,
 )
 from backend.entity.store import get_entity_store
+from backend.domains.api import (
+    DomainRef,
+    expand_domain_ids,
+    read_domain_refs_batch,
+    require_domain_exists,
+)
 from backend.entity.table_port import RecordingEntityTablePort, get_entity_table_port
 from backend.tags.api import (
     KIND_ENTITY,
     BulkAssignment,
-    DomainRef,
     SubjectTags,
     bulk_add_tags,
     bulk_remove_tags,
     clear_assignment,
-    expand_domain_ids,
     list_assigned_subject_ids,
     list_subject_ids,
     read_assignments_batch,
-    read_domain_refs_batch,
     replace_assignment,
-    require_domain_exists,
 )
 from backend.entity.table_name import (
     compose_physical_table_name,
@@ -452,33 +454,22 @@ def list_entities(
 
 def entity_facets(*, user: UserRecord | None = None) -> dict[str, Any]:
     store = get_entity_store()
-    all_entities = store.list_all_entities()
-    if user is not None and not _sees_every_definition(user) and all_entities:
-        visible = readable_entity_ids(
-            [e.id for e in all_entities], person_of(user)
+    if user is not None and not _sees_every_definition(user):
+        all_ids = store.list_entity_ids()
+        eids = (
+            sorted(readable_entity_ids(all_ids, person_of(user)))
+            if all_ids
+            else []
         )
-        all_entities = [e for e in all_entities if e.id in visible]
+        domain_counts, uncategorized_count = store.count_by_domain_grouped(
+            entity_ids=eids
+        )
+        total, by_status, by_publish_status = store.facet_summary(entity_ids=eids)
+    else:
+        eids = store.list_entity_ids()
+        domain_counts, uncategorized_count = store.count_by_domain_grouped()
+        total, by_status, by_publish_status = store.facet_summary()
 
-    by_status = {"not_serving": 0, "serving": 0, "deprecated": 0}
-    by_publish_status = {"unpublished": 0, "publishing": 0, "published": 0}
-    domain_counts: dict[str, int] = {}
-    uncategorized_count = 0
-
-    for entity in all_entities:
-        versions = store.list_all_versions(entity.id)
-        st = entity_list_status(entity, versions)
-        by_status[st] = by_status.get(st, 0) + 1
-        current = current_version_of(versions)
-        if current is not None:
-            by_publish_status[current.publish_status] = (
-                by_publish_status.get(current.publish_status, 0) + 1
-            )
-        if entity.domain_id is None:
-            uncategorized_count += 1
-        else:
-            domain_counts[entity.domain_id] = domain_counts.get(entity.domain_id, 0) + 1
-
-    eids = [e.id for e in all_entities]
     assignments = read_assignments_batch(kind=KIND_ENTITY, subject_ids=eids)
     untagged_count = 0
     tag_counts: dict[str, tuple[str, int]] = {}
@@ -502,7 +493,7 @@ def entity_facets(*, user: UserRecord | None = None) -> dict[str, Any]:
         for did, cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     return {
-        "total": len(all_entities),
+        "total": total,
         "by_status": by_status,
         "by_publish_status": by_publish_status,
         "by_domain": by_domain,

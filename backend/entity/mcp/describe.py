@@ -6,6 +6,7 @@ from typing import Any
 
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import PageBounds
+from backend.domains.api import DomainRef, read_domain_refs_batch
 from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.facts import Person
 from backend.entity.access.membership import person_of, readable_entity_ids
@@ -62,11 +63,26 @@ def dictionary_codes(
 def _present(schema: dict[str, Any], user: UserRecord) -> dict[str, Any]:
     entity = dict(schema["entity"])
     entity.pop("writable", None)
+    entity_record = get_entity_store().get_entity(str(entity["id"]))
+    domain_ref: DomainRef | None = None
+    if entity_record is not None and entity_record.domain_id is not None:
+        domain_ref = read_domain_refs_batch([entity_record.domain_id]).get(
+            entity_record.domain_id
+        )
     attributes = [_attribute(item) for item in schema["attributes"]]
     limits = dict(schema["limits"])
     limits.pop("row_write_max", None)
     body = dict(schema)
     body["entity"] = entity
+    body["domain"] = (
+        {
+            "id": domain_ref.id,
+            "name": domain_ref.name,
+            "path": [{"id": b.id, "name": b.name} for b in domain_ref.path],
+        }
+        if domain_ref is not None
+        else None
+    )
     body["attributes"] = attributes
     body["limits"] = limits
     body["references"] = _references(attributes)

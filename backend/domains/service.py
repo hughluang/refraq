@@ -1,41 +1,38 @@
-"""Business Domain use cases, tree aggregation, and panorama port."""
+"""Business Domain use cases, tree aggregation, relations, couplings, and transfer."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol, TypedDict
-import unicodedata
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
-from backend.tags.domain_store import get_domain_store
-from backend.tags.errors import (
-    DomainDescriptionInvalid,
-    DomainNameInvalid,
-    DomainNotFound,
-    TagNameInvalid,
-)
-from backend.tags.ids import new_domain_id
-from backend.tags.names import enforce_tag_name
-from backend.tags.records import DomainRecord
+from backend.domains.errors import DomainNameInvalid, DomainNotFound
+from backend.domains.ids import new_domain_id
+from backend.domains.names import enforce_domain_description, enforce_domain_name
+from backend.domains.records import DomainRecord
+from backend.domains.store import get_domain_store
 
 __all__ = [
-    "DomainPanoramaPayload",
-    "DomainPanoramaPort",
+    "DomainRelationsPayload",
+    "DomainRelationsPort",
+    "DomainTransferPort",
     "DomainTreeNode",
     "DomainUsagePort",
-    "bind_domain_panorama_port",
+    "bind_domain_relations_port",
+    "bind_domain_transfer_port",
     "bind_domain_usage_port",
     "create_domain",
     "delete_domain",
     "get_domain",
-    "get_domain_panorama",
+    "get_domain_couplings",
+    "get_domain_relations",
     "list_domain_tree",
+    "reorder_domains",
+    "transfer_domain",
     "update_domain",
 ]
-
-_DESC_RAW_MAX = 256
-_DESC_MAX = 200
 
 
 class DomainUsagePort(Protocol):
@@ -46,27 +43,61 @@ class DomainUsagePort(Protocol):
     ) -> tuple[dict[str, tuple[int, int]], tuple[int, int]]: ...
 
 
-class DomainPanoramaPayload(TypedDict):
+class DomainRelationsPayload(TypedDict):
     entities: list[dict[str, Any]]
     channels: list[dict[str, Any]]
     edges: list[dict[str, str]]
     entity_references: list[dict[str, Any]]
     channel_calls: list[dict[str, str]]
+    isolated_entity_count: int
+    isolated_channel_count: int
 
 
-class DomainPanoramaPort(Protocol):
-    def build_panorama(
+class DomainRelationsPort(Protocol):
+    def build_relations(
         self,
         user: Any,
         *,
         domain_ids: frozenset[str],
         include_entities: bool,
         include_channels: bool,
-    ) -> DomainPanoramaPayload: ...
+        include_isolated: bool,
+    ) -> DomainRelationsPayload: ...
+
+    def build_couplings(
+        self,
+        user: Any,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> list[dict[str, Any]]: ...
+
+
+class DomainTransferPort(Protocol):
+    def reassign_entities(
+        self,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Any = None,
+    ) -> int: ...
+
+    def reassign_channels(
+        self,
+        source_domain_id: str,
+        target_domain_id: str | None,
+        now: datetime,
+        session: Any = None,
+    ) -> int: ...
+
+    def domain_usage_on(
+        self, domain_id: str, session: Any = None
+    ) -> tuple[int, int]: ...
 
 
 _usage_port: DomainUsagePort | None = None
-_panorama_port: DomainPanoramaPort | None = None
+_relations_port: DomainRelationsPort | None = None
+_transfer_port: DomainTransferPort | None = None
 
 
 def bind_domain_usage_port(port: DomainUsagePort | None) -> None:
@@ -74,31 +105,14 @@ def bind_domain_usage_port(port: DomainUsagePort | None) -> None:
     _usage_port = port
 
 
-def bind_domain_panorama_port(port: DomainPanoramaPort | None) -> None:
-    global _panorama_port
-    _panorama_port = port
+def bind_domain_relations_port(port: DomainRelationsPort | None) -> None:
+    global _relations_port
+    _relations_port = port
 
 
-def _enforce_name(raw: str) -> tuple[str, str]:
-    try:
-        return enforce_tag_name(raw)
-    except TagNameInvalid:
-        raise DomainNameInvalid() from None
-
-
-def _enforce_description(raw: str | None) -> str | None:
-    if raw is None:
-        return None
-    if len(raw) > _DESC_RAW_MAX:
-        raise DomainDescriptionInvalid()
-    trimmed = raw.strip()
-    if trimmed == "":
-        return None
-    if len(trimmed) > _DESC_MAX:
-        raise DomainDescriptionInvalid()
-    if any(unicodedata.category(ch) == "Cc" for ch in trimmed):
-        raise DomainDescriptionInvalid()
-    return trimmed
+def bind_domain_transfer_port(port: DomainTransferPort | None) -> None:
+    global _transfer_port
+    _transfer_port = port
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,12 +132,11 @@ def create_domain(
     name: str,
     description: str | None,
     parent_id: str | None,
-    sort_order: int = 0,
     actor_user_id: str | None,
     actor_token_id: str | None,
 ) -> DomainRecord:
-    display, comparison = _enforce_name(name)
-    desc = _enforce_description(description)
+    display, comparison = enforce_domain_name(name)
+    desc = enforce_domain_description(description)
     now = utc_now()
     record = DomainRecord(
         id=new_domain_id(),
@@ -131,7 +144,7 @@ def create_domain(
         name_key=comparison,
         description=desc,
         parent_id=parent_id,
-        sort_order=sort_order,
+        sort_order=0,
         created_at=now,
         updated_at=now,
     )
@@ -164,8 +177,6 @@ def update_domain(
     description_set: bool,
     parent_id: str | None,
     parent_id_set: bool,
-    sort_order: int | None,
-    sort_order_set: bool,
     actor_user_id: str | None,
     actor_token_id: str | None,
 ) -> DomainRecord:
@@ -176,23 +187,19 @@ def update_domain(
         new_key = current.name_key
         new_desc = current.description
         new_parent = current.parent_id
-        new_sort = current.sort_order
         if name_set:
             if name is None:
                 raise DomainNameInvalid()
-            new_name, new_key = _enforce_name(name)
+            new_name, new_key = enforce_domain_name(name)
         if description_set:
-            new_desc = _enforce_description(description)
+            new_desc = enforce_domain_description(description)
         if parent_id_set:
             new_parent = parent_id
-        if sort_order_set and sort_order is not None:
-            new_sort = sort_order
         if (
             new_name == current.name
             and new_key == current.name_key
             and new_desc == current.description
             and new_parent == current.parent_id
-            and new_sort == current.sort_order
         ):
             return current
         return DomainRecord(
@@ -201,7 +208,7 @@ def update_domain(
             name_key=new_key,
             description=new_desc,
             parent_id=new_parent,
-            sort_order=new_sort,
+            sort_order=current.sort_order,
             created_at=current.created_at,
             updated_at=utc_now(),
         )
@@ -245,6 +252,110 @@ def delete_domain(
     )
 
 
+def reorder_domains(
+    *,
+    parent_id: str | None,
+    ordered_ids: list[str],
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+) -> list[DomainRecord]:
+    reordered = get_domain_store().reorder(
+        parent_id=parent_id, ordered_ids=ordered_ids
+    )
+    persist_audit_event(
+        actor_user_id=actor_user_id,
+        actor_token_id=actor_token_id,
+        resource_type="domain",
+        resource_id=parent_id or "root",
+        action="reorder",
+        result="success",
+        detail={"parent_id": parent_id, "ordered_ids": ordered_ids},
+    )
+    return reordered
+
+
+def transfer_domain(
+    domain_id: str,
+    *,
+    target_domain_id: str | None,
+    move_subdomains: bool,
+    move_entities: bool,
+    move_channels: bool,
+    delete_source: bool,
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+) -> dict[str, int | bool]:
+    def _reassign_entities(
+        src: str, tgt: str | None, now: datetime, session: Any
+    ) -> int:
+        if _transfer_port is None:
+            return 0
+        return _transfer_port.reassign_entities(src, tgt, now, session)
+
+    def _reassign_channels(
+        src: str, tgt: str | None, now: datetime, session: Any
+    ) -> int:
+        if _transfer_port is None:
+            return 0
+        return _transfer_port.reassign_channels(src, tgt, now, session)
+
+    def _usage_counts(did: str, session: Any) -> tuple[int, int]:
+        if _transfer_port is not None:
+            return _transfer_port.domain_usage_on(did, session)
+        if _usage_port is not None:
+            return _usage_port.domain_usage(did)
+        return (0, 0)
+
+    def _on_committed(
+        session: Any,
+        moved_subdomains: int,
+        moved_entities: int,
+        moved_channels: int,
+        deleted: bool,
+    ) -> None:
+        persist_audit_event(
+            actor_user_id=actor_user_id,
+            actor_token_id=actor_token_id,
+            resource_type="domain",
+            resource_id=domain_id,
+            action="transfer",
+            result="success",
+            detail={
+                "target_domain_id": target_domain_id,
+                "move_subdomains": move_subdomains,
+                "move_entities": move_entities,
+                "move_channels": move_channels,
+                "delete_source": delete_source,
+                "moved_subdomain_count": moved_subdomains,
+                "moved_entity_count": moved_entities,
+                "moved_channel_count": moved_channels,
+                "deleted": deleted,
+            },
+            session=session,
+        )
+
+    moved_subdomains, moved_entities, moved_channels, deleted = (
+        get_domain_store().transfer(
+            domain_id,
+            target_domain_id=target_domain_id,
+            move_subdomains=move_subdomains,
+            move_entities=move_entities,
+            move_channels=move_channels,
+            delete_source=delete_source,
+            reassign_entities=_reassign_entities,
+            reassign_channels=_reassign_channels,
+            usage_counts=_usage_counts,
+            on_committed=_on_committed,
+        )
+    )
+    return {
+        "moved_subdomain_count": moved_subdomains,
+        "moved_entity_count": moved_entities,
+        "moved_channel_count": moved_channels,
+        "deleted": deleted,
+    }
+
+
 def list_domain_tree(
     user: Any,
 ) -> tuple[list[DomainTreeNode], int, int]:
@@ -258,18 +369,32 @@ def list_domain_tree(
     for rec in records:
         by_parent.setdefault(rec.parent_id, []).append(rec)
 
-    def build_node(
-        rec: DomainRecord, depth: int, ancestors: tuple[dict[str, str], ...]
-    ) -> DomainTreeNode:
+    visit_order: list[tuple[DomainRecord, int, tuple[dict[str, str], ...]]] = []
+    stack: list[tuple[DomainRecord, int, tuple[dict[str, str], ...]]] = [
+        (root, 1, ()) for root in reversed(by_parent.get(None, []))
+    ]
+    visited: set[str] = set()
+    while stack:
+        rec, depth, ancestors = stack.pop()
+        if rec.id in visited:
+            continue
+        visited.add(rec.id)
         path = ancestors + ({"id": rec.id, "name": rec.name},)
+        visit_order.append((rec, depth, path))
+        for child in reversed(by_parent.get(rec.id, [])):
+            stack.append((child, depth + 1, path))
+
+    built_by_id: dict[str, DomainTreeNode] = {}
+    for rec, depth, path in reversed(visit_order):
         children = tuple(
-            build_node(child, depth + 1, path)
+            built_by_id[child.id]
             for child in by_parent.get(rec.id, [])
+            if child.id in built_by_id
         )
         direct_ent, direct_chn = counts_by_domain.get(rec.id, (0, 0))
         total_ent = direct_ent + sum(c.entity_count for c in children)
         total_chn = direct_chn + sum(c.channel_count for c in children)
-        return DomainTreeNode(
+        built_by_id[rec.id] = DomainTreeNode(
             record=rec,
             depth=depth,
             path=path,
@@ -280,17 +405,22 @@ def list_domain_tree(
             children=children,
         )
 
-    roots = [build_node(root, 1, ()) for root in by_parent.get(None, [])]
+    roots = [
+        built_by_id[root.id]
+        for root in by_parent.get(None, [])
+        if root.id in built_by_id
+    ]
     return roots, uncategorized[0], uncategorized[1]
 
 
-def get_domain_panorama(
+def get_domain_relations(
     domain_id: str,
     *,
     user: Any,
     include_subdomains: bool,
     include_entities: bool,
     include_channels: bool,
+    include_isolated: bool,
 ) -> dict[str, Any]:
     all_records = get_domain_store().list_all()
     by_id = {rec.id: rec for rec in all_records}
@@ -298,7 +428,6 @@ def get_domain_panorama(
     if root is None:
         raise DomainNotFound()
 
-    # Build path & subdomains
     chain: list[dict[str, str]] = []
     cursor: DomainRecord | None = root
     visited: set[str] = set()
@@ -313,39 +442,38 @@ def get_domain_panorama(
         children_map.setdefault(rec.parent_id, []).append(rec)
 
     domain_ids: set[str] = {domain_id}
-    subdomains: list[DomainRecord] = []
     if include_subdomains:
-        def _collect_descendants(parent_id: str) -> None:
-            children = sorted(
-                children_map.get(parent_id, []),
-                key=lambda r: (r.sort_order, r.name, r.id),
-            )
-            for child in children:
-                if child.id in domain_ids:
-                    continue
-                domain_ids.add(child.id)
-                subdomains.append(child)
-                _collect_descendants(child.id)
-
-        _collect_descendants(domain_id)
+        stack = list(children_map.get(domain_id, []))
+        while stack:
+            child = stack.pop()
+            if child.id in domain_ids:
+                continue
+            domain_ids.add(child.id)
+            stack.extend(children_map.get(child.id, []))
 
     entities: list[dict[str, Any]] = []
     channels: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
     entity_references: list[dict[str, Any]] = []
     channel_calls: list[dict[str, str]] = []
-    if _panorama_port is not None:
-        built = _panorama_port.build_panorama(
+    isolated_entity_count = 0
+    isolated_channel_count = 0
+
+    if _relations_port is not None:
+        built = _relations_port.build_relations(
             user,
             domain_ids=frozenset(domain_ids),
             include_entities=include_entities,
             include_channels=include_channels,
+            include_isolated=include_isolated,
         )
         entities = built["entities"]
         channels = built["channels"]
         edges = built["edges"]
         entity_references = built["entity_references"]
         channel_calls = built["channel_calls"]
+        isolated_entity_count = built["isolated_entity_count"]
+        isolated_channel_count = built["isolated_channel_count"]
 
     for ent in entities:
         did = ent.get("domain_id")
@@ -368,10 +496,26 @@ def get_domain_panorama(
     return {
         "domain": root,
         "path": chain,
-        "subdomains": subdomains,
         "entities": entities,
         "channels": channels,
         "edges": edges,
         "entity_references": entity_references,
         "channel_calls": channel_calls,
+        "isolated_entity_count": isolated_entity_count,
+        "isolated_channel_count": isolated_channel_count,
     }
+
+
+def get_domain_couplings(
+    *,
+    user: Any,
+    include_entities: bool,
+    include_channels: bool,
+) -> list[dict[str, Any]]:
+    if _relations_port is None:
+        return []
+    return _relations_port.build_couplings(
+        user,
+        include_entities=include_entities,
+        include_channels=include_channels,
+    )

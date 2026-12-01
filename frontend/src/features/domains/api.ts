@@ -2,9 +2,14 @@ import { apiClient } from "@/lib/api";
 
 import type {
   Domain,
+  DomainCouplingsResponse,
   DomainCreateBody,
-  DomainPanorama,
   DomainPatchBody,
+  DomainRelationsResponse,
+  DomainReorderBody,
+  DomainReorderResponse,
+  DomainTransferBody,
+  DomainTransferResponse,
   DomainTreeResponse,
 } from "@/features/domains/types";
 
@@ -40,16 +45,43 @@ export function deleteDomain(id: string) {
   return apiClient<void>(`/domains/${id}`, { method: "DELETE" });
 }
 
-export function fetchDomainPanorama(
+export function reorderDomains(body: DomainReorderBody) {
+  return apiClient<DomainReorderResponse>("/domains/reorder", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function transferDomain(id: string, body: DomainTransferBody) {
+  return apiClient<DomainTransferResponse>(`/domains/${id}/transfer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function fetchDomainRelations(
   id: string,
-  params?: { includeSubdomains?: boolean; signal?: AbortSignal },
+  params?: { include_subdomains?: boolean; include_isolated?: boolean },
+  init?: { signal?: AbortSignal },
 ) {
-  const qs = new URLSearchParams();
-  if (params?.includeSubdomains === false) {
-    qs.set("include_subdomains", "false");
+  const search = new URLSearchParams();
+  if (params?.include_subdomains !== undefined) {
+    search.set("include_subdomains", String(params.include_subdomains));
   }
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return apiClient<DomainPanorama>(`/domains/${id}/panorama${suffix}`, {
-    signal: params?.signal,
+  if (params?.include_isolated !== undefined) {
+    search.set("include_isolated", String(params.include_isolated));
+  }
+  const qs = search.toString();
+  return apiClient<DomainRelationsResponse>(
+    `/domains/${id}/relations${qs ? `?${qs}` : ""}`,
+    { signal: init?.signal },
+  );
+}
+
+export function fetchDomainCouplings(init?: { signal?: AbortSignal }) {
+  return apiClient<DomainCouplingsResponse>("/domains/couplings", {
+    signal: init?.signal,
   });
 }

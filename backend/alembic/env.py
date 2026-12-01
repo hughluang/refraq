@@ -22,6 +22,7 @@ import backend.entity.projection  # noqa: F401 — register Entity embedding tab
 import backend.entity.embed_jobs.index_state  # noqa: F401 — register Entity index state
 import backend.entity.access.models  # noqa: F401 — register Entity access policy tables
 import backend.channel.models  # noqa: F401 — register Data Channel tables
+import backend.domains.models  # noqa: F401 — register Business Domain tables
 import backend.tags.models  # noqa: F401 — register Tag tables
 import backend.worker.models  # noqa: F401 — register Scheduled Task tables
 

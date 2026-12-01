@@ -4,13 +4,13 @@ import { useParams } from "next/navigation";
 import { Suspense } from "react";
 
 import { PageBodySkeleton } from "@/components/feedback/PageBodySkeleton";
-import { DomainPanoramaWorkbench } from "@/features/domains/DomainPanoramaWorkbench";
+import { DomainWorkbench } from "@/features/domains/DomainWorkbench";
 
-export default function DomainPanoramaPage() {
+export default function DomainDetailPage() {
   const params = useParams<{ id: string }>();
   return (
     <Suspense fallback={<PageBodySkeleton />}>
-      <DomainPanoramaWorkbench domainId={params.id} />
+      <DomainWorkbench domainId={params.id} />
     </Suspense>
   );
 }

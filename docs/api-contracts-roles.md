@@ -76,6 +76,8 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
     { "key": "identity_providers:write", "description": "Create, update, test, and delete identity providers" },
     { "key": "model_services:read", "description": "View Model Services and embedding purpose state" },
     { "key": "model_services:write", "description": "Create, update, test, activate, close, open, clean, rebuild, and delete Model Services" },
+    { "key": "domain:read", "description": "List and view Business Domains, Domain Relations, and cross-domain couplings" },
+    { "key": "domain:write", "description": "Create, update, reorder, transfer, and delete Business Domains" },
     { "key": "entity:read", "description": "Read Business Entity definitions, versions, and attributes" },
     { "key": "entity:write", "description": "Create and save unpublished Business Entity definitions, publish, open versions, deprecate, and delete a never-published definition" },
     { "key": "entity:drop_table", "description": "Enqueue an Entity Table drop" },
@@ -101,7 +103,7 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
 }
 ```
 
-`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage` is a granting Permission. It is not implied by `sources:read`, `sources:write`, or `metadata:*`, it is not seeded onto `operator`, and a Role that effectively holds it cannot be an Identity Provider default Role. It is not a **Source Access Level**. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18.
+`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage` is a granting Permission. It is not implied by `sources:read`, `sources:write`, or `metadata:*`, it is not seeded onto `operator`, and a Role that effectively holds it cannot be an Identity Provider default Role. It is not a **Source Access Level**. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
 
 ## 4. `GET /roles`
 

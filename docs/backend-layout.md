@@ -15,7 +15,7 @@ Every top-level package belongs to exactly one tier:
 | **Shared kernel** | Stable infrastructure and cross-package primitives with no product use-case rules | `core` (includes `core.time` as the sole Instant/Clock entry) | Multiple parties need it, and it does not express a business use case |
 | **Platform kernel** | Site-enabling capability; product domains may depend on its **published API** | `admin` (Management Foundation) | Independent model/lifecycle; real code; language is people/authz/session/audit, not a product domain |
 | **Platform primitive** | Mechanism reusable by domains; **owns mechanism-resource HTTP**; does **not** own domain use-case HTTP | `jobs` (Job lifecycle) | Model is mechanistic (kind + opaque input), not one domain's resource facade |
-| **Product domain** | Business-language boundary; vertically coherent | `metadata`, `entity`, `channel` (Data Channel; created with its first real code), `tags` (Tag vocabulary) | Distinct business language; real code; mixing into another package keeps causing friction |
+| **Product domain** | Business-language boundary; vertically coherent | `metadata`, `entity`, `channel` (Data Channel; created with its first real code), `domains` (Business Domain), `tags` (Tag vocabulary) | Distinct business language; real code; mixing into another package keeps causing friction |
 | **Runtime** | Process/queue/scheduler assembly; owns **Scheduled Task** | `worker` | Needs its own process entry or Beat; do not invent another product domain for that |
 
 New packages: choose a tier first, then land real code. **No empty shell packages.**
@@ -29,6 +29,7 @@ Directory shape is illustrative, not a mandate for every filename.
 ```text
 backend/
   main.py                 # composition root: mount published routers; Site Bootstrap
+  domain_composition.py   # composition adapters for Business Domain ports
   core/                   # shared kernel: config, DB/Redis, time (Instant/Clock), upgrade, AppError, probes
   admin/                  # platform kernel (Identity / RBAC / Console foundation)
     federation/           # OIDC provider, binding, pending, and provisioning language unit
@@ -55,6 +56,9 @@ backend/
   channel/                # product domain: Data Channel definition / versions / Channel Run / triggers / checkpoints
     models.py errors.py tasks.py parameters.py
     schemas/ routers/     # Data Channel use-case HTTP
+  domains/                # product domain: Business Domain hierarchy and ports
+    models.py errors.py names.py records.py ids.py store.py service.py api.py
+    schemas/ routers/     # Business Domain HTTP; published domains.api and domains.routers
   tags/                   # product domain: Tag vocabulary
     models.py errors.py names.py store.py service.py
     schemas/ routers/     # Tag collection HTTP; no published module
@@ -189,6 +193,10 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 
 `metadata` and `entity` publish those capabilities as named leaf modules in their own §3 tables when the consuming code lands. Neither imports `channel`; where they need channel facts (the Entity publish confirmation listing incompatible write nodes, the platform schedule list projecting `channel_run` rows) they define a port that composition binds to a `channel` adapter.
 
+### `domains` published modules
+
+`domains` is the **Business Domain** product domain (`docs/business-domains.md`). It owns the `domains` table, hierarchy, and Business Domain HTTP. It publishes `domains.api` for `require_domain_exists`, `expand_domain_ids`, `read_domain_refs_batch`, `DomainRef`, `DomainBreadcrumb`, and `DomainNotFound`, and `domains.routers` for composition mount. Cross-package reads (usage counts, tree counts, panorama/relations) are ports declared in `domains.service` and bound by `domain_composition.py` from `main.py`. Alembic imports `backend.domains.models`. `entity` and `channel` may import `domains.api` only. `domains` imports `core` and published `admin` only. It does not import `entity`, `channel`, or `tags`.
+
 ### `tags` published modules
 
 `tags` is the **Tag** product domain (`docs/business-tags.md`). It owns the platform Tag vocabulary, Tag assignments, and the Tag collection HTTP, including `GET /tags/{id}/subjects`. It publishes `tags.api` for resolve-or-create, replace, add, remove, clear, listing subject ids by Tag id, and counting subjects by kind. `tags.subjects` is the subject-page port. Composition (`main`) mounts `backend.tags.routers` and binds that port to `entity.subject_displays` and `channel.subject_displays`. Alembic imports `backend.tags.models`. `entity` and `channel` may import `tags.api` only. `admin` must not import `tags`. `tags` imports `core` and published `admin` only. It does not import `entity` or `channel`.
@@ -293,7 +301,7 @@ Enforcement: `backend/tests/test_no_inline_imports.py`.
 Forward rules:
 
 1. `core` depends on no platform kernel / primitive / product-domain business package (upgrade may import **published** `admin`, `worker.api`, `worker.parameters`, and `metadata.type_mappings.seeds` only for orchestration). Entity access seed is an Alembic data migration, not a Foundation Upgrade call.
-2. **Product domain ↔ product domain:** no direct imports. Collaborate via shared-kernel protocols or composition binding—extend this contract with an explicit edge when needed. `entity` does not import `metadata`. `metadata` must not import `entity`. The one explicit edge is `channel` → published `metadata` and published `entity` (§3 `channel`); `metadata` and `entity` must not import `channel`. A second explicit edge is `entity` and `channel` → published `tags.api` only. `tags` does not import `entity` or `channel`. `admin` does not import `tags`.
+2. **Product domain ↔ product domain:** no direct imports. Collaborate via shared-kernel protocols or composition binding—extend this contract with an explicit edge when needed. `entity` does not import `metadata`. `metadata` must not import `entity`. The one explicit edge is `channel` → published `metadata` and published `entity` (§3 `channel`); `metadata` and `entity` must not import `channel`. A second explicit edge is `entity` and `channel` → published `tags.api` and `domains.api` only. `domains` does not import `entity`, `channel`, or `tags`. `tags` does not import `entity`, `channel`, or `domains`. `admin` does not import `tags` or `domains`.
 3. **Product domain → platform kernel / primitive:** published API only (Conformist).
 4. Platform primitive → platform kernel: default none; if needed, add an explicit whitelist edge via published API.
 5. Drivers (router/MCP) → own-package domain logic → published APIs / `core`. Domain and HTTP **must not** import `worker.app`. Delivery goes through `jobs` published API (or an agreed async published surface). Tasks use `@shared_task` (or equivalent); `worker` assembles.
@@ -303,14 +311,16 @@ Concrete edges:
 
 | From | May import |
 |------|------------|
-| `main` (composition) | `core`, published `admin` / `jobs` / `metadata` / `entity` / `channel` / `worker` (including their `routers.*` for mount), `tags.routers` for mount, `tags.subjects` to bind the subject-page port, Site Bootstrap helpers |
+| `main` (composition) | `core`, published `admin` / `jobs` / `metadata` / `entity` / `channel` / `worker` (including their `routers.*` for mount), `domains.routers` for mount, `tags.routers` for mount, `tags.subjects` to bind the subject-page port, Site Bootstrap helpers |
+| `domain_composition` (composition) | `core`, published `admin`, `domains.service`, and `entity` / `channel` internals needed to bind Business Domain cross-package ports |
 | `core` | stdlib, third parties, Alembic; `admin.roles` published symbols from `upgrade` only; `worker.api` / `worker.parameters` from `upgrade` only; `metadata.type_mappings.seeds` from `upgrade` only |
-| `admin` | `core`; own stores/schemas/routers / `system_parameters` / `parameters` / `model_services` / `subjects`. Must not import `entity` or `tags` |
+| `admin` | `core`; own stores/schemas/routers / `system_parameters` / `parameters` / `model_services` / `subjects`. Must not import `entity`, `domains`, or `tags` |
 | `jobs` | `core`; own store/schemas/routers / `parameters`; published `admin` (audit, System Parameter resolver); process entry `job_child` may import `worker.parameters` |
-| `metadata` | `core`; published `admin`; published `jobs`; published `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules`; process entries `mcp_http` / `mcp_server` may import `worker.parameters`; own modules. Must not import `entity` or `channel` |
-| `entity` | `core`; published `admin` (including `admin.subjects`); published `jobs`; published `tags.api`; own modules. Process entry `entity.mcp.http` may import `worker.parameters`. Must not import `channel` or `metadata` |
-| `channel` | `core`; published `admin`; published `jobs`; published `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules` / `worker.due`; published `metadata` and `entity` modules listed for Data Channel use; published `tags.api`; own modules |
-| `tags` | `core`; published `admin`. Must not import `entity` or `channel` |
+| `metadata` | `core`; published `admin`; published `jobs`; published `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules`; process entries `mcp_http` / `mcp_server` may import `worker.parameters`; own modules. Must not import `entity`, `channel`, or `domains` |
+| `entity` | `core`; published `admin` (including `admin.subjects`); published `jobs`; published `domains.api`; published `tags.api`; own modules. Process entry `entity.mcp.http` may import `worker.parameters`. Must not import `channel` or `metadata` |
+| `channel` | `core`; published `admin`; published `jobs`; published `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules` / `worker.due`; published `metadata` and `entity` modules listed for Data Channel use; published `domains.api`; published `tags.api`; own modules |
+| `domains` | `core`; published `admin`. Must not import `entity`, `channel`, or `tags` |
+| `tags` | `core`; published `admin`. Must not import `entity`, `channel`, or `domains` |
 | `worker` | `core`; published `admin` / `jobs` / `metadata` / `entity` / `channel` for assembly and system tasks |
 | `alembic` | `core` Base + every package `models` module |
 | `tests` | any backend module (enforcement tests assert production edges) |

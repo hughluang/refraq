@@ -25,12 +25,14 @@ from backend.admin.subjects.service import add_member, create_group  # noqa: E40
 from backend.admin.user_store import get_user_store, reset_user_store  # noqa: E402
 from backend.core.config import reset_settings_cache  # noqa: E402
 from backend.core.time import format_instant, utc_now  # noqa: E402
+from backend.domains.service import create_domain  # noqa: E402
+from backend.domains.store import reset_domain_store  # noqa: E402
 from backend.entity.access.records import GrantRecord, ProfileRecord  # noqa: E402
 from backend.entity.access.store import get_access_store  # noqa: E402
 from backend.entity.ids import new_access_grant_id, new_access_profile_id  # noqa: E402
 from backend.entity.lifecycle import PUBLISHING  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
-from backend.entity.mcp.server import list_entities  # noqa: E402
+from backend.entity.mcp.server import list_domains, list_entities  # noqa: E402
 from backend.entity.store import get_entity_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.tags.api import replace_assignment  # noqa: E402
@@ -142,6 +144,7 @@ def listed() -> dict[str, str]:
     reset_user_store()
     reset_role_store()
     reset_tag_store()
+    reset_domain_store()
     roles = get_role_store()
     seed_roles(roles)
     admin_role = roles.get_by_key("super_admin")
@@ -286,6 +289,7 @@ def listed() -> dict[str, str]:
         secrets["ledger_tag_id"] = assigned.tags[0].id
         yield secrets
     reset_tag_store()
+    reset_domain_store()
 
 
 def _names(payload: dict[str, Any]) -> list[str]:
@@ -306,7 +310,8 @@ def test_list_entities_pages_readable_serving_entities(listed: dict[str, str]) -
     assert page["limit"] == 50
     assert page["offset"] == 0
     alpha = page["items"][0]
-    assert set(alpha) == {"table_name", "name", "description", "tags"}
+    assert set(alpha) == {"table_name", "name", "description", "domain", "tags"}
+    assert alpha["domain"] is None
     assert alpha["name"] == "Alpha Goods"
     assert alpha["description"] == "Regional supply ledger"
     assert alpha["tags"] == [{"id": listed["ledger_tag_id"], "name": "Ledger"}]
@@ -349,3 +354,189 @@ def test_list_entities_pages_readable_serving_entities(listed: dict[str, str]) -
     assert author["total"] == 0
     assert author["limit"] == 50
     assert author["offset"] == 0
+
+
+def _assign_domain(table_name: str, domain_id: str | None) -> None:
+    store = get_entity_store()
+    entity = next(
+        e
+        for e in store.list_entity_candidates(q=table_name, statuses=None)
+        if e.table_name == table_name
+    )
+    store.save_entity(replace(entity, domain_id=domain_id))
+
+
+def test_list_domains_and_list_entities_domain_filters(
+    listed: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    commerce = create_domain(
+        name="Commerce",
+        description="Sales and orders",
+        parent_id=None,
+        actor_user_id=admin.id,
+        actor_token_id=None,
+    )
+    finance = create_domain(
+        name="Finance",
+        description=None,
+        parent_id=None,
+        actor_user_id=admin.id,
+        actor_token_id=None,
+    )
+    checkout = create_domain(
+        name="Checkout",
+        description="Cart and payment",
+        parent_id=commerce.id,
+        actor_user_id=admin.id,
+        actor_token_id=None,
+    )
+    shipping = create_domain(
+        name="Shipping",
+        description=None,
+        parent_id=commerce.id,
+        actor_user_id=admin.id,
+        actor_token_id=None,
+    )
+    empty_leaf = create_domain(
+        name="Returns",
+        description=None,
+        parent_id=checkout.id,
+        actor_user_id=admin.id,
+        actor_token_id=None,
+    )
+
+    # Assign readable serving entities, plus hidden/draft/deprecated ones.
+    _assign_domain("ent_alpha", commerce.id)
+    _assign_domain("ent_mid", checkout.id)
+    _assign_domain("ent_role", empty_leaf.id)
+    _assign_domain("ent_group", finance.id)
+    # Hidden/draft/deprecated entities must not be counted for reader.
+    _assign_domain("ent_hidden", shipping.id)
+    _assign_domain("ent_draft", shipping.id)
+    _assign_domain("ent_old", finance.id)
+    # ent_zebra and ent_successor remain uncategorized (domain_id=None).
+
+    with mcp_authorization(f"Bearer {listed['reader']}"):
+        domains_payload = json.loads(list_domains())
+    assert "error" not in domains_payload, domains_payload
+    assert domains_payload["items"] == [
+        {
+            "id": commerce.id,
+            "name": "Commerce",
+            "description": "Sales and orders",
+            "parent_id": None,
+            "path": [{"id": commerce.id, "name": "Commerce"}],
+            "direct_entity_count": 1,
+            "entity_count": 3,
+        },
+        {
+            "id": checkout.id,
+            "name": "Checkout",
+            "description": "Cart and payment",
+            "parent_id": commerce.id,
+            "path": [
+                {"id": commerce.id, "name": "Commerce"},
+                {"id": checkout.id, "name": "Checkout"},
+            ],
+            "direct_entity_count": 1,
+            "entity_count": 2,
+        },
+        {
+            "id": empty_leaf.id,
+            "name": "Returns",
+            "description": None,
+            "parent_id": checkout.id,
+            "path": [
+                {"id": commerce.id, "name": "Commerce"},
+                {"id": checkout.id, "name": "Checkout"},
+                {"id": empty_leaf.id, "name": "Returns"},
+            ],
+            "direct_entity_count": 1,
+            "entity_count": 1,
+        },
+        {
+            "id": shipping.id,
+            "name": "Shipping",
+            "description": None,
+            "parent_id": commerce.id,
+            "path": [
+                {"id": commerce.id, "name": "Commerce"},
+                {"id": shipping.id, "name": "Shipping"},
+            ],
+            "direct_entity_count": 0,
+            "entity_count": 0,
+        },
+        {
+            "id": finance.id,
+            "name": "Finance",
+            "description": None,
+            "parent_id": None,
+            "path": [{"id": finance.id, "name": "Finance"}],
+            "direct_entity_count": 1,
+            "entity_count": 1,
+        },
+    ]
+
+    # Restricted author with no read grants sees the whole tree with zero counts.
+    with mcp_authorization(f"Bearer {listed['author']}"):
+        author_domains = json.loads(list_domains())
+    assert len(author_domains["items"]) == 5
+    assert all(
+        item["direct_entity_count"] == 0 and item["entity_count"] == 0
+        for item in author_domains["items"]
+    )
+
+    # Parent filter with subdomains (default True) vs direct only (False).
+    with_subs = _tool(listed["reader"], domain_id=commerce.id)
+    assert _names(with_subs) == ["ent_alpha", "ent_mid", "ent_role"]
+    assert with_subs["total"] == 3
+    by_name = {item["table_name"]: item for item in with_subs["items"]}
+    assert by_name["ent_role"]["domain"] == {
+        "id": empty_leaf.id,
+        "name": "Returns",
+        "path": [
+            {"id": commerce.id, "name": "Commerce"},
+            {"id": checkout.id, "name": "Checkout"},
+            {"id": empty_leaf.id, "name": "Returns"},
+        ],
+    }
+
+    direct_only = _tool(
+        listed["reader"], domain_id=commerce.id, include_subdomains=False
+    )
+    assert _names(direct_only) == ["ent_alpha"]
+    assert direct_only["total"] == 1
+
+    # Uncategorized filter.
+    uncat = _tool(listed["reader"], uncategorized=True)
+    assert _names(uncat) == ["ent_successor", "ent_zebra"]
+    assert all(item["domain"] is None for item in uncat["items"])
+
+    # Unknown domain_id -> DOMAIN_NOT_FOUND.
+    with mcp_authorization(f"Bearer {listed['reader']}"):
+        missing_dom = json.loads(list_entities(domain_id="dom_missing"))
+    assert missing_dom["error"]["code"] == "DOMAIN_NOT_FOUND"
+
+    # uncategorized + domain_id -> REQUEST_INVALID.
+    with mcp_authorization(f"Bearer {listed['reader']}"):
+        conflict = json.loads(
+            list_entities(domain_id=commerce.id, uncategorized=True)
+        )
+    assert conflict["error"]["code"] == "REQUEST_INVALID"
+
+    # Batch domain lookup: one read_domain_refs_batch call per page.
+    import backend.entity.mcp.server as mcp_server
+    from backend.domains.api import read_domain_refs_batch as real_batch
+
+    batch_calls: list[list[str]] = []
+
+    def _spy_batch(ids: Any) -> Any:
+        id_list = list(ids)
+        batch_calls.append(id_list)
+        return real_batch(id_list)
+
+    monkeypatch.setattr(mcp_server, "read_domain_refs_batch", _spy_batch)
+    _tool(listed["reader"])
+    assert len(batch_calls) == 1

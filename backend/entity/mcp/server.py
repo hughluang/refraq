@@ -13,6 +13,13 @@ from pydantic.json_schema import SkipJsonSchema
 from backend.admin.principal import require_current_principal
 from backend.core.errors import AppError
 from backend.core.pagination import ENTITY_LIST
+from backend.domains.api import (
+    DomainRef,
+    expand_domain_ids,
+    list_domains_depth_first,
+    read_domain_refs_batch,
+    require_domain_exists,
+)
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.errors import EntityRequestInvalid
 from backend.entity.mcp.describe import describe_for, dictionary_codes
@@ -64,14 +71,100 @@ def _err(exc: Exception) -> str:
     return json.dumps({"error": payload})
 
 
-def _entity_item(entity: BusinessEntityRecord) -> dict[str, Any]:
+def domain_payload(domain_ref: DomainRef | None) -> dict[str, Any] | None:
+    if domain_ref is None:
+        return None
+    return {
+        "id": domain_ref.id,
+        "name": domain_ref.name,
+        "path": [{"id": b.id, "name": b.name} for b in domain_ref.path],
+    }
+
+
+def resolve_domain_filter(
+    domain_id: str | None,
+    *,
+    include_subdomains: bool | None,
+    uncategorized: bool | None,
+) -> tuple[frozenset[str] | None, bool]:
+    is_uncategorized = bool(uncategorized)
+    if domain_id is not None and not isinstance(domain_id, str):
+        raise EntityRequestInvalid("domain_id must be a string")
+    cleaned_domain_id = domain_id.strip() if isinstance(domain_id, str) else None
+    if domain_id is not None and not cleaned_domain_id:
+        raise EntityRequestInvalid("domain_id must not be empty")
+    if is_uncategorized and cleaned_domain_id is not None:
+        raise EntityRequestInvalid("uncategorized cannot be combined with domain_id")
+    if is_uncategorized:
+        return None, True
+    if cleaned_domain_id is not None:
+        require_domain_exists(cleaned_domain_id)
+        inc_sub = True if include_subdomains is None else bool(include_subdomains)
+        return expand_domain_ids(cleaned_domain_id, include_subdomains=inc_sub), False
+    return None, False
+
+
+def _entity_item(
+    entity: BusinessEntityRecord, *, domain_ref: DomainRef | None = None
+) -> dict[str, Any]:
     assignment = read_assignment(KIND_ENTITY, entity.id)
     return {
         "table_name": entity.table_name,
         "name": entity.name,
         "description": entity.description,
+        "domain": domain_payload(domain_ref),
         "tags": [{"id": tag.id, "name": tag.name} for tag in assignment.tags],
     }
+
+
+@mcp.tool(
+    description=TOOL_DESCRIPTIONS["list_domains"],
+    annotations=ToolAnnotations(read_only_hint=True),
+)
+def list_domains() -> str:
+    """List Business Domains in depth-first sibling order with readable Entity counts."""
+    try:
+        principal = require_current_principal()
+        principal.require("entity:data_read")
+        candidates = get_entity_store().list_entity_candidates(
+            q=None,
+            statuses=frozenset({"serving"}),
+            subject_ids=None,
+            match_description=False,
+        )
+        direct: dict[str, int] = {}
+        if candidates:
+            visible = readable_entity_ids(
+                [entity.id for entity in candidates], person_of(principal.user)
+            )
+            for entity in candidates:
+                if entity.id in visible and entity.domain_id is not None:
+                    direct[entity.domain_id] = direct.get(entity.domain_id, 0) + 1
+        entries = list_domains_depth_first()
+        subtree = {entry.id: direct.get(entry.id, 0) for entry in entries}
+        for entry in reversed(entries):
+            if entry.parent_id and entry.parent_id in subtree:
+                subtree[entry.parent_id] += subtree[entry.id]
+        return json.dumps(
+            {
+                "items": [
+                    {
+                        "id": entry.id,
+                        "name": entry.name,
+                        "description": entry.description,
+                        "parent_id": entry.parent_id,
+                        "path": [
+                            {"id": b.id, "name": b.name} for b in entry.path
+                        ],
+                        "direct_entity_count": direct.get(entry.id, 0),
+                        "entity_count": subtree[entry.id],
+                    }
+                    for entry in entries
+                ]
+            }
+        )
+    except Exception as exc:  # noqa: BLE001 — tool failures stay in the envelope
+        return _err(exc)
 
 
 @mcp.tool(
@@ -80,6 +173,9 @@ def _entity_item(entity: BusinessEntityRecord) -> dict[str, Any]:
 )
 def list_entities(
     query_text: str | None = None,
+    domain_id: str | None = None,
+    include_subdomains: bool | None = True,
+    uncategorized: bool | None = False,
     limit: int | None = None,
     offset: int | None = None,
 ) -> str:
@@ -88,12 +184,19 @@ def list_entities(
         principal = require_current_principal()
         principal.require("entity:data_read")
         user = principal.user
+        domain_ids, is_uncategorized = resolve_domain_filter(
+            domain_id,
+            include_subdomains=include_subdomains,
+            uncategorized=uncategorized,
+        )
         lim = ENTITY_LIST.clamp(limit)
         off = max(0, int(offset or 0))
         candidates = get_entity_store().list_entity_candidates(
             q=query_text,
             statuses=frozenset({"serving"}),
             subject_ids=None,
+            domain_ids=domain_ids,
+            uncategorized=is_uncategorized,
             match_description=True,
         )
         if candidates:
@@ -103,9 +206,17 @@ def list_entities(
             candidates = [entity for entity in candidates if entity.id in visible]
         candidates.sort(key=lambda entity: entity.table_name)
         page = candidates[off : off + lim]
+        domain_refs = read_domain_refs_batch(
+            [entity.domain_id for entity in page if entity.domain_id]
+        )
         return json.dumps(
             {
-                "items": [_entity_item(entity) for entity in page],
+                "items": [
+                    _entity_item(
+                        entity, domain_ref=domain_refs.get(entity.domain_id or "")
+                    )
+                    for entity in page
+                ],
                 "total": len(candidates),
                 "limit": lim,
                 "offset": off,

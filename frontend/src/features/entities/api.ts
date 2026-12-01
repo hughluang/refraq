@@ -31,7 +31,7 @@ function querySuffix(
   const qs = new URLSearchParams();
   if (params) {
     for (const [key, value] of Object.entries(params)) {
-      if (value === undefined || value === "" || value === false) continue;
+      if (value === undefined || value === "") continue;
       if (Array.isArray(value)) {
         for (const item of value) {
           if (item !== "") qs.append(key, item);

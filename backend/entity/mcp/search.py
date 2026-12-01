@@ -23,6 +23,7 @@ from backend.admin.model_services.records import (
     EmbeddingRuntime,
 )
 from backend.core.db import session_scope
+from backend.domains.api import read_domain_refs_batch
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.embed_jobs.index_state import get_entity_index_store
 from backend.entity.errors import (
@@ -32,7 +33,12 @@ from backend.entity.errors import (
 )
 from backend.admin.principal import require_current_principal
 from backend.entity.mcp.guidance import TOOL_DESCRIPTIONS
-from backend.entity.mcp.server import _entity_item, _err, mcp
+from backend.entity.mcp.server import (
+    _entity_item,
+    _err,
+    mcp,
+    resolve_domain_filter,
+)
 from backend.entity.projection import (
     EntityProjection,
     _digest,
@@ -123,11 +129,18 @@ def _recheck_fence(generation: int, control_revision: int) -> None:
         raise EntityIndexNotReady()
 
 
-def _authorized_serving(user: Any) -> list[BusinessEntityRecord]:
+def _authorized_serving(
+    user: Any,
+    *,
+    domain_ids: frozenset[str] | None = None,
+    uncategorized: bool = False,
+) -> list[BusinessEntityRecord]:
     candidates = get_entity_store().list_entity_candidates(
         q=None,
         statuses=frozenset({"serving"}),
         subject_ids=None,
+        domain_ids=domain_ids,
+        uncategorized=uncategorized,
         match_description=True,
     )
     if not candidates:
@@ -250,9 +263,18 @@ def _still_current(hit: _Hit, generation: int) -> bool:
     return _projection_current(hit.entity.id, current, generation)
 
 
-def _search(user: Any, query_text: str, limit: int) -> dict[str, Any]:
+def _search(
+    user: Any,
+    query_text: str,
+    limit: int,
+    *,
+    domain_ids: frozenset[str] | None = None,
+    uncategorized: bool = False,
+) -> dict[str, Any]:
     generation, control_revision = _require_searchable()
-    authorized = _authorized_serving(user)
+    authorized = _authorized_serving(
+        user, domain_ids=domain_ids, uncategorized=uncategorized
+    )
     hits = _eligible(authorized, generation)
     if not hits:
         return {"items": []}
@@ -264,11 +286,19 @@ def _search(user: Any, query_text: str, limit: int) -> dict[str, Any]:
     visible = readable_entity_ids(
         [hit.entity.id for hit, _score in ranked], person_of(user)
     )
-    items: list[dict[str, Any]] = []
+    kept: list[tuple[_Hit, float]] = []
     for hit, score in ranked:
         if hit.entity.id not in visible or not _still_current(hit, generation):
             continue
-        item = _entity_item(hit.entity)
+        kept.append((hit, score))
+    domain_refs = read_domain_refs_batch(
+        [hit.entity.domain_id for hit, _score in kept if hit.entity.domain_id]
+    )
+    items: list[dict[str, Any]] = []
+    for hit, score in kept:
+        item = _entity_item(
+            hit.entity, domain_ref=domain_refs.get(hit.entity.domain_id or "")
+        )
         item["score"] = score
         items.append(item)
     return {"items": items}
@@ -278,13 +308,32 @@ def _search(user: Any, query_text: str, limit: int) -> dict[str, Any]:
     description=TOOL_DESCRIPTIONS["search_entities"],
     annotations=ToolAnnotations(read_only_hint=True),
 )
-def search_entities(query_text: str, limit: int | None = None) -> str:
+def search_entities(
+    query_text: str,
+    domain_id: str | None = None,
+    include_subdomains: bool | None = True,
+    uncategorized: bool | None = False,
+    limit: int | None = None,
+) -> str:
     """Rank serving Entities the caller can read. Scores are cosine similarity."""
     try:
         principal = require_current_principal()
         principal.require("entity:data_read")
+        cleaned_query = _clean_query(query_text)
+        cleaned_limit = _clean_limit(limit)
+        domain_ids, is_uncategorized = resolve_domain_filter(
+            domain_id,
+            include_subdomains=include_subdomains,
+            uncategorized=uncategorized,
+        )
         return json.dumps(
-            _search(principal.user, _clean_query(query_text), _clean_limit(limit))
+            _search(
+                principal.user,
+                cleaned_query,
+                cleaned_limit,
+                domain_ids=domain_ids,
+                uncategorized=is_uncategorized,
+            )
         )
     except Exception as exc:  # noqa: BLE001 — tool failures stay in the envelope
         return _err(exc)

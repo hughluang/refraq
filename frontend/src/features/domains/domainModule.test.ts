@@ -12,14 +12,17 @@ const COPY_KEYS = [
   "layout.navGroup.domain",
   "domains.title",
   "domains.create",
-  "domains.editTitle",
+  "domains.overview",
   "domains.empty",
   "domains.emptyMatch",
   "domains.filterAll",
   "domains.uncategorized",
   "domains.assignModalTitle",
   "domains.assignSaved",
-  "domains.inboxTitle",
+  "domains.tabs.entities",
+  "domains.tabs.channels",
+  "domains.tabs.relations",
+  "domains.actions.transfer",
   "problems.DOMAIN_NOT_FOUND",
   "problems.DOMAIN_PARENT_NOT_FOUND",
   "problems.DOMAIN_NAME_INVALID",
@@ -27,19 +30,21 @@ const COPY_KEYS = [
   "problems.DOMAIN_NAME_CONFLICT",
   "problems.DOMAIN_CYCLE_INVALID",
   "problems.DOMAIN_DEPTH_EXCEEDED",
+  "problems.DOMAIN_ORDER_INVALID",
+  "problems.DOMAIN_TRANSFER_INVALID",
   "problems.DOMAIN_IN_USE",
   "problems.DOMAIN_IN_USE_BARE",
 ] as const;
 
 describe("domain module", () => {
-  it("registers the record routes and icon", () => {
+  it("registers list and show routes only", () => {
     const domains = GENERATED_MODULE_CATALOG.find(
       (module) => module.id === "domains",
     );
     expect(domains?.routes).toEqual({
       list: "/console/domains",
-      create: "/console/domains/new",
-      edit: "/console/domains/:id/edit",
+      create: null,
+      edit: null,
       show: "/console/domains/:id",
       aliases: [],
     });

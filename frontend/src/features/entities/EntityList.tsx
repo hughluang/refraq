@@ -1,25 +1,21 @@
 "use client";
 
 import {
-  ActionIcon,
   Anchor,
   Badge,
   Button,
   Checkbox,
   Group,
   MultiSelect,
-  SegmentedControl,
   Select,
   Stack,
   Table,
   Tabs,
   Text,
   Tooltip,
-  UnstyledButton,
 } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -35,17 +31,14 @@ import { RecordReference } from "@/components/display/RecordReference";
 import { SelectionActionBar } from "@/components/display/SelectionActionBar";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import {
-  ChevronDownIcon,
-  ChevronUpIcon,
-  SubchannelIcon,
-  VersionsIcon,
-} from "@/components/icons";
+import { SubchannelIcon } from "@/components/icons";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
+import { DomainIcon } from "@/features/domains/DomainIcon";
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
+import { truncateMiddlePath } from "@/features/domains/treeUtils";
 import type { DomainTreeResponse } from "@/features/domains/types";
 import { EntityLifecycleCell } from "@/features/entities/EntityLifecycleCell";
 import { EntityRowActions } from "@/features/entities/EntityRowActions";
@@ -184,7 +177,6 @@ export function EntityList() {
       { key: "uncategorized", type: "select", defaultValue: "" },
       { key: "untagged", type: "select", defaultValue: "" },
       { key: "publish_status", type: "multi", defaultValue: NO_PUB_STATUSES },
-      { key: "group_by", type: "select", defaultValue: "none" },
       { key: "sort", type: "select", defaultValue: "updated_desc" },
     ],
   });
@@ -199,9 +191,6 @@ export function EntityList() {
 
   const [facets, setFacets] = useState<EntityFacets | null>(null);
   const [domainTree, setDomainTree] = useState<DomainTreeResponse | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
 
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -213,7 +202,6 @@ export function EntityList() {
   const uncategorized = query.select("uncategorized") === "true";
   const untagged = query.select("untagged") === "true";
   const publishStatus = query.multi("publish_status");
-  const groupBy = query.select("group_by") === "domain" ? "domain" : "none";
   const sort = (query.select("sort") || "updated_desc") as
     | "created_desc"
     | "updated_desc"
@@ -229,7 +217,6 @@ export function EntityList() {
       uncategorized,
       untagged,
       publish_status: [...publishStatus],
-      group_by: groupBy,
       sort,
     }),
     [
@@ -241,7 +228,6 @@ export function EntityList() {
       uncategorized,
       untagged,
       publishStatus,
-      groupBy,
       sort,
     ],
   );
@@ -265,7 +251,12 @@ export function EntityList() {
   );
 
   const activeTriageTab: TriageTab | null = useMemo(() => {
-    if (uncategorized) return "uncategorized";
+    const isDefaultStatus =
+      statusQuery.length === DEFAULT_ENTITY_LIST_STATUSES.length &&
+      DEFAULT_ENTITY_LIST_STATUSES.every((status) => statusQuery.includes(status));
+    if (uncategorized && !domainId && publishStatus.length === 0 && isDefaultStatus) {
+      return "uncategorized";
+    }
     if (publishStatus.length === 1 && publishStatus[0] === "unpublished") {
       return "drafts";
     }
@@ -275,12 +266,7 @@ export function EntityList() {
     if (statusQuery.length === 1 && statusQuery[0] === "serving") {
       return "serving";
     }
-    if (
-      statusQuery.length === 2 &&
-      statusQuery.includes("not_serving") &&
-      statusQuery.includes("serving") &&
-      !domainId
-    ) {
+    if (isDefaultStatus && !domainId && !uncategorized) {
       return "working";
     }
     return null;
@@ -304,9 +290,9 @@ export function EntityList() {
   const [domainModalTargets, setDomainModalTargets] = useState<
     string[] | null
   >(null);
-  const [domainModalInitial, setDomainModalInitial] = useState<string | null>(
-    null,
-  );
+  const [domainModalInitial, setDomainModalInitial] = useState<
+    string | null | undefined
+  >(undefined);
   const [savingDomain, setSavingDomain] = useState(false);
 
   const applySavedQuery = useCallback((saved: EntitySavedQuery) => {
@@ -327,10 +313,6 @@ export function EntityList() {
     );
     queryRef.current.setFilter("untagged", saved.untagged ? "true" : "");
     queryRef.current.setFilter("publish_status", saved.publish_status ?? []);
-    queryRef.current.setFilter(
-      "group_by",
-      saved.group_by === "domain" ? "domain" : "none",
-    );
     queryRef.current.setFilter("sort", saved.sort ?? "updated_desc");
   }, []);
 
@@ -443,8 +425,28 @@ export function EntityList() {
     void loadAux();
   }, [list, loadAux]);
 
+  const selectDomainFilter = (next: {
+    domainId: string | null;
+    uncategorized: boolean;
+  }) => {
+    setAppliedId(null);
+    if (next.uncategorized) {
+      query.setFilter("status", DEFAULT_ENTITY_LIST_STATUSES);
+      query.setFilter("publish_status", []);
+      query.setFilter("domain_id", "");
+      query.setFilter("uncategorized", "true");
+      return;
+    }
+    query.setFilter("domain_id", next.domainId ?? "");
+    query.setFilter("uncategorized", "");
+  };
+
   const handleTabChange = (val: string | null) => {
     if (!val) return;
+    if (val === "uncategorized") {
+      selectDomainFilter({ domainId: null, uncategorized: true });
+      return;
+    }
     setAppliedId(null);
     query.setFilter("uncategorized", "");
     query.setFilter("publish_status", []);
@@ -456,10 +458,6 @@ export function EntityList() {
     } else if (val === "drafts") {
       query.setFilter("status", DEFAULT_ENTITY_LIST_STATUSES);
       query.setFilter("publish_status", ["unpublished"]);
-    } else if (val === "uncategorized") {
-      query.setFilter("status", DEFAULT_ENTITY_LIST_STATUSES);
-      query.setFilter("domain_id", "");
-      query.setFilter("uncategorized", "true");
     } else if (val === "deprecated") {
       query.setFilter("status", ["deprecated"]);
     }
@@ -574,31 +572,6 @@ export function EntityList() {
     }
   };
 
-  const groupedRows = useMemo(() => {
-    if (groupBy !== "domain") return null;
-    const groups = new Map<
-      string,
-      { key: string; label: string; items: BusinessEntity[] }
-    >();
-    for (const item of list.items) {
-      const key = item.domain?.id ?? "__uncategorized__";
-      const label = item.domain
-        ? item.domain.path.map((p) => p.name).join(" / ")
-        : t("domains.uncategorized");
-      const existing = groups.get(key);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        groups.set(key, {
-          key,
-          label,
-          items: [item],
-        });
-      }
-    }
-    return [...groups.values()];
-  }, [groupBy, list.items, t]);
-
   const effectiveList = useMemo(
     () =>
       gate === "reading"
@@ -617,6 +590,8 @@ export function EntityList() {
 
   const workingCount =
     (facets?.by_status?.not_serving ?? 0) + (facets?.by_status?.serving ?? 0);
+  const uncategorizedCount =
+    facets?.uncategorized_count ?? domainTree?.uncategorized_entity_count ?? 0;
 
   const renderEntityRow = (entity: BusinessEntity, index: number) => {
     const attrCount = entity.current_version?.attribute_count;
@@ -648,33 +623,42 @@ export function EntityList() {
                 recordKey={entity.table_name}
               />
               {entity.domain &&
-                (canOpenDomain ? (
-                  <Anchor
-                    href={`/console/domains/${entity.domain.id}`}
-                    size="xs"
-                    c="dimmed"
-                  >
+                (() => {
+                  const fullPath = entity.domain.path
+                    .map((p) => p.name)
+                    .join(" / ");
+                  const displayPath = truncateMiddlePath(fullPath);
+                  const badge = (
                     <Badge
                       size="xs"
                       variant="light"
                       color="gray"
                       tt="none"
-                      leftSection={<VersionsIcon size={11} />}
+                      leftSection={<DomainIcon size={11} />}
                     >
-                      {entity.domain.path.map((p) => p.name).join(" / ")}
+                      {displayPath}
                     </Badge>
-                  </Anchor>
-                ) : (
-                  <Badge
-                    size="xs"
-                    variant="light"
-                    color="gray"
-                    tt="none"
-                    leftSection={<VersionsIcon size={11} />}
-                  >
-                    {entity.domain.path.map((p) => p.name).join(" / ")}
-                  </Badge>
-                ))}
+                  );
+                  const badgeWithTooltip =
+                    displayPath !== fullPath ? (
+                      <Tooltip label={fullPath} withArrow>
+                        {badge}
+                      </Tooltip>
+                    ) : (
+                      badge
+                    );
+                  return canOpenDomain ? (
+                    <Anchor
+                      href={`/console/domains/${entity.domain.id}`}
+                      size="xs"
+                      c="dimmed"
+                    >
+                      {badgeWithTooltip}
+                    </Anchor>
+                  ) : (
+                    badgeWithTooltip
+                  );
+                })()}
             </Group>
             {entity.description && (
               <Text size="xs" c="dimmed" lineClamp={1} maw={420}>
@@ -804,8 +788,7 @@ export function EntityList() {
                   {facets?.by_publish_status?.unpublished ?? 0})
                 </Tabs.Tab>
                 <Tabs.Tab value="uncategorized">
-                  {t("domains.uncategorized")} (
-                  {facets?.uncategorized_count ?? 0})
+                  {t("domains.uncategorized")} ({uncategorizedCount})
                 </Tabs.Tab>
                 <Tabs.Tab value="deprecated">
                   {t("entities.triage.deprecated")} (
@@ -901,20 +884,9 @@ export function EntityList() {
                 tree={domainTree?.domains ?? []}
                 value={domainId}
                 uncategorized={uncategorized}
-                uncategorizedCount={
-                  domainTree?.uncategorized_entity_count ??
-                  facets?.uncategorized_count ??
-                  0
-                }
+                uncategorizedCount={uncategorizedCount}
                 countKind="entity"
-                onChange={(next) => {
-                  setAppliedId(null);
-                  query.setFilter("domain_id", next.domainId ?? "");
-                  query.setFilter(
-                    "uncategorized",
-                    next.uncategorized ? "true" : "",
-                  );
-                }}
+                onChange={selectDomainFilter}
               />
               <TagFacetPopover
                 facetTags={facets?.top_tags ?? []}
@@ -934,17 +906,6 @@ export function EntityList() {
                   setAppliedId(null);
                   query.setFilter("untagged", next ? "true" : "");
                 }}
-              />
-              <SegmentedControl
-                size="xs"
-                value={groupBy}
-                onChange={(val) =>
-                  query.setFilter("group_by", val === "domain" ? "domain" : "none")
-                }
-                data={[
-                  { value: "none", label: t("list.groupFlat") },
-                  { value: "domain", label: t("list.groupByDomain") },
-                ]}
               />
               <Select
                 size="xs"
@@ -967,7 +928,7 @@ export function EntityList() {
           <SelectionActionBar
             selectedCount={checked.size}
             onMoveDomain={() => {
-              setDomainModalInitial(null);
+              setDomainModalInitial(undefined);
               setDomainModalTargets([...checked]);
             }}
             onAddTags={() => {
@@ -1019,54 +980,7 @@ export function EntityList() {
             </Table.Tr>
           }
         >
-          {groupedRows
-            ? groupedRows.map((group) => {
-                const collapsed = collapsedGroups.has(group.key);
-                return (
-                  <Fragment key={group.key}>
-                    <Table.Tr>
-                      <Table.Td colSpan={columnCount}>
-                        <UnstyledButton
-                          w="100%"
-                          onClick={() =>
-                            setCollapsedGroups((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(group.key)) next.delete(group.key);
-                              else next.add(group.key);
-                              return next;
-                            })
-                          }
-                        >
-                          <Group gap="xs" wrap="nowrap">
-                            <ActionIcon size="xs" variant="subtle" color="gray">
-                              {collapsed ? (
-                                <ChevronDownIcon size={13} />
-                              ) : (
-                                <ChevronUpIcon size={13} />
-                              )}
-                            </ActionIcon>
-                            <VersionsIcon size={14} />
-                            <Text size="xs" fw={600}>
-                              {group.label}
-                            </Text>
-                            <Badge size="xs" variant="light" color="gray">
-                              {group.items.length}
-                            </Badge>
-                          </Group>
-                        </UnstyledButton>
-                      </Table.Td>
-                    </Table.Tr>
-                    {!collapsed &&
-                      group.items.map((entity) =>
-                        renderEntityRow(
-                          entity,
-                          list.items.findIndex((i) => i.id === entity.id),
-                        ),
-                      )}
-                  </Fragment>
-                );
-              })
-            : list.items.map((entity, index) => renderEntityRow(entity, index))}
+          {list.items.map((entity, index) => renderEntityRow(entity, index))}
         </ListTable>
       </Stack>
 

@@ -225,8 +225,8 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     "icon": "stack-2",
     "routes": {
       "list": "/console/domains",
-      "create": "/console/domains/new",
-      "edit": "/console/domains/:id/edit",
+      "create": null,
+      "edit": null,
       "show": "/console/domains/:id",
       "aliases": []
     },

@@ -86,6 +86,31 @@ class ChannelEntityRefRow(Base):
     role: Mapped[str] = mapped_column(String(16), primary_key=True)
 
 
+class ChannelCallRefRow(Base):
+    """Write-time materialized channel-to-channel call references for a Channel."""
+
+    __tablename__ = "channel_call_refs"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('published', 'draft')",
+            name="ck_channel_call_refs_scope",
+        ),
+        Index(
+            "ix_channel_call_refs_target_scope",
+            "target_channel_id",
+            "scope",
+        ),
+    )
+
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    scope: Mapped[str] = mapped_column(String(16), primary_key=True)
+    target_channel_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+
+
 class ChannelVersionRow(Base):
     __tablename__ = "channel_versions"
 

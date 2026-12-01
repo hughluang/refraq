@@ -8,7 +8,6 @@ import {
   Checkbox,
   Group,
   MultiSelect,
-  SegmentedControl,
   Select,
   Stack,
   Table,
@@ -16,11 +15,9 @@ import {
   Text,
   ThemeIcon,
   Tooltip,
-  UnstyledButton,
 } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -37,12 +34,7 @@ import { SelectionActionBar } from "@/components/display/SelectionActionBar";
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import {
-  ChevronDownIcon,
-  ChevronUpIcon,
-  CloseIcon,
-  VersionsIcon,
-} from "@/components/icons";
+import { CloseIcon } from "@/components/icons";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ChannelRowActions } from "@/features/channels/ChannelRowActions";
 import {
@@ -68,7 +60,9 @@ import type { Channel, ChannelFacets } from "@/features/channels/types";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
+import { DomainIcon } from "@/features/domains/DomainIcon";
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
+import { truncateMiddlePath } from "@/features/domains/treeUtils";
 import type { DomainTreeResponse } from "@/features/domains/types";
 import { listTags } from "@/features/tags/api";
 import { SavedViewsBar } from "@/features/tags/SavedViewsBar";
@@ -204,7 +198,6 @@ export function ChannelList() {
       { key: "trigger_type", type: "select", defaultValue: "" },
       { key: "health", type: "select", defaultValue: "" },
       { key: "entity_id", type: "select", defaultValue: "" },
-      { key: "group_by", type: "select", defaultValue: "none" },
       { key: "sort", type: "select", defaultValue: "updated_desc" },
     ],
   });
@@ -219,9 +212,6 @@ export function ChannelList() {
 
   const [facets, setFacets] = useState<ChannelFacets | null>(null);
   const [domainTree, setDomainTree] = useState<DomainTreeResponse | null>(null);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(
-    () => new Set(),
-  );
 
   const queryRef = useRef(query);
   queryRef.current = query;
@@ -239,7 +229,6 @@ export function ChannelList() {
     | "draft_ahead"
     | null;
   const entityId = query.select("entity_id") || null;
-  const groupBy = query.select("group_by") === "domain" ? "domain" : "none";
   const sort = (query.select("sort") || "updated_desc") as
     | "updated_desc"
     | "created_desc"
@@ -261,7 +250,6 @@ export function ChannelList() {
       untagged,
       trigger_type: triggerType,
       health,
-      group_by: groupBy,
       sort,
     }),
     [
@@ -274,7 +262,6 @@ export function ChannelList() {
       untagged,
       triggerType,
       health,
-      groupBy,
       sort,
     ],
   );
@@ -292,12 +279,14 @@ export function ChannelList() {
   );
 
   const activeTriageTab: TriageTab | null = useMemo(() => {
-    if (uncategorized) return "uncategorized";
+    if (uncategorized && !domainId && !health && activeQuery === "") {
+      return "uncategorized";
+    }
     if (health === "failing") return "failing";
     if (health === "draft_ahead") return "drafts";
     if (activeQuery === "true") return "active";
     if (activeQuery === "false") return "inactive";
-    if (!domainId && !health) return "all";
+    if (!domainId && !health && !uncategorized) return "all";
     return null;
   }, [uncategorized, health, activeQuery, domainId]);
 
@@ -319,9 +308,9 @@ export function ChannelList() {
   const [domainModalTargets, setDomainModalTargets] = useState<
     string[] | null
   >(null);
-  const [domainModalInitial, setDomainModalInitial] = useState<string | null>(
-    null,
-  );
+  const [domainModalInitial, setDomainModalInitial] = useState<
+    string | null | undefined
+  >(undefined);
   const [savingDomain, setSavingDomain] = useState(false);
 
   const applySavedQuery = useCallback((saved: ChannelSavedQuery) => {
@@ -343,10 +332,6 @@ export function ChannelList() {
     queryRef.current.setFilter("untagged", saved.untagged ? "true" : "");
     queryRef.current.setFilter("trigger_type", saved.trigger_type ?? "");
     queryRef.current.setFilter("health", saved.health ?? "");
-    queryRef.current.setFilter(
-      "group_by",
-      saved.group_by === "domain" ? "domain" : "none",
-    );
     queryRef.current.setFilter("sort", saved.sort ?? "updated_desc");
   }, []);
 
@@ -464,8 +449,28 @@ export function ChannelList() {
     void loadAux();
   }, [list, loadAux]);
 
+  const selectDomainFilter = (next: {
+    domainId: string | null;
+    uncategorized: boolean;
+  }) => {
+    setAppliedId(null);
+    if (next.uncategorized) {
+      query.setFilter("active", "");
+      query.setFilter("health", "");
+      query.setFilter("domain_id", "");
+      query.setFilter("uncategorized", "true");
+      return;
+    }
+    query.setFilter("domain_id", next.domainId ?? "");
+    query.setFilter("uncategorized", "");
+  };
+
   const handleTabChange = (val: string | null) => {
     if (!val) return;
+    if (val === "uncategorized") {
+      selectDomainFilter({ domainId: null, uncategorized: true });
+      return;
+    }
     setAppliedId(null);
     query.setFilter("active", "");
     query.setFilter("health", "");
@@ -478,9 +483,6 @@ export function ChannelList() {
       query.setFilter("health", "failing");
     } else if (val === "drafts") {
       query.setFilter("health", "draft_ahead");
-    } else if (val === "uncategorized") {
-      query.setFilter("domain_id", "");
-      query.setFilter("uncategorized", "true");
     }
   };
 
@@ -595,31 +597,6 @@ export function ChannelList() {
     }
   };
 
-  const groupedRows = useMemo(() => {
-    if (groupBy !== "domain") return null;
-    const groups = new Map<
-      string,
-      { key: string; label: string; items: Channel[] }
-    >();
-    for (const item of list.items) {
-      const key = item.domain?.id ?? "__uncategorized__";
-      const label = item.domain
-        ? item.domain.path.map((p) => p.name).join(" / ")
-        : t("domains.uncategorized");
-      const existing = groups.get(key);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        groups.set(key, {
-          key,
-          label,
-          items: [item],
-        });
-      }
-    }
-    return [...groups.values()];
-  }, [groupBy, list.items, t]);
-
   const effectiveList = useMemo(
     () =>
       gate === "reading"
@@ -635,6 +612,8 @@ export function ChannelList() {
   );
 
   const columnCount = canEdit ? 7 : 6;
+  const uncategorizedCount =
+    facets?.uncategorized_count ?? domainTree?.uncategorized_channel_count ?? 0;
 
   const renderChannelRow = (channel: Channel, index: number) => {
     const effTrigger = channel.effective_trigger_type ?? "";
@@ -684,29 +663,38 @@ export function ChannelList() {
                   recordKey={channel.id}
                 />
                 {channel.domain &&
-                  (canOpenDomain ? (
-                    <Anchor href={`/console/domains/${channel.domain.id}`}>
+                  (() => {
+                    const fullPath = channel.domain.path
+                      .map((p) => p.name)
+                      .join(" / ");
+                    const displayPath = truncateMiddlePath(fullPath);
+                    const badge = (
                       <Badge
                         size="xs"
                         variant="light"
                         color="gray"
                         tt="none"
-                        leftSection={<VersionsIcon size={11} />}
+                        leftSection={<DomainIcon size={11} />}
                       >
-                        {channel.domain.path.map((p) => p.name).join(" / ")}
+                        {displayPath}
                       </Badge>
-                    </Anchor>
-                  ) : (
-                    <Badge
-                      size="xs"
-                      variant="light"
-                      color="gray"
-                      tt="none"
-                      leftSection={<VersionsIcon size={11} />}
-                    >
-                      {channel.domain.path.map((p) => p.name).join(" / ")}
-                    </Badge>
-                  ))}
+                    );
+                    const badgeWithTooltip =
+                      displayPath !== fullPath ? (
+                        <Tooltip label={fullPath} withArrow>
+                          {badge}
+                        </Tooltip>
+                      ) : (
+                        badge
+                      );
+                    return canOpenDomain ? (
+                      <Anchor href={`/console/domains/${channel.domain.id}`}>
+                        {badgeWithTooltip}
+                      </Anchor>
+                    ) : (
+                      badgeWithTooltip
+                    );
+                  })()}
               </Group>
               {channel.description && (
                 <Text size="xs" c="dimmed" lineClamp={1} maw={400}>
@@ -915,8 +903,7 @@ export function ChannelList() {
                   {facets?.by_state?.draft_ahead ?? 0})
                 </Tabs.Tab>
                 <Tabs.Tab value="uncategorized">
-                  {t("domains.uncategorized")} (
-                  {facets?.uncategorized_count ?? 0})
+                  {t("domains.uncategorized")} ({uncategorizedCount})
                 </Tabs.Tab>
                 <Tabs.Tab value="inactive">
                   {t("channels.triage.inactive")} (
@@ -1035,20 +1022,9 @@ export function ChannelList() {
                 tree={domainTree?.domains ?? []}
                 value={domainId}
                 uncategorized={uncategorized}
-                uncategorizedCount={
-                  domainTree?.uncategorized_channel_count ??
-                  facets?.uncategorized_count ??
-                  0
-                }
+                uncategorizedCount={uncategorizedCount}
                 countKind="channel"
-                onChange={(next) => {
-                  setAppliedId(null);
-                  query.setFilter("domain_id", next.domainId ?? "");
-                  query.setFilter(
-                    "uncategorized",
-                    next.uncategorized ? "true" : "",
-                  );
-                }}
+                onChange={selectDomainFilter}
               />
               <Select
                 size="xs"
@@ -1102,17 +1078,6 @@ export function ChannelList() {
                   query.setFilter("untagged", next ? "true" : "");
                 }}
               />
-              <SegmentedControl
-                size="xs"
-                value={groupBy}
-                onChange={(val) =>
-                  query.setFilter("group_by", val === "domain" ? "domain" : "none")
-                }
-                data={[
-                  { value: "none", label: t("list.groupFlat") },
-                  { value: "domain", label: t("list.groupByDomain") },
-                ]}
-              />
               <Select
                 size="xs"
                 w={150}
@@ -1134,7 +1099,7 @@ export function ChannelList() {
           <SelectionActionBar
             selectedCount={checked.size}
             onMoveDomain={() => {
-              setDomainModalInitial(null);
+              setDomainModalInitial(undefined);
               setDomainModalTargets([...checked]);
             }}
             onAddTags={() => {
@@ -1186,56 +1151,7 @@ export function ChannelList() {
             </Table.Tr>
           }
         >
-          {groupedRows
-            ? groupedRows.map((group) => {
-                const collapsed = collapsedGroups.has(group.key);
-                return (
-                  <Fragment key={group.key}>
-                    <Table.Tr>
-                      <Table.Td colSpan={columnCount}>
-                        <UnstyledButton
-                          w="100%"
-                          onClick={() =>
-                            setCollapsedGroups((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(group.key)) next.delete(group.key);
-                              else next.add(group.key);
-                              return next;
-                            })
-                          }
-                        >
-                          <Group gap="xs" wrap="nowrap">
-                            <ActionIcon size="xs" variant="subtle" color="gray">
-                              {collapsed ? (
-                                <ChevronDownIcon size={13} />
-                              ) : (
-                                <ChevronUpIcon size={13} />
-                              )}
-                            </ActionIcon>
-                            <VersionsIcon size={14} />
-                            <Text size="xs" fw={600}>
-                              {group.label}
-                            </Text>
-                            <Badge size="xs" variant="light" color="gray">
-                              {group.items.length}
-                            </Badge>
-                          </Group>
-                        </UnstyledButton>
-                      </Table.Td>
-                    </Table.Tr>
-                    {!collapsed &&
-                      group.items.map((channel) =>
-                        renderChannelRow(
-                          channel,
-                          list.items.findIndex((i) => i.id === channel.id),
-                        ),
-                      )}
-                  </Fragment>
-                );
-              })
-            : list.items.map((channel, index) =>
-                renderChannelRow(channel, index),
-              )}
+          {list.items.map((channel, index) => renderChannelRow(channel, index))}
         </ListTable>
       </Stack>
 

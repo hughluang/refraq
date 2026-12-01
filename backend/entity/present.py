@@ -18,14 +18,10 @@ from backend.entity.records import (
     EntityVersionRecord,
     attribute_to_dict,
 )
+from backend.domains.api import DomainRef, read_domain_refs_batch
 from backend.entity.reference_binding import business_key_attr
 from backend.entity.store import EntityStore, get_entity_store
-from backend.tags.api import (
-    DomainRef,
-    SubjectTags,
-    read_assignment,
-    read_domain_refs_batch,
-)
+from backend.tags.api import SubjectTags, read_assignment
 
 __all__ = [
     "entity_out",

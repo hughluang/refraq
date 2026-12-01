@@ -135,7 +135,6 @@ Success `200`:
 - A Type Mapping tool, or a Source Mirror tool
 - Arbitrary shell / file tools
 - Client credential management
-- Data Product catalog tools
 - Business Entity tools on this Metadata MCP (`list_entities`, `get_entity`, or writes). Entity data tools and Entity SQL are the Entity MCP endpoint (`docs/api-contracts-entity-mcp.md`)
 - Dual-read fallback into external `dbmeta`
 - Job / Scheduled Task observe or mutate (`get_job`, list, logs, cancel, enqueue)

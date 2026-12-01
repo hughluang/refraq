@@ -17,7 +17,6 @@ from backend.admin.user_store import UserRecord
 from backend.core.pagination import PageParams, page_params
 from backend.tags.api import count_subjects
 from backend.tags.records import TagRecord
-from backend.tags.routers.domains import router as domains_router
 from backend.tags.routers.saved_filters import router as saved_filters_router
 from backend.tags.schemas.tags import (
     ChannelSubjectOut,
@@ -36,7 +35,6 @@ from backend.tags.subjects import ChannelSubjectView, EntitySubjectView, list_ta
 
 router = APIRouter(tags=["tags"])
 router.include_router(saved_filters_router)
-router.include_router(domains_router)
 
 _LIST_PAGE = page_params(default_limit=50, max_limit=200)
 _LIST_PERMISSIONS = ("tag:read", "entity:read", "channel:read")

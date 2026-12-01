@@ -6,7 +6,7 @@ This document defines what each module is responsible for, what it may depend on
 
 **Backend structure contract** (package tiers, published APIs, placement, dependency whitelist, enforcement): [`docs/backend-layout.md`](backend-layout.md). This file focuses on responsibilities and ownership; when they disagree on layout, `backend-layout.md` wins.
 
-The layout covers the **Management Console**, **Management Foundation**, the **metadata foundation**, the **entity** product domain, the **Data Channel** product domain (`backend/channel/`), and the **Tag** product domain (`backend/tags/`). Do not pre-create empty packages or modules for Data Channel or Data Product catalog; `backend/channel/` is created with its first real code.
+The layout covers the **Management Console**, **Management Foundation**, the **metadata foundation**, the **entity** product domain, the **Data Channel** product domain (`backend/channel/`), the **Business Domain** product domain (`backend/domains/`), and the **Tag** product domain (`backend/tags/`). Do not pre-create empty packages or modules for Data Channel or Data Product catalog; `backend/channel/` is created with its first real code.
 
 ## 2. Backend Modules
 
@@ -227,6 +227,22 @@ Must not contain:
 - Importing `worker.app`
 - MCP tools for Data Channel
 
+### `backend/domains/`
+
+Rules: `docs/business-domains.md`. HTTP: `docs/api-contracts-domains.md`.
+
+Responsibilities:
+
+- Hierarchical **Business Domain** nodes (`domains` table), name and description rules, tree aggregation, and Business Domain HTTP under `domains/routers/` and shapes under `domains/schemas/`
+- Published `domains.api` for `require_domain_exists`, `expand_domain_ids`, `read_domain_refs_batch`, `DomainRef`, `DomainBreadcrumb`, and `DomainNotFound`
+- Cross-package usage and panorama ports declared in `domains/service.py`, bound by `backend/domain_composition.py` from `main.py`
+- Management audit events for a committed create, update, or delete
+
+Must not contain:
+
+- Importing `entity`, `channel`, or `tags`
+- Importing `worker.app`
+
 ### `backend/tags/`
 
 Rules: `docs/business-tags.md`. HTTP: `docs/api-contracts-tags.md`.
@@ -397,9 +413,10 @@ See the whitelist in [`docs/backend-layout.md`](backend-layout.md) §8. Summary:
 - `admin` → `core` (+ own modules)
 - `jobs` → `core`; published `admin` (including System Parameter resolver) when needed; process entry `job_child` may import `worker.parameters`
 - `metadata` → `core`; published `admin` / `jobs`; published `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules`; process entries `mcp_http` / `mcp_server` may import `worker.parameters`
-- `entity` → `core`; published `admin` (including `admin.subjects` and the System Parameter resolver) / `jobs`; published `tags.api`. Process entry `entity.mcp.http` may import `worker.parameters`. `entity` must not import `metadata`
-- `channel` → `core`; published `admin` / `jobs` / `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules` / `worker.due`; published `metadata` and `entity` modules listed for Data Channel use, including `entity.heads`, `entity.datasets`, and `entity.history.service` (`docs/backend-layout.md` §3); published `tags.api`
-- `tags` → `core`; published `admin`. Must not import `entity` or `channel`
+- `entity` → `core`; published `admin` (including `admin.subjects` and the System Parameter resolver) / `jobs`; published `domains.api`; published `tags.api`. Process entry `entity.mcp.http` may import `worker.parameters`. `entity` must not import `metadata`
+- `channel` → `core`; published `admin` / `jobs` / `worker.api` / `worker.errors` / `worker.schemas` / `worker.schedules` / `worker.due`; published `metadata` and `entity` modules listed for Data Channel use, including `entity.heads`, `entity.datasets`, and `entity.history.service` (`docs/backend-layout.md` §3); published `domains.api`; published `tags.api`
+- `domains` → `core`; published `admin`. Must not import `entity`, `channel`, or `tags`
+- `tags` → `core`; published `admin`. Must not import `entity`, `channel`, or `domains`
 - `worker` → `core`; published surfaces for assembly, including `entity.tasks` and `channel.tasks`
 - `main` → `core` + package routers / bootstrap via published surfaces
 - `alembic` → `core` Base + every package `models` module
@@ -425,7 +442,7 @@ See the whitelist in [`docs/backend-layout.md`](backend-layout.md) §8. Summary:
 - Do not subclass concrete `admin.errors` types from product domains or platform primitives (use `core.errors.AppError`)
 - Do not import `entity` from `metadata`, and do not import `metadata` from `entity`. `metadata` importing an entity job runner would close a package-level cycle.
 - Do not import `channel` from `metadata` or `entity`. The coupling direction is `channel` → published `metadata` / `entity`; reverse needs go through ports bound by composition.
-- Do not import `tags` from `admin` or `metadata`. `entity` and `channel` may import published `tags.api` only. `tags` imports `core` and published `admin` only, and does not import `entity` or `channel`.
+- Do not import `tags` or `domains` from `admin` or `metadata`. `entity` and `channel` may import published `tags.api` and `domains.api` only. `domains` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `tags`. `tags` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `domains`.
 
 ## 6. First-Slice Ownership
 

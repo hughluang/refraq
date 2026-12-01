@@ -1008,3 +1008,47 @@ def test_dictionary_tools_require_entity_data_read(client: TestClient) -> None:
     }
     assert _describe(secret, table_name="material") == forbidden
     assert _codes(secret, table_name="material", attribute="status") == forbidden
+
+
+def test_describe_entity_includes_domain_and_null(client: TestClient) -> None:
+    from dataclasses import replace as dc_replace
+    from backend.domains.service import create_domain
+    from backend.domains.store import reset_domain_store
+
+    reset_domain_store()
+    try:
+        admin = get_user_store().get_by_account("admin")
+        assert admin is not None
+        root = create_domain(
+            name="Operations",
+            description=None,
+            parent_id=None,
+            actor_user_id=admin.id,
+            actor_token_id=None,
+        )
+        child = create_domain(
+            name="Inventory",
+            description=None,
+            parent_id=root.id,
+            actor_user_id=admin.id,
+            actor_token_id=None,
+        )
+        _seed(table_name="uncat_item")
+        assigned = _seed(table_name="cat_item")
+        get_entity_store().save_entity(dc_replace(assigned, domain_id=child.id))
+
+        secret = _secret(client, name="domain-describe-pat")
+        uncat_body = _describe(secret, table_name="uncat_item")
+        assert uncat_body["domain"] is None
+
+        cat_body = _describe(secret, table_name="cat_item")
+        assert cat_body["domain"] == {
+            "id": child.id,
+            "name": "Inventory",
+            "path": [
+                {"id": root.id, "name": "Operations"},
+                {"id": child.id, "name": "Inventory"},
+            ],
+        }
+    finally:
+        reset_domain_store()

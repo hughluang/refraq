@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   createElement,
@@ -16,25 +17,36 @@ import {
 } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { DomainList } from "@/features/domains/DomainList";
-import { DomainPanoramaWorkbench } from "@/features/domains/DomainPanoramaWorkbench";
-import { DomainRecord } from "@/features/domains/DomainRecord";
+import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
+import { DomainWorkbench } from "@/features/domains/DomainWorkbench";
+import {
+  TREE_INDENT_MAX_LEVEL,
+  TREE_INDENT_STEP_PX,
+  filterDomainTree,
+  reorderSiblingIds,
+} from "@/features/domains/treeUtils";
 import type {
-  DomainPanorama,
+  DomainBreadcrumb,
   DomainTreeNode,
   DomainTreeResponse,
 } from "@/features/domains/types";
+import { ApiError } from "@/lib/api";
+import { problemMessage } from "@/lib/problem";
 import en from "@/locales/en-US/common.json";
 
 const pushMock = vi.fn();
+let canWriteMock = true;
+const notificationOpenMock = vi.fn();
 
 const apiMocks = vi.hoisted(() => ({
   fetchDomainTree: vi.fn(),
-  fetchDomainPanorama: vi.fn(),
   getDomain: vi.fn(),
   createDomain: vi.fn(),
   patchDomain: vi.fn(),
   deleteDomain: vi.fn(),
+  reorderDomains: vi.fn(),
+  fetchDomainCouplings: vi.fn().mockResolvedValue({ couplings: [] }),
+  fetchDomainRelations: vi.fn(),
 }));
 
 const translateMock = (key: string, params: Record<string, unknown> = {}) => {
@@ -47,9 +59,19 @@ const translateMock = (key: string, params: Record<string, unknown> = {}) => {
 
 vi.mock("@refinedev/core", () => ({
   useTranslate: () => translateMock,
-  useCan: () => ({ data: { can: true } }),
-  useNotification: () => ({ open: vi.fn() }),
+  useCan: ({ resource, action }: { resource: string; action: string }) => {
+    if (resource === "domains" && action !== "list" && action !== "show") {
+      return { data: { can: canWriteMock } };
+    }
+    return { data: { can: true } };
+  },
+  useNotification: () => ({ open: notificationOpenMock }),
   CanAccess: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/console/domains",
 }));
 
 vi.mock("@/components/navigation/useConsoleNavigation", () => ({
@@ -70,22 +92,21 @@ vi.mock("@/components/navigation/ConsoleLink", () => ({
 vi.mock("@/components/layout/PageChrome", () => ({
   PageChrome: ({
     title,
+    recordTitle,
     description,
-    titleExtra,
     actions,
     children,
   }: {
     title?: ReactNode;
+    recordTitle?: ReactNode;
     description?: ReactNode;
-    titleExtra?: ReactNode;
     actions?: ReactNode;
     children: ReactNode;
   }) => (
     <div>
       <header>
-        <h1>{title}</h1>
+        <h1>{recordTitle || title}</h1>
         {description ? <p>{description}</p> : null}
-        {titleExtra}
         {actions}
       </header>
       <main>{children}</main>
@@ -94,144 +115,6 @@ vi.mock("@/components/layout/PageChrome", () => ({
 }));
 
 vi.mock("@/features/domains/api", () => apiMocks);
-
-vi.mock("@xyflow/react", () => ({
-  ReactFlow: ({
-    nodes = [],
-    edges = [],
-    children,
-    nodeTypes,
-    onNodeClick,
-    onNodeDoubleClick,
-    onEdgeClick,
-    onPaneClick,
-  }: {
-    nodes?: Array<{
-      id: string;
-      type?: string;
-      data?: {
-        label?: string;
-        name?: string;
-        dimmedView?: boolean;
-        matched?: boolean;
-      };
-    }>;
-    edges?: Array<{ id: string; type?: string; data?: { label?: string | null } }>;
-    children?: ReactNode;
-    nodeTypes?: Record<string, (props: { id: string; data: never; type?: string }) => ReactNode>;
-    onNodeClick?: (event: unknown, node: { id: string; type?: string }) => void;
-    onNodeDoubleClick?: (event: unknown, node: { id: string; type?: string }) => void;
-    onEdgeClick?: (event: unknown, edge: { id: string }) => void;
-    onPaneClick?: () => void;
-  }) => (
-    <div data-testid="react-flow" onClick={() => onPaneClick?.()}>
-      {nodes.map((node) => {
-        const NodeView =
-          node.type === "region" || node.type === "entity" || node.type === "channel"
-            ? nodeTypes?.[node.type]
-            : undefined;
-        return (
-          <div
-            key={node.id}
-            className="react-flow__node"
-            data-id={node.id}
-            data-testid={`flow-node-${node.id}`}
-            data-node-type={node.type}
-            data-dimmed={node.data?.dimmedView ? "true" : undefined}
-            data-match={node.data?.matched ? "true" : undefined}
-            onClick={(event) => {
-              event.stopPropagation();
-              onNodeClick?.(event, node);
-            }}
-            onDoubleClick={(event) => {
-              event.stopPropagation();
-              onNodeDoubleClick?.(event, node);
-            }}
-          >
-            {NodeView ? <NodeView id={node.id} data={node.data as never} type={node.type} /> : (node.data?.label ?? node.data?.name)}
-          </div>
-        );
-      })}
-      {edges
-        .filter((edge) => edge.type === "relation")
-        .map((edge) => (
-          <button
-            key={edge.id}
-            type="button"
-            className="react-flow__edge"
-            data-id={edge.id}
-            data-testid={`flow-edge-${edge.id}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onEdgeClick?.(event, edge);
-            }}
-          >
-            {edge.data?.label ?? edge.id}
-          </button>
-        ))}
-      {children}
-    </div>
-  ),
-  Background: () => null,
-  BaseEdge: () => null,
-  Handle: () => null,
-  Controls: () => null,
-  MiniMap: () => null,
-  NodeToolbar: ({ children, isVisible }: { children?: ReactNode; isVisible?: boolean }) =>
-    isVisible ? <div data-testid="node-toolbar">{children}</div> : null,
-  EdgeLabelRenderer: ({ children }: { children?: ReactNode }) => <>{children}</>,
-  useViewport: () => ({ x: 0, y: 0, zoom: 1 }),
-  useStore: (selector: (state: { width: number; height: number; transform: [number, number, number] }) => unknown) =>
-    selector({ width: 1200, height: 800, transform: [0, 0, 1] }),
-  getBezierPath: () => ["M 0 0 L 10 10", 5, 5],
-  MarkerType: { ArrowClosed: "arrowclosed" },
-  Position: { Left: "left", Right: "right", Top: "top", Bottom: "bottom" },
-  useInternalNode: () => undefined,
-}));
-
-vi.mock("elkjs/lib/elk.bundled.js", () => ({
-  default: class MockELK {
-    async layout(graph: {
-      id?: string;
-      width?: number;
-      height?: number;
-      x?: number;
-      y?: number;
-      children?: Array<{ id: string; width?: number; height?: number; children?: unknown[] }>;
-      edges?: Array<{ id: string }>;
-    }) {
-      const place = (
-        node: {
-          id?: string;
-          width?: number;
-          height?: number;
-          children?: Array<{ id: string; width?: number; height?: number; children?: unknown[] }>;
-          edges?: Array<{ id: string }>;
-        },
-        index: number,
-      ): unknown => ({
-        id: node.id,
-        x: index * 280,
-        y: 0,
-        width: node.width ?? 240,
-        height: node.height ?? 140,
-        children: (node.children ?? []).map((child, childIndex) => place(child, childIndex)),
-        edges: (node.edges ?? []).map((edge) => ({
-          ...edge,
-          container: node.id,
-          sections: [
-            {
-              id: `${edge.id}_s0`,
-              startPoint: { x: 10, y: 20 },
-              endPoint: { x: 90, y: 20 },
-            },
-          ],
-        })),
-      });
-      return place(graph, 0);
-    }
-  },
-}));
 
 beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -250,10 +133,8 @@ beforeAll(() => {
     unobserve() {}
     disconnect() {}
   };
-  globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
-    cb(0);
-    return 0;
-  };
+  globalThis.requestAnimationFrame = (cb: FrameRequestCallback) =>
+    window.setTimeout(() => cb(0), 0);
   if (!("fonts" in document) || !document.fonts) {
     Object.defineProperty(document, "fonts", {
       writable: true,
@@ -268,36 +149,104 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  canWriteMock = true;
 });
 
 const wrap = ({ children }: { children: ReactNode }) => (
   <MantineProvider env="test">{children}</MantineProvider>
 );
 
-const foundationTree: DomainTreeNode = {
-  id: "dom-foundation",
-  name: "Foundation Data",
-  description: "Core enterprise master entities",
-  parent_id: null,
-  sort_order: 0,
-  depth: 1,
-  path: [{ id: "dom-foundation", name: "Foundation Data" }],
-  direct_entity_count: 1,
-  direct_channel_count: 1,
-  entity_count: 3,
-  channel_count: 2,
-  children: [
+function makeDeepChain(depth: number): DomainTreeNode[] {
+  const path: DomainBreadcrumb[] = [];
+  let root: DomainTreeNode | null = null;
+  let current: DomainTreeNode | null = null;
+  for (let level = 1; level <= depth; level += 1) {
+    const id = `dom-level-${level}`;
+    const name = `Level ${level} Domain`;
+    path.push({ id, name });
+    const node: DomainTreeNode = {
+      id,
+      name,
+      description: null,
+      parent_id: current ? current.id : null,
+      sort_order: 0,
+      depth: level,
+      path: [...path],
+      direct_entity_count: level === depth ? 2 : 0,
+      direct_channel_count: level === depth ? 1 : 0,
+      entity_count: 2,
+      channel_count: 1,
+      children: [],
+    };
+    if (!root) {
+      root = node;
+    } else if (current) {
+      current.children.push(node);
+    }
+    current = node;
+  }
+  return root ? [root] : [];
+}
+
+const sampleTree: DomainTreeResponse = {
+  domains: [
     {
-      id: "dom-org",
-      name: "Organization & People",
-      description: "Org structure and workforce directory",
-      parent_id: "dom-foundation",
-      sort_order: 10,
-      depth: 2,
-      path: [
-        { id: "dom-foundation", name: "Foundation Data" },
-        { id: "dom-org", name: "Organization & People" },
+      id: "dom-commerce",
+      name: "Commerce",
+      description: "Customer-facing orders",
+      parent_id: null,
+      sort_order: 0,
+      depth: 1,
+      path: [{ id: "dom-commerce", name: "Commerce" }],
+      direct_entity_count: 1,
+      direct_channel_count: 0,
+      entity_count: 4,
+      channel_count: 2,
+      children: [
+        {
+          id: "dom-orders",
+          name: "Orders",
+          description: "Order lifecycle",
+          parent_id: "dom-commerce",
+          sort_order: 0,
+          depth: 2,
+          path: [
+            { id: "dom-commerce", name: "Commerce" },
+            { id: "dom-orders", name: "Orders" },
+          ],
+          direct_entity_count: 3,
+          direct_channel_count: 2,
+          entity_count: 3,
+          channel_count: 2,
+          children: [],
+        },
+        {
+          id: "dom-returns",
+          name: "Returns",
+          description: null,
+          parent_id: "dom-commerce",
+          sort_order: 1,
+          depth: 2,
+          path: [
+            { id: "dom-commerce", name: "Commerce" },
+            { id: "dom-returns", name: "Returns" },
+          ],
+          direct_entity_count: 0,
+          direct_channel_count: 0,
+          entity_count: 0,
+          channel_count: 0,
+          children: [],
+        },
       ],
+    },
+    {
+      id: "dom-finance",
+      name: "Finance",
+      description: "Ledger and billing",
+      parent_id: null,
+      sort_order: 1,
+      depth: 1,
+      path: [{ id: "dom-finance", name: "Finance" }],
       direct_entity_count: 2,
       direct_channel_count: 1,
       entity_count: 2,
@@ -305,274 +254,190 @@ const foundationTree: DomainTreeNode = {
       children: [],
     },
   ],
+  uncategorized_entity_count: 3,
+  uncategorized_channel_count: 1,
 };
 
-const archivedTree: DomainTreeNode = {
-  id: "dom-archived",
-  name: "Archived / Deprecated",
-  description: "Legacy retired datasets",
-  parent_id: null,
-  sort_order: 90,
-  depth: 1,
-  path: [{ id: "dom-archived", name: "Archived / Deprecated" }],
-  direct_entity_count: 0,
-  direct_channel_count: 0,
-  entity_count: 0,
-  channel_count: 0,
-  children: [],
-};
-
-const sampleTreeResponse: DomainTreeResponse = {
-  domains: [foundationTree, archivedTree],
-  uncategorized_entity_count: 0,
-  uncategorized_channel_count: 0,
-};
-
-const samplePanorama: DomainPanorama = {
-  domain: {
-    id: "dom-foundation",
-    name: "Foundation Data",
-    description: "Core enterprise master entities",
-    parent_id: null,
-    sort_order: 0,
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-  path: [{ id: "dom-foundation", name: "Foundation Data" }],
-  subdomains: [
-    {
-      id: "dom-org",
-      name: "Organization & People",
-      description: "Org structure",
-      parent_id: "dom-foundation",
-      sort_order: 10,
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    },
-    {
-      id: "dom-finance",
-      name: "Finance & Ledger",
-      description: "Accounting entities",
-      parent_id: "dom-foundation",
-      sort_order: 20,
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    },
-  ],
-  entities: [
-    {
-      id: "ent-org",
-      name: "Employee Directory",
-      table_name: "hr_employees",
-      description: "Active staff",
-      domain_id: "dom-org",
-      in_domain: true,
-      domain: { id: "dom-org", name: "Organization & People" },
-      status: "serving",
-      publish_status: "published",
-      version: 1,
-      attribute_count: 8,
-    },
-    {
-      id: "ent-fin",
-      name: "Cost Center",
-      table_name: "fin_cost_centers",
-      description: "Budget units",
-      domain_id: "dom-finance",
-      in_domain: true,
-      domain: { id: "dom-finance", name: "Finance & Ledger" },
-      status: "not_serving",
-      publish_status: "unpublished",
-      version: null,
-      attribute_count: 4,
-    },
-  ],
-  channels: [
-    {
-      id: "ch-hr-sync",
-      name: "HR Workday Sync",
-      description: "Imports staff records",
-      active: true,
-      domain_id: "dom-org",
-      in_domain: true,
-      domain: { id: "dom-org", name: "Organization & People" },
-      effective_trigger_type: "schedule",
-      published_version_number: 1,
-      draft_ahead: false,
-      failure_streak: 0,
-      persistently_failing: false,
-    },
-  ],
-  edges: [
-    {
-      channel_id: "ch-hr-sync",
-      entity_id: "ent-org",
-      role: "write",
-    },
-  ],
-  entity_references: [],
-  channel_calls: [],
-};
-
-describe("DomainList", () => {
-  it("renders ecosystem banner, active territory islands, hides archived behind switch, and filters by search", async () => {
-    apiMocks.fetchDomainTree.mockResolvedValue(sampleTreeResponse);
-
-    render(<DomainList />, { wrapper: wrap });
-
-    expect(
-      await screen.findByText("Foundation Data"),
-    ).toBeTruthy();
-    expect(screen.getByText("Organization & People")).toBeTruthy();
-
-    // 3-stage Ecosystem Schematic Strip
-    expect(screen.getByText("Data Channels")).toBeTruthy();
-    expect(
-      screen.getAllByText("Business Domains").length,
-    ).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText("Data Entities")).toBeTruthy();
-
-    // Archived domain is hidden by default
-    expect(screen.queryByText("Archived / Deprecated")).toBeNull();
-
-    // Toggle showArchived switch to reveal archived domain
-    const archivedSwitch = screen.getByRole("switch", {
-      name: /Show archived/i,
-    });
-    fireEvent.click(archivedSwitch);
-    expect(screen.getByText("Archived / Deprecated")).toBeTruthy();
-
-    // Toggle back off
-    fireEvent.click(archivedSwitch);
-    expect(screen.queryByText("Archived / Deprecated")).toBeNull();
-
-    // Filter by search
-    const searchInput = screen.getByPlaceholderText("Filter domains...");
-    fireEvent.change(searchInput, { target: { value: "Organization" } });
-    expect(screen.getByText("Foundation Data")).toBeTruthy();
-    expect(screen.getByText("Organization & People")).toBeTruthy();
-
-    fireEvent.change(searchInput, { target: { value: "nonexistent-xyz" } });
-    expect(screen.getByText("No matching domains")).toBeTruthy();
+describe("treeUtils", () => {
+  it("filterDomainTree keeps matching descendants and all ancestors", () => {
+    const { filtered, matchedAncestorIds } = filterDomainTree(
+      sampleTree.domains,
+      "Orders",
+    );
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe("dom-commerce");
+    expect(filtered[0].children).toHaveLength(1);
+    expect(filtered[0].children[0].id).toBe("dom-orders");
+    expect(matchedAncestorIds).toContain("dom-commerce");
   });
 
-  it("renders the Uncategorized Triage Dock when uncategorized_entity_count > 0", async () => {
+  it("reorderSiblingIds swaps adjacent siblings and returns null at boundaries", () => {
+    const siblings = sampleTree.domains;
+    expect(reorderSiblingIds(siblings, "dom-commerce", "up")).toBeNull();
+    expect(reorderSiblingIds(siblings, "dom-finance", "down")).toBeNull();
+    expect(reorderSiblingIds(siblings, "dom-commerce", "down")).toEqual([
+      "dom-finance",
+      "dom-commerce",
+    ]);
+    expect(reorderSiblingIds(siblings, "dom-finance", "up")).toEqual([
+      "dom-finance",
+      "dom-commerce",
+    ]);
+  });
+});
+
+describe("DomainWorkbench", () => {
+  it("shows empty overview with create action when tree is empty and hides triage", async () => {
     apiMocks.fetchDomainTree.mockResolvedValue({
-      ...sampleTreeResponse,
+      domains: [],
       uncategorized_entity_count: 5,
       uncategorized_channel_count: 2,
     });
 
-    render(<DomainList />, { wrapper: wrap });
-
-    expect(await screen.findByText("Uncategorized Inbox")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Triage 5 entities" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Triage 2 channels" })).toBeTruthy();
-  });
-});
-
-describe("DomainPanoramaWorkbench", () => {
-  it("shows domain name, entities, channels, subdomain regions, manage menu, and search dimming", async () => {
-    apiMocks.fetchDomainPanorama.mockResolvedValue(samplePanorama);
-
-    render(<DomainPanoramaWorkbench domainId="dom-foundation" />, {
-      wrapper: wrap,
-    });
+    render(<DomainWorkbench />, { wrapper: wrap });
 
     expect(
-      await screen.findByRole("heading", { name: "Foundation Data" }),
-    ).toBeTruthy();
-    expect(screen.getByText("Core enterprise master entities")).toBeTruthy();
-
-    expect(await screen.findByText("Employee Directory")).toBeTruthy();
-    expect(screen.getByText("Cost Center")).toBeTruthy();
-    expect(screen.getByText("HR Workday Sync")).toBeTruthy();
-    expect(screen.getByText("Organization & People")).toBeTruthy();
-    expect(screen.getByText("Finance & Ledger")).toBeTruthy();
-
-    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
-    expect(screen.queryByText("Flow Canvas")).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Include subdomains" })).toBeNull();
-
-    const searchInput = screen.getByPlaceholderText(
-      "Search entities or channels...",
-    );
-    fireEvent.change(searchInput, { target: { value: "Employee" } });
-
-    expect(screen.getByTestId("flow-node-ent-org").getAttribute("data-match")).toBe("true");
-    expect(screen.getByTestId("flow-node-ent-org").getAttribute("data-dimmed")).toBeNull();
-    expect(screen.getByTestId("flow-node-ent-fin").getAttribute("data-dimmed")).toBe("true");
-    expect(screen.getByTestId("flow-node-ch-hr-sync").getAttribute("data-dimmed")).toBe("true");
+      (await screen.findAllByText("No business domains yet")).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole("button", { name: "New Domain" }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText(/Triage/i)).toBeNull();
   });
 
-  it("selects a node or edge, opens the record explicitly, and clears on Escape", async () => {
-    apiMocks.fetchDomainPanorama.mockResolvedValue(samplePanorama);
+  it("hides write actions for a reader without domain:write", async () => {
+    canWriteMock = false;
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
 
-    render(<DomainPanoramaWorkbench domainId="dom-foundation" />, {
-      wrapper: wrap,
+    render(<DomainWorkbench domainId="dom-orders" />, { wrapper: wrap });
+
+    expect(await screen.findByRole("heading", { name: "Orders" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "New Domain" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add subdomain" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByLabelText(/More actions for/i)).toBeNull();
+  });
+
+  it("filters tree in rail keeping ancestors and sends reorder payload on move down", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.reorderDomains.mockResolvedValue({ domains: [] });
+
+    render(<DomainWorkbench />, { wrapper: wrap });
+
+    const rail = within(await screen.findByTestId("domain-tree-rail"));
+    expect(await rail.findByText("Commerce")).toBeTruthy();
+    expect(rail.getByText("Uncategorized")).toBeTruthy();
+    expect(rail.getByText("4")).toBeTruthy();
+
+    const search = screen.getByPlaceholderText("Filter domains...");
+    fireEvent.change(search, { target: { value: "Orders" } });
+
+    expect(rail.getByText("Commerce")).toBeTruthy();
+    expect(rail.getByText("Orders")).toBeTruthy();
+    expect(rail.queryByText("Finance")).toBeNull();
+
+    fireEvent.change(search, { target: { value: "" } });
+    expect(rail.getByText("Finance")).toBeTruthy();
+
+    const moreBtn = screen.getByLabelText("More actions for Commerce");
+    fireEvent.click(moreBtn);
+    const moveDownItem = await screen.findByText("Move down");
+    fireEvent.click(moveDownItem);
+
+    await waitFor(() => {
+      expect(apiMocks.reorderDomains).toHaveBeenCalledWith({
+        parent_id: null,
+        ordered_ids: ["dom-finance", "dom-commerce"],
+      });
     });
+  });
 
-    const entity = await screen.findByTestId("flow-node-ent-org");
-    fireEvent.click(entity);
+  it("maps 422 field validation and domain problem codes on create dialog", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.createDomain.mockRejectedValue(
+      new ApiError(
+        422,
+        "DOMAIN_NAME_CONFLICT",
+        "Another Business Domain at this level already uses that name.",
+        "req-1",
+        {},
+        [{ field: "name", message: "Duplicate name" }],
+      ),
+    );
 
-    expect(pushMock).not.toHaveBeenCalled();
-    expect(screen.getByTestId("flow-node-ent-fin").getAttribute("data-dimmed")).toBe("true");
-    const summary = screen.getByTestId("graph-summary");
-    expect(summary.textContent).toContain("Employee Directory");
-    expect(summary.textContent).toContain("hr_employees");
-    expect(summary.textContent).toContain("Entity");
+    render(<DomainWorkbench />, { wrapper: wrap });
 
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expect(pushMock).toHaveBeenCalledWith("/console/entities/ent-org");
+    const createBtn = await screen.findByRole("button", { name: "New Domain" });
+    fireEvent.click(createBtn);
 
-    pushMock.mockClear();
-    fireEvent.keyDown(entity, { key: "Enter" });
-    expect(pushMock).toHaveBeenCalledWith("/console/entities/ent-org");
+    const nameInput = await screen.findByLabelText(/Name/i);
+    fireEvent.change(nameInput, { target: { value: "Commerce" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
-    fireEvent.keyDown(entity, { key: "Escape" });
-    expect(screen.queryByTestId("graph-summary")).toBeNull();
-    expect(screen.getByTestId("flow-node-ent-fin").getAttribute("data-dimmed")).toBeNull();
+    expect(await screen.findByText("Duplicate name")).toBeTruthy();
+  });
 
-    fireEvent.doubleClick(screen.getByTestId("flow-node-ch-hr-sync"));
-    expect(pushMock).toHaveBeenCalledWith("/console/channels/ch-hr-sync");
-
-    fireEvent.click(screen.getByTestId("flow-edge-flow:write:ch-hr-sync->ent-org"));
-    const edgeSummary = screen.getByTestId("graph-summary");
-    expect(edgeSummary.textContent).toContain("Read / Write");
-    expect(edgeSummary.textContent).toContain("HR Workday Sync");
-    expect(edgeSummary.textContent).toContain("Employee Directory");
-
-    fireEvent.click(screen.getByTestId("react-flow"));
-    expect(screen.queryByTestId("graph-summary")).toBeNull();
+  it("resolves localized messages for every domain problem code", () => {
+    const codes = [
+      "DOMAIN_NOT_FOUND",
+      "DOMAIN_PARENT_NOT_FOUND",
+      "DOMAIN_NAME_INVALID",
+      "DOMAIN_DESCRIPTION_INVALID",
+      "DOMAIN_NAME_CONFLICT",
+      "DOMAIN_CYCLE_INVALID",
+      "DOMAIN_DEPTH_EXCEEDED",
+      "DOMAIN_ORDER_INVALID",
+      "DOMAIN_TRANSFER_INVALID",
+      "DOMAIN_IN_USE_BARE",
+    ];
+    for (const code of codes) {
+      const msg = problemMessage(
+        translateMock,
+        new ApiError(422, code, "server detail"),
+        "fallback",
+      );
+      expect(msg).not.toBe("fallback");
+      expect(msg).not.toBe("server detail");
+      expect(msg.length).toBeGreaterThan(0);
+    }
+    const inUseMsg = problemMessage(
+      translateMock,
+      new ApiError(409, "DOMAIN_IN_USE", "server", "req-1", {
+        child_count: 1,
+        entity_count: 2,
+        channel_count: 3,
+      }),
+      "fallback",
+    );
+    expect(inUseMsg).toContain("Subdomains 1, Entities 2, Channels 3");
   });
 });
 
-describe("DomainRecord", () => {
-  it("renders 2-column Blueprint Studio with live preview updating on name/priority changes and pre-selects child mode", async () => {
-    apiMocks.fetchDomainTree.mockResolvedValue(sampleTreeResponse);
+describe("DomainTreeSelect at depth 12", () => {
+  it("renders depth 12, caps indentation, and truncates long path in trigger", async () => {
+    const deepTree = makeDeepChain(12);
+    const onChange = vi.fn();
 
     render(
-      <DomainRecord mode="create" initialParentId="dom-foundation" />,
+      <DomainTreeSelect
+        tree={deepTree}
+        value="dom-level-12"
+        onChange={onChange}
+      />,
       { wrapper: wrap },
     );
 
-    await waitFor(() => {
-      expect(apiMocks.fetchDomainTree).toHaveBeenCalled();
+    const trigger = screen.getByRole("button", {
+      name: /Level 1 Domain.*Level 12 Domain/,
     });
+    expect(trigger.textContent).toContain("...");
 
-    // Live Blueprint Preview header
-    expect(screen.getByText("Live Blueprint Preview")).toBeTruthy();
+    fireEvent.click(trigger);
 
-    // Child mode is pre-selected when initialParentId is provided -> depth indicator shows depth 2
-    expect(screen.getByText("Hierarchy depth: 2")).toBeTruthy();
+    const deepOption = await screen.findByText("Level 12 Domain");
+    expect(deepOption).toBeTruthy();
 
-    // Change name and verify live preview card & hierarchy tree update
-    const nameInput = screen.getByLabelText(/Name/i);
-    fireEvent.change(nameInput, { target: { value: "Supply Chain" } });
-    expect(screen.getAllByText("Supply Chain").length).toBeGreaterThanOrEqual(2);
-
-    // Change priority to Secondary and verify badge updates in hierarchy preview
-    fireEvent.click(screen.getByText("Secondary"));
-    expect(screen.getAllByText("Secondary").length).toBeGreaterThanOrEqual(2);
+    const row = deepOption.closest("[data-domain-tree-option]");
+    expect(row?.getAttribute("data-indent-px")).toBe(
+      String(TREE_INDENT_MAX_LEVEL * TREE_INDENT_STEP_PX),
+    );
   });
 });

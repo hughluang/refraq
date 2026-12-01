@@ -7,14 +7,6 @@ from typing import Any
 from backend.core.errors import AppError
 
 __all__ = [
-    "DomainCycleInvalid",
-    "DomainDepthExceeded",
-    "DomainDescriptionInvalid",
-    "DomainInUse",
-    "DomainNameConflict",
-    "DomainNameInvalid",
-    "DomainNotFound",
-    "DomainParentNotFound",
     "SavedFilterLimit",
     "SavedFilterNameConflict",
     "SavedFilterNameInvalid",
@@ -146,82 +138,3 @@ class SavedFilterRequestInvalid(AppError):
 
     def _default_message(self) -> str:
         return "Request validation failed"
-
-
-class DomainNotFound(AppError):
-    code = "DOMAIN_NOT_FOUND"
-    http_status = 404
-
-    def _default_message(self) -> str:
-        return "Business Domain not found"
-
-
-class DomainParentNotFound(AppError):
-    code = "DOMAIN_PARENT_NOT_FOUND"
-    http_status = 404
-
-    def _default_message(self) -> str:
-        return "Parent Business Domain not found"
-
-
-class DomainNameInvalid(AppError):
-    code = "DOMAIN_NAME_INVALID"
-    http_status = 422
-
-    def _default_message(self) -> str:
-        return "Business Domain name is not valid"
-
-
-class DomainDescriptionInvalid(AppError):
-    code = "DOMAIN_DESCRIPTION_INVALID"
-    http_status = 422
-
-    def _default_message(self) -> str:
-        return "Business Domain description is not valid"
-
-
-class DomainNameConflict(AppError):
-    code = "DOMAIN_NAME_CONFLICT"
-    http_status = 409
-
-    def _default_message(self) -> str:
-        return "A Business Domain with this name already exists at this level"
-
-
-class DomainCycleInvalid(AppError):
-    code = "DOMAIN_CYCLE_INVALID"
-    http_status = 422
-
-    def _default_message(self) -> str:
-        return "A Business Domain cannot be placed under itself or its descendant"
-
-
-class DomainDepthExceeded(AppError):
-    code = "DOMAIN_DEPTH_EXCEEDED"
-    http_status = 422
-
-    def _default_message(self) -> str:
-        return "Business Domain hierarchy exceeds the maximum depth of 3 levels"
-
-
-class DomainInUse(AppError):
-    code = "DOMAIN_IN_USE"
-    http_status = 409
-
-    def __init__(
-        self, child_count: int, entity_count: int, channel_count: int
-    ) -> None:
-        super().__init__()
-        self.child_count = child_count
-        self.entity_count = entity_count
-        self.channel_count = channel_count
-
-    def extra_members(self) -> dict[str, Any]:
-        return {
-            "child_count": self.child_count,
-            "entity_count": self.entity_count,
-            "channel_count": self.channel_count,
-        }
-
-    def _default_message(self) -> str:
-        return "Business Domain still has child domains or assigned records"

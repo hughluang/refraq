@@ -20,6 +20,7 @@ PACKAGE_DIRS = {
     "metadata": BACKEND_ROOT / "metadata",
     "entity": BACKEND_ROOT / "entity",
     "channel": BACKEND_ROOT / "channel",
+    "domains": BACKEND_ROOT / "domains",
     "tags": BACKEND_ROOT / "tags",
     "worker": BACKEND_ROOT / "worker",
 }
@@ -117,6 +118,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "channel.schedule_projection",
         }
     ),
+    "domains": frozenset({"domains.api", "domains.routers"}),
     "tags": frozenset({"tags.api"}),
     "worker": frozenset(
         {
@@ -209,6 +211,7 @@ def test_layout_imports(path: Path) -> None:
                 "metadata",
                 "entity",
                 "channel",
+                "domains",
                 "tags",
                 "core",
             } or importer.startswith("routers."):
@@ -231,6 +234,7 @@ def test_layout_imports(path: Path) -> None:
             "entity",
             "worker",
             "channel",
+            "domains",
             "tags",
         }:
             if not _allowlisted(importer, imported):
@@ -288,6 +292,7 @@ def test_layout_imports(path: Path) -> None:
                 "entity",
                 "worker",
                 "channel",
+                "domains",
                 "tags",
             }:
                 if importer == "core.upgrade" and target_pkg in {
@@ -326,6 +331,29 @@ def test_layout_imports(path: Path) -> None:
                 f"{importer} must not import {imported} "
                 "(metadata and entity must not import channel)"
             )
+
+        if importer_pkg == "domains":
+            if target_pkg == "core":
+                continue
+            if target_pkg == "admin" and _is_published_import("admin", imported):
+                continue
+            if not _allowlisted(importer, imported):
+                raise AssertionError(
+                    f"{importer} must not import {imported} "
+                    "(domains may import core and published admin only)"
+                )
+
+        # domains.api is the published leaf for Entity and Channel.
+        if target_pkg == "domains":
+            allowed = importer_pkg in {"entity", "channel"} and (
+                imported == "domains.api" or imported.startswith("domains.api.")
+            )
+            if not allowed and not _allowlisted(importer, imported):
+                raise AssertionError(
+                    f"{importer} must not import {imported} "
+                    "(only entity and channel may import domains.api)"
+                )
+            continue
 
         if importer_pkg == "tags":
             if target_pkg == "core":

@@ -1,6 +1,18 @@
 "use client";
 
-import { Button, Text, TextInput, UnstyledButton, useComputedColorScheme } from "@mantine/core";
+import {
+  Badge,
+  Button,
+  Group,
+  Select,
+  Skeleton,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  UnstyledButton,
+  useComputedColorScheme,
+} from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import {
   Background,
@@ -24,40 +36,69 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
-import { CloseIcon, FitViewIcon, PlusIcon, RouteIcon, SearchIcon, TableIcon } from "@/components/icons";
+import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import {
+  CloseIcon,
+  FitViewIcon,
+  RouteIcon,
+  SearchIcon,
+  TableIcon,
+} from "@/components/icons";
+import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
+import { fetchDomainRelations } from "@/features/domains/api";
 import {
   buildDomainGraph,
+  countEdgeKindDegrees,
+  extractOneHopNeighborhood,
+  FOCUS_MODE_THRESHOLD,
+  HUB_LABEL_DEGREE_LIMIT,
   nodeMatchesQuery,
   type DomainGraph,
   type GraphEdge,
   type GraphNode,
-} from "./domainGraph";
+  type RelationFilter,
+} from "@/features/domains/domainGraph";
 import {
+  hasDomainSubLabel,
   layoutDomainGraph,
   type GraphLayoutResult,
   type GraphPoint,
-} from "./domainGraphLayout";
-import styles from "./DomainRelationGraph.module.css";
-import type { DomainPanorama } from "./types";
+} from "@/features/domains/domainGraphLayout";
+import styles from "@/features/domains/DomainRelationGraph.module.css";
+import type {
+  DomainRelationsResponse,
+  DomainTreeNode,
+} from "@/features/domains/types";
 
-type RegionData = { id: string; label: string; onOpenDomain: (id: string) => void };
 type AssetData = GraphNode & {
+  rootDomainId: string;
   dimmedView: boolean;
   matched: boolean;
   selected: boolean;
   onOpen: () => void;
 };
-type FlowNode = Node<RegionData, "region"> | Node<AssetData, "entity" | "channel">;
+
+type FlowNode = Node<AssetData, "entity" | "channel">;
+
 type FlowEdgeData = {
   kind: GraphEdge["kind"];
+  role?: "read" | "write";
   attributes: string[];
   tooltip: string;
   label: string | null;
   lane: number;
   route: GraphPoint[] | null;
 };
+
 type FlowEdge = Edge<FlowEdgeData, "relation">;
 type GraphTarget = { kind: "node"; id: string } | { kind: "edge"; id: string };
 
@@ -80,7 +121,9 @@ function shortAttributeLabel(attributes: string[]): string | null {
 
 function roundedOrthogonalPath(points: GraphPoint[], radius = 8) {
   if (points.length < 2) return "";
-  if (points.length === 2) return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+  if (points.length === 2) {
+    return `M ${points[0].x} ${points[0].y} L ${points[1].x} ${points[1].y}`;
+  }
   let path = `M ${points[0].x} ${points[0].y}`;
   for (let index = 1; index < points.length - 1; index += 1) {
     const prev = points[index - 1];
@@ -107,7 +150,10 @@ function pathMidpoint(points: GraphPoint[]): GraphPoint {
   let total = 0;
   const lengths: number[] = [];
   for (let index = 1; index < points.length; index += 1) {
-    const length = Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
+    const length = Math.hypot(
+      points[index].x - points[index - 1].x,
+      points[index].y - points[index - 1].y,
+    );
     lengths.push(length);
     total += length;
   }
@@ -127,19 +173,10 @@ function pathMidpoint(points: GraphPoint[]): GraphPoint {
   return points[0];
 }
 
-function absoluteOrigin(parentId: string | null, layout: GraphLayoutResult): GraphPoint {
-  if (!parentId) return { x: 0, y: 0 };
-  const box = layout.regions.get(parentId);
-  if (!box) return { x: 0, y: 0 };
-  const parent = absoluteOrigin(box.parentId, layout);
-  return { x: parent.x + box.x, y: parent.y + box.y };
-}
-
 function nodeCenter(id: string, layout: GraphLayoutResult): GraphPoint | null {
   const box = layout.nodes.get(id);
   if (!box) return null;
-  const origin = absoluteOrigin(box.parentId, layout);
-  return { x: origin.x + box.x + box.width / 2, y: origin.y + box.y + box.height / 2 };
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
 
 function edgeAnchor(edge: GraphEdge, layout: GraphLayoutResult): GraphPoint | null {
@@ -175,7 +212,10 @@ function useToolbarPosition(
 function NodeSummary({ data }: { data: AssetData }) {
   const t = useTranslate();
   const Icon = data.kind === "entity" ? TableIcon : RouteIcon;
-  const kindLabel = data.kind === "entity" ? t("domains.graph.kindEntity") : t("domains.graph.kindChannel");
+  const kindLabel =
+    data.kind === "entity"
+      ? t("domains.graph.kindEntity")
+      : t("domains.graph.kindChannel");
   const region = data.domainName ?? t("domains.graph.uncategorized");
   const status =
     data.kind === "entity"
@@ -186,6 +226,7 @@ function NodeSummary({ data }: { data: AssetData }) {
           ? t("channels.status.active")
           : t("channels.status.inactive");
   const description = data.description?.trim() ?? "";
+
   return (
     <div className={styles.popover} data-testid="graph-summary">
       <div className={styles.popoverKind}>
@@ -194,11 +235,15 @@ function NodeSummary({ data }: { data: AssetData }) {
       </div>
       <strong className={styles.popoverName}>{data.name}</strong>
       <div className={styles.popoverMeta}>
-        <span>{t("domains.graph.summaryRegion")}: {region}</span>
+        <span>
+          {t("domains.graph.summaryRegion")}: {region}
+        </span>
         {data.kind === "entity" ? <span>{data.tableName}</span> : null}
         <span>{status}</span>
       </div>
-      {description ? <p className={styles.popoverDescription}>{description}</p> : null}
+      {description ? (
+        <p className={styles.popoverDescription}>{description}</p>
+      ) : null}
       <Button size="xs" type="button" onClick={data.onOpen}>
         {t("domains.graph.open")}
       </Button>
@@ -216,16 +261,27 @@ function EdgeSummary({
   targetName: string;
 }) {
   const t = useTranslate();
-  const kindLabel = edge.kind === "reference" ? t("domains.graph.legendReference") : t("domains.graph.legendFlow");
+  const kindLabel =
+    edge.kind === "entity_reference"
+      ? t("domains.graph.legendReference")
+      : edge.kind === "channel_call"
+        ? t("domains.graph.legendCall")
+        : t("domains.graph.legendFlow");
+
   return (
     <div className={styles.popover} data-testid="graph-summary">
       <div className={styles.popoverKind}>
         <span>{kindLabel}</span>
+        {edge.role ? (
+          <span>
+            · {edge.role === "write" ? t("domains.graph.roleWrite") : t("domains.graph.roleRead")}
+          </span>
+        ) : null}
       </div>
       <strong className={styles.popoverName}>
         {sourceName} → {targetName}
       </strong>
-      {edge.kind === "reference" ? (
+      {edge.kind === "entity_reference" ? (
         edge.attributes.length > 0 ? (
           <ul className={styles.attributeList}>
             {edge.attributes.map((attribute) => (
@@ -233,25 +289,11 @@ function EdgeSummary({
             ))}
           </ul>
         ) : (
-          <p className={styles.popoverDescription}>{t("domains.graph.noAttributes")}</p>
+          <p className={styles.popoverDescription}>
+            {t("domains.graph.noAttributes")}
+          </p>
         )
       ) : null}
-    </div>
-  );
-}
-
-function RegionNode({ data }: NodeProps<Node<RegionData, "region">>) {
-  return (
-    <div className={styles.region}>
-      <div className={styles.regionHeader}>
-        <button
-          type="button"
-          className={`nodrag nopan ${styles.regionButton}`}
-          onClick={() => data.onOpenDomain(data.id)}
-        >
-          {data.label}
-        </button>
-      </div>
     </div>
   );
 }
@@ -264,13 +306,22 @@ function AssetNode({
   height,
 }: NodeProps<Node<AssetData, "entity" | "channel">>) {
   const t = useTranslate();
-  const toolbarPosition = useToolbarPosition(positionAbsoluteX, positionAbsoluteY, width, height);
+  const toolbarPosition = useToolbarPosition(
+    positionAbsoluteX,
+    positionAbsoluteY,
+    width,
+    height,
+  );
   const tip =
     data.kind === "entity"
       ? [data.tableName, data.description].filter(Boolean).join("\n")
       : (data.description ?? undefined);
-  const sub = !data.inDomain ? (data.domainName ?? t("domains.graph.uncategorized")) : null;
+  const showSub = hasDomainSubLabel(data, data.rootDomainId);
+  const sub = showSub
+    ? (data.domainName ?? t("domains.graph.uncategorized"))
+    : null;
   const Icon = data.kind === "entity" ? TableIcon : RouteIcon;
+
   return (
     <>
       <NodeToolbar
@@ -292,7 +343,12 @@ function AssetNode({
         data-match={data.matched || undefined}
         data-selected={data.selected || undefined}
       >
-        <Handle type="target" position={Position.Left} isConnectable={false} style={{ opacity: 0, pointerEvents: "none" }} />
+        <Handle
+          type="target"
+          position={Position.Left}
+          isConnectable={false}
+          style={{ opacity: 0, pointerEvents: "none" }}
+        />
         <div className={styles.nodeTitleRow}>
           <span className={styles.nodeIcon} aria-hidden>
             <Icon size={14} />
@@ -301,7 +357,12 @@ function AssetNode({
           <span className={styles.nodeName}>{data.name}</span>
         </div>
         {sub ? <span className={styles.nodeSub}>{sub}</span> : null}
-        <Handle type="source" position={Position.Right} isConnectable={false} style={{ opacity: 0, pointerEvents: "none" }} />
+        <Handle
+          type="source"
+          position={Position.Right}
+          isConnectable={false}
+          style={{ opacity: 0, pointerEvents: "none" }}
+        />
       </div>
     </>
   );
@@ -317,15 +378,24 @@ function nodeBox(node: ReturnType<typeof useInternalNode>) {
 }
 
 function borderPoint(
-  box: { x: number; y: number; width: number; height: number; cx: number; cy: number },
+  box: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    cx: number;
+    cy: number;
+  },
   towardX: number,
   towardY: number,
 ) {
   const dx = towardX - box.cx;
   const dy = towardY - box.cy;
   if (dx === 0 && dy === 0) return { x: box.cx, y: box.y };
-  const scaleX = dx === 0 ? Number.POSITIVE_INFINITY : (box.width / 2) / Math.abs(dx);
-  const scaleY = dy === 0 ? Number.POSITIVE_INFINITY : (box.height / 2) / Math.abs(dy);
+  const scaleX =
+    dx === 0 ? Number.POSITIVE_INFINITY : box.width / 2 / Math.abs(dx);
+  const scaleY =
+    dy === 0 ? Number.POSITIVE_INFINITY : box.height / 2 / Math.abs(dy);
   const scale = Math.min(scaleX, scaleY);
   return { x: box.cx + dx * scale, y: box.cy + dy * scale };
 }
@@ -339,6 +409,7 @@ function RelationEdge(props: EdgeProps<FlowEdge>) {
   const targetBox = nodeBox(targetNode);
   let path: string;
   let labelAt: GraphPoint;
+
   if (route && route.length >= 2) {
     path = roundedOrthogonalPath(route);
     labelAt = pathMidpoint(route);
@@ -371,18 +442,27 @@ function RelationEdge(props: EdgeProps<FlowEdge>) {
     path = bezier;
     labelAt = { x: labelX, y: labelY };
   }
+
   const label = props.data?.label;
   return (
     <>
       <g>
         {props.data?.tooltip ? <title>{props.data.tooltip}</title> : null}
-        <BaseEdge id={props.id} path={path} markerEnd={props.markerEnd} style={props.style} interactionWidth={20} />
+        <BaseEdge
+          id={props.id}
+          path={path}
+          markerEnd={props.markerEnd}
+          style={props.style}
+          interactionWidth={20}
+        />
       </g>
       {label ? (
         <EdgeLabelRenderer>
           <div
             className={`nodrag nopan ${styles.edgeLabel}`}
-            style={{ transform: `translate(-50%, -50%) translate(${labelAt.x}px, ${labelAt.y}px)` }}
+            style={{
+              transform: `translate(-50%, -50%) translate(${labelAt.x}px, ${labelAt.y}px)`,
+            }}
           >
             {label}
           </div>
@@ -392,30 +472,25 @@ function RelationEdge(props: EdgeProps<FlowEdge>) {
   );
 }
 
-const nodeTypes = { region: RegionNode, entity: AssetNode, channel: AssetNode };
+const nodeTypes = { entity: AssetNode, channel: AssetNode };
 const edgeTypes = { relation: RelationEdge };
 
-type Props = {
-  panorama: DomainPanorama;
-  canCreateEntity: boolean;
-  onOpenDomain: (id: string) => void;
+type GraphViewProps = {
+  graph: DomainGraph;
+  query: string;
   onOpenEntity: (id: string) => void;
   onOpenChannel: (id: string) => void;
-  onCreateEntity: () => void;
 };
 
 export function DomainRelationGraph({
-  panorama,
-  canCreateEntity,
-  onOpenDomain,
+  graph,
+  query,
   onOpenEntity,
   onOpenChannel,
-  onCreateEntity,
-}: Props) {
+}: GraphViewProps) {
   const t = useTranslate();
   const colorMode = useComputedColorScheme("light");
   const flowRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
-  const [query, setQuery] = useState("");
   const [hover, setHover] = useState<GraphTarget | null>(null);
   const [selected, setSelected] = useState<GraphTarget | null>(null);
   const [placed, setPlaced] = useState<{
@@ -423,7 +498,6 @@ export function DomainRelationGraph({
     layout: GraphLayoutResult;
   } | null>(null);
 
-  const graph = useMemo(() => buildDomainGraph(panorama), [panorama]);
   const layout = placed?.graph === graph ? placed.layout : null;
 
   useEffect(() => {
@@ -441,18 +515,44 @@ export function DomainRelationGraph({
     setSelected(null);
   }, [graph]);
 
+  const graphKey = useMemo(
+    () =>
+      `${graph.rootDomainId}:${graph.nodes.map((n) => n.id).join(",")}:${graph.edges.length}`,
+    [graph],
+  );
+
   useEffect(() => {
     if (!layout) return;
-    const frame = requestAnimationFrame(() => {
-      void flowRef.current?.fitView({ padding: 0.2, duration: 0, maxZoom: 1.1 });
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        void flowRef.current?.fitView({
+          padding: 0.16,
+          duration: 0,
+          maxZoom: 1.1,
+        });
+      });
     });
-    return () => cancelAnimationFrame(frame);
-  }, [layout]);
+    const timer = window.setTimeout(() => {
+      void flowRef.current?.fitView({
+        padding: 0.16,
+        duration: 0,
+        maxZoom: 1.1,
+      });
+    }, 60);
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [layout, graphKey]);
 
   const ariaLabelConfig = useMemo<AriaLabelConfig>(
     () => ({
       "node.a11yDescription.default": t("domains.graph.a11y.node"),
-      "node.a11yDescription.keyboardDisabled": t("domains.graph.a11y.nodeKeyboard"),
+      "node.a11yDescription.keyboardDisabled": t(
+        "domains.graph.a11y.nodeKeyboard",
+      ),
       "node.a11yDescription.ariaLiveMessage": ({ direction, x, y }) =>
         t("domains.graph.a11y.moved", { direction, x, y }),
       "edge.a11yDescription.default": t("domains.graph.a11y.edge"),
@@ -470,13 +570,23 @@ export function DomainRelationGraph({
   const hasQuery = query.trim().length > 0;
   const preview = hover ?? selected;
   const previewNodeId = preview?.kind === "node" ? preview.id : null;
-  const previewNeighbors = previewNodeId ? graph.neighbors.get(previewNodeId) : undefined;
-  const previewEdge = preview?.kind === "edge" ? graph.edges.find((edge) => edge.id === preview.id) : undefined;
-  const names = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node.name])), [graph.nodes]);
+  const previewNeighbors = previewNodeId
+    ? graph.neighbors.get(previewNodeId)
+    : undefined;
+  const previewEdge =
+    preview?.kind === "edge"
+      ? graph.edges.find((edge) => edge.id === preview.id)
+      : undefined;
+  const names = useMemo(
+    () => new Map(graph.nodes.map((node) => [node.id, node.name])),
+    [graph.nodes],
+  );
 
   function nodeIsFocused(id: string) {
     if (!preview) return false;
-    if (previewNodeId) return id === previewNodeId || Boolean(previewNeighbors?.has(id));
+    if (previewNodeId) {
+      return id === previewNodeId || Boolean(previewNeighbors?.has(id));
+    }
     return id === previewEdge?.source || id === previewEdge?.target;
   }
 
@@ -500,7 +610,11 @@ export function DomainRelationGraph({
     if (nodeElement) {
       const id = nodeElement.getAttribute("data-id");
       if (!id || !graph.nodes.some((node) => node.id === id)) return;
-      if (event.key === "Enter" && selected?.kind === "node" && selected.id === id) {
+      if (
+        event.key === "Enter" &&
+        selected?.kind === "node" &&
+        selected.id === id
+      ) {
         event.preventDefault();
         openNode(id);
         return;
@@ -519,27 +633,7 @@ export function DomainRelationGraph({
 
   const nodes: FlowNode[] = useMemo(() => {
     if (!layout) return [];
-    const regionNodes: FlowNode[] = [...graph.regions]
-      .sort((a, b) => Number(Boolean(a.parentId)) - Number(Boolean(b.parentId)) || a.id.localeCompare(b.id))
-      .map((region) => {
-        const box = layout.regions.get(region.id)!;
-        return {
-          id: region.id,
-          type: "region",
-          position: { x: box.x, y: box.y },
-          width: box.width,
-          height: box.height,
-          zIndex: 0,
-          ...(region.parentId ? { parentId: region.parentId } : {}),
-          style: { width: box.width, height: box.height, pointerEvents: "none" },
-          data: { id: region.id, label: region.name, onOpenDomain },
-          draggable: false,
-          selectable: false,
-          focusable: false,
-          connectable: false,
-        };
-      });
-    const assetNodes: FlowNode[] = graph.nodes.map((node) => {
+    return graph.nodes.map((node) => {
       const box = layout.nodes.get(node.id)!;
       const matched = hasQuery && nodeMatchesQuery(node, query);
       const focused = nodeIsFocused(node.id);
@@ -550,12 +644,12 @@ export function DomainRelationGraph({
         width: box.width,
         height: box.height,
         zIndex: 1,
-        ...(node.parentId ? { parentId: node.parentId } : {}),
         style: { width: box.width, height: box.height },
         ariaLabel: `${node.name}. ${t("domains.graph.a11y.node")}`,
         selected: selected?.kind === "node" && selected.id === node.id,
         data: {
           ...node,
+          rootDomainId: graph.rootDomainId,
           dimmedView: (hasQuery && !matched) || (preview !== null && !focused),
           matched,
           selected: selected?.kind === "node" && selected.id === node.id,
@@ -570,8 +664,20 @@ export function DomainRelationGraph({
         connectable: false,
       };
     });
-    return [...regionNodes, ...assetNodes];
-  }, [graph, layout, hasQuery, query, preview, previewNodeId, previewNeighbors, previewEdge, selected, onOpenDomain, onOpenEntity, onOpenChannel, t]);
+  }, [
+    graph,
+    layout,
+    hasQuery,
+    query,
+    preview,
+    previewNodeId,
+    previewNeighbors,
+    previewEdge,
+    selected,
+    onOpenEntity,
+    onOpenChannel,
+    t,
+  ]);
 
   const edges: FlowEdge[] = useMemo(() => {
     if (!layout) return [];
@@ -581,7 +687,9 @@ export function DomainRelationGraph({
       pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1);
     }
     const lanes = new Map<string, number>();
+    const refDegrees = countEdgeKindDegrees(graph.edges, "entity_reference");
     const sparse = graph.edges.length <= SPARSE_EDGE_LIMIT;
+
     return graph.edges.map((edge) => {
       const key = pairKey(edge.source, edge.target);
       const lane = lanes.get(key) ?? 0;
@@ -589,8 +697,12 @@ export function DomainRelationGraph({
       const active =
         (hover?.kind === "edge" && hover.id === edge.id) ||
         (selected?.kind === "edge" && selected.id === edge.id);
+      const isHubEndpoint =
+        (refDegrees.get(edge.source) ?? 0) > HUB_LABEL_DEGREE_LIMIT ||
+        (refDegrees.get(edge.target) ?? 0) > HUB_LABEL_DEGREE_LIMIT;
       const showLabel =
-        edge.kind === "reference" && (active || (sparse && pairCounts.get(key) === 1));
+        edge.kind === "entity_reference" &&
+        (active || (!isHubEndpoint && sparse && pairCounts.get(key) === 1));
       const emphasized = previewNodeId
         ? edge.source === previewNodeId || edge.target === previewNodeId
         : previewEdge
@@ -599,7 +711,13 @@ export function DomainRelationGraph({
       const stroke = "var(--mantine-color-text)";
       const sourceName = names.get(edge.source) ?? edge.source;
       const targetName = names.get(edge.target) ?? edge.target;
-      const kindLabel = edge.kind === "reference" ? t("domains.graph.legendReference") : t("domains.graph.legendFlow");
+      const kindLabel =
+        edge.kind === "entity_reference"
+          ? t("domains.graph.legendReference")
+          : edge.kind === "channel_call"
+            ? t("domains.graph.legendCall")
+            : t("domains.graph.legendFlow");
+
       return {
         id: edge.id,
         source: edge.source,
@@ -608,9 +726,14 @@ export function DomainRelationGraph({
         selectable: true,
         focusable: true,
         selected: selected?.kind === "edge" && selected.id === edge.id,
-        ariaLabel: t("domains.graph.edgeAria", { kind: kindLabel, source: sourceName, target: targetName }),
+        ariaLabel: t("domains.graph.edgeAria", {
+          kind: kindLabel,
+          source: sourceName,
+          target: targetName,
+        }),
         data: {
           kind: edge.kind,
+          role: edge.role,
           attributes: edge.attributes,
           tooltip: edge.attributes.join(", "),
           label: showLabel ? shortAttributeLabel(edge.attributes) : null,
@@ -621,54 +744,55 @@ export function DomainRelationGraph({
         style: {
           stroke,
           strokeWidth: emphasized ? 2.2 : 1.4,
-          strokeDasharray: edge.kind === "reference" ? "5 4" : undefined,
+          strokeDasharray:
+            edge.kind === "entity_reference"
+              ? "5 4"
+              : edge.kind === "channel_call"
+                ? "2 3"
+                : undefined,
           opacity: preview && !emphasized ? 0.12 : emphasized ? 0.95 : 0.55,
         },
       };
     });
-  }, [graph.edges, hover, selected, preview, previewNodeId, previewEdge, layout, names, t]);
+  }, [
+    graph.edges,
+    hover,
+    selected,
+    preview,
+    previewNodeId,
+    previewEdge,
+    layout,
+    names,
+    t,
+  ]);
 
-  const selectedEdge = selected?.kind === "edge" ? graph.edges.find((edge) => edge.id === selected.id) ?? null : null;
-  const selectedAnchor = selectedEdge && layout ? edgeAnchor(selectedEdge, layout) : null;
-
-  if (graph.nodes.length === 0) {
-    return (
-      <div className={styles.emptyState}>
-        <Text size="sm" c="dimmed">{t("domains.graph.emptyTitle")}</Text>
-        {canCreateEntity ? (
-          <Button size="xs" variant="light" leftSection={<PlusIcon size={14} />} onClick={onCreateEntity}>
-            {t("domains.panorama.newEntity")}
-          </Button>
-        ) : null}
-      </div>
-    );
-  }
+  const selectedEdge =
+    selected?.kind === "edge"
+      ? (graph.edges.find((edge) => edge.id === selected.id) ?? null)
+      : null;
+  const selectedAnchor =
+    selectedEdge && layout ? edgeAnchor(selectedEdge, layout) : null;
 
   return (
-    <div className={styles.canvas} data-ready={layout ? "true" : "false"} onKeyDown={onCanvasKeyDown}>
-      <div className={styles.tools}>
-        <TextInput
-          size="xs"
-          miw={200}
-          placeholder={t("domains.graph.searchPlaceholder")}
-          leftSection={<SearchIcon size={14} />}
-          rightSection={
-            query ? (
-              <UnstyledButton aria-label={t("domains.flow.clearSelection")} onClick={() => setQuery("")}>
-                <CloseIcon size={13} />
-              </UnstyledButton>
-            ) : null
-          }
-          value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
-        />
+    <div
+      className={styles.canvas}
+      data-ready={layout ? "true" : "false"}
+      onKeyDown={onCanvasKeyDown}
+    >
+      <div className={styles.canvasTools}>
         <Button
           size="xs"
           variant="default"
           leftSection={<FitViewIcon size={14} />}
-          onClick={() => void flowRef.current?.fitView({ padding: 0.2, duration: 0, maxZoom: 1.1 })}
+          onClick={() =>
+            void flowRef.current?.fitView({
+              padding: 0.2,
+              duration: 0,
+              maxZoom: 1.1,
+            })
+          }
         >
-          {t("domains.flow.fitCanvas")}
+          {t("domains.graph.a11y.fitView")}
         </Button>
       </div>
 
@@ -689,18 +813,29 @@ export function DomainRelationGraph({
           <span className={styles.legendLineFlow} />
           <span>{t("domains.graph.legendFlow")}</span>
         </span>
+        <span className={styles.legendItem}>
+          <span className={styles.legendLineCall} />
+          <span>{t("domains.graph.legendCall")}</span>
+        </span>
       </div>
 
       <ReactFlow<FlowNode, FlowEdge>
-        key={panorama.domain.id}
+        key={graphKey}
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         colorMode={colorMode}
-        onInit={(instance) => { flowRef.current = instance; }}
+        minZoom={0.12}
+        maxZoom={1.6}
+        onInit={(instance) => {
+          flowRef.current = instance;
+          requestAnimationFrame(() => {
+            void instance.fitView({ padding: 0.16, duration: 0, maxZoom: 1.1 });
+          });
+        }}
         fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1.1 }}
+        fitViewOptions={{ padding: 0.16, maxZoom: 1.1 }}
         panOnDrag
         zoomOnScroll
         zoomOnDoubleClick={false}
@@ -716,20 +851,24 @@ export function DomainRelationGraph({
         multiSelectionKeyCode={null}
         ariaLabelConfig={ariaLabelConfig}
         onNodeMouseEnter={(_, node) => {
-          if (node.type !== "region") setHover({ kind: "node", id: node.id });
+          setHover({ kind: "node", id: node.id });
         }}
         onNodeMouseLeave={(_, node) => {
-          setHover((current) => (current?.kind === "node" && current.id === node.id ? null : current));
+          setHover((current) =>
+            current?.kind === "node" && current.id === node.id ? null : current,
+          );
         }}
         onEdgeMouseEnter={(_, edge) => setHover({ kind: "edge", id: edge.id })}
         onEdgeMouseLeave={(_, edge) => {
-          setHover((current) => (current?.kind === "edge" && current.id === edge.id ? null : current));
+          setHover((current) =>
+            current?.kind === "edge" && current.id === edge.id ? null : current,
+          );
         }}
         onNodeClick={(_, node) => {
-          if (node.type === "entity" || node.type === "channel") setSelected({ kind: "node", id: node.id });
+          setSelected({ kind: "node", id: node.id });
         }}
         onNodeDoubleClick={(_, node) => {
-          if (node.type === "entity" || node.type === "channel") openNode(node.id);
+          openNode(node.id);
         }}
         onEdgeClick={(_, edge) => setSelected({ kind: "edge", id: edge.id })}
         onPaneClick={() => setSelected(null)}
@@ -767,11 +906,274 @@ export function DomainRelationGraph({
           style={{ marginBottom: 46 }}
           nodeStrokeWidth={0}
           nodeBorderRadius={4}
-          nodeColor={(node) =>
-            node.type === "region" ? "var(--mantine-color-gray-4)" : "var(--mantine-color-gray-6)"
-          }
+          nodeColor={() => "var(--mantine-color-gray-6)"}
         />
       </ReactFlow>
+    </div>
+  );
+}
+
+export type DomainRelationsTabProps = {
+  domainId: string;
+  domain: DomainTreeNode;
+  tree: DomainTreeNode[];
+  canReadEntities: boolean;
+  canReadChannels: boolean;
+};
+
+export function DomainRelationsTab({ domainId }: DomainRelationsTabProps) {
+  const t = useTranslate();
+  const { push } = useConsoleNavigation();
+
+  const [includeSubdomains, setIncludeSubdomains] = useState(true);
+  const [includeIsolated, setIncludeIsolated] = useState(false);
+  const [filter, setFilter] = useState<RelationFilter>("all");
+  const [query, setQuery] = useState("");
+  const [focusNodeId, setFocusNodeId] = useState<string | null>(null);
+
+  const [data, setData] = useState<DomainRelationsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+
+  const loadRelations = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setFailed(false);
+      try {
+        const res = await fetchDomainRelations(
+          domainId,
+          {
+            include_subdomains: includeSubdomains,
+            include_isolated: includeIsolated,
+          },
+          { signal },
+        );
+        if (!signal?.aborted) {
+          setData(res);
+        }
+      } catch (err) {
+        if (!signal?.aborted) {
+          setFailed(true);
+          presentProblemNotification(t, err, {
+            onRetry: () => {
+              void loadRelations();
+            },
+          });
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [domainId, includeSubdomains, includeIsolated, t],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRelations(controller.signal);
+    return () => controller.abort();
+  }, [loadRelations]);
+
+  useEffect(() => {
+    setFocusNodeId(null);
+  }, [domainId, includeSubdomains, includeIsolated, filter]);
+
+  const fullGraph = useMemo(() => {
+    if (!data) return null;
+    return buildDomainGraph(data, { filter, includeIsolated });
+  }, [data, filter, includeIsolated]);
+
+  const isOverLimit = Boolean(
+    fullGraph && fullGraph.nodes.length > FOCUS_MODE_THRESHOLD,
+  );
+
+  const activeFocusId =
+    isOverLimit &&
+    focusNodeId &&
+    fullGraph?.nodes.some((n) => n.id === focusNodeId)
+      ? focusNodeId
+      : null;
+
+  const displayGraph = useMemo(() => {
+    if (!fullGraph) return null;
+    if (isOverLimit) {
+      return activeFocusId
+        ? extractOneHopNeighborhood(fullGraph, activeFocusId)
+        : null;
+    }
+    return fullGraph;
+  }, [fullGraph, isOverLimit, activeFocusId]);
+
+  const isolatedTotal =
+    (data?.isolated_entity_count ?? 0) + (data?.isolated_channel_count ?? 0);
+
+  const matchingFocusNodes = useMemo(() => {
+    if (!fullGraph || !isOverLimit) return [];
+    return fullGraph.nodes.filter((n) => nodeMatchesQuery(n, query));
+  }, [fullGraph, isOverLimit, query]);
+
+  const filterOptions = useMemo(
+    () => [
+      { value: "all", label: t("domains.graph.filterAll") },
+      { value: "entity_references", label: t("domains.graph.filterEntityRefs") },
+      {
+        value: "channel_relations",
+        label: t("domains.graph.filterChannelRels"),
+      },
+      { value: "cross_domain", label: t("domains.graph.filterCrossDomain") },
+    ],
+    [t],
+  );
+
+  return (
+    <div className={styles.root} data-testid="domain-relations-tab">
+      <div className={styles.toolbarBar}>
+        <div className={styles.toolbarGroup}>
+          <TextInput
+            size="xs"
+            miw={200}
+            placeholder={t("domains.graph.searchPlaceholder")}
+            leftSection={<SearchIcon size={14} />}
+            rightSection={
+              query ? (
+                <UnstyledButton
+                  aria-label={t("common.clear")}
+                  onClick={() => setQuery("")}
+                >
+                  <CloseIcon size={13} />
+                </UnstyledButton>
+              ) : null
+            }
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+          />
+          <Select
+            size="xs"
+            w={200}
+            value={filter}
+            onChange={(val) =>
+              setFilter((val as RelationFilter | null) ?? "all")
+            }
+            data={filterOptions}
+            allowDeselect={false}
+          />
+          <Switch
+            size="xs"
+            label={t("domains.includeSubdomains")}
+            checked={includeSubdomains}
+            onChange={(event) =>
+              setIncludeSubdomains(event.currentTarget.checked)
+            }
+          />
+          <Switch
+            size="xs"
+            label={
+              isolatedTotal > 0 && !includeIsolated
+                ? t("domains.graph.showIsolatedWithCount", {
+                    count: isolatedTotal,
+                  })
+                : t("domains.graph.showIsolated")
+            }
+            checked={includeIsolated}
+            onChange={(event) =>
+              setIncludeIsolated(event.currentTarget.checked)
+            }
+          />
+        </div>
+
+        {activeFocusId && fullGraph ? (
+          <Group gap="xs">
+            <Badge size="sm" variant="light">
+              {t("domains.graph.focusBadge", {
+                name:
+                  fullGraph.nodes.find((n) => n.id === activeFocusId)?.name ??
+                  activeFocusId,
+              })}
+            </Badge>
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() => setFocusNodeId(null)}
+            >
+              {t("domains.graph.changeFocus")}
+            </Button>
+          </Group>
+        ) : null}
+      </div>
+
+      {loading && !data ? (
+        <Skeleton style={{ flex: 1, minHeight: "20rem" }} radius="md" />
+      ) : failed && !data ? (
+        <div className={styles.emptyState}>
+          <Text size="sm" c="dimmed">
+            {t("domains.loadFailed")}
+          </Text>
+          <Button size="xs" variant="default" onClick={() => void loadRelations()}>
+            {t("common.retry")}
+          </Button>
+        </div>
+      ) : isOverLimit && !activeFocusId ? (
+        <div className={styles.focusPicker} data-testid="relations-focus-picker">
+          <Stack gap={4}>
+            <Text fw={600} size="sm">
+              {t("domains.graph.focusTitle", {
+                count: fullGraph?.nodes.length ?? 0,
+                limit: FOCUS_MODE_THRESHOLD,
+              })}
+            </Text>
+            <Text size="xs" c="dimmed">
+              {t("domains.graph.focusDescription")}
+            </Text>
+          </Stack>
+          <div className={styles.focusList}>
+            {matchingFocusNodes.slice(0, 80).map((node) => {
+              const Icon = node.kind === "entity" ? TableIcon : RouteIcon;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  className={styles.focusOption}
+                  onClick={() => setFocusNodeId(node.id)}
+                >
+                  <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                    <Icon size={14} style={{ flexShrink: 0 }} />
+                    <Text size="xs" fw={600} truncate>
+                      {node.name}
+                    </Text>
+                  </Group>
+                  <Text size="xs" c="dimmed" truncate>
+                    {node.domainName ?? t("domains.graph.uncategorized")}
+                  </Text>
+                </button>
+              );
+            })}
+          </div>
+          {matchingFocusNodes.length === 0 ? (
+            <Text size="xs" c="dimmed">
+              {t("common.noMatch")}
+            </Text>
+          ) : null}
+        </div>
+      ) : !displayGraph || displayGraph.nodes.length === 0 ? (
+        <div className={styles.emptyState}>
+          <Text size="sm" c="dimmed">
+            {t("domains.graph.emptyTitle")}
+          </Text>
+          {isolatedTotal > 0 && !includeIsolated ? (
+            <Text size="xs" c="dimmed">
+              {t("domains.graph.hiddenIsolatedNote", { count: isolatedTotal })}
+            </Text>
+          ) : null}
+        </div>
+      ) : (
+        <DomainRelationGraph
+          graph={displayGraph}
+          query={query}
+          onOpenEntity={(id) => push(`/console/entities/${id}`)}
+          onOpenChannel={(id) => push(`/console/channels/${id}`)}
+        />
+      )}
     </div>
   );
 }

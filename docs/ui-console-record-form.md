@@ -19,7 +19,7 @@ A Console Module is a **record authoring surface** when its catalog routes regis
 
 Modules that lack that triple are out of class. That includes list-plus-modal authoring, single-route panels, observe-only lists, ingested-object workbenches, and an edit route with no show route.
 
-`entities`, `dictionaries`, `tags`, `channels`, `sources`, `webhooks`, `email-accounts`, `http-accounts`, `inbound-credentials`, `identity-providers`, and `oauth-clients` are in class. Out of class includes `roles`, `catalog`, `settings`, `jobs`, `type-mappings`, `model-services`, `users`, `branding`, and `account`.
+`entities`, `dictionaries`, `tags`, `channels`, `sources`, `webhooks`, `email-accounts`, `http-accounts`, `inbound-credentials`, `identity-providers`, and `oauth-clients` are in class. Out of class includes `domains` (no create or edit route; mutations use in-place dialogs), `roles`, `catalog`, `settings`, `jobs`, `type-mappings`, `model-services`, `users`, `branding`, and `account`.
 
 Record authoring surfaces keep three paths. They do not collapse show and edit onto one URL.
 
@@ -59,14 +59,20 @@ Page-level actions render only in `PageChrome` `actions` through `HeaderActions`
 
 The filled primary is Save when the definition form is on screen (create and edit). On edit, Save is that filled primary. On show, Publish is the filled primary when it is shown. Open version and edit are `light`. Delete and deprecate are `light` red. A channel header Run is `variant="light"` in the lifecycle cluster, present only on edit, and is not a second filled primary.
 
-### 3.3 Tag control
+### 3.3 Tag and Domain controls
 
-A Tag control is not a definition field. On create it submits with the create body. On show and edit it may save with its own button. That save must not dirty the definition form and must not submit with the definition save. On create and on the control's own save, the text in the tag field is part of the submitted set. When the set already holds ten tags, the control refuses another name, leaves that text in the field, and submits those ten. A definition save does not include it. A definition reload that does not change the tag assignment must not clear a draft the operator has not submitted with the tag control's own button. Show of a deprecated record, and any mode without write permission, renders the control in display mode. This allowance is only the Tag control. Show does not gain a general in-place edit.
+Tag and domain controls are not definition fields. On create they submit with the create body. On show and edit each may save on its own. That save must not dirty the definition form and must not submit with the definition save.
+
+For the Tag control, on create and on the control's own save, the text in the tag field is part of the submitted set. When the set already holds ten tags, the control refuses another name, leaves that text in the field, and submits those ten. A definition save does not include it. A definition reload that does not change the tag assignment must not clear a draft the operator has not submitted with the tag control's own button.
+
+For the domain control on `entities` and `channels`, changing the domain on show or edit saves immediately to the record's domain assignment endpoint (`PUT /entities/{id}/domain` or `PUT /channels/{id}/domain`).
+
+Show of a deprecated record, and any mode without write permission, renders these controls in display mode. This allowance is only the Tag and domain controls. Show does not gain a general in-place edit.
 
 ## 4. Forbidden
 
 1. A second layout for show versus edit (or create).
-2. In-place field writes on show. The Tag control in §3.3 is the one exception, and it is not a definition field.
+2. In-place field writes on show. The Tag and domain controls in §3.3 are the only exceptions, and neither is a definition field.
 3. Treating write permission as edit intent on show.
 4. Staying on the edit URL when authoring is refused.
 5. Splitting definition save across pages or buttons so identity and body are authored on different layouts.

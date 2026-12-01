@@ -24,6 +24,12 @@ class McpToolSpec:
 
 MCP_TOOLS: tuple[McpToolSpec, ...] = (
     McpToolSpec(
+        "list_domains",
+        "entity:data_read",
+        TOOL_DESCRIPTIONS["list_domains"],
+        "read",
+    ),
+    McpToolSpec(
         "list_entities",
         "entity:data_read",
         TOOL_DESCRIPTIONS["list_entities"],

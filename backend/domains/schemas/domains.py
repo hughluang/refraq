@@ -1,11 +1,11 @@
-"""HTTP schemas for Business Domains and Domain Panorama."""
+"""HTTP schemas for Business Domains, Relations, Couplings, and Transfer."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class DomainBreadcrumbOut(BaseModel):
@@ -48,24 +48,54 @@ class DomainTreeResponse(BaseModel):
 
 
 class DomainCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str
     description: str | None = None
     parent_id: str | None = None
-    sort_order: int = 0
 
 
 class DomainPatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = None
     description: str | None = None
     parent_id: str | None = None
-    sort_order: int | None = None
+
+
+class DomainReorderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    parent_id: str | None = None
+    ordered_ids: list[str]
+
+
+class DomainReorderResponse(BaseModel):
+    domains: list[DomainOut]
 
 
 class DomainResponse(BaseModel):
     domain: DomainOut
 
 
-class PanoramaEntityOut(BaseModel):
+class DomainTransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_domain_id: str | None = None
+    move_subdomains: bool
+    move_entities: bool
+    move_channels: bool
+    delete_source: bool
+
+
+class DomainTransferResponse(BaseModel):
+    moved_subdomain_count: int
+    moved_entity_count: int
+    moved_channel_count: int
+    deleted: bool
+
+
+class RelationEntityOut(BaseModel):
     id: str
     name: str
     table_name: str
@@ -79,7 +109,7 @@ class PanoramaEntityOut(BaseModel):
     attribute_count: int = 0
 
 
-class PanoramaChannelOut(BaseModel):
+class RelationChannelOut(BaseModel):
     id: str
     name: str
     description: str | None = None
@@ -94,30 +124,44 @@ class PanoramaChannelOut(BaseModel):
     persistently_failing: bool = False
 
 
-class PanoramaEdgeOut(BaseModel):
+class RelationEdgeOut(BaseModel):
     channel_id: str
     entity_id: str
     role: Literal["write", "read"]
 
 
-class PanoramaEntityReferenceOut(BaseModel):
+class RelationEntityReferenceOut(BaseModel):
     entity_id: str
     attribute_name: str
     attribute_display_name: str | None
     target_entity_id: str
 
 
-class PanoramaChannelCallOut(BaseModel):
+class RelationChannelCallOut(BaseModel):
     channel_id: str
     target_channel_id: str
 
 
-class DomainPanoramaResponse(BaseModel):
+class DomainRelationsResponse(BaseModel):
     domain: DomainOut
     path: list[DomainBreadcrumbOut] = Field(default_factory=list)
-    subdomains: list[DomainOut] = Field(default_factory=list)
-    entities: list[PanoramaEntityOut] = Field(default_factory=list)
-    channels: list[PanoramaChannelOut] = Field(default_factory=list)
-    edges: list[PanoramaEdgeOut] = Field(default_factory=list)
-    entity_references: list[PanoramaEntityReferenceOut]
-    channel_calls: list[PanoramaChannelCallOut]
+    entities: list[RelationEntityOut] = Field(default_factory=list)
+    channels: list[RelationChannelOut] = Field(default_factory=list)
+    edges: list[RelationEdgeOut] = Field(default_factory=list)
+    entity_references: list[RelationEntityReferenceOut] = Field(default_factory=list)
+    channel_calls: list[RelationChannelCallOut] = Field(default_factory=list)
+    isolated_entity_count: int = 0
+    isolated_channel_count: int = 0
+
+
+class DomainCouplingOut(BaseModel):
+    source_domain_id: str
+    target_domain_id: str
+    entity_reference_count: int = 0
+    channel_read_count: int = 0
+    channel_write_count: int = 0
+    channel_call_count: int = 0
+
+
+class DomainCouplingsResponse(BaseModel):
+    couplings: list[DomainCouplingOut] = Field(default_factory=list)

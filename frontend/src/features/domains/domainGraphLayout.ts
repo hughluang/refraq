@@ -1,22 +1,18 @@
 import ELK from "elkjs/lib/elk.bundled.js";
 
-import type { DomainGraph } from "./domainGraph";
+import type { DomainGraph, GraphNode } from "./domainGraph";
 
-export const ENTITY_WIDTH = 188;
-export const ENTITY_HEIGHT = 60;
-export const CHANNEL_WIDTH = 156;
-export const CHANNEL_HEIGHT = 44;
+export const ENTITY_WIDTH = 196;
+export const ENTITY_HEIGHT = 56;
+export const ENTITY_SUB_HEIGHT = 68;
+export const CHANNEL_WIDTH = 168;
+export const CHANNEL_HEIGHT = 46;
+export const CHANNEL_SUB_HEIGHT = 62;
 
-const REGION_MIN_WIDTH = 220;
-const REGION_MIN_HEIGHT = 120;
-const REGION_HEADER = 36;
-const REGION_PAD = 20;
-const OUTSIDE_CHANNEL_HEIGHT = 64;
 const ROOT_ID = "root";
 
 export type PositionedBox = {
   id: string;
-  parentId: string | null;
   x: number;
   y: number;
   width: number;
@@ -26,7 +22,6 @@ export type PositionedBox = {
 export type GraphPoint = { x: number; y: number };
 
 export type GraphLayoutResult = {
-  regions: Map<string, PositionedBox>;
   nodes: Map<string, PositionedBox>;
   /** Absolute bend points for edges ELK was able to route. Missing entries fall back to a curve. */
   edges: Map<string, GraphPoint[]>;
@@ -34,11 +29,8 @@ export type GraphLayoutResult = {
 
 type ElkChild = {
   id: string;
-  width?: number;
-  height?: number;
-  layoutOptions?: Record<string, string>;
-  children?: ElkChild[];
-  edges?: ElkEdgeInput[];
+  width: number;
+  height: number;
 };
 
 type ElkEdgeInput = {
@@ -47,9 +39,15 @@ type ElkEdgeInput = {
   targets: string[];
 };
 
+type ElkRoot = {
+  id: string;
+  layoutOptions: Record<string, string>;
+  children: ElkChild[];
+  edges: ElkEdgeInput[];
+};
+
 type LaidEdge = {
   id?: string;
-  container?: string;
   sections?: Array<{
     startPoint: GraphPoint;
     endPoint: GraphPoint;
@@ -73,74 +71,75 @@ const LAYERED_OPTIONS: Record<string, string> = {
   "elk.algorithm": "layered",
   "elk.direction": "RIGHT",
   "elk.edgeRouting": "ORTHOGONAL",
-  "elk.hierarchyHandling": "INCLUDE_CHILDREN",
   "elk.separateConnectedComponents": "true",
   "elk.randomSeed": "1",
   "elk.spacing.nodeNode": "36",
   "elk.spacing.componentComponent": "48",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "52",
+  "elk.padding": "[top=16,left=16,bottom=16,right=16]",
 };
 
-const REGION_LAYOUT: Record<string, string> = {
-  ...LAYERED_OPTIONS,
-  "elk.padding": `[top=${REGION_HEADER},left=${REGION_PAD},bottom=${REGION_PAD},right=${REGION_PAD}]`,
-  "elk.nodeSize.constraints": "MINIMUM_SIZE",
-  "elk.nodeSize.minimum": `(${REGION_MIN_WIDTH}, ${REGION_MIN_HEIGHT})`,
-};
+export function hasDomainSubLabel(
+  node: GraphNode,
+  rootDomainId: string,
+): boolean {
+  if (!node.inDomain) return true;
+  return Boolean(node.domainId && node.domainId !== rootDomainId);
+}
 
-export async function layoutDomainGraph(graph: DomainGraph): Promise<GraphLayoutResult> {
-  const elk = new ELK();
-  const regionIds = new Set(graph.regions.map((region) => region.id));
-  const requested = new Map<string, { width: number; height: number }>();
-
-  function assetSize(node: DomainGraph["nodes"][number]) {
+function assetSize(node: GraphNode, rootDomainId: string) {
+  const hasSub = hasDomainSubLabel(node, rootDomainId);
+  if (node.kind === "entity") {
     return {
-      width: node.kind === "entity" ? ENTITY_WIDTH : CHANNEL_WIDTH,
-      height:
-        node.kind === "entity"
-          ? ENTITY_HEIGHT
-          : node.inDomain
-            ? CHANNEL_HEIGHT
-            : OUTSIDE_CHANNEL_HEIGHT,
+      width: ENTITY_WIDTH,
+      height: hasSub ? ENTITY_SUB_HEIGHT : ENTITY_HEIGHT,
     };
   }
+  return {
+    width: CHANNEL_WIDTH,
+    height: hasSub ? CHANNEL_SUB_HEIGHT : CHANNEL_HEIGHT,
+  };
+}
 
-  function buildContainer(scopeId: string | null): ElkChild[] {
-    const regions = graph.regions.filter((region) => region.parentId === scopeId);
-    const assets = graph.nodes.filter((node) => node.parentId === scopeId);
-    const children: ElkChild[] = [
-      ...regions.map((region) => ({
-        id: region.id,
-        layoutOptions: REGION_LAYOUT,
-        children: buildContainer(region.id),
-      })),
-      ...assets.map((node) => {
-        const size = assetSize(node);
-        requested.set(node.id, size);
-        return { id: node.id, width: size.width, height: size.height };
-      }),
-    ];
-    children.sort(byId);
-    return children;
+export async function layoutDomainGraph(
+  graph: DomainGraph,
+): Promise<GraphLayoutResult> {
+  if (graph.nodes.length === 0) {
+    return { nodes: new Map(), edges: new Map() };
   }
 
-  const root: ElkChild = {
+  const elk = new ELK();
+  const requested = new Map<string, { width: number; height: number }>();
+
+  const children: ElkChild[] = [...graph.nodes]
+    .sort(byId)
+    .map((node) => {
+      const size = assetSize(node, graph.rootDomainId);
+      requested.set(node.id, size);
+      return { id: node.id, width: size.width, height: size.height };
+    });
+
+  const root: ElkRoot = {
     id: ROOT_ID,
-    layoutOptions: {
-      ...LAYERED_OPTIONS,
-      "elk.padding": "[top=0,left=0,bottom=0,right=0]",
-    },
-    children: buildContainer(null),
+    layoutOptions: LAYERED_OPTIONS,
+    children,
     edges: [...graph.edges]
       .sort(byId)
-      .map((edge) => ({ id: edge.id, sources: [edge.source], targets: [edge.target] })),
+      .map((edge) => ({
+        id: edge.id,
+        sources: [edge.source],
+        targets: [edge.target],
+      })),
   };
 
   const laid = await layoutWithFallback(elk, root);
-  return readLayout(laid, regionIds, requested);
+  return readLayout(laid, requested);
 }
 
-async function layoutWithFallback(elk: InstanceType<typeof ELK>, root: ElkChild): Promise<LaidNode> {
+async function layoutWithFallback(
+  elk: InstanceType<typeof ELK>,
+  root: ElkRoot,
+): Promise<LaidNode> {
   try {
     return await elk.layout(root);
   } catch {
@@ -157,63 +156,42 @@ async function layoutWithFallback(elk: InstanceType<typeof ELK>, root: ElkChild)
 
 function readLayout(
   laid: LaidNode,
-  regionIds: Set<string>,
   requested: Map<string, { width: number; height: number }>,
 ): GraphLayoutResult {
-  const regions = new Map<string, PositionedBox>();
   const nodes = new Map<string, PositionedBox>();
-  const origins = new Map<string, GraphPoint>();
-  const routed: Array<{ id: string; container: string; points: GraphPoint[] }> = [];
-
-  function visit(node: LaidNode, parentOrigin: GraphPoint, parentId: string | null) {
-    const id = node.id ?? ROOT_ID;
-    const x = node.x ?? 0;
-    const y = node.y ?? 0;
-    const origin = { x: parentOrigin.x + x, y: parentOrigin.y + y };
-    origins.set(id, origin);
-
-    if (id !== ROOT_ID) {
-      const fallback = requested.get(id);
-      const box: PositionedBox = {
-        id,
-        parentId,
-        x,
-        y,
-        width: node.width ?? fallback?.width ?? (regionIds.has(id) ? REGION_MIN_WIDTH : 0),
-        height: node.height ?? fallback?.height ?? (regionIds.has(id) ? REGION_MIN_HEIGHT : 0),
-      };
-      if (regionIds.has(id)) regions.set(id, box);
-      else nodes.set(id, box);
-    }
-
-    for (const edge of node.edges ?? []) {
-      const points = edgePoints(edge);
-      if (!edge.id || points.length < 2) continue;
-      routed.push({ id: edge.id, container: edge.container ?? id, points });
-    }
-
-    const childParent = id === ROOT_ID ? null : id;
-    for (const child of node.children ?? []) visit(child, origin, childParent);
-  }
-
-  visit(laid, { x: 0, y: 0 }, null);
-
   const edges = new Map<string, GraphPoint[]>();
-  for (const edge of routed) {
-    const origin = origins.get(edge.container) ?? { x: 0, y: 0 };
-    edges.set(
-      edge.id,
-      edge.points.map((point) => ({ x: origin.x + point.x, y: origin.y + point.y })),
-    );
+
+  for (const child of laid.children ?? []) {
+    if (!child.id) continue;
+    const fallback = requested.get(child.id);
+    nodes.set(child.id, {
+      id: child.id,
+      x: child.x ?? 0,
+      y: child.y ?? 0,
+      width: child.width ?? fallback?.width ?? ENTITY_WIDTH,
+      height: child.height ?? fallback?.height ?? ENTITY_HEIGHT,
+    });
   }
 
-  return { regions, nodes, edges };
+  for (const edge of laid.edges ?? []) {
+    if (!edge.id) continue;
+    const points = edgePoints(edge);
+    if (points.length >= 2) {
+      edges.set(edge.id, points);
+    }
+  }
+
+  return { nodes, edges };
 }
 
 function edgePoints(edge: LaidEdge): GraphPoint[] {
   const points: GraphPoint[] = [];
   for (const section of edge.sections ?? []) {
-    const next = [section.startPoint, ...(section.bendPoints ?? []), section.endPoint];
+    const next = [
+      section.startPoint,
+      ...(section.bendPoints ?? []),
+      section.endPoint,
+    ];
     for (const point of next) {
       const prev = points[points.length - 1];
       if (prev && prev.x === point.x && prev.y === point.y) continue;

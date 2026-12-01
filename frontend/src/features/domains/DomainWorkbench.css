@@ -1,0 +1,63 @@
+/* Floors match domainWorkbenchArrangement.ts: rail 18rem, stage 46rem (columns >= 64rem). */
+.domain-workbench {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  gap: var(--mantine-spacing-md);
+  overflow: hidden;
+}
+
+.domain-workbench__rail,
+.domain-workbench__stage {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.domain-workbench__rail {
+  grid-area: rail;
+}
+
+.domain-workbench__stage {
+  grid-area: stage;
+}
+
+.domain-workbench--columns {
+  grid-template-columns: 18rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "rail stage";
+}
+
+.domain-workbench--columns[data-rail="false"] {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "rail stage";
+}
+
+.domain-workbench--columns[data-rail="false"] .domain-workbench__rail {
+  width: max-content;
+  align-self: start;
+}
+
+.domain-workbench--band {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 16rem) minmax(20rem, 1fr);
+  grid-template-areas:
+    "rail"
+    "stage";
+}
+
+.domain-workbench--band[data-rail="false"] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.domain-workbench--band[data-rail="false"] .domain-workbench__rail {
+  justify-self: start;
+  align-self: center;
+  width: max-content;
+  max-width: 100%;
+  height: auto;
+}

@@ -1,0 +1,1 @@
+"""Business Domain HTTP adapters."""

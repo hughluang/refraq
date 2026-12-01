@@ -288,8 +288,6 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         icon="stack-2",
         routes=ModuleRoutes(
             list="/console/domains",
-            create="/console/domains/new",
-            edit="/console/domains/:id/edit",
             show="/console/domains/:id",
         ),
         actions=ModuleActions(

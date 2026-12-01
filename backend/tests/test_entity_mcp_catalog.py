@@ -30,6 +30,7 @@ _NO_DATA = ["console:access", "tokens:write"]
 
 # Name list is the classification. Every current Entity tool is a read.
 _ENTITY_EXECUTION: dict[str, str] = {
+    "list_domains": "read",
     "list_entities": "read",
     "describe_entity": "read",
     "list_dictionary_codes": "read",
