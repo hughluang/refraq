@@ -291,11 +291,14 @@ def require_subject_view(
     narrow: dict[str, Any] | None = None,
 ) -> Outcome:
     """Refuse until this subject's profile view matches the policy revision."""
-    head, compiled, revision = service._live(entity_id)
+    head = service._require_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    policy = load_policy(head, revision)
+    compiled = compile_policy(policy)
     person = service._person(user_id)
     parsed = service._narrow(person, narrow)
     outcome = subject_outcome(
-        compiled, load_policy(head, revision), person, action=action, narrow=parsed
+        compiled, policy, person, action=action, narrow=parsed
     )
     if outcome.over_limit:
         raise EntityAccessCombinationLimit(

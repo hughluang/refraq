@@ -42,6 +42,10 @@ class SubjectStore(Protocol):
 
     def get_group(self, group_id: str) -> UserGroupRecord | None: ...
 
+    def get_groups_by_ids(self, group_ids: Iterable[str]) -> dict[str, UserGroupRecord]: ...
+
+    def list_all_user_group_ids(self) -> dict[str, tuple[str, ...]]: ...
+
     def create_group(self, record: UserGroupRecord) -> UserGroupRecord: ...
 
     def update_group(self, record: UserGroupRecord) -> UserGroupRecord: ...
@@ -125,6 +129,31 @@ class MemorySubjectStore:
     def get_group(self, group_id: str) -> UserGroupRecord | None:
         with self._lock:
             return self._groups.get(group_id)
+
+    def get_groups_by_ids(self, group_ids: Iterable[str]) -> dict[str, UserGroupRecord]:
+        wanted = set(group_ids)
+        if not wanted:
+            return {}
+        with self._lock:
+            return {
+                group_id: group
+                for group_id in wanted
+                if (group := self._groups.get(group_id)) is not None
+            }
+
+    def list_all_user_group_ids(self) -> dict[str, tuple[str, ...]]:
+        with self._lock:
+            by_user: dict[str, list[UserGroupRecord]] = {}
+            for group_id, user_id in self._members:
+                group = self._groups.get(group_id)
+                if group is not None:
+                    by_user.setdefault(user_id, []).append(group)
+        return {
+            user_id: tuple(
+                group.id for group in sorted(groups, key=_group_sort_key)
+            )
+            for user_id, groups in by_user.items()
+        }
 
     def create_group(self, record: UserGroupRecord) -> UserGroupRecord:
         with self._lock:
@@ -270,6 +299,28 @@ class SqlSubjectStore:
         with session_scope() as session:
             row = session.get(UserGroupRow, group_id)
             return _group(row) if row is not None else None
+
+    def get_groups_by_ids(self, group_ids: Iterable[str]) -> dict[str, UserGroupRecord]:
+        wanted = list(set(group_ids))
+        if not wanted:
+            return {}
+        with session_scope() as session:
+            rows = session.scalars(
+                select(UserGroupRow).where(UserGroupRow.id.in_(wanted))
+            ).all()
+            return {row.id: _group(row) for row in rows}
+
+    def list_all_user_group_ids(self) -> dict[str, tuple[str, ...]]:
+        with session_scope() as session:
+            rows = session.execute(
+                select(UserGroupMemberRow.user_id, UserGroupRow.id)
+                .join(UserGroupRow, UserGroupRow.id == UserGroupMemberRow.group_id)
+                .order_by(UserGroupRow.key, UserGroupRow.id)
+            ).all()
+        by_user: dict[str, list[str]] = {}
+        for user_id, group_id in rows:
+            by_user.setdefault(user_id, []).append(group_id)
+        return {user_id: tuple(group_ids) for user_id, group_ids in by_user.items()}
 
     def create_group(self, record: UserGroupRecord) -> UserGroupRecord:
         try:

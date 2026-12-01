@@ -10,6 +10,7 @@ from backend.admin.subjects.store import get_subject_store
 from backend.admin.user_store import get_user_store
 
 __all__ = [
+    "all_user_group_ids",
     "effective_subject_values",
     "existing_group_ids",
     "existing_user_ids",
@@ -23,6 +24,11 @@ __all__ = [
 def user_group_ids(user_id: str) -> tuple[str, ...]:
     """Ids of the User Groups the User belongs to, by group key."""
     return tuple(group.id for group in user_groups_of(user_id))
+
+
+def all_user_group_ids() -> dict[str, tuple[str, ...]]:
+    """Ids of the User Groups each User belongs to, ordered by group key."""
+    return get_subject_store().list_all_user_group_ids()
 
 
 def effective_subject_values(user_id: str) -> dict[str, tuple[SubjectValue, ...]]:
@@ -49,21 +55,14 @@ def subject_attributes() -> tuple[SubjectAttributeRecord, ...]:
 
 def group_labels(group_ids: Iterable[str]) -> dict[str, str]:
     """Group name per existing User Group id; unknown ids are omitted."""
-    store = get_subject_store()
-    out: dict[str, str] = {}
-    for group_id in set(group_ids):
-        group = store.get_group(group_id)
-        if group is not None:
-            out[group_id] = group.name
-    return out
+    groups = get_subject_store().get_groups_by_ids(group_ids)
+    return {group_id: group.name for group_id, group in groups.items()}
 
 
 def user_labels(user_ids: Iterable[str]) -> dict[str, UserLabel]:
     """Account and display name per existing User id; unknown ids are omitted."""
-    users = get_user_store()
-    out: dict[str, UserLabel] = {}
-    for user_id in set(user_ids):
-        user = users.get_by_id(user_id)
-        if user is not None:
-            out[user_id] = UserLabel(account=user.account, display_name=user.display_name)
-    return out
+    users = get_user_store().get_by_ids(user_ids)
+    return {
+        user_id: UserLabel(account=user.account, display_name=user.display_name)
+        for user_id, user in users.items()
+    }

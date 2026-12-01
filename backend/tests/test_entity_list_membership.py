@@ -32,6 +32,7 @@ SKU = {
     "required": True,
     "unique": True,
     "indexed": False,
+    "business_key": True,
     "description": "SKU code",
     "config": {"max_length": 32},
 }
@@ -261,3 +262,105 @@ def test_narrow_list_does_not_compile_views(
     assert first_body["items"][0]["id"] != second_body["items"][0]["id"]
     assert first_body["items"][0]["current_version"]["table_name"] is None
     assert second_body["items"][0]["current_version"]["table_name"] is None
+
+
+def test_entity_detail_and_versions_compile_once_without_population(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roles = get_role_store()
+    reader_role = create_role(
+        roles,
+        key="detail_reader",
+        name="Detail reader",
+        permissions=["console:access", "entity:read"],
+    )
+    reader = get_user_store().create_user(
+        account="detail-reader",
+        display_name="Detail reader",
+        password_hash=hash_password("secret"),
+        role_id=reader_role.id,
+        status="active",
+    )
+    now = utc_now()
+    target_id, target_attr_id = _publish(client, "detail_target", "Detail target")
+    target_profile = _profile(target_id, "clear", target_attr_id, now)
+    _grant(target_id, target_profile, "user", reader.id, now)
+
+    opened = client.post(f"/entities/{target_id}/versions", json={})
+    assert opened.status_code == 201, opened.text
+
+    for table_name, grant_read in (
+        ("inbound_vis_a", True),
+        ("inbound_vis_b", True),
+        ("inbound_hidden", False),
+    ):
+        created = client.post(
+            "/entities",
+            json={
+                "table_name": table_name,
+                "name": table_name,
+                "description": "Inbound referrer.",
+                "attributes": [
+                    {**SKU, "business_key": True},
+                    {
+                        "name": "target_ref",
+                        "type": "reference",
+                        "required": False,
+                        "unique": False,
+                        "indexed": False,
+                        "description": "Reference to target",
+                        "config": {"target_entity_id": target_id},
+                    },
+                ],
+            },
+        )
+        assert created.status_code == 201, created.text
+        ref_entity = created.json()["entity"]
+        ref_entity_id = ref_entity["id"]
+        ref_version_id = ref_entity["current_version"]["id"]
+        published = client.post(
+            f"/entities/{ref_entity_id}/versions/{ref_version_id}/publish"
+        )
+        assert published.status_code == 201, published.text
+        detail = client.get(f"/entities/{ref_entity_id}/versions/{ref_version_id}")
+        assert detail.status_code == 200, detail.text
+        ref_attr_id = detail.json()["version"]["attributes"][0]["attribute_id"]
+        assert isinstance(ref_attr_id, str) and ref_attr_id
+        if grant_read:
+            ref_profile = _profile(ref_entity_id, "clear", ref_attr_id, now)
+            _grant(ref_entity_id, ref_profile, "user", reader.id, now)
+
+    client.post("/auth/logout")
+    logged_in = client.post(
+        "/auth/login", json={"account": "detail-reader", "password": "secret"}
+    )
+    assert logged_in.status_code == 200, logged_in.text
+
+    def _forbid_population(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("_population must not be called for single-user reads")
+
+    calls: list[tuple[str, int | None]] = []
+    original_load_policy = entity_service.load_policy
+
+    def _spy_load_policy(head, revision, *, people=None):
+        calls.append((head.entity_id, None if people is None else len(people)))
+        return original_load_policy(head, revision, people=people)
+
+    monkeypatch.setattr(access_plan, "_population", _forbid_population)
+    monkeypatch.setattr(entity_service, "load_policy", _spy_load_policy)
+
+    detail = client.get(f"/entities/{target_id}")
+    assert detail.status_code == 200, detail.text
+    inbound = detail.json()["entity"]["inbound_references"]
+    assert [row["table_name"] for row in inbound] == [
+        "inbound_vis_a",
+        "inbound_vis_b",
+    ]
+    assert calls == [(target_id, 1)]
+
+    calls.clear()
+    versions = client.get(f"/entities/{target_id}/versions")
+    assert versions.status_code == 200, versions.text
+    assert versions.json()["total"] == 2
+    assert calls == [(target_id, 1)]
+

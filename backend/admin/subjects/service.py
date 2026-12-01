@@ -258,9 +258,12 @@ def remove_member(
 
 def user_groups_of(user_id: str) -> list[UserGroupRecord]:
     store = get_subject_store()
-    groups = [store.get_group(group_id) for group_id in store.group_ids_of(user_id)]
+    group_ids = store.group_ids_of(user_id)
+    if not group_ids:
+        return []
+    groups = store.get_groups_by_ids(group_ids)
     return sorted(
-        (group for group in groups if group is not None),
+        groups.values(),
         key=lambda group: (group.key, group.id),
     )
 
@@ -439,7 +442,7 @@ def effective_values_of(user_id: str) -> dict[str, list[SubjectValue]]:
     definitions = _definitions_by_id()
     merged: dict[str, list[str]] = {}
     sources = [store.values_for("user", [user_id]).get(user_id, {})]
-    group_ids = sorted(group.id for group in user_groups_of(user_id))
+    group_ids = sorted(store.group_ids_of(user_id))
     group_values = store.values_for("group", group_ids)
     sources.extend(group_values.get(group_id, {}) for group_id in group_ids)
     for stored in sources:

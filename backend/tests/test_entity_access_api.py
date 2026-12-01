@@ -413,3 +413,46 @@ def test_summary_and_preview_project_capabilities_and_identities(
     assert {"type": "user", "id": None, "display_name": "Op"} in identities
     assert any(item["type"] == "role" and item["id"] == subject.role_id for item in identities)
     assert {"type": "group", "id": "grp_sales", "display_name": "Sales"} in identities
+
+
+def test_access_management_endpoints_avoid_ddl_render_and_unused_population(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.entity.access import compiler as access_compiler
+    from backend.entity.access import plan as access_plan
+    from backend.entity.access import service as access_service
+
+    entity_id = _entity()
+    _login(client, "manager")
+
+    ddl_calls = 0
+    pop_calls = 0
+    original_population = access_plan._population
+
+    def _forbid_ddl(*args, **kwargs):
+        nonlocal ddl_calls
+        ddl_calls += 1
+        raise AssertionError("management endpoints must not render view DDL")
+
+    def _counted_population():
+        nonlocal pop_calls
+        pop_calls += 1
+        return original_population()
+
+    monkeypatch.setattr(access_compiler, "compile_policy", _forbid_ddl)
+    monkeypatch.setattr(access_plan, "_population", _counted_population)
+    assert not hasattr(access_service, "compile_policy")
+
+    assert client.get(f"/entities/{entity_id}/access/ladders").status_code == 200
+    assert client.get(f"/entities/{entity_id}/access/profiles").status_code == 200
+    assert client.get(f"/entities/{entity_id}/access/grants").status_code == 200
+    assert client.get(f"/entities/{entity_id}/access/restrictions").status_code == 200
+    assert pop_calls == 0
+
+    summary_res = client.get(f"/entities/{entity_id}/access")
+    assert summary_res.status_code == 200
+    assert pop_calls == 1
+    assert ddl_calls == 0
+
+    people = original_population()
+    assert len(people) >= 1

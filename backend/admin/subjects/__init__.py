@@ -2,6 +2,7 @@
 
 from backend.admin.subjects.ports import bind_dictionary_codes
 from backend.admin.subjects.resolver import (
+    all_user_group_ids,
     effective_subject_values,
     existing_group_ids,
     existing_user_ids,
@@ -13,6 +14,7 @@ from backend.admin.subjects.resolver import (
 from backend.admin.subjects.store import reset_subject_store
 
 __all__ = [
+    "all_user_group_ids",
     "bind_dictionary_codes",
     "effective_subject_values",
     "existing_group_ids",

@@ -7,9 +7,9 @@ from datetime import datetime
 from typing import Any
 
 from backend.admin.subjects import (
+    all_user_group_ids,
     effective_subject_values,
     subject_attributes,
-    user_group_ids,
 )
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
@@ -173,7 +173,12 @@ def load_policy(
     restrictions = tuple(
         _restriction_spec(item) for item in store.restrictions(head.entity_id)
     )
-    people, values = _population() if people is None else _subjects(people)
+    values: dict[str, dict[str, tuple[Any, ...]]]
+    if people is None:
+        people = _population()
+        values = {}
+    else:
+        values = {person.user_id: _values_of(person.user_id) for person in people}
     existing = frozenset(
         item.combo_key for item in store.bindings(head.entity_id) if "," in item.combo_key
     )
@@ -309,26 +314,24 @@ def _restriction_spec(item: RestrictionRecord) -> RestrictionSpec:
     )
 
 
-def _population() -> tuple[tuple[Person, ...], dict[str, dict[str, tuple[Any, ...]]]]:
+def _population() -> tuple[Person, ...]:
     """Subjects a grant or restriction can name, including the System Identity.
 
     The directory list hides that identity by default. This population is the
     set of holders whose shapes must be bound before a summary can say ready.
+    Policy compilation and view DDL rendering do not read per-user subject
+    values, so only the subject identities and group memberships are loaded.
     """
     users, _total = get_user_store().list_users(limit=None, include_system=True)
-    people: list[Person] = []
-    values: dict[str, dict[str, tuple[Any, ...]]] = {}
-    for user in users:
-        groups = user_group_ids(user.id)
-        people.append(Person(user_id=user.id, role_id=user.role_id, group_ids=groups))
-        values[user.id] = _values_of(user.id)
-    return tuple(people), values
-
-
-def _subjects(
-    people: tuple[Person, ...],
-) -> tuple[tuple[Person, ...], dict[str, dict[str, tuple[Any, ...]]]]:
-    return people, {person.user_id: _values_of(person.user_id) for person in people}
+    groups_by_user = all_user_group_ids()
+    return tuple(
+        Person(
+            user_id=user.id,
+            role_id=user.role_id,
+            group_ids=groups_by_user.get(user.id, ()),
+        )
+        for user in users
+    )
 
 
 def _values_of(user_id: str) -> dict[str, tuple[Any, ...]]:
