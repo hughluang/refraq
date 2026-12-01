@@ -6,6 +6,7 @@ from typing import Any
 
 from backend.admin.system_parameters import resolve_int
 from backend.admin.user_store import UserRecord
+from backend.core.pagination import ENTITY_LIST
 from backend.entity.change_log import SOURCE_USER
 from backend.entity.access.compiler import predicate_depends_on_row
 from backend.entity.access.enforce import (
@@ -20,6 +21,11 @@ from backend.entity.access.enforce import (
 )
 from backend.entity.access.membership import readable_entity_ids
 from backend.entity.data.capabilities import ROW_WRITE_LIMIT, upsert_key_for
+from backend.entity.data.discovery import (
+    list_readable_domains,
+    list_readable_entities,
+    readable_inbound_references,
+)
 from backend.entity.data.filters import compile_filters
 from backend.entity.data.head import HeadTarget
 from backend.entity.data.paging import (
@@ -31,7 +37,10 @@ from backend.entity.data.references import (
     resolve_references_for_rows,
     visible_target_titles_for,
 )
-from backend.entity.data.schema import build_schema
+from backend.entity.data.schema import (
+    build_schema,
+    dictionary_codes_for_attribute,
+)
 from backend.entity.data import sql as data_sql
 from backend.entity.data.values import (
     encode_inbound,
@@ -51,8 +60,11 @@ __all__ = [
     "create_row",
     "delete_row",
     "delete_where_rows",
+    "dictionary_codes_for",
     "get_row",
     "get_row_response",
+    "list_readable_domains",
+    "list_readable_entities",
     "query_rows",
     "schema_for",
     "update_row",
@@ -62,7 +74,11 @@ __all__ = [
 
 
 def schema_for(
-    table_name: str, body: dict[str, Any], user: UserRecord
+    table_name: str,
+    body: dict[str, Any],
+    user: UserRecord,
+    *,
+    truncate_codes: bool = True,
 ) -> dict[str, Any]:
     access = begin_data(table_name, user, body, action="read", for_write=False)
     try:
@@ -79,12 +95,98 @@ def schema_for(
             visible_target_titles=visible_target_titles_for(
                 access.target, access.person, visible_ids
             ),
+            truncate_codes=truncate_codes,
         )
         _annotate_schema(schema, access)
+        schema["inbound_references"] = readable_inbound_references(
+            access.target.entity.id, user
+        )
         access.log(row_count=None, outcome_code="ok", verb="schema")
         return schema
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="schema")
+        raise
+
+
+def dictionary_codes_for(
+    table_name: str, body: dict[str, Any], user: UserRecord
+) -> dict[str, Any]:
+    access = begin_data(table_name, user, body, action="read", for_write=False)
+    try:
+        unknown = set(body) - {"attribute", "query_text", "limit", "offset", "narrow"}
+        if unknown:
+            raise EntityRequestInvalid(
+                f"Unknown top-level key(s): {', '.join(sorted(unknown))}"
+            )
+        attribute = body.get("attribute")
+        if not isinstance(attribute, str) or not attribute:
+            raise EntityRequestInvalid("attribute must be a non-empty string")
+        found = next(
+            (attr for attr in access.target.attributes if attr.name == attribute),
+            None,
+        )
+        if found is None:
+            raise EntityRequestInvalid(f"Attribute '{attribute}' was not found")
+        if found.type != "dictionary":
+            raise EntityRequestInvalid(f"Attribute '{attribute}' is not a dictionary")
+
+        query_text = body.get("query_text")
+        if query_text is not None and not isinstance(query_text, str):
+            raise EntityRequestInvalid("query_text must be a string")
+
+        limit_raw = body.get("limit")
+        if limit_raw is None:
+            limit = ENTITY_LIST.default_limit
+        elif (
+            isinstance(limit_raw, bool)
+            or not isinstance(limit_raw, int)
+            or limit_raw < 1
+            or limit_raw > ENTITY_LIST.max_limit
+        ):
+            raise EntityRequestInvalid(
+                f"limit must be an integer between 1 and {ENTITY_LIST.max_limit}"
+            )
+        else:
+            limit = limit_raw
+
+        offset_raw = body.get("offset")
+        if offset_raw is None:
+            offset = 0
+        elif (
+            isinstance(offset_raw, bool)
+            or not isinstance(offset_raw, int)
+            or offset_raw < 0
+        ):
+            raise EntityRequestInvalid("offset must be an integer >= 0")
+        else:
+            offset = offset_raw
+
+        codes = dictionary_codes_for_attribute(found, access.target)
+        if query_text:
+            needle = query_text.casefold()
+            codes = [
+                item
+                for item in codes
+                if needle in str(item["code"]).casefold()
+                or (
+                    isinstance(item.get("label"), str)
+                    and needle in item["label"].casefold()
+                )
+            ]
+        page_items = codes[offset : offset + limit]
+        access.log(
+            row_count=len(page_items),
+            outcome_code="ok",
+            verb="dictionary-codes",
+        )
+        return {
+            "items": page_items,
+            "total": len(codes),
+            "limit": limit,
+            "offset": offset,
+        }
+    except Exception as exc:
+        access.log(row_count=None, outcome_code=_code(exc), verb="dictionary-codes")
         raise
 
 

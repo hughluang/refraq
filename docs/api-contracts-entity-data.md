@@ -35,7 +35,7 @@ Related boundaries:
 3. Not an ISC serving drop-in: no opaque `cursor` / `next_cursor`, no `rows:by-keys`, no message queue. Walks use explicit `after_row_id`. Errors use 422 Problem Details, not serving's 400.
 4. Not the Metadata MCP tool surface. That host does not expose definition, schema, or row verbs and does not open an entity pool. Entity MCP `get_row` and `query_rows` call this service and read through the same Profile Views (`docs/api-contracts-entity-mcp.md`).
 5. Not an authoring surface. The Console data page calls this API to browse rows; Console authoring does not call this API's schema verb.
-6. Not an external entity directory. Integrators learn `table_name` by agreement. Browsing definitions uses `GET /entities?status=serving` and requires `entity:read`; it lists only Entities visible to the caller.
+6. Not a definition authoring directory. Read-only data-plane discovery (`POST /entity-data/domains` and `POST /entity-data/entities`) lists only serving Entities and Business Domains where the caller holds an effective `read` grant under `entity:data_read`. Browsing definitions (including unpublished or ungranted definitions where permitted) uses `GET /entities` under `entity:read`.
 
 ### 2.3 Scale Layering
 
@@ -73,7 +73,8 @@ Missing body, non-JSON, non-object body, or unknown top-level keys (including `c
 | Entity Data API | `/entities/{table_name}/{verb}` (three segments) | Immutable `table_name` only; never falls back to id or physical table name |
 
 - Two path segments under `/entities/{x}` are always the definition surface.
-- Three segments: if the third segment is one of the ten data verbs below, the second segment is `table_name` and the request is this contract. If the third segment is a definition subresource (`classify`, `deprecate`, `versions`, …), the second segment is Entity `id`. The two reserved sets are disjoint; routing tests guard the partition.
+- Three segments: if the third segment is one of the eleven data verbs below, the second segment is `table_name` and the request is this contract. If the third segment is a definition subresource (`classify`, `deprecate`, `versions`, …), the second segment is Entity `id`. The two reserved sets are disjoint; routing tests guard the partition.
+- Discovery endpoints (`POST /entity-data/domains` and `POST /entity-data/entities`) use the `/entity-data/*` prefix and do not take `{table_name}`.
 - Unregistered `table_name` (including a value that looks like an id, a physical table name, or characters outside the stem charset), and a registered `table_name` whose Entity gives the caller no effective grant for the verb's action → `404 ENTITY_NOT_FOUND` with the same `detail` (states lookup by `table_name`). Unknown third segment → `404 HTTP_NOT_FOUND` before authentication. Non-`POST` → `405 HTTP_METHOD_NOT_ALLOWED`.
 - Do not confuse `DELETE /entities/{id}` (delete a never-published definition) with `POST /entities/{table_name}/delete` (delete one row).
 
@@ -81,7 +82,7 @@ Missing body, non-JSON, non-object body, or unknown top-level keys (including `c
 
 | Permission | Covers |
 | --- | --- |
-| `entity:data_read` | `schema`, `get`, `query` |
+| `entity:data_read` | `domains`, `entities`, `schema`, `dictionary-codes`, `get`, `query` |
 | `entity:data_write` | Write verbs additionally require this key |
 
 Write verbs require both `entity:data_read` and `entity:data_write`. Neither is implied by `entity:read` / `entity:write` / `entity:drop_table` / `entity:access_manage`, and the reverse is also false. There is no any-of combination across definition and data keys. Only `super_admin` holds the data keys by default; they are **not** seeded onto `operator`. Other Roles receive them by explicit grant.
@@ -102,7 +103,10 @@ Core logic lives under `backend/entity/data/` (capabilities, head, schema, value
 
 | Verb | Path | Request body | Success | Permission | Entity DB |
 | --- | --- | --- | --- | --- | --- |
+| domains | `POST /entity-data/domains` | `{}` | `200 { "items": […], "uncategorized_entity_count": N }` | `entity:data_read` | no |
+| entities | `POST /entity-data/entities` | `{ domain_id?, include_subdomains?, uncategorized?, query_text?, limit?, offset? }` | `200` Offset Page of readable serving Entities | `entity:data_read` | no |
 | schema | `POST /entities/{table_name}/schema` | `{}` | `200` schema document | `entity:data_read` | no |
+| dictionary-codes | `POST /entities/{table_name}/dictionary-codes` | `{ "attribute": "…", query_text?, limit?, offset? }` | `200` Offset Page of `{ "code", "label", "writable" }` | `entity:data_read` | no |
 | create | `POST /entities/{table_name}/create` | `{ "values": {…} }` | `201 { "row": {…} }` | data_read + data_write | yes |
 | create-many | `POST /entities/{table_name}/create-many` | `{ "items": [ { "values": {…} }, … ] }` length 1–1000 | `201 { "rows": […] }` same order as `items` | data_read + data_write | yes |
 | get | `POST /entities/{table_name}/get` | `{ "row_id": N }` or `{ "business_key": v }` | `200 { "row": {…} }` | `entity:data_read` | yes |
@@ -121,7 +125,7 @@ Body key mutual exclusion → `422 REQUEST_INVALID`: `update` with `filters`; `c
 
 `POST /entities/{table_name}/schema` requires body `{}`.
 
-The attribute set is the caller's shape on the head: only attributes in the caller's compiled shape, never the full head when access control removes columns. It omits draft shapes, a publishing successor, superseded versions, and authoring fields (alignment, Job, physical table name, `inbound_references`, `behind`, and similar). Access additions (`attribute_id`, `presentation`, `writable`, `withheld_field`, `access`) are `docs/api-contracts-entity-access.md` §5.2.
+The attribute set is the caller's shape on the head: only attributes in the caller's compiled shape, never the full head when access control removes columns. It omits draft shapes, a publishing successor, superseded versions, and authoring fields (alignment, Job, physical table name, `behind`, and similar). Access additions (`attribute_id`, `presentation`, `writable`, `withheld_field`, `access`) are `docs/api-contracts-entity-access.md` §5.2. Top-level `inbound_references` lists `[{ "entity_id", "table_name", "entity_name", "attribute", "attribute_display_name" }]` from serving heads whose Entity and referencing attribute are both in the caller's `read` shape.
 
 Lifecycle matches reads: schema `200` if and only if get/query are available; deprecated or missing head → `422`; publishing → `200` with `entity.writable=false`.
 
@@ -182,7 +186,7 @@ Rules:
 - Top-level `business_key` is the head attribute name marked `business_key`, or `null` when the head has none.
 - Top-level `title_attribute` is the Entity's `title_attribute` when that attribute is present in the caller's compiled `attributes` shape and has type `string` or `text`, otherwise `null` (so hidden column names never leak).
 - Attribute objects keep the definition attribute keys (`docs/api-contracts-entity.md` §3.1): `name`, `display_name`, `type`, `required`, `unique`, `indexed`, `business_key`, `description`, `config`.
-- Additional keys: `operators`; `upsert_key` (true when `unique` and type is not `number` or `json`, **including** `boolean`); for `dictionary`, `dictionary` plus `codes` as `[{ "code", "label", "writable" }]`; for `reference`, `target` as on definition reads (`{ entity_id, name, table_name, business_key, title_attribute }`) except that `target.business_key` is the attribute name stored in the head reference snapshot and `target.title_attribute` is filtered to the caller's readable target shape, `target` is `null` when the caller has no effective `read` grant on the target Entity, and `operators` are the operators of the snapshotted target Business Key type (`string` or `integer`). `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible, because the caller is already reading that Entity.
+- Additional keys: `operators`; `upsert_key` (true when `unique` and type is not `number` or `json`, **including** `boolean`); for `dictionary`, `dictionary`, `codes` (at most 50 entries in snapshot order as `[{ "code", "label", "writable" }]`), and `codes_truncated` (`true` when the snapshot has more than 50 codes, otherwise `false`; callers page or search full codes via `POST /entities/{table_name}/dictionary-codes`); for `reference`, `target` as on definition reads (`{ entity_id, name, table_name, business_key, title_attribute }`) except that `target.business_key` is the attribute name stored in the head reference snapshot and `target.title_attribute` is filtered to the caller's readable target shape, `target` is `null` when the caller has no effective `read` grant on the target Entity, and `operators` are the operators of the snapshotted target Business Key type (`string` or `integer`). `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible, because the caller is already reading that Entity.
 - `limits.page_limit_default` stays 50. `limits.page_limit_max` is the effective System Parameter value at read time; 200 in the example is the seed, not a fixed ceiling. Clients must still handle a later parameter change before their query.
 - `limits.row_write_max` is 1000 and is shared by `create-many` and conditional writes.
 

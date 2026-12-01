@@ -14,13 +14,14 @@ from backend.admin.user_store import UserRecord
 from backend.core.time import utc_now
 from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.facts import Person, SubjectAttrFact
-from backend.entity.access.plan import Head, head_from, policy_for_membership
+from backend.entity.access.plan import Head, head_from, load_policy, policy_for_membership
 from backend.entity.access.records import MembershipFacts
 from backend.entity.access.store import get_access_store
 from backend.entity.store import get_entity_store
 
 __all__ = [
     "person_of",
+    "read_shape_names",
     "readable_entity_ids",
 ]
 
@@ -90,3 +91,22 @@ def _can_read(
     compiled = compile_decisions(policy)
     outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
     return bool(outcome.grant_ids)
+
+
+def read_shape_names(entity_id: str, person: Person) -> set[str] | None:
+    """Attribute names in this person's un-narrowed read shape.
+
+    ``None`` means the serving head could not be loaded, so the caller keeps
+    the attribute name of a referrer it can already read.
+    """
+    sources = get_entity_store().membership_sources(frozenset({entity_id}))
+    pair = sources.get(entity_id)
+    if pair is None or pair[1] is None:
+        return None
+    entity, version = pair
+    head = head_from(entity, version)
+    revision = get_access_store().revision(entity_id)
+    policy = load_policy(head, revision, people=(person,))
+    compiled = compile_decisions(policy)
+    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+    return {column.attr.name for column in outcome.columns}
