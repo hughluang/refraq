@@ -5,6 +5,7 @@ from __future__ import annotations
 from backend.core.time import utc_now
 import threading
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -43,6 +44,7 @@ class UserRecord:
 class UserStore(Protocol):
     def count(self) -> int: ...
     def get_by_id(self, user_id: str) -> UserRecord | None: ...
+    def get_by_ids(self, user_ids: Iterable[str]) -> dict[str, UserRecord]: ...
 
     def get_by_account(self, account: str) -> UserRecord | None: ...
     def list_users(
@@ -141,6 +143,17 @@ class MemoryUserStore:
     def get_by_id(self, user_id: str) -> UserRecord | None:
         with self._lock:
             return self._by_id.get(user_id)
+
+    def get_by_ids(self, user_ids: Iterable[str]) -> dict[str, UserRecord]:
+        wanted = set(user_ids)
+        if not wanted:
+            return {}
+        with self._lock:
+            return {
+                user_id: record
+                for user_id in wanted
+                if (record := self._by_id.get(user_id)) is not None
+            }
 
     def get_by_account(self, account: str) -> UserRecord | None:
         with self._lock:
@@ -312,6 +325,14 @@ class SqlUserStore:
         with session_scope() as session:
             row = session.get(UserRow, user_id)
             return _row_to_user(row) if row else None
+
+    def get_by_ids(self, user_ids: Iterable[str]) -> dict[str, UserRecord]:
+        wanted = list(set(user_ids))
+        if not wanted:
+            return {}
+        with session_scope() as session:
+            rows = session.scalars(select(UserRow).where(UserRow.id.in_(wanted))).all()
+            return {row.id: _row_to_user(row) for row in rows}
 
     def get_by_account(self, account: str) -> UserRecord | None:
         with session_scope() as session:

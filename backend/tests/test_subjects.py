@@ -328,3 +328,42 @@ def _user_id(client: TestClient, account: str) -> str:
         if item["account"] == account:
             return item["id"]
     raise AssertionError(account)
+
+
+def test_bulk_subject_resolution_avoids_duplicate_group_queries(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.admin.subjects import (
+        all_user_group_ids,
+        group_labels,
+        user_labels,
+    )
+    from backend.admin.subjects import service as subject_service
+
+    _root(client)
+    ada = _user_id(client, "root")
+    g_b = client.post(
+        "/user-groups",
+        json={"key": "z_team", "name": "Z Team"},
+    ).json()["group"]["id"]
+    g_a = client.post(
+        "/user-groups",
+        json={"key": "a_team", "name": "A Team"},
+    ).json()["group"]["id"]
+    client.put(f"/users/{ada}/groups", json={"group_ids": [g_b, g_a]})
+
+    assert all_user_group_ids()[ada] == (g_a, g_b)
+    assert group_labels([g_a, g_b, "grp_missing"]) == {g_a: "A Team", g_b: "Z Team"}
+    assert set(user_labels([ada, "user_missing"])) == {ada}
+
+    calls = 0
+    original = subject_service.user_groups_of
+
+    def _counted_groups(user_id: str):
+        nonlocal calls
+        calls += 1
+        return original(user_id)
+
+    monkeypatch.setattr(subject_service, "user_groups_of", _counted_groups)
+    effective_subject_values(ada)
+    assert calls == 0

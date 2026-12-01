@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,6 +14,7 @@ from backend.admin.audit import persist_audit_event
 from backend.admin.errors import AuthForbidden
 from backend.admin.role_store import get_role_store
 from backend.admin.subjects import (
+    effective_subject_values,
     existing_group_ids,
     existing_user_ids,
     group_labels,
@@ -28,7 +30,7 @@ from backend.entity.access.compiler import (
     CompiledPolicy,
     Outcome,
     Policy,
-    compile_policy,
+    compile_decisions,
     render_shape,
     subject_outcome,
 )
@@ -116,7 +118,7 @@ _SYSTEM_RETRY_AFTER = timedelta(seconds=60)
 
 
 def summary(entity_id: str) -> dict[str, Any]:
-    head, compiled, revision = _live(entity_id)
+    head, _policy_obj, compiled, revision = _decisions(entity_id)
     return {
         "entity_id": entity_id,
         "head_version_id": None if head.physical is None else head.version_id,
@@ -132,7 +134,7 @@ def summary(entity_id: str) -> dict[str, Any]:
 
 
 def list_ladders(entity_id: str) -> dict[str, Any]:
-    head, _compiled, _revision = _live(entity_id)
+    head = _require_head(entity_id)
     return {"ladders": _ladder_outs(head)}
 
 
@@ -174,13 +176,13 @@ def put_ladder(
         resource_type="entity_access_ladder",
         resource_id=attribute_id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh = _require_head(entity_id)
     ladder = next(item for item in _ladder_outs(fresh) if item["attribute_id"] == attribute_id)
     return {"ladder": ladder, "policy_revision": revision}
 
 
 def list_profiles(entity_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     return {
         "profiles": [
             _profile_out(head, compiled, item) for item in _ordered_profiles(entity_id)
@@ -227,7 +229,7 @@ def create_profile(
         resource_type="entity_access_profile",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {
         "profile": _profile_out(fresh, compiled, record),
         "policy_revision": revision,
@@ -277,7 +279,7 @@ def copy_profile(
         resource_type="entity_access_profile",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {
         "profile": _profile_out(fresh, compiled, record),
         "dropped_columns": dropped,
@@ -286,7 +288,7 @@ def copy_profile(
 
 
 def get_profile(entity_id: str, profile_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     return {"profile": _profile_out(head, compiled, _owned_profile(entity_id, profile_id))}
 
 
@@ -324,7 +326,7 @@ def update_profile(
         resource_type="entity_access_profile",
         resource_id=profile_id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {
         "profile": _profile_out(fresh, compiled, current),
         "policy_revision": revision,
@@ -359,7 +361,7 @@ def delete_profile(
 
 
 def list_grants(entity_id: str, *, limit: int, offset: int) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     ordered = _ordered_grants(entity_id)
     page = ordered[offset : offset + limit]
     return {
@@ -414,12 +416,12 @@ def create_grant(
         resource_type="entity_access_grant",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {"grant": _grant_out(fresh, compiled, record), "policy_revision": revision}
 
 
 def get_grant(entity_id: str, grant_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     return {"grant": _grant_out(head, compiled, _owned_grant(entity_id, grant_id))}
 
 
@@ -468,7 +470,7 @@ def update_grant(
         resource_type="entity_access_grant",
         resource_id=grant_id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {"grant": _grant_out(fresh, compiled, current), "policy_revision": revision}
 
 
@@ -501,7 +503,7 @@ def delete_grant(
 
 
 def list_restrictions(entity_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     return {
         "restrictions": [
             _restriction_out(head, compiled, item)
@@ -550,7 +552,7 @@ def create_restriction(
         resource_type="entity_access_restriction",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {
         "restriction": _restriction_out(fresh, compiled, record),
         "policy_revision": revision,
@@ -558,7 +560,7 @@ def create_restriction(
 
 
 def get_restriction(entity_id: str, restriction_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _live(entity_id)
+    head, compiled, _revision = _rule_checks(entity_id)
     return {
         "restriction": _restriction_out(
             head, compiled, _owned_restriction(entity_id, restriction_id)
@@ -609,7 +611,7 @@ def update_restriction(
         resource_type="entity_access_restriction",
         resource_id=restriction_id,
     )
-    fresh, compiled, _revision = _live(entity_id)
+    fresh, compiled, _revision = _rule_checks(entity_id)
     return {
         "restriction": _restriction_out(fresh, compiled, current),
         "policy_revision": revision,
@@ -662,10 +664,18 @@ def preview(
         raise EntityAccessInvalid(f"unknown user '{user_id}'")
     page_limit_max = resolve_int("entity_page_limit_max").value
     limit = resolve_limit(limit, maximum=page_limit_max)
-    head, compiled, revision = _live(entity_id)
+    head, policy, compiled, revision = _decisions(entity_id)
     person = _person(user_id)
     parsed_narrow = _narrow(person, narrow)
-    policy = _policy(head, revision)
+    policy = replace(
+        policy,
+        subject_values={
+            person.user_id: {
+                key: tuple(items)
+                for key, items in effective_subject_values(person.user_id).items()
+            }
+        },
+    )
     outcome = subject_outcome(
         compiled, policy, person, action="read", narrow=parsed_narrow
     )
@@ -762,10 +772,18 @@ def preview(
     return body
 
 
-def _live(entity_id: str) -> tuple[_Head, CompiledPolicy, int]:
+def _decisions(entity_id: str) -> tuple[_Head, Policy, CompiledPolicy, int]:
     head = _require_head(entity_id)
     revision = get_access_store().revision(entity_id)
-    compiled = compile_policy(_policy(head, revision))
+    policy = _policy(head, revision)
+    compiled = compile_decisions(policy)
+    return head, policy, compiled, revision
+
+
+def _rule_checks(entity_id: str) -> tuple[_Head, CompiledPolicy, int]:
+    head = _require_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    compiled = compile_decisions(_policy(head, revision, people=()))
     return head, compiled, revision
 
 

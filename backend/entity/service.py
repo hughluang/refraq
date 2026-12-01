@@ -33,10 +33,8 @@ from backend.entity.errors import (
 from backend.entity.ids import new_entity_id, new_version_id
 from backend.admin.roles import effective_permissions
 from backend.admin.role_store import get_role_store
-from backend.admin.subjects import user_group_ids
 from backend.admin.user_store import UserRecord
-from backend.entity.access.compiler import compile_policy, subject_outcome
-from backend.entity.access.facts import Person
+from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.plan import load_head, load_policy
 from backend.entity.access.store import get_access_store
@@ -175,6 +173,7 @@ def _project_entity(
     include_inbound: bool,
     user: UserRecord | None = None,
     see_physical: bool | None = None,
+    visible_names: set[str] | None = None,
     assignment: SubjectTags | None = None,
     domain_ref: DomainRef | None = None,
     domain_loaded: bool = False,
@@ -182,8 +181,6 @@ def _project_entity(
 ) -> dict[str, Any]:
     if see_physical is None:
         _visible, see_physical, visible_names = _definition(user, entity.id)
-    else:
-        visible_names = None
     physical = None
     alignment = None
     if current is not None:
@@ -242,32 +239,34 @@ def _definition(
         )
     head = load_head(entity_id)
     revision = get_access_store().revision(entity_id)
-    policy = load_policy(head, revision)
-    compiled = compile_policy(policy)
-    person = Person(
-        user_id=user.id,
-        role_id=user.role_id,
-        group_ids=user_group_ids(user.id),
-    )
+    person = person_of(user)
+    policy = load_policy(head, revision, people=(person,))
+    compiled = compile_decisions(policy)
     outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
     if not outcome.grant_ids and not outcome.over_limit:
         return False, False, set()
     return True, False, {column.attr.name for column in outcome.columns}
 
 
-def _require_visible(user: UserRecord | None, entity_id: str) -> None:
+def _require_visible(
+    user: UserRecord | None, entity_id: str
+) -> tuple[bool, set[str] | None]:
     if user is None:
-        return
-    visible, _physical, _names = _definition(user, entity_id)
+        return True, None
+    visible, see_physical, names = _definition(user, entity_id)
     if not visible:
         raise EntityNotFound()
+    return see_physical, names
 
 
 def _visible_inbound(entity_id: str, user: UserRecord | None) -> list[dict[str, str]]:
     rows = inbound_references_for(get_entity_store(), entity_id)
-    if user is None or _sees_every_definition(user):
+    if not rows or user is None or _sees_every_definition(user):
         return rows
-    return [row for row in rows if _definition(user, row["entity_id"])[0]]
+    visible = readable_entity_ids(
+        [row["entity_id"] for row in rows], person_of(user)
+    )
+    return [row for row in rows if row["entity_id"] in visible]
 
 
 def _project_version(
@@ -276,8 +275,11 @@ def _project_version(
     entity: BusinessEntityRecord,
     include_attributes: bool,
     user: UserRecord | None = None,
+    see_physical: bool | None = None,
+    visible_names: set[str] | None = None,
 ) -> dict[str, Any]:
-    _visible, see_physical, names = _definition(user, entity.id)
+    if see_physical is None:
+        _visible, see_physical, visible_names = _definition(user, entity.id)
     return version_out(
         version,
         entity=entity,
@@ -286,15 +288,22 @@ def _project_version(
             physical_table_name(version, entity.table_name) if see_physical else None
         ),
         alignment=alignment_state(version),
-        attribute_names=None if names is None else frozenset(names),
+        attribute_names=None if visible_names is None else frozenset(visible_names),
     )
 
 
 def get_entity(entity_id: str, *, user: UserRecord | None = None) -> dict[str, Any]:
     entity = require_entity(entity_id)
-    _require_visible(user, entity.id)
+    see_physical, visible_names = _require_visible(user, entity.id)
     current = get_entity_store().current_version(entity.id)
-    payload = _project_entity(entity, current, include_inbound=True, user=user)
+    payload = _project_entity(
+        entity,
+        current,
+        include_inbound=True,
+        user=user,
+        see_physical=see_physical,
+        visible_names=visible_names,
+    )
     enabled, days = live_change_log(entity.id)
     payload["change_log_recording"] = enabled
     if current is not None and current.publish_status == UNPUBLISHED:
@@ -507,7 +516,7 @@ def list_versions(
     entity_id: str, *, limit: int, offset: int, user: UserRecord | None = None
 ) -> tuple[list[dict[str, Any]], int]:
     entity = require_entity(entity_id)
-    _require_visible(user, entity.id)
+    see_physical, visible_names = _require_visible(user, entity.id)
     versions, total = get_entity_store().list_versions(
         entity_id, limit=limit, offset=offset
     )
@@ -517,6 +526,8 @@ def list_versions(
             entity=entity,
             include_attributes=False,
             user=user,
+            see_physical=see_physical,
+            visible_names=visible_names,
         )
         for version in versions
     ], total
@@ -526,13 +537,15 @@ def get_version(
     entity_id: str, version_id: str, *, user: UserRecord | None = None
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
-    _require_visible(user, entity.id)
+    see_physical, visible_names = _require_visible(user, entity.id)
     version = require_version(entity_id, version_id)
     return _project_version(
         version,
         entity=entity,
         include_attributes=True,
         user=user,
+        see_physical=see_physical,
+        visible_names=visible_names,
     )
 
 
@@ -1029,9 +1042,11 @@ def set_entity_domain(
     if domain_id is not None:
         require_domain_exists(domain_id)
     store = get_entity_store()
+    see_physical: bool | None = None
+    visible_names: set[str] | None = None
     if user is not None and not _sees_every_definition(user):
         require_entity(entity_id)
-        _require_visible(user, entity_id)
+        see_physical, visible_names = _require_visible(user, entity_id)
 
     def _audit_assign(session: Any, changed: list[BusinessEntityRecord]) -> None:
         for ent in changed:
@@ -1054,7 +1069,14 @@ def set_entity_domain(
         after=_audit_assign,
     )[0]
     current = store.current_version(entity.id)
-    return _project_entity(entity, current, include_inbound=False, user=user)
+    return _project_entity(
+        entity,
+        current,
+        include_inbound=False,
+        user=user,
+        see_physical=see_physical,
+        visible_names=visible_names,
+    )
 
 
 def set_entity_title_attribute(
@@ -1066,8 +1088,10 @@ def set_entity_title_attribute(
     user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    see_physical: bool | None = None
+    visible_names: set[str] | None = None
     if user is not None and not _sees_every_definition(user):
-        _require_visible(user, entity_id)
+        see_physical, visible_names = _require_visible(user, entity_id)
     if is_deprecated(entity):
         raise EntityDeprecated()
     store = get_entity_store()
@@ -1099,7 +1123,14 @@ def set_entity_title_attribute(
         after=_audit_title,
     )
     current = current_version_of(versions)
-    return _project_entity(updated, current, include_inbound=False, user=user)
+    return _project_entity(
+        updated,
+        current,
+        include_inbound=False,
+        user=user,
+        see_physical=see_physical,
+        visible_names=visible_names,
+    )
 
 
 def bulk_set_entity_domain(
