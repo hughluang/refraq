@@ -6,12 +6,37 @@ from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
 from backend.admin.deps import get_actor_token_id, get_current_user, require_permission
 from backend.admin.user_store import UserRecord
 from backend.entity.access.actor_token import actor_token
 from backend.entity.data import service as data_service
 from backend.entity.errors import EntityRequestInvalid
+from backend.entity.schemas.data import (
+    DictionaryCodesRequest,
+    DictionaryCodesResponse,
+    EntityDataDomainsRequest,
+    EntityDataDomainsResponse,
+    EntityDataEntitiesRequest,
+    EntityDataEntitiesResponse,
+    EntityDataSchemaRequest,
+    EntityDataSchemaResponse,
+)
+
+
+def _request_body_openapi(model: type[BaseModel]) -> dict[str, Any]:
+    """Expose request body schema in OpenAPI while keeping auth-first validation."""
+    return {
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": model.model_json_schema(),
+                }
+            },
+        }
+    }
 
 
 async def _bind_actor_token(
@@ -40,13 +65,57 @@ async def _json_object(request: Request) -> dict[str, Any]:
     return body
 
 
-@router.post("/entities/{table_name}/schema")
+@router.post(
+    "/entity-data/domains",
+    response_model=EntityDataDomainsResponse,
+    openapi_extra=_request_body_openapi(EntityDataDomainsRequest),
+)
+async def http_entity_data_domains(
+    request: Request,
+    user: UserRecord = Depends(require_permission("entity:data_read")),
+) -> dict[str, Any]:
+    return data_service.list_readable_domains(await _json_object(request), user)
+
+
+@router.post(
+    "/entity-data/entities",
+    response_model=EntityDataEntitiesResponse,
+    openapi_extra=_request_body_openapi(EntityDataEntitiesRequest),
+)
+async def http_entity_data_entities(
+    request: Request,
+    user: UserRecord = Depends(require_permission("entity:data_read")),
+) -> dict[str, Any]:
+    return data_service.list_readable_entities(await _json_object(request), user)
+
+
+@router.post(
+    "/entities/{table_name}/schema",
+    response_model=EntityDataSchemaResponse,
+    response_model_exclude_unset=True,
+    openapi_extra=_request_body_openapi(EntityDataSchemaRequest),
+)
 async def http_schema(
     table_name: str,
     request: Request,
     user: UserRecord = Depends(require_permission("entity:data_read")),
 ) -> dict[str, Any]:
     return data_service.schema_for(table_name, await _json_object(request), user)
+
+
+@router.post(
+    "/entities/{table_name}/dictionary-codes",
+    response_model=DictionaryCodesResponse,
+    openapi_extra=_request_body_openapi(DictionaryCodesRequest),
+)
+async def http_dictionary_codes(
+    table_name: str,
+    request: Request,
+    user: UserRecord = Depends(require_permission("entity:data_read")),
+) -> dict[str, Any]:
+    return data_service.dictionary_codes_for(
+        table_name, await _json_object(request), user
+    )
 
 
 @router.post(

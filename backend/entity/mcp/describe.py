@@ -7,17 +7,11 @@ from typing import Any
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import PageBounds
 from backend.domains.api import DomainRef, read_domain_refs_batch
-from backend.entity.access.compiler import compile_decisions, subject_outcome
-from backend.entity.access.facts import Person
-from backend.entity.access.membership import person_of, readable_entity_ids
-from backend.entity.access.plan import head_from, load_policy
-from backend.entity.access.store import get_access_store
+from backend.entity.data.discovery import readable_inbound_references
 from backend.entity.data.service import schema_for
 from backend.entity.errors import EntityRequestInvalid
-from backend.entity.inbound import serving_inbound_references
 from backend.entity.store import get_entity_store
 
-_CODE_CAP = 50
 _CODE_PAGE = PageBounds(default_limit=50, max_limit=200)
 
 
@@ -37,7 +31,7 @@ def dictionary_codes(
     offset: int | None,
 ) -> dict[str, Any]:
     """Offset Page of one visible dictionary attribute's head-snapshot codes."""
-    schema = schema_for(table_name, {}, user)
+    schema = schema_for(table_name, {}, user, truncate_codes=False)
     found = next(
         (item for item in schema["attributes"] if item["name"] == attribute),
         None,
@@ -97,8 +91,8 @@ def _attribute(raw: dict[str, Any]) -> dict[str, Any]:
     if attr.get("type") != "dictionary":
         return attr
     codes = list(attr.get("codes") or [])
-    attr["codes_truncated"] = len(codes) > _CODE_CAP
-    attr["codes"] = [_active_code(item) for item in codes[:_CODE_CAP]]
+    attr["codes_truncated"] = bool(attr.get("codes_truncated"))
+    attr["codes"] = [_active_code(item) for item in codes]
     return attr
 
 
@@ -132,47 +126,10 @@ def _references(attributes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _inbound(entity_id: str, user: UserRecord) -> list[dict[str, str]]:
-    rows = serving_inbound_references(get_entity_store(), entity_id)
-    if not rows:
-        return []
-    person = person_of(user)
-    visible = readable_entity_ids(
-        tuple(row["entity_id"] for row in rows), person
-    )
-    shapes: dict[str, set[str] | None] = {}
-    kept: list[dict[str, str]] = []
-    for row in rows:
-        referrer = row["entity_id"]
-        if referrer not in visible:
-            continue
-        if referrer not in shapes:
-            shapes[referrer] = _read_shape_names(referrer, person)
-        names = shapes[referrer]
-        if names is not None and row["attribute"] not in names:
-            continue
-        kept.append({"table_name": row["table_name"], "attribute": row["attribute"]})
-    return kept
-
-
-def _read_shape_names(entity_id: str, person: Person) -> set[str] | None:
-    """Attribute names in this person's un-narrowed read shape.
-
-    ``None`` means the serving head could not be loaded, so the caller keeps
-    the attribute name of a referrer it can already read.
-    """
-    sources = get_entity_store().membership_sources(frozenset({entity_id}))
-    pair = sources.get(entity_id)
-    if pair is None or pair[1] is None:
-        return None
-    entity, version = pair
-    head = head_from(entity, version)
-    revision = get_access_store().revision(entity_id)
-    policy = load_policy(head, revision, people=(person,))
-    compiled = compile_decisions(policy)
-    outcome = subject_outcome(
-        compiled, policy, person, action="read", narrow=None
-    )
-    return {column.attr.name for column in outcome.columns}
+    return [
+        {"table_name": str(row["table_name"]), "attribute": str(row["attribute"])}
+        for row in readable_inbound_references(entity_id, user)
+    ]
 
 
 def _matches(item: dict[str, Any], needle: str) -> bool:

@@ -21,7 +21,9 @@ from backend.entity.reference_binding import business_key_attr
 from backend.entity.store import EntityStore, get_entity_store
 from backend.entity.validate import TITLE_ATTRIBUTE_TYPES
 
-__all__ = ["build_schema", "visible_title_attribute"]
+__all__ = ["CODE_CAP", "build_schema", "dictionary_codes_for_attribute", "visible_title_attribute"]
+
+CODE_CAP = 50
 
 
 def visible_title_attribute(
@@ -42,6 +44,7 @@ def build_schema(
     page_limit_max: int,
     visible_entity_ids: frozenset[str] | None = None,
     visible_target_titles: dict[str, str | None] | None = None,
+    truncate_codes: bool = True,
 ) -> dict[str, Any]:
     """Assemble the schema document.
 
@@ -51,7 +54,14 @@ def build_schema(
     """
     store = get_entity_store()
     attributes = [
-        _attribute_out(store, attr, target, visible_entity_ids, visible_target_titles)
+        _attribute_out(
+            store,
+            attr,
+            target,
+            visible_entity_ids,
+            visible_target_titles,
+            truncate_codes=truncate_codes,
+        )
         for attr in target.attributes
     ]
     key = business_key_attr(target.attributes)
@@ -93,6 +103,8 @@ def _attribute_out(
     target: HeadTarget,
     visible_entity_ids: frozenset[str] | None,
     visible_target_titles: dict[str, str | None] | None,
+    *,
+    truncate_codes: bool = True,
 ) -> dict[str, Any]:
     payload = attribute_to_dict(attr)
     spec = resolve(attr.type)
@@ -103,8 +115,10 @@ def _attribute_out(
             store, attr, target, visible_entity_ids, visible_target_titles
         )
     if "dictionary" in spec.reads:
+        all_codes = dictionary_codes_for_attribute(attr, target)
         payload["dictionary"] = _dictionary_link(attr)
-        payload["codes"] = _codes_for(attr, target)
+        payload["codes_truncated"] = len(all_codes) > CODE_CAP
+        payload["codes"] = all_codes[:CODE_CAP] if truncate_codes else all_codes
     return payload
 
 
@@ -156,7 +170,9 @@ def _dictionary_link(attr: AttributeRecord) -> dict[str, Any] | None:
     }
 
 
-def _codes_for(attr: AttributeRecord, target: HeadTarget) -> list[dict[str, Any]]:
+def dictionary_codes_for_attribute(
+    attr: AttributeRecord, target: HeadTarget
+) -> list[dict[str, Any]]:
     snapshot = target.head.dictionary_snapshots.get(attr.name)
     if not isinstance(snapshot, dict):
         return []
