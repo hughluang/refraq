@@ -439,3 +439,15 @@ def test_gtid_lineage_requires_gtid_set_in_mysql_evidence():
 def test_replacement_baseline_keys_are_engine_specific_and_always_prove_connect_and_kafka(code):
     keys = registered(code).baseline_keys
     assert {"connect", "kafka", "task_running"} <= keys and code in keys
+
+
+def test_capture_precheck_specs_match_registered_engines_and_are_acyclic():
+    from backend.metadata.capture.precheck import ENGINE_PRECHECK_SPECS, topological_fact_order
+
+    assert set(ENGINE_PRECHECK_SPECS) == CAPTURE_ENGINE_CODES
+    for code, spec in ENGINE_PRECHECK_SPECS.items():
+        order = topological_fact_order(spec)
+        assert len(order) == len(spec.facts), code
+        assert set(spec.stage_keys("connectivity")) >= {"endpoint_connection", "catalog_scope"}
+        assert spec.stage_keys("changelog"), code
+        assert spec.permission_keys, code

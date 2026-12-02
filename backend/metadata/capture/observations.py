@@ -105,6 +105,17 @@ def read_outcome(connection, sql, params=None):
         return None, False
 
 
+def pg_publication_qualifies(puballtables, pubinsert, pubupdate, pubdelete, pubtruncate) -> bool:
+    """True when a PostgreSQL publication covers explicit tables for all DML and truncate."""
+    return (
+        puballtables is False
+        and pubinsert is True
+        and pubupdate is True
+        and pubdelete is True
+        and pubtruncate is True
+    )
+
+
 def pg_column_coverage_failed(filtered, published_columns, live_columns, has_generated):
     """True when a published table is not the full live column set the profile requires."""
     return (filtered is not False or has_generated is not False

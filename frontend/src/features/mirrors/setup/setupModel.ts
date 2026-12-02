@@ -1,4 +1,4 @@
-import type { SetupStep } from "./setupLinks";
+import { SETUP_STEPS, type SetupStep } from "./setupLinks";
 
 export type SetupCommand = {
   argv: string[];
@@ -220,6 +220,9 @@ export function instructionVariables(t: Translate, selection: SetupSelection) {
   const commands = Object.fromEntries(Object.entries(guide.commands).map(([name, command]) => [name, shellCommand(guide.compose_service, command, selection.site)]));
   const missing = collectPlaceholders({ config, setting, commands });
   const siteValues = Object.entries(selection.site).map(([key, value]) => `${key}=${value}`).join(", ");
+  const totalInputs = guide.site_inputs.length;
+  const filledInputs = guide.site_inputs.filter(input => Boolean(selection.site[input.token])).length;
+  const remainingInputs = Math.max(0, totalInputs - filledInputs);
   return {
     vars: {
       source: selection.sourceName || t("mirrorSetup.noSource"),
@@ -253,6 +256,10 @@ export function instructionVariables(t: Translate, selection: SetupSelection) {
       nativeTypes: guide.runtime.native_types.join(", "),
       siteValues: siteValues || t("mirrorSetup.noneMissing"),
       missing: missing.join(", ") || t("mirrorSetup.noneMissing"),
+      filledInputs,
+      totalInputs,
+      remainingInputs,
+      missingCount: missing.length,
     },
     config,
     setting,
@@ -287,9 +294,156 @@ export function agentInstruction(t: Translate, selection: SetupSelection) {
   return lines.filter(line => line !== "").join("\n");
 }
 
-export function stepCommand(step: SetupStep, commands: Record<string, string>, setting: string) {
-  if (step === "target") return [commands.bootstrap, setting].filter(Boolean).join("\n\n");
-  if (step === "config") return commands.directories ?? "";
-  if (step === "runtime") return [commands.check, commands.start].filter(Boolean).join("\n");
-  return "";
+export type SiteInputMeta = {
+  originTagKey: string;
+  placeholder: string;
+};
+
+const DEFAULT_INPUT_META: SiteInputMeta = {
+  originTagKey: "mirrorSetup.originTag.customName",
+  placeholder: "",
+};
+
+const SITE_INPUT_META: Record<string, SiteInputMeta> = {
+  KAFKA_BOOTSTRAP_SERVERS: {
+    originTagKey: "mirrorSetup.originTag.opsHostPort",
+    placeholder: "kafka-1.internal:9093,kafka-2.internal:9093",
+  },
+  CONNECT_ORIGIN: {
+    originTagKey: "mirrorSetup.originTag.opsHttps",
+    placeholder: "https://connect.internal:8443",
+  },
+  CONNECTOR_NAME: {
+    originTagKey: "mirrorSetup.originTag.customName",
+    placeholder: "sales-cdc",
+  },
+  TOPIC_PREFIX: {
+    originTagKey: "mirrorSetup.originTag.customName",
+    placeholder: "refraq.sales",
+  },
+  GATEWAY_ORIGIN: {
+    originTagKey: "mirrorSetup.originTag.opsHttps",
+    placeholder: "https://evidence-gateway.internal",
+  },
+  RECEIPT_OBSERVER_ORIGIN: {
+    originTagKey: "mirrorSetup.originTag.opsHttps",
+    placeholder: "https://receipt-observer.internal",
+  },
+  NOTIFICATION_OBSERVER_ORIGIN: {
+    originTagKey: "mirrorSetup.originTag.opsHttps",
+    placeholder: "https://notification-observer.internal",
+  },
+  RUNTIME_INSTANCE_ID: {
+    originTagKey: "mirrorSetup.originTag.customName",
+    placeholder: "capture-runtime-01",
+  },
+  CONFIG_DIRECTORY: {
+    originTagKey: "mirrorSetup.originTag.hostPath",
+    placeholder: "/etc/refraq/capture",
+  },
+};
+
+export const STEP_INPUT_TOKENS: Partial<Record<SetupStep, readonly string[]>> = {
+  transport: ["KAFKA_BOOTSTRAP_SERVERS", "CONNECT_ORIGIN", "CONNECTOR_NAME", "TOPIC_PREFIX"],
+  gateway: ["GATEWAY_ORIGIN"],
+  config: ["RUNTIME_INSTANCE_ID", "CONFIG_DIRECTORY"],
+};
+
+export const GATEWAY_OBSERVER_TOKENS: readonly string[] = [
+  "RECEIPT_OBSERVER_ORIGIN",
+  "NOTIFICATION_OBSERVER_ORIGIN",
+];
+
+export function siteInputMeta(token: string): SiteInputMeta {
+  return SITE_INPUT_META[token] ?? DEFAULT_INPUT_META;
+}
+
+export function stepSiteInputs(guide: SetupGuide, step: SetupStep) {
+  const tokens = STEP_INPUT_TOKENS[step] ?? [];
+  const byToken = new Map(guide.site_inputs.map(item => [item.token, item]));
+  return tokens.flatMap(token => {
+    const item = byToken.get(token);
+    return item ? [item] : [];
+  });
+}
+
+export function gatewayObserverInputs(guide: SetupGuide) {
+  const byToken = new Map(guide.site_inputs.map(item => [item.token, item]));
+  return GATEWAY_OBSERVER_TOKENS.flatMap(token => {
+    const item = byToken.get(token);
+    return item ? [item] : [];
+  });
+}
+
+export function stepInputStats(guide: SetupGuide, site: Record<string, string>, step: SetupStep) {
+  const inputs = stepSiteInputs(guide, step);
+  const total = inputs.length;
+  const filled = inputs.filter(item => Boolean(site[item.token])).length;
+  return { filled, total };
+}
+
+export function resolveActiveStep(rawStep: string, steps: readonly string[]): SetupStep {
+  if (rawStep && steps.includes(rawStep) && (SETUP_STEPS as readonly string[]).includes(rawStep)) {
+    return rawStep as SetupStep;
+  }
+  return "source";
+}
+
+export function transportPreview(selection: SetupSelection): string {
+  const site = selection.site;
+  const connectOrigin = site.CONNECT_ORIGIN || "<CONNECT_ORIGIN>";
+  const connectorName = site.CONNECTOR_NAME || "<CONNECTOR_NAME>";
+  const bootstrap = site.KAFKA_BOOTSTRAP_SERVERS || "<KAFKA_BOOTSTRAP_SERVERS>";
+  const topicPrefix = site.TOPIC_PREFIX || "<TOPIC_PREFIX>";
+  const firstTable = selection.tables[0] || "<QUALIFIED_TABLE>";
+  const partition = selection.guide.transport.data_partition;
+  const config = runtimeConfig(selection);
+  const firstSource = config.sources[0] as Record<string, unknown> | undefined;
+  const dir = site.CONFIG_DIRECTORY || "<CONFIG_DIRECTORY>";
+  const connectTls = firstSource?.connect_tls ?? {
+    origin: connectOrigin,
+    ca_file: `${dir}/ca.pem`,
+    cert_file: `${dir}/client.pem`,
+    key_file: `${dir}/client.key`,
+  };
+  return [
+    `Connect status: ${connectOrigin}/connectors/${connectorName}/status`,
+    `Kafka bootstrap: ${bootstrap}`,
+    `Schema history topic: ${topicPrefix}.schema`,
+    `Data topic example: ${topicPrefix}.${firstTable} (partition ${partition})`,
+    "",
+    "connect_tls:",
+    JSON.stringify(connectTls, null, 2),
+  ].join("\n");
+}
+
+export function gatewayPreview(selection: SetupSelection): string {
+  const config = runtimeConfig(selection);
+  const firstSource = config.sources[0] as Record<string, unknown> | undefined;
+  const dir = selection.site.CONFIG_DIRECTORY || "<CONFIG_DIRECTORY>";
+  const gatewayOrigin = selection.site.GATEWAY_ORIGIN || "<GATEWAY_ORIGIN>";
+  const signalsTls = firstSource?.signals_tls ?? {
+    origin: gatewayOrigin,
+    ca_file: `${dir}/ca.pem`,
+    cert_file: `${dir}/client.pem`,
+    key_file: `${dir}/client.key`,
+  };
+  const signingTrust = firstSource?.signing_trust ?? {
+    public_key_files: { "<SIGNING_KEY_ID>": `${dir}/gateway.pub` },
+    issuer: "<SIGNING_ISSUER>",
+    audience: "<SIGNING_AUDIENCE>",
+  };
+  return JSON.stringify({ signals_tls: signalsTls, signing_trust: signingTrust }, null, 2);
+}
+
+export function directoryTreePreview(site: Record<string, string>): string {
+  const root = `${site.CONFIG_DIRECTORY || "<CONFIG_DIRECTORY>"}/`;
+  return [
+    root,
+    "├── runtime.json",
+    "├── management_database_url",
+    "├── state/",
+    "├── credentials/",
+    "└── ca.pem · client.pem · client.key · gateway.pub",
+  ].join("\n");
 }

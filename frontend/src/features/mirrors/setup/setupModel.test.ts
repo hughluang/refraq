@@ -2,8 +2,9 @@ import { expect, it } from "vitest";
 import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
 import {
-  acceptedSite, agentInstruction, httpsOrigin, instructionVariables, runtimeConfig, shellCommand,
-  type SetupGuide, type SetupSelection, type Translate,
+  acceptedSite, agentInstruction, directoryTreePreview, gatewayPreview, httpsOrigin,
+  instructionVariables, resolveActiveStep, runtimeConfig, shellCommand, stepInputStats,
+  stepSiteInputs, transportPreview, type SetupGuide, type SetupSelection, type Translate,
 } from "./setupModel";
 
 const patterns = {
@@ -137,4 +138,47 @@ it("keeps deploy-and-connect copy aligned and only interpolates known facts", ()
     expect(tokens(english[key])).toEqual(tokens(chinese[key]));
     for (const token of tokens(english[key])) expect(known.has(token)).toBe(true);
   }
+});
+
+it("resolves active step and builds live previews for transport, gateway, and directory tree", () => {
+  const projected = guide("postgresql");
+  expect(resolveActiveStep("gateway", projected.steps)).toBe("gateway");
+  expect(resolveActiveStep("unknown", projected.steps)).toBe("source");
+  expect(resolveActiveStep("", projected.steps)).toBe("source");
+
+  expect(directoryTreePreview({})).toContain("<CONFIG_DIRECTORY>/");
+  const tree = directoryTreePreview({ CONFIG_DIRECTORY: "/etc/refraq/capture" });
+  expect(tree).toContain("/etc/refraq/capture/");
+  expect(tree).toContain("runtime.json");
+  expect(tree).toContain("management_database_url");
+  expect(tree).toContain("state/");
+  expect(tree).toContain("credentials/");
+  expect(tree).toContain("ca.pem · client.pem · client.key · gateway.pub");
+
+  const sel = selection("postgresql", {
+    CONNECT_ORIGIN: "https://connect.internal:8443",
+    CONNECTOR_NAME: "sales-cdc",
+    KAFKA_BOOTSTRAP_SERVERS: "kafka-1.internal:9093",
+    TOPIC_PREFIX: "refraq.sales",
+    GATEWAY_ORIGIN: "https://gateway.internal",
+  }, { host: "db.example", port: 5432, database: "app" });
+
+  const tp = transportPreview(sel);
+  expect(tp).toContain("https://connect.internal:8443/connectors/sales-cdc/status");
+  expect(tp).toContain("kafka-1.internal:9093");
+  expect(tp).toContain("refraq.sales.schema");
+  expect(tp).toContain("refraq.sales.public.orders (partition 0)");
+  expect(tp).toContain("connect_tls:");
+
+  const gp = gatewayPreview(sel);
+  expect(gp).toContain("signals_tls");
+  expect(gp).toContain("https://gateway.internal");
+
+  expect(stepSiteInputs(projected, "transport").map(item => item.token)).toEqual([
+    "KAFKA_BOOTSTRAP_SERVERS",
+    "CONNECTOR_NAME",
+    "TOPIC_PREFIX",
+  ]);
+  expect(stepInputStats(projected, sel.site, "transport")).toEqual({ filled: 3, total: 3 });
+  expect(stepInputStats(projected, {}, "gateway")).toEqual({ filled: 0, total: 1 });
 });

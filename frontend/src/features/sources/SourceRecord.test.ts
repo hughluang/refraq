@@ -28,8 +28,6 @@ const deleteSourceMembership = vi.hoisted(() => vi.fn());
 const userSearch = vi.hoisted(() => vi.fn());
 const testStored = vi.hoisted(() => vi.fn());
 const testDraft = vi.hoisted(() => vi.fn());
-const checkStored = vi.hoisted(() => vi.fn());
-const checkDraft = vi.hoisted(() => vi.fn());
 const getSourceAccess = vi.hoisted(() => vi.fn());
 const getAccessSchema = vi.hoisted(() => vi.fn());
 const createSource = vi.hoisted(() => vi.fn());
@@ -48,8 +46,6 @@ vi.mock("@/features/sources/api/sources", () => ({
   listSources: (...args: unknown[]) => listSources(...args),
   testSource: (...args: unknown[]) => testStored(...args),
   testSourceDraft: (...args: unknown[]) => testDraft(...args),
-  checkCapture: (...args: unknown[]) => checkStored(...args),
-  checkCaptureDraft: (...args: unknown[]) => checkDraft(...args),
 }));
 
 vi.mock("@/features/sources/api/memberships", () => ({
@@ -207,8 +203,6 @@ describe("SourceRecord", () => {
     userSearch.mockResolvedValue([{ id: "usr_ada", name: "Ada", key: "ada" }]);
     testStored.mockReset();
     testDraft.mockReset();
-    checkStored.mockReset();
-    checkDraft.mockReset();
     getSourceAccess.mockReset();
     getAccessSchema.mockReset();
     createSource.mockReset();
@@ -411,52 +405,22 @@ describe("SourceRecord", () => {
     },
   );
 
-  it("retains capture credentials by default without loading a capture secret", async () => {
+  it("shows read-only capture credential state and links to Mirror Setup without overlapping capture actions", async () => {
     getSource.mockResolvedValue({ source: { ...LEDGER, capture_credential_set: true, capture_state: "configured", schedule_timezone: "Asia/Tokyo" } });
     patchSource.mockResolvedValue({ source: LEDGER });
     await renderRecord({ mode: "edit", sourceId: "src_1" });
 
     expect(await screen.findByText("Asia/Tokyo")).toBeTruthy();
     expect(screen.getByText("Capture credential")).toBeTruthy();
+    expect(screen.getByText("Configured")).toBeTruthy();
+    expect(screen.getByRole("link", { name: copy["mirrorSetup.openStep"] }).getAttribute("href")).toBe("/console/mirrors/setup?source_id=src_1&step=source");
     expect(screen.queryByLabelText(/^Capture password/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set capture credential" })).toBeNull();
+    expect(screen.queryByRole("button", { name: copy["sources.precheck.check"] })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
     await waitFor(() => expect(patchSource).toHaveBeenCalled());
     expect(patchSource.mock.calls[0][1]).not.toHaveProperty("capture_credential");
     expect(getSourceAccess).not.toHaveBeenCalled();
-  });
-
-  it("replaces capture credentials explicitly and clears the drafts after save", async () => {
-    patchSource.mockResolvedValue({ source: { ...LEDGER, capture_credential_set: true } });
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
-    const username = screen.getByLabelText(/^Capture username/) as HTMLInputElement;
-    const password = screen.getByLabelText(/^Capture password/) as HTMLInputElement;
-    expect(username.value).toBe("");
-    expect(password.value).toBe("");
-    fireEvent.change(username, { target: { value: " capture-user " } });
-    fireEvent.change(password, { target: { value: " replacement-value " } });
-    fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
-    await waitFor(() => expect(patchSource).toHaveBeenCalledWith("src_1", expect.objectContaining({
-      capture_credential: { username: " capture-user ", password: " replacement-value " },
-    })));
-    await waitFor(() => expect(screen.queryByLabelText(/^Capture password/)).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: "Replace capture credential" }));
-    expect((screen.getByLabelText(/^Capture username/) as HTMLInputElement).value).toBe("");
-    expect((screen.getByLabelText(/^Capture password/) as HTMLInputElement).value).toBe("");
-  });
-
-  it("clears capture explicitly and retains it again on the next save", async () => {
-    getSource.mockResolvedValue({ source: { ...LEDGER, capture_credential_set: true } });
-    patchSource.mockResolvedValue({ source: { ...LEDGER, capture_credential_set: false } });
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Clear capture credential" }));
-    fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
-    await waitFor(() => expect(patchSource).toHaveBeenCalledWith("src_1", expect.objectContaining({ capture_credential: null })));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Clear capture credential" })).toBeNull());
-    fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
-    await waitFor(() => expect(patchSource).toHaveBeenCalledTimes(2));
-    expect(patchSource.mock.calls[1][1]).not.toHaveProperty("capture_credential");
   });
 
   it("replaces the loaded snapshot window when only its end changes", async () => {
@@ -496,22 +460,7 @@ describe("SourceRecord", () => {
     await waitFor(() => expect(patchSource).toHaveBeenCalledWith("src_1", expect.objectContaining({ snapshot_window: null })));
   });
 
-  it("requires both capture fields and preserves the draft when scope locking rejects save", async () => {
-    patchSource.mockRejectedValue(new ApiError(409, "SOURCE_CAPTURE_SCOPE_LOCKED", "Capture scope is locked"));
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
-    fireEvent.change(screen.getByLabelText(/^Capture username/), { target: { value: "capture-user" } });
-    fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
-    expect(await screen.findByText("Required")).toBeTruthy();
-    expect(patchSource).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText(/^Capture password/, { selector: "input" }), { target: { value: "draft-value" } });
-    fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect((screen.getByLabelText(/^Capture password/, { selector: "input" }) as HTMLInputElement).value).toBe("draft-value");
-  });
-
-  it("creates with a separate capture credential and an any-time window", async () => {
+  it("creates with an any-time window without capture credentials", async () => {
     const prior = window.location;
     const locationReplace = vi.fn();
     Object.defineProperty(window, "location", { configurable: true, value: { ...prior, replace: locationReplace } });
@@ -522,256 +471,13 @@ describe("SourceRecord", () => {
       fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "Ledger" } });
       fireEvent.click(screen.getByRole("button", { name: "Show capture settings" }));
       expect(screen.getByText(copy["sources.capture.timezonePending"])).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
-      fireEvent.change(screen.getByLabelText(/^Capture username/), { target: { value: "capture-user" } });
-      fireEvent.change(screen.getByLabelText(/^Capture password/), { target: { value: "draft-value" } });
       fireEvent.click(screen.getByRole("button", { name: copy["common.save"] }));
       await waitFor(() => expect(locationReplace).toHaveBeenCalledWith("/console/sources/src_1/edit"));
-      expect(createSource).toHaveBeenCalledWith(expect.objectContaining({ capture_credential: { username: "capture-user", password: "draft-value" }, snapshot_window: null, access: {} }));
-      expect(screen.queryByLabelText(/^Capture password/)).toBeNull();
+      expect(createSource).toHaveBeenCalledWith(expect.objectContaining({ snapshot_window: null, access: {} }));
+      expect(createSource.mock.calls[0][0]).not.toHaveProperty("capture_credential");
     } finally {
       Object.defineProperty(window, "location", { configurable: true, value: prior });
     }
-  });
-
-  it("checks a stored source without a capture secret and sends a draft capture login when replacing", async () => {
-    checkStored.mockResolvedValue({
-      ok: true,
-      credential: "stored",
-      stages: [
-        { key: "connectivity", status: "pass", items: [] },
-        { key: "privileges", status: "pass", items: [] },
-        { key: "changelog", status: "pass", items: [{ key: "wal_level", result: "pass" }] },
-        { key: "tables", status: "pass", items: [], tables: { total: 0, truncated: false, limit: 200, items: [] } },
-      ],
-    });
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    await waitFor(() => expect(checkStored).toHaveBeenCalledWith("src_1", {}));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(copy["sources.precheck.advisory"])).toBeTruthy();
-    expect(within(dialog).getByText(copy["sources.precheck.credential.stored"])).toBeTruthy();
-    expect(within(dialog).getByRole("list", { name: copy["sources.precheck.stages"] })).toBeTruthy();
-    expect(within(dialog).queryByText(copy["sources.precheck.tables.none"])).toBeNull();
-    expect(within(dialog).queryByText(copy["sources.precheck.item.wal_level"])).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: /Table capture/ }));
-    expect(within(dialog).getByText(copy["sources.precheck.tables.none"])).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: copy["form.dialog.close"] }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.queryByText(copy["sources.precheck.advisory"])).toBeNull();
-    expect(checkStored).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    expect(checkStored).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByText("Required").length).toBeGreaterThan(0);
-    fireEvent.change(screen.getByLabelText(/^Capture username/, { selector: "input" }), { target: { value: "capture-user" } });
-    fireEvent.change(screen.getByLabelText(/^Capture password/, { selector: "input" }), { target: { value: "draft-value" } });
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    await waitFor(() => expect(checkStored).toHaveBeenLastCalledWith("src_1", {
-      capture_credential: { username: "capture-user", password: "draft-value" },
-    }));
-    const again = await screen.findByRole("dialog");
-    expect(within(again).queryByText(copy["sources.precheck.item.wal_level"])).toBeNull();
-    expect(within(again).queryByText(copy["sources.precheck.tables.none"])).toBeNull();
-  });
-
-  it("renders capture check failures and keeps the button off a read-only source", async () => {
-    checkStored.mockResolvedValue({
-      ok: true,
-      credential: "access",
-      stages: [
-        { key: "connectivity", status: "pass", items: [] },
-        { key: "privileges", status: "pass", items: [] },
-        {
-          key: "changelog",
-          status: "fail",
-          items: [
-            { key: "wal_level", result: "fail", observed: "replica", action: "set_wal_level" },
-            { key: "retention", result: "blocked", blocked_by: "wal_level" },
-          ],
-        },
-        {
-          key: "tables",
-          status: "fail",
-          items: [],
-          tables: {
-            total: 3,
-            truncated: true,
-            limit: 200,
-            items: [
-              { name: "public.orders", result: "fail", cause: "schema", observed: "unpublished" },
-              { name: "public.customers", result: "pass" },
-            ],
-          },
-        },
-      ],
-    });
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(copy["sources.precheck.item.wal_level"])).toBeTruthy();
-    expect(within(dialog).getByText(copy["sources.precheck.action.set_wal_level"])).toBeTruthy();
-    expect(within(dialog).getByText(copy["sources.precheck.note.access_credential"])).toBeTruthy();
-    expect(within(dialog).queryByText(copy["sources.precheck.item.retention"])).toBeNull();
-    expect(within(dialog).queryByText("public.orders")).toBeNull();
-    expect(within(dialog).queryByText("public.customers")).toBeNull();
-    expect(within(dialog).getByText("1 failing, 0 blocked, 1 passing")).toBeTruthy();
-    expect(within(dialog).getByText("Checked 2 of 3 tables, in name order")).toBeTruthy();
-    expect(within(dialog).getByRole("list", { name: copy["sources.precheck.tables.causes"] })).toBeTruthy();
-    const unpublished = within(dialog).getByRole("button", { name: /Capture shape/ });
-    expect(unpublished.textContent).toContain("Observed: unpublished");
-    expect(unpublished.textContent).toContain("1 tables");
-    fireEvent.click(within(dialog).getByRole("button", { name: "1 blocked by an earlier condition" }));
-    expect(within(dialog).getByText(copy["sources.precheck.item.retention"])).toBeTruthy();
-    expect(within(dialog).getByText("Blocked by WAL level")).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Show table details (2)" }));
-    expect(within(dialog).getByText("public.orders")).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Pass (1)" }));
-    expect(within(dialog).getByText("public.customers")).toBeTruthy();
-    expect(within(dialog).queryByText("public.orders")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("radio", { name: "All (2)" }));
-    expect(within(dialog).getByText("public.orders")).toBeTruthy();
-    expect(within(dialog).getByText("public.customers")).toBeTruthy();
-    cleanup();
-
-    getSource.mockResolvedValue({ source: { ...LEDGER, can_write: false } });
-    await renderRecord({ mode: "show", sourceId: "src_1" });
-    expect(await screen.findByRole("heading", { name: "Ledger" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: copy["sources.precheck.check"] })).toBeNull();
-  });
-
-  it("sends the draft access when checking a source that has not been saved", async () => {
-    checkDraft.mockResolvedValue({
-      ok: false,
-      code: "SOURCE_CAPTURE_CHECK_FAILED",
-      stages: [
-        {
-          key: "connectivity",
-          status: "fail",
-          items: [
-            { key: "endpoint_connection", result: "fail", action: "connect_failed" },
-            { key: "catalog_scope", result: "blocked", blocked_by: "endpoint_connection" },
-          ],
-        },
-        { key: "privileges", status: "blocked", blocked_by: "endpoint_connection", items: [] },
-        {
-          key: "changelog",
-          status: "blocked",
-          blocked_by: "endpoint_connection",
-          items: [{ key: "wal_level", result: "blocked", blocked_by: "endpoint_connection" }],
-        },
-        {
-          key: "tables",
-          status: "blocked",
-          blocked_by: "endpoint_connection",
-          items: [],
-          tables: { total: 0, truncated: false, limit: 200, items: [] },
-        },
-      ],
-    });
-    await renderRecord({ mode: "create" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    notify.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    await waitFor(() => expect(checkDraft).toHaveBeenCalledWith({ engine: "postgresql", access: {} }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(copy["sources.precheck.failed"])).toBeTruthy();
-    expect(within(dialog).getByText(copy["sources.precheck.action.connect_failed"])).toBeTruthy();
-    expect(within(dialog).queryByText(copy["sources.precheck.item.wal_level"])).toBeNull();
-    expect(within(dialog).queryByText(copy["sources.precheck.item.catalog_scope"])).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "1 blocked by an earlier condition" }));
-    expect(within(dialog).getByText(copy["sources.precheck.item.catalog_scope"])).toBeTruthy();
-    expect(within(dialog).getByText("Blocked by Server connection")).toBeTruthy();
-    expect(notify).not.toHaveBeenCalled();
-  });
-
-  it("groups table capture results and keeps the detail list paged", async () => {
-    const failing = Array.from({ length: 11 }, (_, index) => ({
-      name: `public.table_${String(index + 1).padStart(2, "0")}`,
-      result: "fail" as const,
-      cause: "schema" as const,
-      observed: "unpublished",
-    }));
-    checkStored.mockResolvedValue({
-      ok: true,
-      credential: "stored",
-      stages: [
-        { key: "connectivity", status: "pass", items: [] },
-        { key: "privileges", status: "pass", items: [] },
-        { key: "changelog", status: "pass", items: [] },
-        {
-          key: "tables",
-          status: "fail",
-          items: [],
-          tables: {
-            total: 15,
-            truncated: false,
-            limit: 200,
-            items: [
-              ...failing,
-              { name: "public.secret", result: "fail", cause: "permission", observed: "select=0" },
-              { name: "public.mystery", result: "fail", cause: "schema", observed: "name_rejected" },
-              { name: "public.held", result: "blocked", blocked_by: "wal_level" },
-              { name: "public.quiet", result: "pass" },
-            ],
-          },
-        },
-      ],
-    });
-    await renderRecord({ mode: "edit", sourceId: "src_1" });
-    fireEvent.click(await screen.findByRole("button", { name: "Show capture settings" }));
-    fireEvent.click(screen.getByRole("button", { name: copy["sources.precheck.check"] }));
-    const dialog = await screen.findByRole("dialog");
-
-    expect(within(dialog).queryByText("public.table_01")).toBeNull();
-    expect(within(dialog).getByText("13 failing, 1 blocked, 1 passing")).toBeTruthy();
-    const causes = within(dialog).getByRole("list", { name: copy["sources.precheck.tables.causes"] });
-    const grouped = within(causes).getAllByRole("listitem").map((item) => item.textContent ?? "");
-    expect(grouped[0]).toContain("Capture shape");
-    expect(grouped[0]).toContain("11 tables");
-    expect(grouped[1]).toContain("Read permission");
-    expect(grouped[1]).toContain("1 tables");
-    expect(grouped[2]).toContain("Observed: name_rejected");
-    expect(grouped[3]).toContain("Blocked by WAL level");
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Show table details (15)" }));
-    expect(within(dialog).getByText("public.table_01")).toBeTruthy();
-    expect(within(dialog).queryByText("public.table_11")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Page 2" }));
-    expect(within(dialog).getByText("public.table_11")).toBeTruthy();
-    expect(within(dialog).getByText("public.quiet")).toBeTruthy();
-    expect(within(dialog).queryByText("public.table_01")).toBeNull();
-
-    const search = within(dialog).getByRole("textbox", { name: copy["sources.precheck.tables.search"] });
-    fireEvent.change(search, { target: { value: "TABLE_11" } });
-    expect(within(dialog).getByText("public.table_11")).toBeTruthy();
-    expect(within(dialog).queryByText("public.quiet")).toBeNull();
-    expect(within(dialog).queryByRole("button", { name: "Page 2" })).toBeNull();
-    fireEvent.change(search, { target: { value: "missing" } });
-    expect(within(dialog).getByText(copy["sources.precheck.tables.empty"])).toBeTruthy();
-    expect(within(dialog).queryByText("public.table_11")).toBeNull();
-    fireEvent.change(search, { target: { value: "" } });
-    expect(within(dialog).getByText("public.table_01")).toBeTruthy();
-
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Blocked (1)" }));
-    expect(within(dialog).getByText("public.held")).toBeTruthy();
-    expect(within(dialog).queryByText("public.mystery")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("radio", { name: "Pass (1)" }));
-    expect(within(dialog).getByText("public.quiet")).toBeTruthy();
-    expect(within(dialog).queryByText("public.held")).toBeNull();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: copy["sources.precheck.tables.details.hide"] }));
-    expect(within(dialog).queryByRole("textbox", { name: copy["sources.precheck.tables.search"] })).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: /Read permission/ }));
-    expect(within(dialog).getByRole("radio", { name: "Fail (13)", checked: true })).toBeTruthy();
-    expect(within(dialog).getByText("public.table_01")).toBeTruthy();
-    expect(within(dialog).queryByText("public.quiet")).toBeNull();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Page 2" }));
-    expect(within(dialog).getByText("public.secret")).toBeTruthy();
-    expect(within(dialog).queryByText("public.table_01")).toBeNull();
   });
 
   it("sends an edit visit without write permission back to show and keeps the tab", async () => {

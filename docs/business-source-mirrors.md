@@ -127,7 +127,7 @@ Direct links and browser Back and Forward preserve scope, filters, search, page,
 
 ### 6.3 Deployment Guide
 
-Deploy and connect requires `mirror:read`. It reads the deployment projection, the selected Source's redacted access, and that Source's registered Mirror tables. It does not read or write connector configuration, credentials, or target SQL.
+Deploy and connect requires `mirror:read`. It reads the deployment projection, the selected Source's redacted access, and that Source's registered Mirror tables. It does not read or write connector configuration or target SQL. When the operator also holds `sources:write` and instance write access on the selected Source, the Source step can run the advisory Capture Precheck (`POST /sources/{id}/capture-check`) inline—including testing a temporary capture login—and replace or clear that Source's stored capture credential through `PATCH /sources/{id}`. Source record forms keep only the read-only credential state and snapshot window, linking to this step rather than duplicating precheck or credential-write controls.
 
 The administrator supplies the gateway origin, Connect origin, receipt observer origin, notification observer origin, Kafka bootstrap servers, runtime instance id, connector name, topic prefix, and configuration directory. None has a default. The values stay in the browser and are not sent to the API. The gateway origin is one of these values; the runtime reads it only from `signals_tls.origin` in its private file.
 
