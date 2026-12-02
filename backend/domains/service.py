@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, TypedDict
+from typing import Any, Literal, Protocol, TypedDict
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
@@ -20,6 +20,9 @@ __all__ = [
     "DomainTransferPort",
     "DomainTreeNode",
     "DomainUsagePort",
+    "LandscapeAsset",
+    "LandscapeEdge",
+    "LandscapeEdgeKind",
     "bind_domain_relations_port",
     "bind_domain_transfer_port",
     "bind_domain_usage_port",
@@ -27,6 +30,7 @@ __all__ = [
     "delete_domain",
     "get_domain",
     "get_domain_couplings",
+    "get_domain_relations_port",
     "get_domain_relations",
     "list_domain_tree",
     "reorder_domains",
@@ -53,6 +57,24 @@ class DomainRelationsPayload(TypedDict):
     isolated_channel_count: int
 
 
+class LandscapeAsset(TypedDict):
+    id: str
+    name: str
+    description: str | None
+    kind: Literal["entity", "channel"]
+    domain_id: str | None
+
+
+type LandscapeEdgeKind = Literal["reference", "read", "write", "call"]
+
+
+class LandscapeEdge(TypedDict):
+    source: str
+    target: str
+    kind: LandscapeEdgeKind
+    attributes: list[str]
+
+
 class DomainRelationsPort(Protocol):
     def build_relations(
         self,
@@ -71,6 +93,14 @@ class DomainRelationsPort(Protocol):
         include_entities: bool,
         include_channels: bool,
     ) -> list[dict[str, Any]]: ...
+
+    def build_landscape(
+        self,
+        user: Any,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> tuple[list[LandscapeAsset], list[LandscapeEdge]]: ...
 
 
 class DomainTransferPort(Protocol):
@@ -108,6 +138,12 @@ def bind_domain_usage_port(port: DomainUsagePort | None) -> None:
 def bind_domain_relations_port(port: DomainRelationsPort | None) -> None:
     global _relations_port
     _relations_port = port
+
+
+def get_domain_relations_port() -> DomainRelationsPort:
+    if _relations_port is None:
+        raise RuntimeError("Domain relations port is not bound")
+    return _relations_port
 
 
 def bind_domain_transfer_port(port: DomainTransferPort | None) -> None:

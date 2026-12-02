@@ -18,7 +18,9 @@ import {
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
+import { DomainLandscape } from "@/features/domains/DomainLandscape";
 import { DomainWorkbench } from "@/features/domains/DomainWorkbench";
+import type { LandscapeMap } from "@/features/domains/landscape/LandscapeMap";
 import {
   TREE_INDENT_MAX_LEVEL,
   TREE_INDENT_STEP_PX,
@@ -27,6 +29,7 @@ import {
 } from "@/features/domains/treeUtils";
 import type {
   DomainBreadcrumb,
+  DomainLandscapeResponse,
   DomainTreeNode,
   DomainTreeResponse,
 } from "@/features/domains/types";
@@ -45,7 +48,7 @@ const apiMocks = vi.hoisted(() => ({
   patchDomain: vi.fn(),
   deleteDomain: vi.fn(),
   reorderDomains: vi.fn(),
-  fetchDomainCouplings: vi.fn().mockResolvedValue({ couplings: [] }),
+  fetchDomainLandscape: vi.fn(),
   fetchDomainRelations: vi.fn(),
 }));
 
@@ -59,6 +62,7 @@ const translateMock = (key: string, params: Record<string, unknown> = {}) => {
 
 vi.mock("@refinedev/core", () => ({
   useTranslate: () => translateMock,
+  useGetLocale: () => () => "en-US",
   useCan: ({ resource, action }: { resource: string; action: string }) => {
     if (resource === "domains" && action !== "list" && action !== "show") {
       return { data: { can: canWriteMock } };
@@ -115,8 +119,18 @@ vi.mock("@/components/layout/PageChrome", () => ({
 }));
 
 vi.mock("@/features/domains/api", () => apiMocks);
+vi.mock("@/features/domains/landscape/LandscapeMap", () => ({
+  LandscapeMap: ({ assets, edges, selectedId, onSelectEdge, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
+    <div>
+      <output aria-label="Focused asset">{assets.find(({ id }) => id === selectedId)?.name}</output>
+      {edges.map((edge) => <button key={edge.id} onClick={() => onSelectEdge(edge)}>{edge.kind}</button>)}
+      <button onClick={onOpenUncategorized}>Open uncategorized from map</button>
+    </div>
+  ),
+}));
 
 beforeAll(() => {
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation((query: string) => ({
@@ -149,6 +163,7 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  apiMocks.fetchDomainLandscape.mockReset();
   canWriteMock = true;
 });
 
@@ -290,9 +305,10 @@ describe("DomainWorkbench", () => {
   it("shows empty overview with create action when tree is empty and hides triage", async () => {
     apiMocks.fetchDomainTree.mockResolvedValue({
       domains: [],
-      uncategorized_entity_count: 5,
-      uncategorized_channel_count: 2,
+      uncategorized_entity_count: 0,
+      uncategorized_channel_count: 0,
     });
+    apiMocks.fetchDomainLandscape.mockResolvedValue({ domains: [], assets: [], edges: [] });
 
     render(<DomainWorkbench />, { wrapper: wrap });
 
@@ -318,6 +334,7 @@ describe("DomainWorkbench", () => {
 
   it("filters tree in rail keeping ancestors and sends reorder payload on move down", async () => {
     apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue({ domains: [], assets: [], edges: [] });
     apiMocks.reorderDomains.mockResolvedValue({ domains: [] });
 
     render(<DomainWorkbench />, { wrapper: wrap });
@@ -352,6 +369,7 @@ describe("DomainWorkbench", () => {
 
   it("maps 422 field validation and domain problem codes on create dialog", async () => {
     apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue({ domains: [], assets: [], edges: [] });
     apiMocks.createDomain.mockRejectedValue(
       new ApiError(
         422,
@@ -408,6 +426,64 @@ describe("DomainWorkbench", () => {
       "fallback",
     );
     expect(inUseMsg).toContain("Subdomains 1, Entities 2, Channels 3");
+  });
+});
+
+const landscapeFixture: DomainLandscapeResponse = {
+  domains: [],
+  assets: [
+    { id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: null },
+    { id: "ent-customer", name: "Customer", kind: "entity", description: null, domain_id: null },
+  ],
+  edges: [
+    { source: "ent-order", target: "ent-customer", kind: "reference", attributes: ["Buyer", "Recipient"] },
+  ],
+};
+
+describe("DomainLandscape", () => {
+  it("searches uncategorized objects, inspects reference fields, and clears stale selection", async () => {
+    apiMocks.fetchDomainLandscape.mockResolvedValueOnce(landscapeFixture).mockResolvedValueOnce({
+      ...landscapeFixture,
+      assets: [landscapeFixture.assets[1]],
+      edges: [],
+    });
+    const onSelectUncategorized = vi.fn();
+    const onSelectDomain = vi.fn();
+    const { rerender } = render(
+      <DomainLandscape treeSnapshot={null} onSelectDomain={onSelectDomain} onSelectUncategorized={onSelectUncategorized} />,
+      { wrapper: wrap },
+    );
+
+    const search = await screen.findByRole("combobox", { name: "Find an entity or channel" });
+    fireEvent.focus(search);
+    fireEvent.change(search, { target: { value: "Order" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Order/ }));
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("Order");
+    fireEvent.click(screen.getByRole("button", { name: "reference" }));
+    const details = within(screen.getByRole("complementary", { name: "Relation details" }));
+    expect(details.getByText("Buyer")).toBeTruthy();
+    expect(details.getByText("Recipient")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open uncategorized from map" }));
+    expect(onSelectUncategorized).toHaveBeenCalledOnce();
+
+    rerender(<DomainLandscape treeSnapshot={sampleTree} onSelectDomain={onSelectDomain} onSelectUncategorized={onSelectUncategorized} />);
+    expect((await screen.findByLabelText("Focused asset")).textContent).toBe("");
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("retries failed reads and displays an empty map only after a successful response", async () => {
+    apiMocks.fetchDomainLandscape.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce({
+      domains: [{ id: "dom-empty", name: "Empty Domain", parent_id: null }],
+      assets: [],
+      edges: [],
+    });
+
+    render(<DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />, { wrapper: wrap });
+
+    expect(await screen.findByText("Could not load the domain landscape.")).toBeTruthy();
+    expect(screen.queryByText("No visible entities or channels to show.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No visible entities or channels to show.")).toBeTruthy();
   });
 });
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -13,12 +14,15 @@ from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.store import get_channel_store
 from backend.domains.service import (
     DomainRelationsPayload,
+    LandscapeAsset,
+    LandscapeEdge,
+    LandscapeEdgeKind,
     bind_domain_relations_port,
     bind_domain_transfer_port,
     bind_domain_usage_port,
 )
 from backend.entity.heads import list_current_reference_attrs
-from backend.entity.lifecycle import entity_list_status
+from backend.entity.lifecycle import entity_list_status, is_deprecated
 from backend.entity.service import (
     _definition as _entity_definition,
     _sees_every_definition as _entity_sees_every_definition,
@@ -90,6 +94,23 @@ def _load_entities_by_ids(entity_ids: set[str]) -> list[Any]:
             )
         )
     return out
+
+
+def _reference_visibility(
+    user: UserRecord, sees_every: bool
+) -> Callable[[str, str], bool]:
+    definitions: dict[str, tuple[bool, set[str] | None]] = {}
+
+    def can_see_attribute(entity_id: str, attr_name: str) -> bool:
+        if sees_every:
+            return True
+        if entity_id not in definitions:
+            visible, _physical, names = _entity_definition(user, entity_id)
+            definitions[entity_id] = (visible, names)
+        visible, names = definitions[entity_id]
+        return visible and (names is None or attr_name in names)
+
+    return can_see_attribute
 
 
 class _DomainUsage:
@@ -182,20 +203,7 @@ class _DomainRelations:
         ent_store = get_entity_store()
         ch_store = get_channel_store()
         sees_every = _entity_sees_every_definition(user) if include_entities else False
-        def_cache: dict[str, tuple[bool, set[str] | None]] = {}
-
-        def _can_see_attr(entity_id: str, attr_name: str) -> bool:
-            if sees_every:
-                return True
-            cached = def_cache.get(entity_id)
-            if cached is None:
-                visible, _phys, names = _entity_definition(user, entity_id)
-                cached = (visible, set(names) if names is not None else None)
-                def_cache[entity_id] = cached
-            visible, names_set = cached
-            if not visible:
-                return False
-            return names_set is None or attr_name in names_set
+        can_see_attribute = _reference_visibility(user, sees_every)
 
         in_scope_entities: list[Any] = []
         in_scope_entity_ids: set[str] = set()
@@ -309,7 +317,7 @@ class _DomainRelations:
                 and tgt_id not in in_scope_entity_ids
             ):
                 continue
-            if not _can_see_attr(src_id, attr_name):
+            if not can_see_attribute(src_id, attr_name):
                 continue
             entity_references_out.append(
                 {
@@ -458,20 +466,7 @@ class _DomainRelations:
             return []
 
         sees_every = _entity_sees_every_definition(user) if include_entities else False
-        def_cache: dict[str, tuple[bool, set[str] | None]] = {}
-
-        def _can_see_attr(entity_id: str, attr_name: str) -> bool:
-            if sees_every:
-                return True
-            cached = def_cache.get(entity_id)
-            if cached is None:
-                visible, _phys, names = _entity_definition(user, entity_id)
-                cached = (visible, set(names) if names is not None else None)
-                def_cache[entity_id] = cached
-            visible, names_set = cached
-            if not visible:
-                return False
-            return names_set is None or attr_name in names_set
+        can_see_attribute = _reference_visibility(user, sees_every)
 
         erefs = list_current_reference_attrs() if include_entities else []
         crefs = (
@@ -532,7 +527,7 @@ class _DomainRelations:
             tgt_dom = entity_domain_by_id.get(r.target_entity_id)
             if src_dom is None or tgt_dom is None or src_dom == tgt_dom:
                 continue
-            if not _can_see_attr(r.entity_id, r.attribute_name):
+            if not can_see_attribute(r.entity_id, r.attribute_name):
                 continue
             _bump(src_dom, tgt_dom, 0)
 
@@ -574,6 +569,103 @@ class _DomainRelations:
             }
             for (src_dom, tgt_dom), bucket in sorted(counts.items())
         ]
+
+    def build_landscape(
+        self,
+        user: object,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> tuple[list[LandscapeAsset], list[LandscapeEdge]]:
+        assert isinstance(user, UserRecord)
+        entities = (
+            [
+                entity
+                for entity in get_entity_store().list_all_entities()
+                if not is_deprecated(entity)
+            ]
+            if include_entities
+            else []
+        )
+        channels = (
+            get_channel_store().list_channel_summaries() if include_channels else []
+        )
+        sees_every = include_entities and _entity_sees_every_definition(user)
+        entity_ids = [entity.id for entity in entities]
+        visible_entity_ids = frozenset(entity_ids)
+        if entity_ids and not sees_every:
+            visible_entity_ids = _visible_entity_ids(user, entity_ids)
+        channel_ids = {channel.id for channel in channels}
+
+        assets: list[LandscapeAsset] = [
+            {
+                "id": entity.id,
+                "name": entity.name,
+                "description": entity.description,
+                "kind": "entity",
+                "domain_id": entity.domain_id,
+            }
+            for entity in entities
+            if entity.id in visible_entity_ids
+        ]
+        assets.extend(
+            {
+                "id": channel.id,
+                "name": channel.name,
+                "description": channel.description,
+                "kind": "channel",
+                "domain_id": channel.domain_id,
+            }
+            for channel in channels
+        )
+
+        # Group each directed pair and kind, retaining one label per contributing
+        # attribute name even when several attributes share a display label.
+        edge_attributes: dict[tuple[str, str, LandscapeEdgeKind], dict[str, str]] = {}
+        if visible_entity_ids:
+            can_see_attribute = _reference_visibility(user, sees_every)
+            for ref in list_current_reference_attrs():
+                if (
+                    ref.entity_id in visible_entity_ids
+                    and ref.target_entity_id in visible_entity_ids
+                    and can_see_attribute(ref.entity_id, ref.attribute_name)
+                ):
+                    key = (ref.entity_id, ref.target_entity_id, "reference")
+                    edge_attributes.setdefault(key, {})[ref.attribute_name] = (
+                        ref.attribute_display_name or ref.attribute_name
+                    )
+
+        if channel_ids and visible_entity_ids:
+            for ref in effective_entity_refs():
+                if (
+                    ref.channel_id not in channel_ids
+                    or ref.entity_id not in visible_entity_ids
+                ):
+                    continue
+                edge_attributes.setdefault(
+                    (ref.channel_id, ref.entity_id, ref.role), {}
+                )
+
+        if channel_ids:
+            for call in effective_call_refs():
+                if (
+                    call.channel_id in channel_ids
+                    and call.target_channel_id in channel_ids
+                ):
+                    edge_attributes.setdefault(
+                        (call.channel_id, call.target_channel_id, "call"), {}
+                    )
+
+        edges: list[LandscapeEdge] = [
+            {
+                "source": source,
+                "target": target,
+                "kind": kind,
+                "attributes": [label for _, label in sorted(attributes.items())],
+            }
+            for (source, target, kind), attributes in sorted(edge_attributes.items())
+        ]
+        return sorted(assets, key=lambda asset: asset["id"]), edges
 
 
 def bind_domain_ports() -> None:

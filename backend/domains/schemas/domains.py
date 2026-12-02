@@ -165,3 +165,30 @@ class DomainCouplingOut(BaseModel):
 
 class DomainCouplingsResponse(BaseModel):
     couplings: list[DomainCouplingOut] = Field(default_factory=list)
+
+
+class LandscapeDomainOut(BaseModel):
+    id: str
+    name: str
+    parent_id: str | None
+
+
+class LandscapeAssetOut(BaseModel):
+    id: str
+    name: str
+    description: str | None
+    kind: Literal["entity", "channel"]
+    domain_id: str | None
+
+
+class LandscapeEdgeOut(BaseModel):
+    source: str
+    target: str
+    kind: Literal["reference", "read", "write", "call"]
+    attributes: list[str]
+
+
+class DomainLandscapeResponse(BaseModel):
+    domains: list[LandscapeDomainOut]
+    assets: list[LandscapeAssetOut]
+    edges: list[LandscapeEdgeOut]

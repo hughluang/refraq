@@ -502,8 +502,8 @@ Avoid "Domain Panorama", swimlanes, pipeline columns, or nested subdomain boxes.
 
 ### Domain Landscape
 
-The deterministic dark-sky overview visualization on `/console/domains` that renders top-level **Business Domain**s as nebulae sized by subtree volume, subdomains as nested sub-clusters, **Business Entity** and **Data Channel** assets as stars, **Uncategorized** assets as a separate diffuse cloud, and rolled-up cross-domain couplings as arcs.
-Avoid force simulations, interactive star targets, or particle flows.
+The interactive overview on `/console/domains` that groups visible **Business Entity** and **Data Channel** assets by **Business Domain** hierarchy, includes **Uncategorized** assets and isolated assets, and shows directed relationships between individual assets.
+Avoid aggregating landscape edges by domain pair.
 
 ### Domain Transfer
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -39,6 +40,7 @@ from backend.entity.records import (
     AttributeRecord,
     BusinessEntityRecord,
     EntityVersionRecord,
+    attribute_to_stored,
 )
 from backend.entity.store import SqlEntityStore, get_entity_store
 from backend.main import app
@@ -153,6 +155,252 @@ def _set_channel_graph(
         )
         assert pub_res.status_code == 201, pub_res.text
     return client.get(f"/channels/{channel['id']}").json()["channel"]
+
+
+def test_landscape_does_not_report_success_without_its_relations_adapter(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("backend.domains.service._relations_port", None)
+    with pytest.raises(RuntimeError, match="Domain relations port is not bound"):
+        client.get("/domains/landscape")
+
+
+def test_landscape_contains_uncategorized_assets_and_effective_edges(
+    client: TestClient,
+) -> None:
+    domain = client.post("/domains", json={"name": "Parent"}).json()["domain"]
+    child = client.post(
+        "/domains", json={"name": "Empty child", "parent_id": domain["id"]}
+    ).json()["domain"]
+    isolated = _create_entity(client, table_name="iso", name="Isolated")
+    retired = _create_entity(client, table_name="retired", name="Retired")
+    target = _create_entity(client, table_name="target_entity", name="Target")
+    source = _create_entity(
+        client, table_name="source_entity", name="Source", domain_id=domain["id"]
+    )
+    entities = get_entity_store()
+    retired_row = entities.get_entity(retired["id"])
+    assert retired_row is not None
+    entities.save_entity(replace(retired_row, deprecated_at=utc_now()))
+    current = entities.current_version(source["id"])
+    assert current is not None
+    entities.create_version(
+        replace(
+            current,
+            id="entv_landscape",
+            version=current.version + 1,
+            attributes=[
+                *current.attributes,
+                AttributeRecord(
+                    name="buyer",
+                    type="reference",
+                    display_name="Buyer",
+                    target_entity_id=target["id"],
+                ),
+                AttributeRecord(
+                    name="recipient", type="reference", target_entity_id=target["id"]
+                ),
+                AttributeRecord(
+                    name="previous", type="reference", target_entity_id=source["id"]
+                ),
+                AttributeRecord(
+                    name="historical", type="reference", target_entity_id=retired["id"]
+                ),
+            ],
+        )
+    )
+
+    caller = _create_channel(client, name="Caller")
+    callee = _create_channel(client, name="Callee")
+    standalone = _create_channel(client, name="Standalone")
+    channels = get_channel_store()
+    now = utc_now()
+    published = channels.replace_draft(
+        caller["id"],
+        base_revision=caller["draft_revision"],
+        graph={
+            "nodes": [
+                {"type": "read.entity", "config": {"entity_id": target["id"]}},
+                {"type": "write.entity", "config": {"entity_id": target["id"]}},
+                {"type": "action.call_channel", "config": {"channel_id": callee["id"]}},
+            ]
+        },
+        now=now,
+    )
+    assert published.active is False
+    channels.publish_version(
+        caller["id"],
+        draft_revision=published.draft_revision,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    channels.replace_draft(
+        caller["id"],
+        base_revision=published.draft_revision,
+        graph={"nodes": [{"type": "read.entity", "config": {"entity_id": isolated["id"]}}]},
+        now=now,
+    )
+    channels.replace_draft(
+        callee["id"],
+        base_revision=callee["draft_revision"],
+        graph={"nodes": [{"type": "write.entity", "config": {"entity_id": source["id"]}}]},
+        now=now,
+    )
+
+    result = client.get("/domains/landscape")
+    assert result.status_code == 200, result.text
+    data = result.json()
+    assert {item["id"]: item for item in data["domains"]} == {
+        domain["id"]: {"id": domain["id"], "name": "Parent", "parent_id": None},
+        child["id"]: {"id": child["id"], "name": "Empty child", "parent_id": domain["id"]},
+    }
+    assert {(item["id"], item["kind"], item["domain_id"]) for item in data["assets"]} == {
+        (isolated["id"], "entity", None),
+        (target["id"], "entity", None),
+        (source["id"], "entity", domain["id"]),
+        (caller["id"], "channel", None),
+        (callee["id"], "channel", None),
+        (standalone["id"], "channel", None),
+    }
+    assert len(data["edges"]) == 6
+    assert {
+        (item["source"], item["target"], item["kind"]): item["attributes"]
+        for item in data["edges"]
+    } == {
+        (source["id"], target["id"], "reference"): ["Buyer", "recipient"],
+        (source["id"], source["id"], "reference"): ["previous"],
+        (caller["id"], target["id"], "read"): [],
+        (caller["id"], target["id"], "write"): [],
+        (caller["id"], callee["id"], "call"): [],
+        (callee["id"], source["id"], "write"): [],
+    }
+
+
+def test_landscape_filters_hidden_objects_and_reference_attributes(
+    client: TestClient,
+) -> None:
+    roles = get_role_store()
+    users = get_user_store()
+    for name, permissions in (
+        ("graph-reader", ["entity:read", "channel:read"]),
+        ("channel-reader", ["channel:read"]),
+    ):
+        role_id = f"role_{name}"
+        roles.insert(
+            RoleRecord(
+                id=role_id,
+                key=name,
+                name=name,
+                permissions=["console:access", *permissions],
+            )
+        )
+        users.create_user(
+            account=name,
+            display_name=name,
+            password_hash=hash_password("s3cret-pass"),
+            role_id=role_id,
+            status="active",
+        )
+
+    source = _create_entity(client, table_name="visible_src", name="Visible Source")
+    target = _create_entity(client, table_name="visible_tgt", name="Visible Target")
+    hidden = _create_entity(client, table_name="hidden_tgt", name="Hidden Target")
+    channel = _create_channel(client, name="Channel")
+    get_channel_store().replace_draft(
+        channel["id"],
+        base_revision=channel["draft_revision"],
+        graph={
+            "nodes": [
+                {"type": "read.entity", "config": {"entity_id": target["id"]}},
+                {"type": "read.entity", "config": {"entity_id": hidden["id"]}},
+            ]
+        },
+        now=utc_now(),
+    )
+
+    for entity, refs in (
+        (
+            source,
+            [
+                ("visible_ref", "Visible Reference", target["id"]),
+                ("hidden_ref", "Hidden Reference", target["id"]),
+                ("target_ref", "Hidden Target Reference", hidden["id"]),
+            ],
+        ),
+        (target, []),
+    ):
+        version = get_entity_store().current_version(entity["id"])
+        assert version is not None
+        attrs = [
+            replace(version.attributes[0], attribute_id="att_id"),
+            *(
+                AttributeRecord(
+                    name=name,
+                    type="reference",
+                    display_name=label,
+                    target_entity_id=target_id,
+                    attribute_id=f"att_{name}",
+                )
+                for name, label, target_id in refs
+            ),
+        ]
+        get_entity_store().save_version(
+            replace(
+                version,
+                attributes=attrs,
+                materialized_attributes=[attribute_to_stored(attr) for attr in attrs],
+                publish_status="published",
+            )
+        )
+        profile_response = client.post(
+            f"/entities/{entity['id']}/access/profiles",
+            json={
+                "key": "graph_reader",
+                "name": "Graph Reader",
+                "columns": [
+                    {"attribute_id": attr.attribute_id, "level": "clear"}
+                    for attr in attrs
+                    if attr.name != "hidden_ref"
+                ],
+            },
+        )
+        assert profile_response.status_code == 201, profile_response.text
+        grant = client.post(
+            f"/entities/{entity['id']}/access/grants",
+            json={
+                "subject": {"type": "role", "id": "role_graph-reader"},
+                "profile_id": profile_response.json()["profile"]["id"],
+                "actions": ["read"],
+            },
+        )
+        assert grant.status_code == 201, grant.text
+
+    assert client.post(
+        "/auth/login", json={"account": "graph-reader", "password": "s3cret-pass"}
+    ).status_code == 200
+    response = client.get("/domains/landscape")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["domains"] == []
+    assert {item["id"] for item in data["assets"]} == {
+        source["id"], target["id"], channel["id"]
+    }
+    assert len(data["edges"]) == 2
+    assert {
+        (item["source"], item["target"], item["kind"]): item["attributes"]
+        for item in data["edges"]
+    } == {
+        (source["id"], target["id"], "reference"): ["Visible Reference"],
+        (channel["id"], target["id"], "read"): [],
+    }
+
+    assert client.post(
+        "/auth/login", json={"account": "channel-reader", "password": "s3cret-pass"}
+    ).status_code == 200
+    response = client.get("/domains/landscape")
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()["assets"]] == [channel["id"]]
+    assert response.json()["edges"] == []
 
 
 def test_relations_published_draft_rule_and_outside_ends(client: TestClient) -> None:
@@ -604,6 +852,11 @@ def test_relations_and_get_domain_relaxed_read_permissions(client: TestClient) -
     assert rel_dom.json()["isolated_entity_count"] == 0
     assert rel_dom.json()["isolated_channel_count"] == 0
     assert client.get("/domains/couplings").json()["couplings"] == []
+    assert client.get("/domains/landscape").json() == {
+        "domains": [{"id": dom["id"], "name": dom["name"], "parent_id": None}],
+        "assets": [],
+        "edges": [],
+    }
 
     # 3. None of the read permissions -> 403
     assert client.post(
@@ -612,6 +865,7 @@ def test_relations_and_get_domain_relaxed_read_permissions(client: TestClient) -
     assert client.get(f"/domains/{dom['id']}").status_code == 403
     assert client.get(f"/domains/{dom['id']}/relations").status_code == 403
     assert client.get("/domains/couplings").status_code == 403
+    assert client.get("/domains/landscape").status_code == 403
 
 
 def test_couplings_counts_exclusions_and_visibility(client: TestClient) -> None:
@@ -1247,6 +1501,17 @@ def test_sql_relations_couplings_transfer_and_slice04_readers_pg(
             admin_user, include_entities=True, include_channels=True
         )
         assert len(couplings) == 2
+        assets, edges = rel_adapter.build_landscape(
+            admin_user, include_entities=True, include_channels=True
+        )
+        assert {(asset["id"], asset["domain_id"]) for asset in assets} == {
+            (e1.id, d_src.id), (e2.id, d_dst.id), (ch1.id, d_src.id), (ch2.id, d_dst.id)
+        }
+        assert {(edge["source"], edge["target"], edge["kind"]) for edge in edges} == {
+            (e2.id, e1.id, "reference"),
+            (ch1.id, e2.id, "write"),
+            (ch1.id, ch2.id, "call"),
+        }
 
         # Atomic rollback in SqlDomainStore.transfer when delete_source=True fails with DomainInUse
         with pytest.raises(DomainInUse):

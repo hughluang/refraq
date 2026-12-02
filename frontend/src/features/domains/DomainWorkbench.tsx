@@ -9,7 +9,6 @@ import {
   Text,
 } from "@mantine/core";
 import { useCan, useTranslate } from "@refinedev/core";
-import { useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -35,7 +34,7 @@ import {
 import { PageChrome } from "@/components/layout/PageChrome";
 import { PageTabs, useConsoleTab } from "@/components/layout/consoleTabs";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
-import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
+import { useConsoleLocation, useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import {
   deleteDomain,
@@ -75,9 +74,9 @@ import type {
 export function DomainWorkbench({ domainId }: { domainId?: string }) {
   const t = useTranslate();
   const { push } = useConsoleNavigation();
-  const searchParams = useSearchParams();
+  const { search } = useConsoleLocation();
   const isUncategorized =
-    !domainId && searchParams.get("view") === "uncategorized";
+    !domainId && search.get("view") === "uncategorized";
 
   const { data: canWriteDomain } = useCan({
     resource: ModuleId.domains,
@@ -491,21 +490,15 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
                   )}
                 </PageTabs>
               </Stack>
-            ) : (
+            ) : !domainId ? (
               <DomainLandscape
-                tree={tree}
-                uncategorizedEntityCount={uncategorizedEntityCount}
-                uncategorizedChannelCount={uncategorizedChannelCount}
-                canWrite={canWrite}
-                onCreateDomain={() =>
-                  setDialogMode({ kind: "create", parent: null })
-                }
+                treeSnapshot={treeData}
                 onSelectDomain={(id) => push(`/console/domains/${id}`)}
                 onSelectUncategorized={() =>
                   push("/console/domains?view=uncategorized")
                 }
               />
-            )}
+            ) : null}
           </div>
         </div>
       </PageChrome>
