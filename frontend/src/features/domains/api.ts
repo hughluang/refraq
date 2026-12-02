@@ -2,8 +2,8 @@ import { apiClient } from "@/lib/api";
 
 import type {
   Domain,
-  DomainCouplingsResponse,
   DomainCreateBody,
+  DomainLandscapeResponse,
   DomainPatchBody,
   DomainRelationsResponse,
   DomainReorderBody,
@@ -15,6 +15,12 @@ import type {
 
 export function fetchDomainTree(init?: { signal?: AbortSignal }) {
   return apiClient<DomainTreeResponse>("/domains/tree", {
+    signal: init?.signal,
+  });
+}
+
+export function fetchDomainLandscape(init?: { signal?: AbortSignal }) {
+  return apiClient<DomainLandscapeResponse>("/domains/landscape", {
     signal: init?.signal,
   });
 }
@@ -78,10 +84,4 @@ export function fetchDomainRelations(
     `/domains/${id}/relations${qs ? `?${qs}` : ""}`,
     { signal: init?.signal },
   );
-}
-
-export function fetchDomainCouplings(init?: { signal?: AbortSignal }) {
-  return apiClient<DomainCouplingsResponse>("/domains/couplings", {
-    signal: init?.signal,
-  });
 }

@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This document defines the HTTP endpoints for **Business Domain**s, the domain tree with caller-scoped counts, **Domain Transfer**, **Domain Relations**, cross-domain couplings, and domain assignment on **Business Entity** and **Data Channel** records.
+This document defines the HTTP endpoints for **Business Domain**s, the domain tree with caller-scoped counts, **Domain Transfer**, **Domain Relations**, cross-domain couplings, **Domain Landscape**, and domain assignment on **Business Entity** and **Data Channel** records.
 
 Related boundaries:
 
@@ -17,7 +17,7 @@ Related boundaries:
 - Success responses use `application/json`; failures use RFC 9457 Problem Details (`application/problem+json`).
 - Authentication is a Session cookie or a **User PAT** Bearer token (`401 AUTH_UNAUTHENTICATED` when missing/invalid, `403 AUTH_FORBIDDEN` when lacking required permission).
 - Request bodies reject unknown fields (`extra="forbid"` → `422 REQUEST_INVALID`).
-- Read endpoints (`GET /domains/tree`, `GET /domains/{domain_id}`, `GET /domains/{domain_id}/relations`, `GET /domains/couplings`) accept any of `domain:read`, `entity:read`, or `channel:read`. Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12); Channel counts, nodes, and Channel-side edges require `channel:read`.
+- Read endpoints (`GET /domains/tree`, `GET /domains/{domain_id}`, `GET /domains/{domain_id}/relations`, `GET /domains/couplings`, `GET /domains/landscape`) accept any of `domain:read`, `entity:read`, or `channel:read`. Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12). Channel counts, nodes, and Channel-side edges require `channel:read`.
 
 ## 3. Endpoints
 
@@ -133,6 +133,20 @@ Returns:
 - `GET /channels` supports `domain_id`, `include_subdomains` (default `true`), and `uncategorized` (`docs/api-contracts-data-channel.md` §5.3).
 - `GET /channels/facets` (`channel:read`) returns `{ total, by_state, by_trigger, by_domain, uncategorized_count, untagged_count, top_tags }` using SQL aggregation.
 - `PUT /channels/{channel_id}/domain` and `POST /channels/domain` (`channel:write`) assign or clear `domain_id` (`docs/api-contracts-data-channel.md`).
+
+### 3.8 `GET /domains/landscape`
+
+Returns `200 { domains, assets, edges }` under the read permissions in §2.
+
+| Array | Item fields |
+| --- | --- |
+| `domains` | `{ id, name, parent_id }` with `parent_id: null` for root domains |
+| `assets` | `{ id, name, description, kind, domain_id }` with `kind: "entity" \| "channel"`, nullable `description`, and `domain_id: null` for unassigned assets |
+| `edges` | `{ source, target, kind, attributes }` with `source` and `target` identifying returned assets, `kind: "reference" \| "read" \| "write" \| "call"`, and `attributes: string[]` |
+
+- The response includes the full domain hierarchy and every eligible visible asset, including isolated and unassigned assets. Eligible Entities have status `not_serving` or `serving`. Every visible Channel is eligible, including draft and inactive Channels.
+- Both ends of every edge must be visible and eligible. References use visible attributes of the source Entity's current version. Channel dependencies use the published projection when the source Channel has a published version and the draft projection otherwise.
+- There is one edge per ordered `(source, target, kind)`. For `reference`, the referencing Entity is the source and `attributes` contains its contributing fields' display names, using a field's name when its display name is absent. For `read` and `write`, the Channel is the source and the Entity is the target. For `call`, the calling Channel is the source. These three kinds return an empty `attributes` array.
 
 ## 4. Problem Codes
 

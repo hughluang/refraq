@@ -20,6 +20,7 @@ from backend.domains.schemas.domains import (
     DomainCouplingOut,
     DomainCouplingsResponse,
     DomainCreateRequest,
+    DomainLandscapeResponse,
     DomainOut,
     DomainPatchRequest,
     DomainRelationsResponse,
@@ -30,6 +31,9 @@ from backend.domains.schemas.domains import (
     DomainTransferResponse,
     DomainTreeNodeOut,
     DomainTreeResponse,
+    LandscapeAssetOut,
+    LandscapeDomainOut,
+    LandscapeEdgeOut,
     RelationChannelCallOut,
     RelationChannelOut,
     RelationEdgeOut,
@@ -37,17 +41,20 @@ from backend.domains.schemas.domains import (
     RelationEntityReferenceOut,
 )
 from backend.domains.service import (
+    DomainRelationsPort,
     DomainTreeNode,
     create_domain,
     delete_domain,
     get_domain,
     get_domain_couplings,
+    get_domain_relations_port,
     get_domain_relations,
     list_domain_tree,
     reorder_domains,
     transfer_domain,
     update_domain,
 )
+from backend.domains.store import DomainStore, get_domain_store
 
 router = APIRouter(tags=["domains"])
 
@@ -130,6 +137,29 @@ def http_domain_couplings(
     )
     return DomainCouplingsResponse(
         couplings=[DomainCouplingOut.model_validate(item) for item in rows]
+    )
+
+
+@router.get("/domains/landscape", response_model=DomainLandscapeResponse)
+def http_domain_landscape(
+    user: UserRecord = Depends(require_domain_read_access),
+    roles: RoleStore = Depends(get_role_store),
+    store: DomainStore = Depends(get_domain_store),
+    relations: DomainRelationsPort = Depends(get_domain_relations_port),
+) -> DomainLandscapeResponse:
+    perms = resolve_user_permissions(user, roles)
+    assets, edges = relations.build_landscape(
+        user,
+        include_entities=permissions_include(perms, "entity:read"),
+        include_channels=permissions_include(perms, "channel:read"),
+    )
+    return DomainLandscapeResponse(
+        domains=[
+            LandscapeDomainOut(id=row.id, name=row.name, parent_id=row.parent_id)
+            for row in store.list_all()
+        ],
+        assets=[LandscapeAssetOut.model_validate(row) for row in assets],
+        edges=[LandscapeEdgeOut.model_validate(row) for row in edges],
     )
 
 

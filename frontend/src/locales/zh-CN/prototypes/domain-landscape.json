@@ -1,0 +1,202 @@
+{
+  "title": "全域总览",
+  "graphTitle": "对象关系图",
+  "searchObject": "查找对象",
+  "noSearchResults": "没有匹配的对象",
+  "nodeKeys": "按 Enter 或空格以此对象为中心查看关系，按 Esc 回到全图。",
+  "denseKeys": "使用左右方向键浏览对象，按 Enter 聚焦，按 Esc 回到全图。",
+  "edgeKeys": "按 Enter 或空格查看关系，按 Esc 回到全图。",
+  "zoomIn": "放大",
+  "zoomOut": "缩小",
+  "controls": "关系图控件",
+  "handle": "连接点",
+  "assetsLabel": "个对象",
+  "relationsLabel": "条关系",
+  "domainsLabel": "个业务域",
+  "kind": {
+    "entity": "业务实体",
+    "channel": "数据通道"
+  },
+  "verb": {
+    "read": "读取",
+    "write": "写入",
+    "reference": "引用",
+    "call": "调用"
+  },
+  "uncategorized": "未分类",
+  "reset": "回到全图",
+  "theme": "外观",
+  "lightTheme": "浅色",
+  "darkTheme": "深色",
+  "exampleData": "示例数据",
+  "focusAsset": "聚焦对象",
+  "legend": "图例",
+  "domainNames": {
+    "orders": "订单域",
+    "aftersales": "售后",
+    "customers": "客户域"
+  },
+  "objects": {
+    "order": {
+      "name": "订单",
+      "description": "记录订单编号、下单时间、付款金额和履约状态。"
+    },
+    "order-search": {
+      "name": "订单查询",
+      "description": "按订单编号读取订单记录和客户档案，供回访人员核对交易情况。"
+    },
+    "refund": {
+      "name": "退款单",
+      "description": "记录退款金额、退款原因和办理状态，通过订单编号引用原订单。"
+    },
+    "refund-apply": {
+      "name": "退款受理",
+      "description": "接收售后申请，将退款金额和办理状态写入退款单。"
+    },
+    "customer": {
+      "name": "客户档案",
+      "description": "保存客户编号、联系方式和首选回访时段。"
+    },
+    "follow-up": {
+      "name": "客户回访",
+      "description": "读取客户档案，调用订单查询通道获取回访所需的交易信息。"
+    },
+    "import-batch": {
+      "name": "导入批次",
+      "description": "记录每次文件导入的批次号、文件名和导入时间。"
+    }
+  },
+  "fixtures": {
+    "catalog": {
+      "orders": {
+        "name": "订单域",
+        "children": {
+          "order-entry": "订单受理",
+          "fulfillment": "订单履约",
+          "pricing": "交易计价",
+          "aftersales": "售后",
+          "settlements": "订单结算"
+        }
+      },
+      "customers": {
+        "name": "客户域",
+        "children": {
+          "profiles": "客户资料",
+          "membership": "会员管理",
+          "loyalty": "客户权益",
+          "service": "客户服务",
+          "campaigns": "客户触达"
+        }
+      },
+      "products": {
+        "name": "商品域",
+        "children": {
+          "catalog": "商品目录",
+          "listings": "商品上架",
+          "specs": "商品规格",
+          "assortments": "商品组合",
+          "suppliers": "供应商管理"
+        }
+      },
+      "inventory": {
+        "name": "库存域",
+        "children": {
+          "receiving": "入库作业",
+          "availability": "可售库存",
+          "allocation": "库存分配",
+          "replenishment": "库存补货",
+          "counting": "库存盘点"
+        }
+      },
+      "logistics": {
+        "name": "物流域",
+        "children": {
+          "dispatch": "运单调度",
+          "routes": "运输线路",
+          "delivery": "末端配送",
+          "tracking": "在途跟踪",
+          "carriers": "承运商管理"
+        }
+      },
+      "finance": {
+        "name": "财务域",
+        "children": {
+          "receivables": "应收账款",
+          "payables": "应付账款",
+          "invoicing": "发票管理",
+          "treasury": "资金结算",
+          "expenses": "费用核算"
+        }
+      },
+      "procurement": {
+        "name": "采购域",
+        "children": {
+          "sourcing": "供应寻源",
+          "contracts": "采购合同",
+          "requests": "请购计划",
+          "inspection": "到货检验",
+          "bidding": "招标管理"
+        }
+      },
+      "risk": {
+        "name": "风控域",
+        "children": {
+          "credit": "信用评估",
+          "fraud": "交易反欺诈",
+          "compliance": "合规核查",
+          "monitoring": "风险监测",
+          "disputes": "争议处理"
+        }
+      }
+    },
+    "contexts": [
+      "总部",
+      "华东",
+      "华南",
+      "华北",
+      "西南",
+      "西北",
+      "东北",
+      "直营",
+      "区域",
+      "门店",
+      "线上",
+      "跨境",
+      "合作方",
+      "批量",
+      "历史",
+      "实时"
+    ],
+    "entities": [
+      "业务台账",
+      "明细记录",
+      "申请单",
+      "批次记录",
+      "状态快照",
+      "配置项",
+      "分类目录",
+      "核对清单",
+      "办理记录",
+      "异常登记",
+      "变更记录",
+      "审核意见"
+    ],
+    "channels": [
+      "查询",
+      "同步",
+      "复核",
+      "归档",
+      "校验",
+      "批量导入",
+      "变更通知",
+      "状态更新",
+      "异常检查",
+      "明细汇总",
+      "对账",
+      "数据分发"
+    ],
+    "unassigned": "待认领",
+    "entityDescription": "保存{topic}的{term}，供{context}业务查看。",
+    "channelDescription": "为{context}业务处理{topic}的{term}。"
+  }
+}

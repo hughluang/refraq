@@ -40,6 +40,23 @@ export type DomainTreeResponse = {
   uncategorized_channel_count: number;
 };
 
+export type DomainLandscapeResponse = {
+  domains: { id: string; name: string; parent_id: string | null }[];
+  assets: {
+    id: string;
+    name: string;
+    description: string | null;
+    kind: "entity" | "channel";
+    domain_id: string | null;
+  }[];
+  edges: {
+    source: string;
+    target: string;
+    kind: "reference" | "read" | "write" | "call";
+    attributes: string[];
+  }[];
+};
+
 export type DomainCreateBody = {
   name: string;
   description?: string | null;
@@ -138,19 +155,6 @@ export type DomainRelationsResponse = {
   channel_calls: RelationChannelCall[];
   isolated_entity_count: number;
   isolated_channel_count: number;
-};
-
-export type DomainCoupling = {
-  source_domain_id: string;
-  target_domain_id: string;
-  entity_reference_count: number;
-  channel_read_count: number;
-  channel_write_count: number;
-  channel_call_count: number;
-};
-
-export type DomainCouplingsResponse = {
-  couplings: DomainCoupling[];
 };
 
 export type FlatDomainOption = {

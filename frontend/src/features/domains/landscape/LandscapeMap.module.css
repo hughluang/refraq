@@ -1,0 +1,180 @@
+.frame {
+  --paper: var(--mantine-color-body);
+  --map-dot: var(--mantine-color-gray-3);
+  --wire: var(--mantine-color-gray-5);
+  --active-wire: var(--mantine-color-indigo-8);
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: min(20rem, 45vh);
+  position: relative;
+  background: var(--paper);
+  isolation: isolate;
+}
+
+.frame :global(.react-flow) {
+  --xy-background-color: var(--paper);
+  font-family: var(--mantine-font-family);
+}
+
+.frame :global(.react-flow__attribution a) {
+  color: var(--mantine-color-dimmed);
+}
+
+.frame :global(.react-flow__node), .frame :global(.react-flow__edge) { cursor: pointer; }
+.frame :global(.react-flow__node:focus-visible) { outline: none; }
+
+.asset {
+  --object-color: var(--entity-color, var(--mantine-color-indigo-6));
+  width: 36px;
+  height: 36px;
+  position: relative;
+  transition: opacity 190ms ease;
+}
+.asset[data-kind="channel"] { --object-color: var(--channel-color, var(--mantine-color-teal-7)); }
+.symbol {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  translate: -50% -50%;
+  border-radius: 50%;
+  scale: 1;
+  transition: scale 570ms cubic-bezier(0.42, 0, 0.2, 1);
+}
+.symbol::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: inherit;
+  background: var(--object-color);
+  border: 2px solid var(--paper);
+  transition: transform 180ms var(--refraq-ease-standard), background-color 180ms ease-out;
+}
+.asset[data-kind="channel"] .symbol { border-radius: 16%; transform: rotate(45deg); }
+.name {
+  pointer-events: none;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--paper) 75%, transparent);
+  color: var(--mantine-color-text);
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 224px;
+  transition: background-color 180ms ease-out;
+}
+.asset[data-exiting="true"] .name { visibility: hidden; }
+.verb { visibility: hidden; pointer-events: none; }
+.relation[data-active="true"] .verb { visibility: visible; }
+.frame :global(.react-flow__node:focus-visible) .name {
+  outline: 2px solid var(--object-color);
+  outline-offset: 2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .asset:hover .symbol::before {
+    transform: scale(1.14);
+    background-color: color-mix(in srgb, var(--object-color) 82%, var(--mantine-color-text));
+  }
+  .asset:hover .name {
+    background-color: color-mix(in srgb, var(--object-color) 11%, var(--paper));
+  }
+}
+.asset[data-selected="true"] .name { font-weight: 750; }
+
+.frame[data-perspective="true"] .asset[data-selected="true"] .name {
+  font-size: 13px;
+}
+.name small[data-owner] {
+  display: block;
+  text-align: center;
+  color: var(--mantine-color-dimmed);
+  font-size: 9px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relation[data-exiting="true"] :global(.react-flow__edge-interaction) { pointer-events: none; }
+.relation :global(.react-flow__edge-path) { stroke: var(--wire); stroke-width: 1.4; }
+.relation :global(.react-flow__edge-interaction) { vector-effect: non-scaling-stroke; }
+.relation:is(:hover, [data-active="true"]) :global(.react-flow__edge-path),
+.frame :global(.react-flow__edge:focus-visible) .relation :global(.react-flow__edge-path) {
+  stroke: var(--active-wire);
+  stroke-width: 2;
+}
+.frame :global(.react-flow__edge:focus-visible) .relation :global(.react-flow__edge-interaction) {
+  stroke: color-mix(in srgb, var(--active-wire) 15%, transparent);
+  stroke-opacity: 1;
+  stroke-width: 9;
+}
+.asset[data-exiting="true"] { opacity: 0.26; }
+.relation[data-muted="true"] { opacity: 0.19; }
+.asset:hover, .relation:hover { opacity: 1; }
+
+.verb rect { fill: var(--paper); stroke: color-mix(in srgb, var(--active-wire) 29%, var(--paper)); stroke-width: 0.7; }
+.leader { stroke: var(--active-wire); stroke-width: 0.75; pointer-events: none; }
+.verb text { fill: var(--active-wire); font-size: 10px; font-weight: 650; }
+.relation[data-peripheral="true"]:not([data-chosen="true"]):not(:hover) {
+  --active-wire: var(--mantine-color-dimmed);
+}
+.relation[data-chosen="true"] :global(.react-flow__edge-path) { stroke-width: 3; }
+.relation[data-chosen="true"] .verb rect {
+  fill: var(--active-wire);
+  stroke: var(--active-wire);
+}
+.relation[data-chosen="true"] .verb text { fill: var(--paper); }
+.trace {
+  fill: none;
+  pointer-events: none;
+  stroke: var(--active-wire);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  stroke-dasharray: 0.075 1.2;
+  opacity: 0;
+  animation: travel 520ms 260ms ease-out 1;
+}
+.frame[data-perspective="true"] .verb, .frame[data-perspective="true"] .leader {
+  animation: showCaption 250ms 280ms ease-out both;
+}
+@keyframes showCaption {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes travel {
+  0% { stroke-dashoffset: 0.075; opacity: 0; }
+  15% { opacity: 0.85; }
+  85% { opacity: 0.7; }
+  100% { stroke-dashoffset: -1; opacity: 0; }
+}
+
+.controls:global(.react-flow__controls) {
+  --xy-controls-button-background-color: var(--paper);
+  --xy-controls-button-background-color-hover: var(--mantine-color-default-hover);
+  --xy-controls-button-color: var(--mantine-color-text);
+  --xy-controls-button-border-color: var(--refraq-tone-neutral-border);
+  --xy-controls-box-shadow: none;
+  margin: 10px 12px;
+  border: 1px solid var(--refraq-tone-neutral-border);
+  border-radius: var(--mantine-radius-sm);
+  overflow: hidden;
+}
+.controls :global(.react-flow__controls-button) { width: 32px; height: 30px; }
+.controls :global(.react-flow__controls-button:focus-visible) { outline-offset: -3px; }
+.controls :global(.react-flow__controls-button:last-child svg) { fill: none; }
+
+:global([data-mantine-color-scheme="dark"]) .frame {
+  --wire: var(--mantine-color-gray-6);
+  --active-wire: var(--mantine-color-indigo-2);
+  --map-dot: var(--mantine-color-dark-5);
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace { display: none; animation: none; }
+  .frame[data-perspective="true"] .verb, .frame[data-perspective="true"] .leader { animation: none; }
+  .asset, .relation, .symbol, .symbol::before, .name { transition: none; }
+}

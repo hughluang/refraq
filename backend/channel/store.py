@@ -31,6 +31,7 @@ __all__ = [
     "ChannelCallRef",
     "ChannelEntityRef",
     "ChannelRecord",
+    "ChannelSummary",
     "ChannelStore",
     "ChannelVersionRecord",
     "MemoryChannelStore",
@@ -74,6 +75,14 @@ class ChannelRecord:
     published_at: datetime | None = None
     published_trigger_type: str | None = None
     draft_ahead: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelSummary:
+    id: str
+    name: str
+    description: str | None
+    domain_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +137,8 @@ class ChannelStore(Protocol):
     ) -> tuple[list[ChannelRecord], int]: ...
 
     def list_all_channels(self) -> list[ChannelRecord]: ...
+
+    def list_channel_summaries(self) -> list[ChannelSummary]: ...
 
     def list_channel_ids(self) -> list[str]: ...
 
@@ -440,6 +451,13 @@ class MemoryChannelStore:
     def list_all_channels(self) -> list[ChannelRecord]:
         with self._lock:
             return [_clone_channel(row) for row in self._channels.values()]
+
+    def list_channel_summaries(self) -> list[ChannelSummary]:
+        with self._lock:
+            return [
+                ChannelSummary(row.id, row.name, row.description, row.domain_id)
+                for row in self._channels.values()
+            ]
 
     def list_channel_ids(self) -> list[str]:
         with self._lock:
@@ -976,6 +994,21 @@ class SqlChannelStore:
         with session_scope() as session:
             rows = session.scalars(select(ChannelRow)).all()
             return [_channel_from_row(row) for row in rows]
+
+    def list_channel_summaries(self) -> list[ChannelSummary]:
+        with session_scope() as session:
+            rows = session.execute(
+                select(
+                    ChannelRow.id,
+                    ChannelRow.name,
+                    ChannelRow.description,
+                    ChannelRow.domain_id,
+                )
+            ).all()
+            return [
+                ChannelSummary(row.id, row.name, row.description, row.domain_id)
+                for row in rows
+            ]
 
     def list_channel_ids(self) -> list[str]:
         with session_scope() as session:

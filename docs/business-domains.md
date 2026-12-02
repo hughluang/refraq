@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This document defines **Business Domain** hierarchy rules, single-ownership assignment on **Business Entity** and **Data Channel**, **Domain Transfer**, **Domain Relations**, cross-domain couplings, the `/console/domains` **Console Module**, authorization, and audit events.
+This document defines **Business Domain** hierarchy rules, single-ownership assignment on **Business Entity** and **Data Channel**, **Domain Transfer**, **Domain Relations**, cross-domain couplings, **Domain Landscape**, the `/console/domains` **Console Module**, authorization, and audit events.
 
 Related boundaries:
 
@@ -75,12 +75,12 @@ Cross-domain **Couplings** (`GET /domains/couplings`) returns directed counts (`
 
 ## 7. Authorization
 
-- `domain:read`: read domain records, relations, and couplings; controls **Console Navigation** visibility for `/console/domains`.
+- `domain:read` allows reading domain records, relations, couplings, and the landscape. It controls **Console Navigation** visibility for `/console/domains`.
 - `domain:write`: create, update, reorder, transfer, and delete domains.
-- Read endpoints (`GET /domains/tree`, `GET /domains/{id}`, `GET /domains/{id}/relations`, `GET /domains/couplings`) accept any of `domain:read`, `entity:read`, or `channel:read`. Returned content is cut to what the caller may see:
+- Read endpoints (`GET /domains/tree`, `GET /domains/{id}`, `GET /domains/{id}/relations`, `GET /domains/couplings`, `GET /domains/landscape`) accept any of `domain:read`, `entity:read`, or `channel:read`. Returned content is cut to what the caller may see.
   - Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12).
   - Channel counts, nodes, and Channel-side edges require `channel:read`.
-  - An edge is returned only when at least one end is in scope and both ends are visible to the caller.
+  - Edges require both ends to be visible to the caller. Domain Relations also requires at least one end in the requested scope.
 - Assigning one or many Entities or Channels requires `entity:write` or `channel:write`.
 - Elsewhere in the Console, a User without `domain:read` sees domain names as plain text, never as a link to `/console/domains`.
 
@@ -90,10 +90,18 @@ Business Domain management mounts as Console module `domains` under nav group `d
 
 - **Workbench**: A collapsible left rail and a right workspace:
   - Left rail: fixed **Overview** and **Uncategorized** entries above a searchable, unlimited-depth domain tree with per-node create-subdomain, edit, move, move up, move down, transfer, and delete actions (write actions shown only with `domain:write`).
-  - Overview: renders **Domain Landscape**, a deterministic dark-sky visualization where top-level domains appear as nebulae sized by subtree volume, subdomains as nested sub-clusters, Entities and Channels as stars of distinct hues (sampled with a legend above 3000 assets), Uncategorized as a separate diffuse cloud, and rolled-up couplings as arcs between nebulae.
+  - Overview opens **Domain Landscape**.
   - Uncategorized view: Entities and Channels tabs with multi-select bulk domain assignment.
   - Domain detail: full-path breadcrumb, title, description, header actions, and URL-backed tabs (`entities`, `channels`, `relations`).
 - **Relations tab**: A directed graph of in-scope dependencies and cross-domain couplings, with isolation hiding by default, kind filters, one-hop focus selection, and a search-and-pick neighborhood mode when the graph exceeds 60 nodes.
+
+### 8.1 Domain Landscape
+
+The landscape shows every visible **Business Entity** with status **In service** or **Not in service** and every visible **Data Channel**, including draft and inactive Channels. It includes isolated assets and assets in **Uncategorized**. References use current Entity versions and visible attributes. Each Channel uses its published dependency projections when it has a published version and its draft projections otherwise.
+
+- The canvas groups assets by domain hierarchy with space for a parent's direct assets and for its subdomains. Root domains use distinct hues. Descendants use the root hue at a darker shade for each level, with the same shade at the same depth. Region boundaries blend into adjacent regions. Each root title sits at its region's area centroid, and subdomain titles appear as their regions grow on screen. A subtree without visible assets appears only in the domain tree.
+- Edges connect assets and point from the actor to the target. A referencing Entity points to the referenced Entity, a Channel points to the Entity it reads or writes, and a calling Channel points to the called Channel. Several visible reference attributes from one Entity to the same Entity target form one edge. Selecting the edge shows the contributing fields. Read and write are separate edges. A self-reference counts once. The total relationship count and node sizes use the same edge count.
+- Users can pan, zoom, search by asset name, and focus an asset to see its direct relationships. Viewport resizing preserves layout coordinates. Entities and Channels use different shapes. Users can return to the full graph by keyboard or with the reset control.
 
 ## 9. Management Audit
 
