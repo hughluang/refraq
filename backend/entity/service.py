@@ -45,7 +45,7 @@ from backend.entity.reference_binding import (
 )
 from backend.entity.channel_links import (
     EntityChannelLinkSummary,
-    read_channel_link_counts,
+    read_channel_links,
 )
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
 from backend.entity.lifecycle import (
@@ -179,6 +179,10 @@ def _project_entity(
     domain_loaded: bool = False,
     channel_links: EntityChannelLinkSummary | None = None,
 ) -> dict[str, Any]:
+    if channel_links is None:
+        channel_links = read_channel_links([entity.id], user=user).get(
+            entity.id, EntityChannelLinkSummary()
+        )
     if see_physical is None:
         _visible, see_physical, visible_names = _definition(user, entity.id)
     physical = None
@@ -442,7 +446,7 @@ def list_entities(
     domain_refs = read_domain_refs_batch(
         [entity.domain_id for entity in records if entity.domain_id]
     )
-    link_counts = read_channel_link_counts(record_ids)
+    link_counts = read_channel_links(record_ids, user=user)
 
     items = [
         _project_entity(
@@ -563,6 +567,7 @@ def create_entity(
     domain_id: str | None = None,
     change_log_enabled: bool = False,
     change_log_retention_days: int | None = None,
+    user: UserRecord | None = None,
 ) -> dict[str, Any]:
     cleaned_table_name = require_table_name(table_name)
     cleaned_name = _require_text(name, "name")
@@ -629,7 +634,7 @@ def create_entity(
         result="success",
         detail={"table_name": entity.table_name, "version_id": version.id},
     )
-    return _project_entity(entity, version, include_inbound=True)
+    return _project_entity(entity, version, include_inbound=True, user=user)
 
 
 def patch_entity(
@@ -645,6 +650,7 @@ def patch_entity(
     change_log_enabled: bool | None = None,
     change_log_retention_days: int | None = None,
     change_log_retention_set: bool = False,
+    user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
     versions = get_entity_store().list_all_versions(entity_id)
@@ -709,7 +715,7 @@ def patch_entity(
         changed_fields.append("title_attribute")
         new_title_attribute = None
     if not changed_fields and not shape_changed and not log_changed:
-        return _project_entity(entity, current, include_inbound=True)
+        return _project_entity(entity, current, include_inbound=True, user=user)
     store = get_entity_store()
     saved_entity = entity
     saved_version = current
@@ -763,7 +769,7 @@ def patch_entity(
         result="success",
         detail=detail,
     )
-    return _project_entity(saved_entity, saved_version, include_inbound=True)
+    return _project_entity(saved_entity, saved_version, include_inbound=True, user=user)
 
 
 def classify_entity(
@@ -903,6 +909,7 @@ def deprecate_entity(
     entity_id: str,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
     versions = get_entity_store().list_all_versions(entity_id)
@@ -929,7 +936,7 @@ def deprecate_entity(
         result="success",
         detail={"table_name": entity.table_name},
     )
-    return _project_entity(saved, current, include_inbound=True)
+    return _project_entity(saved, current, include_inbound=True, user=user)
 
 
 def replace_entity_tags(

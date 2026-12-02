@@ -27,6 +27,10 @@ import {
 } from "react";
 
 import { CreateListAction } from "@/components/access/CreateListAction";
+import {
+  DirectionBadges,
+  type DirectionBadgeItem,
+} from "@/components/display/DirectionBadges";
 import { ListTable } from "@/components/display/ListTable";
 import { ListToolbar } from "@/components/display/ListToolbar";
 import { RecordReference } from "@/components/display/RecordReference";
@@ -56,7 +60,11 @@ import {
   type ChannelSavedQuery,
 } from "@/features/channels/channelListFilter";
 import { familyTint, nodeTypeIcon } from "@/features/channels/nodeVisual";
-import type { Channel, ChannelFacets } from "@/features/channels/types";
+import type {
+  Channel,
+  ChannelEntityTarget,
+  ChannelFacets,
+} from "@/features/channels/types";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
@@ -153,6 +161,30 @@ function ExistingTagPicker({
       nothingFoundMessage={search.trim() === "" ? undefined : emptyLabel}
     />
   );
+}
+
+function entityDirectionItems(
+  writes: ChannelEntityTarget[],
+  reads: ChannelEntityTarget[],
+  labelFor: (key: string) => string,
+): DirectionBadgeItem[] {
+  const item = (
+    target: ChannelEntityTarget,
+    direction: "write" | "read",
+  ): DirectionBadgeItem => ({
+    id: `${direction}:${target.entity_id}`,
+    direction,
+    label: target.inaccessible
+      ? labelFor("channels.entityRestricted")
+      : (target.name ?? target.table_name ?? target.entity_id),
+    href: target.inaccessible
+      ? undefined
+      : `/console/entities/${target.entity_id}`,
+  });
+  return [
+    ...writes.map((target) => item(target, "write")),
+    ...reads.map((target) => item(target, "read")),
+  ];
 }
 
 function triggerLabelKey(triggerType: string): string {
@@ -611,7 +643,7 @@ export function ChannelList() {
     [gate, list],
   );
 
-  const columnCount = canEdit ? 7 : 6;
+  const columnCount = canEdit ? 8 : 7;
   const uncategorizedCount =
     facets?.uncategorized_count ?? domainTree?.uncategorized_channel_count ?? 0;
 
@@ -620,10 +652,6 @@ export function ChannelList() {
     const TriggerIcon = nodeTypeIcon(effTrigger, "trigger");
     const writes = channel.entity_targets?.writes ?? [];
     const reads = channel.entity_targets?.reads ?? [];
-    const visibleWrites = writes.slice(0, 2);
-    const visibleReads = reads.slice(0, 2);
-    const extraFlowCount =
-      Math.max(0, writes.length - 2) + Math.max(0, reads.length - 2);
     const visibleTags = channel.tags.slice(0, 3);
     const extraTags = channel.tags.slice(3);
 
@@ -704,8 +732,8 @@ export function ChannelList() {
             </Stack>
           </Group>
         </Table.Td>
-        <Table.Td>
-          <Group gap={6} wrap="nowrap">
+        <Table.Td style={{ whiteSpace: "nowrap" }}>
+          <Group gap={6} wrap="nowrap" style={{ width: "max-content" }}>
             <StatusBadge
               tone={channel.active ? "success" : "neutral"}
               labelKey={
@@ -719,6 +747,10 @@ export function ChannelList() {
                 {t("channels.failingStreak", { count: channel.failure_streak })}
               </Badge>
             )}
+          </Group>
+        </Table.Td>
+        <Table.Td style={{ whiteSpace: "nowrap" }}>
+          <Group gap={6} wrap="nowrap">
             {channel.latest_version ? (
               <Text size="xs" c="dimmed" ff="monospace">
                 v{channel.latest_version.number}
@@ -736,73 +768,7 @@ export function ChannelList() {
           </Group>
         </Table.Td>
         <Table.Td>
-          {writes.length === 0 && reads.length === 0 ? (
-            <Text size="xs" c="dimmed">
-              —
-            </Text>
-          ) : (
-            <Group gap={4} wrap="wrap">
-              {visibleWrites.map((target) =>
-                target.inaccessible ? (
-                  <Badge
-                    key={`w-${target.entity_id}`}
-                    size="xs"
-                    variant="light"
-                    color="gray"
-                    tt="none"
-                  >
-                    → {t("channels.entityRestricted")}
-                  </Badge>
-                ) : (
-                  <Anchor
-                    key={`w-${target.entity_id}`}
-                    href={`/console/entities/${target.entity_id}`}
-                  >
-                    <Badge
-                      size="xs"
-                      variant="light"
-                      color="teal"
-                      tt="none"
-                    >
-                      → {target.name ?? target.table_name ?? target.entity_id}
-                    </Badge>
-                  </Anchor>
-                ),
-              )}
-              {visibleReads.map((target) =>
-                target.inaccessible ? (
-                  <Badge
-                    key={`r-${target.entity_id}`}
-                    size="xs"
-                    variant="light"
-                    color="gray"
-                    tt="none"
-                  >
-                    ← {t("channels.entityRestricted")}
-                  </Badge>
-                ) : (
-                  <Anchor
-                    key={`r-${target.entity_id}`}
-                    href={`/console/entities/${target.entity_id}`}
-                  >
-                    <Badge
-                      size="xs"
-                      variant="light"
-                      color="blue"
-                      tt="none"
-                    >
-                      ← {target.name ?? target.table_name ?? target.entity_id}
-                    </Badge>
-                  </Anchor>
-                ),
-              )}
-              {extraFlowCount > 0 && (
-                <Badge size="xs" variant="light" color="gray">
-                  +{extraFlowCount}
-                </Badge>
-              )}
-            </Group>
-          )}
+          <DirectionBadges items={entityDirectionItems(writes, reads, t)} />
         </Table.Td>
         <Table.Td>
           {channel.tags.length === 0 ? (
@@ -1143,8 +1109,15 @@ export function ChannelList() {
                 </Table.Th>
               )}
               <Table.Th>{t("channels.fields.name")}</Table.Th>
-              <Table.Th>{t("channels.columns.healthVersion")}</Table.Th>
-              <Table.Th>{t("channels.columns.entityFlows")}</Table.Th>
+              <Table.Th style={{ whiteSpace: "nowrap" }}>
+                {t("channels.columns.status")}
+              </Table.Th>
+              <Table.Th style={{ whiteSpace: "nowrap" }}>
+                {t("channels.columns.version")}
+              </Table.Th>
+              <Table.Th style={{ whiteSpace: "nowrap" }}>
+                {t("channels.columns.entities")}
+              </Table.Th>
               <Table.Th>{t("channels.fields.tags")}</Table.Th>
               <Table.Th>{t("channels.fields.updatedAt")}</Table.Th>
               <Table.Th w={48} />

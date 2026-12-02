@@ -284,6 +284,20 @@ def test_entities_channels_facets_and_relations(client: TestClient) -> None:
     assert res_sub.json()["items"][0]["channel_links"] == {
         "writer_count": 1,
         "reader_count": 1,
+        "writes": [
+            {
+                "channel_id": ch_sub["id"],
+                "name": "Invoice Sync",
+                "inaccessible": False,
+            }
+        ],
+        "reads": [
+            {
+                "channel_id": ch_ext["id"],
+                "name": "Marketing Attribution",
+                "inaccessible": False,
+            }
+        ],
     }
 
     # Uncategorized entities

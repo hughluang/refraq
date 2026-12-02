@@ -162,6 +162,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.entity.statements` | Execute one statement on the entity owner connection (`execute_entity_statement`) for Data Channel SQL that selects the entity database. Sets `search_path` to `entity_data` for that transaction. |
 | `backend.entity.datasets` | Create, read, and drop run-scoped dataset tables in entity-database schema `channel_dataset` (the reader role is not granted): a query that builds the table, a chunked copy from rows, a page or a batch by `_ord`, an existence check, the relation size, and delete. Does not import `channel`. Channel owns the registry and the lifecycle |
 | `backend.entity.publish_confirmation` | Port a Data Channel adapter fills with write nodes a candidate head would make incompatible; bound by composition. Entity HTTP calls it and does not import `channel` |
+| `backend.entity.channel_links` | Port a Data Channel adapter fills with effective write and read channels for Entity list and detail. Entity HTTP calls it and does not import `channel` |
 | `backend.entity.subject_displays` | Short Entity rows (`id`, `name`, `table_name`, `deprecated_at`, `ever_published`) for ids the caller can open. Missing and hidden ids are omitted. Bound by composition into the Tag subject page. Does not import `channel` or `tags` |
 | `backend.entity.routers.*` | Domain use-case HTTP (definition, access management, Entity Data API, and `GET /mcp/entity/catalog`); mounted by `main` |
 | `backend.entity.mcp.http` | Entity MCP Streamable HTTP process entry (`python -m backend.entity.mcp.http`). May import `worker.parameters` to assemble System Parameters. Must not import `metadata` |
@@ -178,10 +179,11 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.channel.schedule_projection` | `channel_run` schedule `work_kind` / `target` projection adapter, bound by composition into the platform schedule list |
 | `backend.channel.schedules` | Publish sync, activation, withdraw, and the due-tick task that mints `channel_run` Jobs |
 | `backend.channel.write_targets` | Write-node consumers of a Business Entity, bound by composition into the Entity publish confirmation |
+| `backend.channel.entity_refs` | Effective channel-entity and channel-call reference reads, and `ChannelEntityLinks`, the adapter composition binds to `entity.channel_links`. `channel:read` is decided here before a Channel is named |
 | `backend.channel.subject_displays` | Short Channel rows (`id`, `name`, `active`) for ids that still exist. Missing ids are omitted. Bound by composition into the Tag subject page. Does not import `entity` or `tags` |
 | `backend.channel.routers.*` | Domain use-case HTTP; mounted by `main` |
 
-No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`, `channel.parameters`, `channel.write_targets`, `channel.subject_displays`, `channel.schedules`, and `channel.schedule_projection` are published.
+No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`, `channel.parameters`, `channel.write_targets`, `channel.entity_refs`, `channel.subject_displays`, `channel.schedules`, and `channel.schedule_projection` are published.
 
 **Consumed published surfaces.** `channel` consumes, through published modules only:
 
@@ -189,7 +191,7 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 - `worker`: schedule store port and seam (`worker.api`, `worker.schedules`, `worker.errors`, `worker.schemas`, `worker.due`) for publish sync, activation, withdraw, and due consumption.
 - `admin`: deps and permissions, audit, and the System Parameter resolver.
 - `metadata`: Locator parsing and resolution, Catalog Object and column reads, Controlled Query guards and execution, Source statement execution, and Normalized Type.
-- `entity`: head resolution and head shape by Entity id (`entity.heads`), the head-table row read and batch write port (`entity.rows`), the forward change-log read (`entity.changes`), historical change reads (`entity.history.service`), dataset tables (`entity.datasets`), and head-switch events. Row writes go through Entity Access Control as the System Identity. Dataset table calls do not import `channel`. The console reads an entity Change Log through the entity HTTP list (`docs/api-contracts-entity.md` §4.9). `read.changes` and `volume.changes_dataset` both read through `entity.history.service` as the System Identity. `entity.changes` keeps the recording switch, purge mark, and commit-sequence bound those reads open against. `entity.history.service` is the authorized historical read.
+- `entity`: head resolution and head shape by Entity id (`entity.heads`), the head-table row read and batch write port (`entity.rows`), the forward change-log read (`entity.changes`), historical change reads (`entity.history.service`), dataset tables (`entity.datasets`), the Entity channel-link shapes (`entity.channel_links`) returned by `ChannelEntityLinks`, and head-switch events. Row writes go through Entity Access Control as the System Identity. Dataset table calls do not import `channel`. The console reads an entity Change Log through the entity HTTP list (`docs/api-contracts-entity.md` §4.9). `read.changes` and `volume.changes_dataset` both read through `entity.history.service` as the System Identity. `entity.changes` keeps the recording switch, purge mark, and commit-sequence bound those reads open against. `entity.history.service` is the authorized historical read.
 
 `metadata` and `entity` publish those capabilities as named leaf modules in their own §3 tables when the consuming code lands. Neither imports `channel`; where they need channel facts (the Entity publish confirmation listing incompatible write nodes, the platform schedule list projecting `channel_run` rows) they define a port that composition binds to a `channel` adapter.
 

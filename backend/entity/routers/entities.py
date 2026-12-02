@@ -205,6 +205,7 @@ def http_create_entity(
         domain_id=body.domain_id,
         change_log_enabled=body.change_log_enabled,
         change_log_retention_days=body.change_log_retention_days,
+        user=user,
     )
     return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
 
@@ -438,6 +439,7 @@ def http_patch_entity(
         change_log_retention_set="change_log_retention_days" in provided,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        user=user,
     )
     return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
 
@@ -470,6 +472,7 @@ def http_deprecate_entity(
         entity_id=entity_id,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        user=user,
     )
     return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
 

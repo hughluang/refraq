@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
-from backend.admin.user_store import UserRecord, ensure_system_user, get_user_store
+from backend.admin.user_store import ensure_system_user, get_user_store
 from backend.core.config import Settings, get_settings
 from backend.core.errors import (
     CODE_INTERNAL_ERROR,
@@ -112,7 +112,7 @@ from backend.channel.routers.email_accounts import router as email_accounts_rout
 from backend.channel.routers.http_accounts import router as http_accounts_router
 from backend.channel.routers.hooks import router as inbound_hooks_router
 from backend.channel.routers.inbound_credentials import router as inbound_credentials_router
-from backend.channel.entity_refs import entity_channel_link_counts
+from backend.channel.entity_refs import ChannelEntityLinks
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
 from backend.domain_composition import bind_domain_ports
@@ -153,16 +153,7 @@ class _SubjectDisplays:
 
 
 bind_subject_display_port(_SubjectDisplays())
-
-
-class _EntityChannelLinks:
-    def counts_for_entities(
-        self, entity_ids: list[str]
-    ) -> dict[str, tuple[int, int]]:
-        return entity_channel_link_counts(entity_ids)
-
-
-bind_channel_link_port(_EntityChannelLinks())
+bind_channel_link_port(ChannelEntityLinks())
 bind_domain_ports()
 
 settings = get_settings()

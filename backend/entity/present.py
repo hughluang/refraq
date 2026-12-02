@@ -7,7 +7,7 @@ from typing import Any
 from backend.entity.attribute_type import resolve
 from backend.entity.channel_links import (
     EntityChannelLinkSummary,
-    read_channel_link_counts,
+    EntityChannelLinkTarget,
 )
 from backend.entity.dictionaries.store import get_dictionary_store
 from backend.entity.dictionary_binding import relevant_snapshot
@@ -131,6 +131,14 @@ def _attribute_ids(
     }
 
 
+def _link_target(target: EntityChannelLinkTarget) -> dict[str, Any]:
+    return {
+        "channel_id": target.channel_id,
+        "name": target.name,
+        "inaccessible": target.inaccessible,
+    }
+
+
 def entity_out(
     entity: BusinessEntityRecord,
     *,
@@ -168,9 +176,7 @@ def entity_out(
         else None
     )
     if channel_links is None:
-        channel_links = read_channel_link_counts([entity.id]).get(
-            entity.id, EntityChannelLinkSummary()
-        )
+        channel_links = EntityChannelLinkSummary()
     resolved_assignment = (
         assignment if assignment is not None else read_assignment("entity", entity.id)
     )
@@ -194,6 +200,8 @@ def entity_out(
         "channel_links": {
             "writer_count": channel_links.writer_count,
             "reader_count": channel_links.reader_count,
+            "writes": [_link_target(item) for item in channel_links.writes],
+            "reads": [_link_target(item) for item in channel_links.reads],
         },
         "created_at": entity.created_at,
         "updated_at": entity.updated_at,

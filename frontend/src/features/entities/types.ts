@@ -145,9 +145,17 @@ export type ChangeLogPage = {
   next_cursor: string | null;
 };
 
+export type EntityChannelLinkTarget = {
+  channel_id: string;
+  name?: string | null;
+  inaccessible?: boolean;
+};
+
 export type EntityChannelLinks = {
   writer_count: number;
   reader_count: number;
+  writes?: EntityChannelLinkTarget[];
+  reads?: EntityChannelLinkTarget[];
 };
 
 export type EntityFacets = {
