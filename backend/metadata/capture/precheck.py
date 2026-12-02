@@ -1,9 +1,15 @@
-"""Advisory Capture Precheck. Reads system catalogs and does not admit capture."""
+"""Advisory Capture Precheck. Reads system catalogs and does not admit capture.
+
+Observations are grouped into four stages shared by every engine: connection
+and catalog scope, capture account, server and change log, and table capture.
+A fact that was not judged because an earlier fact failed is ``blocked``.
+"""
 
 from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -26,6 +32,7 @@ from backend.metadata.capture.observations import (
     ORACLE_SUPPLEMENTAL_SQL,
     ORACLE_VERSION_SQL,
     PG_SERVER_SQL,
+    catalog_scope_present,
     mssql_instance,
     mysql_privilege_set,
     mysql_select_probe,
@@ -41,7 +48,8 @@ from backend.metadata.errors import SourceEngineUnsupported
 
 PRECHECK_TIMEOUT_SECONDS = 10
 TABLE_LIMIT = 200
-_RESULT_ORDER = {"fail": 0, "unknown": 1, "pass": 2}
+_STAGES = ("connectivity", "privileges", "changelog", "tables")
+_STATUS_RANK = {"fail": 0, "blocked": 1, "pass": 2}
 _MSSQL_IDENT = re.compile(r"[A-Za-z0-9_$#@]{1,128}")
 _MYSQL_IDENT = re.compile(r"[A-Za-z0-9_$]{1,64}")
 _ORACLE_IDENT = re.compile(r"[A-Z][A-Z0-9_$#]{0,127}")
@@ -50,6 +58,35 @@ _PERMISSION_ITEMS = {
     "postgresql": frozenset({"replication_role"}),
     "mysql": frozenset({"privileges"}),
     "oracle": frozenset({"privileges"}),
+}
+_STAGE_ITEMS = {
+    "postgresql": {
+        "connectivity": ("endpoint_connection", "catalog_scope"),
+        "privileges": ("replication_role",),
+        "changelog": ("engine_version", "wal_level", "publications"),
+        "tables": ("table_list",),
+    },
+    "mysql": {
+        "connectivity": ("endpoint_connection", "catalog_scope"),
+        "privileges": ("privileges",),
+        "changelog": (
+            "engine_version", "binlog_enabled", "row_format", "full_row_image",
+            "lineage_mode", "retention",
+        ),
+        "tables": ("table_list",),
+    },
+    "mssql": {
+        "connectivity": ("endpoint_connection", "catalog_scope"),
+        "privileges": ("view_server_state", "cdc_jobs_readable"),
+        "changelog": ("engine_version", "edition", "cdc_enabled", "agent_running", "retention"),
+        "tables": ("table_list",),
+    },
+    "oracle": {
+        "connectivity": ("endpoint_connection", "catalog_scope"),
+        "privileges": ("privileges",),
+        "changelog": ("engine_version", "archivelog", "supplemental_logging", "retention"),
+        "tables": ("table_list",),
+    },
 }
 _FAILED = "Capture precheck could not read the source"
 _MSSQL_TABLES_SQL = (
@@ -88,6 +125,20 @@ _PG_SCHEMA_TABLES_SQL = """
 """
 
 
+class _Budget:
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.timed_out = False
+
+    def expired(self):
+        if self.timed_out:
+            return True
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self.timed_out = True
+            return True
+        return False
+
+
 @dataclass
 class PrecheckResult:
     ok: bool
@@ -95,20 +146,23 @@ class PrecheckResult:
     message: str | None = None
     credential: str | None = None
     engine: str | None = None
-    items: list[dict[str, Any]] | None = None
-    tables: dict[str, Any] | None = None
+    stages: list[dict[str, Any]] | None = None
 
     def public(self) -> dict[str, Any]:
-        if not self.ok:
-            return {"ok": False, "code": self.code, "message": self.message}
-        return {
-            "ok": True,
-            "advisory": True,
-            "credential": self.credential,
-            "engine": self.engine,
-            "items": self.items,
-            "tables": self.tables,
-        }
+        body: dict[str, Any] = {"ok": self.ok}
+        if self.code is not None:
+            body["code"] = self.code
+        if self.message is not None:
+            body["message"] = self.message
+        if self.stages is not None:
+            body["advisory"] = True
+        if self.credential is not None:
+            body["credential"] = self.credential
+        if self.engine is not None:
+            body["engine"] = self.engine
+        if self.stages is not None:
+            body["stages"] = self.stages
+        return body
 
 
 def resolve_capture_login(
@@ -144,59 +198,84 @@ def run_capture_precheck(
     except ConnectorError as exc:
         raise SourceEngineUnsupported() from exc
     endpoint = replace(prepared.endpoint, username=username, password=password)
+    deadline = time.monotonic() + PRECHECK_TIMEOUT_SECONDS
+    progress: dict[str, Any] = {"connected": False, "items": [], "tables": None, "done": False, "stages": None}
 
-    def _run() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _run() -> list[dict[str, Any]]:
         with prepared.connector.inspection_connection(endpoint) as connection:
-            return inspect_capture(engine, connection, access, credential)
+            progress["connected"] = True
+            stages = inspect_capture(
+                engine, connection, access, credential, deadline=deadline, progress=progress,
+            )
+            progress["stages"] = stages
+            progress["done"] = True
+            return stages
 
     try:
-        items, tables = run_bounded(_run, timeout_sec=PRECHECK_TIMEOUT_SECONDS)
+        stages = run_bounded(_run, timeout_sec=PRECHECK_TIMEOUT_SECONDS)
     except TimeoutError:
-        return PrecheckResult(
-            ok=False,
-            code="SOURCE_CAPTURE_CHECK_TIMEOUT",
-            message=f"Capture precheck timed out after {PRECHECK_TIMEOUT_SECONDS}s",
+        if not progress["connected"]:
+            return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_TIMEOUT", action="connect_timed_out")
+        stages = progress["stages"] if progress["done"] else _finalize(
+            engine, credential, list(progress["items"]), progress["tables"], timed_out=True,
         )
     except Exception:
-        return PrecheckResult(ok=False, code="SOURCE_CAPTURE_CHECK_FAILED", message=_FAILED)
-    return PrecheckResult(
-        ok=True, credential=credential, engine=engine, items=items, tables=tables,
+        if progress["done"] and progress["stages"] is not None:
+            stages = progress["stages"]
+        elif progress["connected"]:
+            stages = _finalize(
+                engine, credential, list(progress["items"]), progress["tables"], timed_out=False,
+            )
+        else:
+            return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_FAILED", action="connect_failed")
+    return PrecheckResult(ok=True, credential=credential, engine=engine, stages=stages)
+
+
+def inspect_capture(engine, connection, access, credential, *, deadline=None, progress=None):
+    """Stage report from an open connection. Does not open or close it."""
+    if progress is None:
+        progress = {}
+    budget = _Budget(deadline)
+    items: list[dict[str, Any]] = []
+
+    def add(entry):
+        items.append(entry)
+        progress["items"] = items
+        return entry
+
+    add(item("endpoint_connection", "pass"))
+    if budget.expired():
+        return _finalize(engine, credential, items, None, timed_out=True)
+    add(_catalog_scope(connection, engine, access))
+    if budget.expired():
+        return _finalize(engine, credential, items, None, timed_out=True)
+    probe_tables = items[-1]["result"] != "fail"
+    raw, tables = _INSPECTORS[engine](
+        connection, access, budget, progress, probe_tables=probe_tables,
     )
-
-
-def inspect_capture(engine: str, connection: object, access: dict[str, Any], credential: str):
-    """Source and table items from an open connection. Does not open or close it."""
-    items, tables = _INSPECTORS[engine](connection, access)
-    if tables is None:
-        items.append(item("table_list", "unknown"))
-        tables = {"total": 0, "truncated": False, "limit": TABLE_LIMIT, "items": []}
-    if credential == "access":
-        for entry in items:
-            if entry["key"] in _PERMISSION_ITEMS[engine]:
-                entry["note"] = "access_credential"
-        for entry in tables["items"]:
-            entry["note"] = "access_credential"
-    return items, tables
+    for entry in raw:
+        add(entry)
+    return _finalize(engine, credential, items, tables, timed_out=budget.timed_out)
 
 
 def mssql_edition_result(edition: str | None) -> str:
-    """Express and Web cannot host CDC. Other recognized editions pass; the rest stay unknown."""
+    """Express and Web cannot host CDC. Recognized editions pass; anything else fails."""
     if not isinstance(edition, str) or not edition.strip():
-        return "unknown"
-    text = edition.lower()
-    if "express" in text or re.search(r"\bweb\b", text):
         return "fail"
-    if any(token in text for token in (
+    lowered = edition.lower()
+    if "express" in lowered or re.search(r"\bweb\b", lowered):
+        return "fail"
+    if any(token in lowered for token in (
             "standard", "developer", "enterprise", "evaluation", "business intelligence")):
         return "pass"
-    return "unknown"
+    return "fail"
 
 
-def item(key, result, *, expected=None, observed=None, action=None):
-    if result in {"pass", "not_applicable"}:
+def item(key, result, *, expected=None, observed=None, action=None, blocked_by=None):
+    if result in {"pass", "not_applicable", "blocked"}:
         action = None
-    elif result == "unknown" and action is None:
-        action = "unobserved"
+    elif result == "fail" and action is None:
+        action = "catalog_unreadable"
     return {
         "key": key,
         "result": result,
@@ -204,26 +283,40 @@ def item(key, result, *, expected=None, observed=None, action=None):
         "observed": None if observed is None else str(observed),
         "action": action,
         "note": None,
+        "blocked_by": blocked_by,
     }
 
 
-def _table(name, result, cause=None, observed=None):
+def _table(name, result, cause=None, observed=None, blocked_by=None):
     return {
         "name": name,
         "result": result,
         "cause": cause,
         "observed": None if observed is None else str(observed),
         "note": None,
+        "blocked_by": blocked_by,
     }
 
 
-def _envelope(items, total):
-    return {
+def _empty_tables():
+    return {"total": 0, "truncated": False, "limit": TABLE_LIMIT, "items": []}
+
+
+def _bind_tables(progress, items, total):
+    """Publish the live item list so a timeout can keep tables already judged."""
+    tables = {
         "total": total,
         "truncated": total > TABLE_LIMIT,
         "limit": TABLE_LIMIT,
-        "items": sorted(items, key=lambda entry: (_RESULT_ORDER[entry["result"]], entry["name"])),
+        "items": items,
     }
+    if progress is not None:
+        progress["tables"] = tables
+    return tables
+
+
+def _sort_tables(items):
+    items.sort(key=lambda entry: (_STATUS_RANK[entry["result"]], entry["name"]))
 
 
 def _limit(names):
@@ -269,15 +362,15 @@ def _as_bool(value):
     return None
 
 
-def _observed(key, value):
+def _observed(key, value, *, unread_action=None):
     if value is None:
-        return item(key, "unknown")
+        return item(key, "fail", action=unread_action)
     return item(key, "not_applicable", observed=value)
 
 
-def _status(key, value, expected, action):
+def _status(key, value, expected, action, *, unread_action=None):
     if value is None:
-        return item(key, "unknown")
+        return item(key, "fail", action=unread_action)
     if value == expected:
         return item(key, "pass", expected=expected, observed=value)
     return item(key, "fail", expected=expected, observed=value, action=action)
@@ -286,24 +379,203 @@ def _status(key, value, expected, action):
 def _bit_item(key, value, expected, action):
     parsed = _as_bool(value)
     if parsed is None:
-        return item(key, "unknown")
+        return item(key, "fail")
     if parsed:
         return item(key, "pass", expected=expected, observed="1")
     return item(key, "fail", expected=expected, observed="0", action=action)
 
 
-def _retention(value, readable, missing_action):
+def _retention(value, readable, missing_action, *, unread_action="retention_unreadable"):
     if not readable:
-        return item("retention", "unknown")
+        return item("retention", "fail", action=unread_action)
     if value is None:
         return item("retention", "fail", action=missing_action)
     number = _number_text(value)
     if number is None:
-        return item("retention", "unknown", observed=value)
+        return item("retention", "fail", observed=value)
     return item("retention", "not_applicable", observed=number)
 
 
-def _inspect_mssql(connection, access):
+def _catalog_scope(connection, engine, access):
+    observed, present = catalog_scope_present(connection, engine, access)
+    shown = observed or None
+    if present is None:
+        return item("catalog_scope", "fail", observed=shown, action="catalog_unreadable")
+    if present:
+        return item("catalog_scope", "pass", observed=shown)
+    return item("catalog_scope", "fail", observed=shown, action="scope_missing")
+
+
+def _source_item_keys(engine):
+    keys = []
+    for stage in _STAGES:
+        for key in _STAGE_ITEMS[engine][stage]:
+            if key != "table_list":
+                keys.append(key)
+    return keys
+
+
+def _fill_missing(engine, items, action):
+    present = {entry["key"] for entry in items}
+    for key in _source_item_keys(engine):
+        if key not in present:
+            items.append(item(key, "fail", action=action))
+
+
+def _block(entry, blocked_by):
+    if entry["result"] == "blocked":
+        return
+    entry["result"] = "blocked"
+    entry["action"] = None
+    entry["blocked_by"] = blocked_by
+
+
+def _apply_blocks(engine, items):
+    by_key = {entry["key"]: entry for entry in items}
+    if by_key["endpoint_connection"]["result"] == "fail":
+        for key, entry in by_key.items():
+            if key != "endpoint_connection":
+                _block(entry, "endpoint_connection")
+        return
+    if by_key["catalog_scope"]["result"] == "fail" and "publications" in by_key:
+        _block(by_key["publications"], "catalog_scope")
+    if engine == "mssql":
+        _block_mssql(by_key)
+    elif engine == "mysql":
+        _block_mysql(by_key)
+    elif engine == "oracle":
+        _block_oracle(by_key)
+
+
+def _block_mssql(by_key):
+    if by_key["edition"]["result"] == "fail":
+        for key in ("cdc_enabled", "agent_running", "retention"):
+            _block(by_key[key], "edition")
+    if (by_key["view_server_state"]["result"] == "fail"
+            and by_key["agent_running"]["observed"] is None):
+        _block(by_key["agent_running"], "view_server_state")
+    if by_key["cdc_enabled"]["result"] == "fail":
+        _block(by_key["retention"], "cdc_enabled")
+    if (by_key["cdc_jobs_readable"]["result"] != "pass"
+            and by_key["retention"]["action"] == "retention_unreadable"):
+        _block(by_key["retention"], "cdc_jobs_readable")
+
+
+def _block_mysql(by_key):
+    if by_key["binlog_enabled"]["result"] != "fail":
+        return
+    for key in ("row_format", "full_row_image"):
+        if by_key[key]["result"] != "pass":
+            _block(by_key[key], "binlog_enabled")
+    if by_key["retention"]["result"] == "fail":
+        _block(by_key["retention"], "binlog_enabled")
+
+
+def _block_oracle(by_key):
+    if (by_key["archivelog"]["result"] == "fail"
+            and by_key["retention"]["result"] == "fail"):
+        _block(by_key["retention"], "archivelog")
+
+
+def _stage_blocker(engine, items):
+    by_key = {entry["key"]: entry for entry in items}
+    if by_key["endpoint_connection"]["result"] == "fail":
+        return "endpoint_connection"
+    if by_key["catalog_scope"]["result"] == "fail":
+        return "catalog_scope"
+    if engine == "mssql" and by_key["edition"]["result"] == "fail":
+        return "edition"
+    return None
+
+
+def _annotate(engine, items, tables):
+    for entry in items:
+        if entry["key"] in _PERMISSION_ITEMS[engine]:
+            entry["note"] = "access_credential"
+    for entry in tables["items"]:
+        entry["note"] = "access_credential"
+
+
+def _summarize(items, tables):
+    results = []
+    blockers = []
+    for entry in items:
+        if entry["result"] == "not_applicable":
+            continue
+        results.append(entry["result"])
+        if entry["result"] == "blocked" and entry.get("blocked_by"):
+            blockers.append(entry["blocked_by"])
+    for row in (tables or {"items": []})["items"]:
+        results.append(row["result"])
+        if row["result"] == "blocked" and row.get("blocked_by"):
+            blockers.append(row["blocked_by"])
+    if not results:
+        return "pass", None
+    status = min(results, key=_STATUS_RANK.__getitem__)
+    blocked_by = blockers[0] if status == "blocked" and blockers and all(
+        name == blockers[0] for name in blockers
+    ) else None
+    return status, blocked_by
+
+
+def _stages(engine, items, tables):
+    by_key = {entry["key"]: entry for entry in items}
+    stages = []
+    for key in _STAGES:
+        stage_items = [by_key[name] for name in _STAGE_ITEMS[engine][key] if name in by_key]
+        stage_tables = tables if key == "tables" else None
+        status, blocked_by = _summarize(stage_items, stage_tables)
+        stage = {"key": key, "status": status, "blocked_by": blocked_by, "items": stage_items}
+        if key == "tables":
+            stage["tables"] = tables
+        stages.append(stage)
+    return stages
+
+
+def _finalize(engine, credential, items, tables, *, timed_out):
+    items = [dict(entry) for entry in items]
+    if tables is not None:
+        tables = {**tables, "items": [dict(row) for row in tables["items"]]}
+    _fill_missing(engine, items, "check_timed_out" if timed_out else None)
+    _apply_blocks(engine, items)
+    blocker = _stage_blocker(engine, items)
+    if blocker:
+        tables = _empty_tables()
+        items.append(item("table_list", "blocked", blocked_by=blocker))
+    elif tables is None:
+        tables = _empty_tables()
+        items.append(item(
+            "table_list", "fail",
+            action="check_timed_out" if timed_out else "table_list_unreadable",
+        ))
+    if credential == "access":
+        _annotate(engine, items, tables)
+    return _stages(engine, items, tables)
+
+
+def _closed(engine, credential, *, code, action):
+    message = _FAILED
+    if code == "SOURCE_CAPTURE_CHECK_TIMEOUT":
+        message = f"Capture precheck timed out after {PRECHECK_TIMEOUT_SECONDS}s"
+    stages = _finalize(
+        engine, credential, [item("endpoint_connection", "fail", action=action)], None, timed_out=False,
+    )
+    return PrecheckResult(
+        ok=False, code=code, message=message, credential=credential, engine=engine, stages=stages,
+    )
+
+
+def _mark_unfinished(items, qualified, budget):
+    """Append the tables still waiting once the time budget is spent."""
+    if not budget.expired():
+        return False
+    items.append(_table(qualified, "fail", observed="check_timed_out"))
+    return True
+
+
+def _inspect_mssql(connection, access, budget, progress, *, probe_tables):
+    if budget.expired():
+        return [], None
     version, _version_ok = read_outcome(connection, MSSQL_VERSION_SQL)
     edition = read_outcome(connection, MSSQL_EDITION_SQL)[0]
     enabled, _enabled_ok = read_outcome(connection, MSSQL_CDC_SQL)
@@ -323,41 +595,59 @@ def _inspect_mssql(connection, access):
         _bit_item("cdc_enabled", enabled, "enabled", "enable_database_cdc"),
         _retention(minutes, retention_ok, "retention_missing"),
         _bit_item("view_server_state", view_state, "1", "grant_view_server_state"),
-        item("cdc_jobs_readable", "pass" if retention_ok else "unknown", action="grant_cdc_jobs"),
+        item("cdc_jobs_readable", "pass" if retention_ok else "fail", action="grant_cdc_jobs"),
     ]
-    return items, _mssql_tables(connection, str(access.get("schema") or ""))
+    if budget.expired() or not probe_tables or edition_state == "fail":
+        return items, None
+    blocker = "cdc_enabled" if _as_bool(enabled) is False else None
+    return items, _mssql_tables(connection, str(access.get("schema") or ""), budget, progress, blocker)
 
 
-def _mssql_tables(connection, schema):
+def _mssql_tables(connection, schema, budget, progress, shape_blocker):
+    if budget.expired():
+        return None
     try:
         names = connection.execute(text(_MSSQL_TABLES_SQL), {"schema": schema}).scalars().all()
     except Exception:
         return None
     chosen, total = _limit(names)
     items = []
+    tables = _bind_tables(progress, items, total)
     for name in chosen:
         qualified = f"{schema}.{name}"
+        if _mark_unfinished(items, qualified, budget):
+            continue
         if _MSSQL_IDENT.fullmatch(schema) is None or _MSSQL_IDENT.fullmatch(name) is None:
-            items.append(_table(qualified, "unknown", observed="name_rejected"))
+            items.append(_table(qualified, "fail", "schema", "name_rejected"))
             continue
         try:
-            instances, live, captured = mssql_instance(connection, qualified)
             readable = connection.execute(text(MSSQL_SELECT_SQL), {"table": qualified}).scalar()
         except Exception:
-            items.append(_table(qualified, "unknown"))
-            continue
-        if not live or len(instances) != 1 or captured != live:
-            items.append(_table(qualified, "fail", "schema", f"instances={len(instances)}"))
+            items.append(_table(qualified, "fail", "permission"))
             continue
         if readable != 1:
             items.append(_table(qualified, "fail", "permission", "select=0"))
             continue
+        if shape_blocker:
+            items.append(_table(qualified, "blocked", "schema", blocked_by=shape_blocker))
+            continue
+        try:
+            instances, live, captured = mssql_instance(connection, qualified)
+        except Exception:
+            items.append(_table(qualified, "fail", "permission"))
+            continue
+        if not live or len(instances) != 1 or captured != live:
+            items.append(_table(qualified, "fail", "schema", f"instances={len(instances)}"))
+            continue
         items.append(_table(qualified, "pass", observed="instances=1"))
-    return _envelope(items, total)
+    _sort_tables(items)
+    return tables
 
 
-def _inspect_postgresql(connection, access):
+def _inspect_postgresql(connection, access, budget, progress, *, probe_tables):
     schema = str(access.get("schema") or "")
+    if budget.expired():
+        return [], None
     try:
         row = connection.execute(text(PG_SERVER_SQL)).fetchone()
     except Exception:
@@ -366,18 +656,23 @@ def _inspect_postgresql(connection, access):
         wal = version = replication = superuser = None
     else:
         _database, wal, version, replication, superuser = tuple(row)
+    publication = _publications(connection, schema)
     items = [
         _status("wal_level", wal, "logical", "set_wal_level"),
         _replication(replication, superuser),
         _observed("engine_version", version),
-        _publications(connection, schema),
+        publication,
     ]
-    return items, _postgresql_tables(connection, schema)
+    if budget.expired() or not probe_tables:
+        return items, None
+    return items, _postgresql_tables(
+        connection, schema, budget, progress, publication["result"] == "fail",
+    )
 
 
 def _replication(replication, superuser):
     if replication is None or superuser is None:
-        return item("replication_role", "unknown")
+        return item("replication_role", "fail", action="catalog_unreadable")
     if superuser:
         return item("replication_role", "fail", expected="replication", observed="superuser",
                     action="reject_superuser")
@@ -392,7 +687,7 @@ def _publications(connection, schema):
         names = [str(name) for name in connection.execute(
             text(_PG_PUBLICATIONS_SQL), {"schema": schema}).scalars().all() if name]
     except Exception:
-        return item("publications", "unknown")
+        return item("publications", "fail", action="catalog_unreadable")
     if not names:
         return item("publications", "fail", expected="publication", action="create_publication")
     observed = ", ".join(names[:20])
@@ -401,7 +696,9 @@ def _publications(connection, schema):
     return item("publications", "pass", observed=observed)
 
 
-def _postgresql_tables(connection, schema):
+def _postgresql_tables(connection, schema, budget, progress, publications_failed):
+    if budget.expired():
+        return None
     try:
         rows = connection.execute(text(_PG_SCHEMA_TABLES_SQL), {"schema": schema}).all()
     except Exception:
@@ -411,12 +708,27 @@ def _postgresql_tables(connection, schema):
         grouped.setdefault(str(row[0]), []).append(row)
     names = sorted(grouped)
     items = []
+    tables = _bind_tables(progress, items, len(names))
     for name in names[:TABLE_LIMIT]:
         qualified = f"{schema}.{name}"
+        if _mark_unfinished(items, qualified, budget):
+            continue
         entries = grouped[name]
+        readable = entries[0][6]
+        if readable is False:
+            items.append(_table(qualified, "fail", "permission", "select=0"))
+            continue
+        if readable is not True:
+            items.append(_table(qualified, "fail", "permission"))
+            continue
         published = [entry for entry in entries if entry[1] is not None]
         if not published:
-            items.append(_table(qualified, "fail", "schema", "unpublished"))
+            if publications_failed:
+                items.append(_table(
+                    qualified, "blocked", "schema", "unpublished", blocked_by="publications",
+                ))
+            else:
+                items.append(_table(qualified, "fail", "schema", "unpublished"))
             continue
         covered = any(
             not pg_column_coverage_failed(entry[2], entry[3], entry[4], entry[5])
@@ -425,55 +737,65 @@ def _postgresql_tables(connection, schema):
         if not covered:
             items.append(_table(qualified, "fail", "schema", "columns_differ"))
             continue
-        readable = entries[0][6]
-        if readable is True:
-            items.append(_table(qualified, "pass"))
-        elif readable is False:
-            items.append(_table(qualified, "fail", "permission", "select=0"))
-        else:
-            items.append(_table(qualified, "unknown"))
-    return _envelope(items, len(names))
+        items.append(_table(qualified, "pass"))
+    _sort_tables(items)
+    return tables
 
 
-def _inspect_mysql(connection, access):
+def _inspect_mysql(connection, access, budget, progress, *, probe_tables):
     database = str(access.get("database") or "")
+    if budget.expired():
+        return [], None
     variables = mysql_variables(connection)
+    unread = "grant_performance_schema_read" if not variables else None
     items = [
-        _observed("engine_version", variables.get("version")),
-        _status("binlog_enabled", variables.get("log_bin"), "ON", "enable_binlog"),
-        _status("row_format", variables.get("binlog_format"), "ROW", "set_row_format"),
-        _status("full_row_image", variables.get("binlog_row_image"), "FULL", "set_full_row_image"),
-        _observed("lineage_mode", variables.get("gtid_mode")),
-        _retention(variables.get("binlog_expire_logs_seconds"), "binlog_expire_logs_seconds" in variables,
-                   "retention_missing"),
+        _observed("engine_version", variables.get("version"), unread_action=unread),
+        _status("binlog_enabled", variables.get("log_bin"), "ON", "enable_binlog", unread_action=unread),
+        _status("row_format", variables.get("binlog_format"), "ROW", "set_row_format", unread_action=unread),
+        _status("full_row_image", variables.get("binlog_row_image"), "FULL", "set_full_row_image",
+                unread_action=unread),
+        _observed("lineage_mode", variables.get("gtid_mode"), unread_action=unread),
+        _retention(
+            variables.get("binlog_expire_logs_seconds"),
+            "binlog_expire_logs_seconds" in variables,
+            "retention_missing",
+            unread_action=unread or "retention_unreadable",
+        ),
         _mysql_privileges(connection),
     ]
-    return items, _mysql_tables(connection, database)
+    if budget.expired() or not probe_tables:
+        return items, None
+    return items, _mysql_tables(connection, database, budget, progress)
 
 
 def _mysql_privileges(connection):
     granted = mysql_privilege_set(connection)
     expected = "REPLICATION SLAVE, REPLICATION CLIENT"
     if granted is None:
-        return item("privileges", "unknown", action="grant_replication_privileges")
+        return item("privileges", "fail", action="grant_replication_privileges")
     if {"REPLICATION SLAVE", "REPLICATION CLIENT"} <= granted:
         return item("privileges", "pass", expected=expected)
     return item("privileges", "fail", expected=expected, observed="missing",
                 action="grant_replication_privileges")
 
 
-def _mysql_tables(connection, database):
+def _mysql_tables(connection, database, budget, progress):
+    if budget.expired():
+        return None
     try:
         names = connection.execute(text(_MYSQL_TABLES_SQL), {"database": database}).scalars().all()
     except Exception:
         return None
     chosen, total = _limit(names)
     items = []
+    tables = _bind_tables(progress, items, total)
     safe_database = _MYSQL_IDENT.fullmatch(database) is not None
     for name in chosen:
         qualified = f"{database}.{name}"
+        if _mark_unfinished(items, qualified, budget):
+            continue
         if not safe_database or _MYSQL_IDENT.fullmatch(name) is None:
-            items.append(_table(qualified, "unknown", observed="name_rejected"))
+            items.append(_table(qualified, "fail", "schema", "name_rejected"))
             continue
         try:
             mysql_select_probe(connection, database, name)
@@ -481,28 +803,40 @@ def _mysql_tables(connection, database):
             items.append(_table(qualified, "fail", "permission", "select=0"))
             continue
         items.append(_table(qualified, "pass"))
-    return _envelope(items, total)
+    _sort_tables(items)
+    return tables
 
 
-def _inspect_oracle(connection, access):
-    owner = str(access.get("owner") or "")
-    version, _ok = read_outcome(connection, ORACLE_VERSION_SQL)
-    mode, _ok = read_outcome(connection, ORACLE_ARCHIVE_SQL)
-    minimal, _ok = read_outcome(connection, ORACLE_SUPPLEMENTAL_SQL)
+def _inspect_oracle(connection, access, budget, progress, *, probe_tables):
+    owner = str(access.get("owner") or "").upper()
+    if budget.expired():
+        return [], None
+    version, _version_ok = read_outcome(connection, ORACLE_VERSION_SQL)
+    mode, archive_ok = read_outcome(connection, ORACLE_ARCHIVE_SQL)
+    minimal, supplemental_ok = read_outcome(connection, ORACLE_SUPPLEMENTAL_SQL)
     seconds, retention_ok = read_outcome(connection, ORACLE_RETENTION_SQL)
+    catalog = "grant_select_catalog_role"
     items = [
         _observed("engine_version", version),
-        _status("archivelog", mode, "ARCHIVELOG", "enable_archivelog"),
-        _supplemental(minimal),
-        _retention(seconds, retention_ok, "retention_missing"),
+        _status(
+            "archivelog", mode, "ARCHIVELOG", "enable_archivelog",
+            unread_action=None if archive_ok else catalog,
+        ),
+        _supplemental(minimal, unread_action=None if supplemental_ok else catalog),
+        _retention(
+            seconds, retention_ok, "retention_missing",
+            unread_action=catalog,
+        ),
         _oracle_privileges(connection),
     ]
-    return items, _oracle_tables(connection, owner)
+    if budget.expired() or not probe_tables:
+        return items, None
+    return items, _oracle_tables(connection, owner, budget, progress)
 
 
-def _supplemental(minimal):
+def _supplemental(minimal, *, unread_action=None):
     if minimal is None:
-        return item("supplemental_logging", "unknown")
+        return item("supplemental_logging", "fail", action=unread_action)
     if minimal in {"YES", "IMPLICIT"}:
         return item("supplemental_logging", "pass", expected="YES", observed=minimal)
     return item("supplemental_logging", "fail", expected="YES", observed=minimal,
@@ -513,14 +847,16 @@ def _oracle_privileges(connection):
     granted = oracle_privileges(connection)
     expected = "CREATE SESSION, LOGMINING, SELECT ANY TRANSACTION"
     if granted is None:
-        return item("privileges", "unknown", action="grant_mining")
+        return item("privileges", "fail", action="grant_mining")
     if ORACLE_MINING_PRIVILEGES <= granted:
         return item("privileges", "pass", expected=expected)
     missing = ", ".join(sorted(ORACLE_MINING_PRIVILEGES - granted))
     return item("privileges", "fail", expected=expected, observed=missing, action="grant_mining")
 
 
-def _oracle_tables(connection, owner):
+def _oracle_tables(connection, owner, budget, progress):
+    if budget.expired():
+        return None
     try:
         names = connection.execute(text(_ORACLE_TABLES_SQL), {"owner": owner}).scalars().all()
     except Exception:
@@ -528,27 +864,31 @@ def _oracle_tables(connection, owner):
     chosen, total = _limit(names)
     safe_owner = _ORACLE_IDENT.fullmatch(owner) is not None
     items = []
+    tables = _bind_tables(progress, items, total)
     for name in chosen:
         qualified = f"{owner}.{name}"
+        if _mark_unfinished(items, qualified, budget):
+            continue
         if not safe_owner or _ORACLE_IDENT.fullmatch(name) is None:
-            items.append(_table(qualified, "unknown", observed="name_rejected"))
-            continue
-        try:
-            logging = connection.execute(
-                text(ORACLE_LOGGING_SQL), {"owner": owner, "name": name}).scalar()
-        except Exception:
-            items.append(_table(qualified, "unknown"))
-            continue
-        if not logging:
-            items.append(_table(qualified, "fail", "schema", "supplemental_logging=0"))
+            items.append(_table(qualified, "fail", "schema", "name_rejected"))
             continue
         try:
             oracle_select_probe(connection, owner, name)
         except Exception:
             items.append(_table(qualified, "fail", "permission", "select=0"))
             continue
+        try:
+            logging = connection.execute(
+                text(ORACLE_LOGGING_SQL), {"owner": owner, "name": name}).scalar()
+        except Exception:
+            items.append(_table(qualified, "fail", "permission"))
+            continue
+        if not logging:
+            items.append(_table(qualified, "fail", "schema", "supplemental_logging=0"))
+            continue
         items.append(_table(qualified, "pass"))
-    return _envelope(items, total)
+    _sort_tables(items)
+    return tables
 
 
 _INSPECTORS = {

@@ -56,14 +56,19 @@ class Result:
 
 
 class Conn:
-    def __init__(self, answers, default=None):
+    def __init__(self, answers, default=None, sleep_on=None):
         self.answers = answers
         self.default = default
+        self.sleep_on = sleep_on
 
     def execute(self, statement, params=None):
         sql = str(statement)
+        if self.sleep_on and self.sleep_on in sql:
+            time.sleep(1.5)
         for needle, payload in self.answers:
             if needle in sql:
+                if callable(payload):
+                    payload = payload(params)
                 if isinstance(payload, BaseException):
                     raise payload
                 return Result(payload)
@@ -80,8 +85,25 @@ class Conn:
                 return f"`{name}`"
 
 
-def _by_key(items):
-    return {item["key"]: item for item in items}
+def _by_key(stages):
+    return {item["key"]: item for stage in stages for item in stage["items"]}
+
+
+def _assert_no_unknown(stages):
+    for stage in stages:
+        assert stage["status"] != "unknown"
+        for entry in stage["items"]:
+            assert entry["result"] != "unknown", entry["key"]
+        for row in (stage.get("tables") or {"items": []})["items"]:
+            assert row["result"] != "unknown", row["name"]
+
+
+def _stage(stages, key):
+    return next(stage for stage in stages if stage["key"] == key)
+
+
+def _tables(stages):
+    return _stage(stages, "tables")["tables"]
 
 
 def test_mssql_edition_recognizes_cdc_editions():
@@ -92,12 +114,13 @@ def test_mssql_edition_recognizes_cdc_editions():
     assert mssql_edition_result("Developer Edition") == "pass"
     assert mssql_edition_result("Enterprise Evaluation Edition") == "pass"
     assert mssql_edition_result("Business Intelligence Edition") == "pass"
-    assert mssql_edition_result(None) == "unknown"
-    assert mssql_edition_result("Something Else") == "unknown"
+    assert mssql_edition_result(None) == "fail"
+    assert mssql_edition_result("Something Else") == "fail"
 
 
-def test_mssql_precheck_reports_pass_fail_and_unknown():
+def test_mssql_precheck_reports_pass_and_fail():
     passing = Conn([
+        ("sys.schemas", [("dbo",)]),
         ("ProductVersion", [("16.0.1000.6",)]),
         ("Edition", [("Standard Edition",)]),
         ("is_cdc_enabled", [(1,)]),
@@ -110,8 +133,13 @@ def test_mssql_precheck_reports_pass_fail_and_unknown():
         ("captured_columns", [("id",), ("body",)]),
         ("HAS_PERMS_BY_NAME", [(1,)]),
     ])
-    items, tables = inspect_capture("mssql", passing, {"schema": "dbo"}, "stored")
-    found = _by_key(items)
+    stages = inspect_capture("mssql", passing, {"schema": "dbo"}, "stored")
+    found = _by_key(stages)
+    assert [stage["key"] for stage in stages] == [
+        "connectivity", "privileges", "changelog", "tables",
+    ]
+    assert _stage(stages, "connectivity")["status"] == "pass"
+    assert found["catalog_scope"]["observed"] == "dbo"
     assert found["engine_version"]["result"] == "not_applicable"
     assert found["engine_version"]["observed"] == "16.0.1000.6"
     assert found["edition"]["result"] == "pass"
@@ -120,11 +148,13 @@ def test_mssql_precheck_reports_pass_fail_and_unknown():
     assert found["retention"]["result"] == "not_applicable"
     assert found["retention"]["observed"] == "4320"
     assert found["view_server_state"]["note"] is None
-    assert tables["items"] == [{
-        "name": "dbo.orders", "result": "pass", "cause": None, "observed": "instances=1", "note": None,
+    assert _tables(stages)["items"] == [{
+        "name": "dbo.orders", "result": "pass", "cause": None, "observed": "instances=1",
+        "note": None, "blocked_by": None,
     }]
 
     failing = Conn([
+        ("sys.schemas", [("dbo",)]),
         ("ProductVersion", [("16.0.1000.6",)]),
         ("Edition", [("Express Edition",)]),
         ("is_cdc_enabled", [(0,)]),
@@ -136,63 +166,172 @@ def test_mssql_precheck_reports_pass_fail_and_unknown():
         ("FROM sys.columns", [("id",)]),
         ("HAS_PERMS_BY_NAME", [(0,)]),
     ])
-    items, tables = inspect_capture("mssql", failing, {"schema": "dbo"}, "access")
-    found = _by_key(items)
+    stages = inspect_capture("mssql", failing, {"schema": "dbo"}, "access")
+    found = _by_key(stages)
     assert found["edition"]["result"] == "fail"
-    assert found["cdc_enabled"]["result"] == "fail"
-    assert found["agent_running"]["result"] == "fail"
-    assert found["retention"]["result"] == "fail"
+    assert found["cdc_enabled"]["result"] == "blocked"
+    assert found["cdc_enabled"]["blocked_by"] == "edition"
+    assert found["agent_running"]["result"] == "blocked"
+    assert found["agent_running"]["blocked_by"] == "edition"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "edition"
     assert found["view_server_state"]["note"] == "access_credential"
-    assert tables["items"][0]["result"] == "fail"
-    assert tables["items"][0]["cause"] == "schema"
-    assert tables["items"][0]["note"] == "access_credential"
+    assert _stage(stages, "tables")["status"] == "blocked"
+    assert _stage(stages, "tables")["blocked_by"] == "edition"
+    assert found["table_list"]["result"] == "blocked"
+    assert _tables(stages)["items"] == []
 
-    unknown = Conn([], default=RuntimeError("denied"))
-    items, tables = inspect_capture("mssql", unknown, {"schema": "dbo"}, "stored")
-    assert {item["result"] for item in items} == {"unknown"}
-    assert tables == {"total": 0, "truncated": False, "limit": 200, "items": []}
+    denied = Conn([], default=RuntimeError("denied"))
+    stages = inspect_capture("mssql", denied, {"schema": "dbo"}, "stored")
+    found = _by_key(stages)
+    assert found["endpoint_connection"]["result"] == "pass"
+    assert found["catalog_scope"]["result"] == "fail"
+    assert found["catalog_scope"]["action"] == "catalog_unreadable"
+    assert found["cdc_jobs_readable"]["result"] == "fail"
+    assert found["cdc_jobs_readable"]["action"] == "grant_cdc_jobs"
+    assert found["edition"]["result"] == "fail"
+    assert found["edition"]["action"] == "edition_unsupported"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "edition"
+    assert found["table_list"]["result"] == "blocked"
+    assert found["table_list"]["blocked_by"] == "catalog_scope"
+    assert _tables(stages)["items"] == []
+    _assert_no_unknown(stages)
 
 
-def test_postgresql_precheck_reports_pass_fail_and_unknown():
+def test_mssql_cdc_off_blocks_shape_but_reports_select():
+    def select(params):
+        if (params or {}).get("table") == "dbo.secret":
+            return [(0,)]
+        return [(1,)]
+
+    stages = inspect_capture("mssql", Conn([
+        ("sys.schemas", [("dbo",)]),
+        ("ProductVersion", [("16.0.1000.6",)]),
+        ("Edition", [("Standard Edition",)]),
+        ("is_cdc_enabled", [(0,)]),
+        ("dm_server_services", [("Running",)]),
+        ("cdc_jobs", []),
+        ("VIEW SERVER STATE", [(1,)]),
+        ("INFORMATION_SCHEMA.TABLES", [("orders",), ("secret",)]),
+        ("HAS_PERMS_BY_NAME", select),
+    ]), {"schema": "dbo"}, "access")
+    found = _by_key(stages)
+    assert found["cdc_enabled"]["result"] == "fail"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "cdc_enabled"
+    assert _stage(stages, "tables")["status"] == "fail"
+    secret, orders = _tables(stages)["items"]
+    assert secret["name"] == "dbo.secret"
+    assert secret["result"] == "fail"
+    assert secret["cause"] == "permission"
+    assert secret["note"] == "access_credential"
+    assert orders["name"] == "dbo.orders"
+    assert orders["result"] == "blocked"
+    assert orders["blocked_by"] == "cdc_enabled"
+    assert orders["note"] == "access_credential"
+
+
+def test_mssql_missing_view_server_state_blocks_an_unread_agent():
+    stages = inspect_capture("mssql", Conn([
+        ("sys.schemas", [("dbo",)]),
+        ("ProductVersion", [("16.0.1000.6",)]),
+        ("Edition", [("Standard Edition",)]),
+        ("is_cdc_enabled", [(1,)]),
+        ("dm_server_services", RuntimeError("denied")),
+        ("cdc_jobs", [(4320,)]),
+        ("VIEW SERVER STATE", [(0,)]),
+        ("INFORMATION_SCHEMA.TABLES", []),
+    ]), {"schema": "dbo"}, "stored")
+    found = _by_key(stages)
+    assert found["view_server_state"]["result"] == "fail"
+    assert found["agent_running"]["result"] == "blocked"
+    assert found["agent_running"]["blocked_by"] == "view_server_state"
+    assert found["retention"]["result"] == "not_applicable"
+    assert _stage(stages, "changelog")["status"] == "blocked"
+    assert _stage(stages, "changelog")["blocked_by"] == "view_server_state"
+
+
+def test_postgresql_precheck_reports_pass_and_fail():
     covered = ("orders", "capture_pub", False, ["id", "body"], ["body", "id"], False, True)
     passing = Conn([
+        ("n.nspname", [("public",)]),
         ("current_database", [("app", "logical", 180000, True, False)]),
         ("SELECT DISTINCT published.pubname", [("capture_pub",)]),
         ("has_table_privilege(relation.oid", [covered]),
     ])
-    items, tables = inspect_capture("postgresql", passing, {"schema": "public"}, "request")
-    found = _by_key(items)
+    stages = inspect_capture("postgresql", passing, {"schema": "public"}, "request")
+    found = _by_key(stages)
     assert found["wal_level"]["result"] == "pass"
     assert found["replication_role"]["result"] == "pass"
     assert found["engine_version"]["result"] == "not_applicable"
     assert found["engine_version"]["observed"] == "180000"
     assert found["publications"]["result"] == "pass"
-    assert tables["items"][0]["result"] == "pass"
-    assert tables["items"][0]["name"] == "public.orders"
+    assert _tables(stages)["items"][0]["result"] == "pass"
+    assert _tables(stages)["items"][0]["name"] == "public.orders"
+    assert _tables(stages)["items"][0]["blocked_by"] is None
 
     failing = Conn([
+        ("n.nspname", [("public",)]),
         ("current_database", [("app", "replica", 180000, True, True)]),
         ("SELECT DISTINCT published.pubname", []),
         ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, False)]),
     ])
-    items, tables = inspect_capture("postgresql", failing, {"schema": "public"}, "stored")
-    found = _by_key(items)
+    stages = inspect_capture("postgresql", failing, {"schema": "public"}, "stored")
+    found = _by_key(stages)
     assert found["wal_level"]["result"] == "fail"
     assert found["replication_role"]["result"] == "fail"
     assert found["replication_role"]["action"] == "reject_superuser"
     assert found["publications"]["result"] == "fail"
-    assert tables["items"][0]["cause"] == "schema"
-    assert tables["items"][0]["observed"] == "unpublished"
+    assert _tables(stages)["items"][0]["result"] == "fail"
+    assert _tables(stages)["items"][0]["cause"] == "permission"
+    assert _tables(stages)["items"][0]["observed"] == "select=0"
 
-    items, tables = inspect_capture(
+    unpublished = Conn([
+        ("n.nspname", [("public",)]),
+        ("current_database", [("app", "logical", 180000, True, False)]),
+        ("SELECT DISTINCT published.pubname", []),
+        ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, True)]),
+    ])
+    stages = inspect_capture("postgresql", unpublished, {"schema": "public"}, "stored")
+    assert _tables(stages)["items"][0]["result"] == "blocked"
+    assert _tables(stages)["items"][0]["blocked_by"] == "publications"
+    assert _tables(stages)["items"][0]["observed"] == "unpublished"
+
+    stages = inspect_capture(
         "postgresql", Conn([], default=RuntimeError("denied")), {"schema": "public"}, "stored",
     )
-    assert _by_key(items)["wal_level"]["result"] == "unknown"
-    assert _by_key(items)["table_list"]["result"] == "unknown"
-    assert tables["items"] == []
+    found = _by_key(stages)
+    assert found["endpoint_connection"]["result"] == "pass"
+    assert found["wal_level"]["result"] == "fail"
+    assert found["wal_level"]["action"] == "catalog_unreadable"
+    assert found["table_list"]["result"] == "blocked"
+    assert found["table_list"]["blocked_by"] == "catalog_scope"
+    assert _tables(stages)["items"] == []
+    _assert_no_unknown(stages)
 
 
-def test_mysql_precheck_reports_pass_fail_and_unknown():
+def test_missing_catalog_scope_blocks_publications_and_tables():
+    stages = inspect_capture("postgresql", Conn([
+        ("n.nspname", []),
+        ("current_database", [("app", "logical", 180000, True, False)]),
+        ("SELECT DISTINCT published.pubname", []),
+    ]), {"schema": "missing"}, "stored")
+    found = _by_key(stages)
+    assert found["catalog_scope"]["result"] == "fail"
+    assert found["catalog_scope"]["action"] == "scope_missing"
+    assert found["catalog_scope"]["observed"] == "missing"
+    assert found["wal_level"]["result"] == "pass"
+    assert found["publications"]["result"] == "blocked"
+    assert found["publications"]["blocked_by"] == "catalog_scope"
+    assert found["table_list"]["result"] == "blocked"
+    assert found["table_list"]["blocked_by"] == "catalog_scope"
+    assert _stage(stages, "tables")["status"] == "blocked"
+    assert _stage(stages, "tables")["blocked_by"] == "catalog_scope"
+    assert _tables(stages)["items"] == []
+
+
+def test_mysql_precheck_reports_pass_and_fail():
     variables = [
         {"VARIABLE_NAME": name, "VARIABLE_VALUE": value}
         for name, value in (
@@ -202,13 +341,14 @@ def test_mysql_precheck_reports_pass_fail_and_unknown():
         )
     ]
     passing = Conn([
+        ("SCHEMATA", [("sales",)]),
         ("global_variables", variables),
         ("USER_PRIVILEGES", [("REPLICATION SLAVE",), ("REPLICATION CLIENT",)]),
         ("TABLE_NAME FROM information_schema.TABLES", [("orders",)]),
         ("SELECT * FROM", []),
     ])
-    items, tables = inspect_capture("mysql", passing, {"database": "sales"}, "stored")
-    found = _by_key(items)
+    stages = inspect_capture("mysql", passing, {"database": "sales"}, "stored")
+    found = _by_key(stages)
     assert found["binlog_enabled"]["result"] == "pass"
     assert found["row_format"]["result"] == "pass"
     assert found["full_row_image"]["result"] == "pass"
@@ -218,32 +358,52 @@ def test_mysql_precheck_reports_pass_fail_and_unknown():
     assert found["retention"]["observed"] == "86400"
     assert found["privileges"]["result"] == "pass"
     assert found["engine_version"]["result"] == "not_applicable"
-    assert tables["items"][0] == {
-        "name": "sales.orders", "result": "pass", "cause": None, "observed": None, "note": None,
+    assert _tables(stages)["items"][0] == {
+        "name": "sales.orders", "result": "pass", "cause": None, "observed": None,
+        "note": None, "blocked_by": None,
     }
 
     failing = Conn([
-        ("global_variables", [{"VARIABLE_NAME": "log_bin", "VARIABLE_VALUE": "OFF"}]),
+        ("SCHEMATA", [("sales",)]),
+        ("global_variables", [
+            {"VARIABLE_NAME": "log_bin", "VARIABLE_VALUE": "OFF"},
+            {"VARIABLE_NAME": "binlog_format", "VARIABLE_VALUE": "ROW"},
+        ]),
         ("USER_PRIVILEGES", [("SELECT",)]),
         ("TABLE_NAME FROM information_schema.TABLES", [("orders",)]),
         ("SELECT * FROM", RuntimeError("denied")),
     ])
-    items, tables = inspect_capture("mysql", failing, {"database": "sales"}, "access")
-    found = _by_key(items)
+    stages = inspect_capture("mysql", failing, {"database": "sales"}, "access")
+    found = _by_key(stages)
     assert found["binlog_enabled"]["result"] == "fail"
+    assert found["row_format"]["result"] == "pass"
+    assert found["full_row_image"]["result"] == "blocked"
+    assert found["full_row_image"]["blocked_by"] == "binlog_enabled"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "binlog_enabled"
+    assert found["lineage_mode"]["result"] == "fail"
+    assert found["lineage_mode"]["action"] == "catalog_unreadable"
     assert found["privileges"]["result"] == "fail"
     assert found["privileges"]["note"] == "access_credential"
-    assert tables["items"][0]["cause"] == "permission"
+    assert _tables(stages)["items"][0]["cause"] == "permission"
+    assert _tables(stages)["items"][0]["note"] == "access_credential"
 
-    items, _tables = inspect_capture(
+    stages = inspect_capture(
         "mysql", Conn([], default=RuntimeError("denied")), {"database": "sales"}, "stored",
     )
-    assert _by_key(items)["binlog_enabled"]["result"] == "unknown"
-    assert _by_key(items)["privileges"]["result"] == "unknown"
+    found = _by_key(stages)
+    assert found["binlog_enabled"]["result"] == "fail"
+    assert found["binlog_enabled"]["action"] == "grant_performance_schema_read"
+    assert found["privileges"]["result"] == "fail"
+    assert found["privileges"]["action"] == "grant_replication_privileges"
+    assert found["row_format"]["result"] == "blocked"
+    assert found["row_format"]["blocked_by"] == "binlog_enabled"
+    _assert_no_unknown(stages)
 
 
-def test_oracle_precheck_reports_pass_fail_and_unknown():
+def test_oracle_precheck_reports_pass_and_fail():
     passing = Conn([
+        ("all_users", [("APP",)]),
         ("version_full", [("19.21.0.0.0",)]),
         ("log_mode", [("ARCHIVELOG",)]),
         ("supplemental_log_data_min", [("YES",)]),
@@ -253,40 +413,80 @@ def test_oracle_precheck_reports_pass_fail_and_unknown():
         ("all_log_groups", [(1,)]),
         ("SELECT 1 FROM", []),
     ])
-    items, tables = inspect_capture("oracle", passing, {"owner": "APP"}, "stored")
-    found = _by_key(items)
+    stages = inspect_capture("oracle", passing, {"owner": "app"}, "stored")
+    found = _by_key(stages)
+    assert found["catalog_scope"]["observed"] == "APP"
     assert found["archivelog"]["result"] == "pass"
     assert found["supplemental_logging"]["result"] == "pass"
     assert found["retention"]["result"] == "not_applicable"
     assert found["retention"]["observed"] == "7200"
     assert found["privileges"]["result"] == "pass"
     assert found["engine_version"]["result"] == "not_applicable"
-    assert tables["items"][0]["name"] == "APP.ORDERS"
-    assert tables["items"][0]["result"] == "pass"
+    assert _tables(stages)["items"][0]["name"] == "APP.ORDERS"
+    assert _tables(stages)["items"][0]["result"] == "pass"
 
     failing = Conn([
+        ("all_users", [("APP",)]),
         ("version_full", [("19.21.0.0.0",)]),
         ("log_mode", [("NOARCHIVELOG",)]),
         ("supplemental_log_data_min", [("NO",)]),
         ("v$archived_log", []),
         ("session_privs", [("CREATE SESSION",)]),
         ("all_tables", [("ORDERS",)]),
+        ("SELECT 1 FROM", []),
         ("all_log_groups", [(0,)]),
     ])
-    items, tables = inspect_capture("oracle", failing, {"owner": "APP"}, "access")
-    found = _by_key(items)
+    stages = inspect_capture("oracle", failing, {"owner": "APP"}, "access")
+    found = _by_key(stages)
     assert found["archivelog"]["result"] == "fail"
     assert found["supplemental_logging"]["result"] == "fail"
-    assert found["retention"]["result"] == "fail"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "archivelog"
     assert found["privileges"]["result"] == "fail"
     assert found["privileges"]["note"] == "access_credential"
-    assert tables["items"][0]["cause"] == "schema"
+    assert _tables(stages)["items"][0]["cause"] == "schema"
+    assert _tables(stages)["items"][0]["observed"] == "supplemental_logging=0"
+    assert _tables(stages)["items"][0]["note"] == "access_credential"
 
-    items, _tables = inspect_capture(
+    kept = Conn([
+        ("all_users", [("APP",)]),
+        ("version_full", [("19.21.0.0.0",)]),
+        ("log_mode", [("NOARCHIVELOG",)]),
+        ("supplemental_log_data_min", [("YES",)]),
+        ("v$archived_log", [(7200,)]),
+        ("session_privs", [("CREATE SESSION",), ("LOGMINING",), ("SELECT ANY TRANSACTION",)]),
+        ("all_tables", []),
+    ])
+    kept_items = _by_key(inspect_capture("oracle", kept, {"owner": "APP"}, "stored"))
+    assert kept_items["archivelog"]["result"] == "fail"
+    assert kept_items["retention"]["result"] == "not_applicable"
+    assert kept_items["retention"]["observed"] == "7200"
+
+    denied = Conn([
+        ("all_users", [("APP",)]),
+        ("version_full", [("19.21.0.0.0",)]),
+        ("log_mode", [("ARCHIVELOG",)]),
+        ("supplemental_log_data_min", [("YES",)]),
+        ("v$archived_log", [(10,)]),
+        ("session_privs", [("CREATE SESSION",), ("LOGMINING",), ("SELECT ANY TRANSACTION",)]),
+        ("all_tables", [("ORDERS",)]),
+        ("SELECT 1 FROM", RuntimeError("denied")),
+    ])
+    denied_tables = _tables(inspect_capture("oracle", denied, {"owner": "APP"}, "stored"))
+    assert denied_tables["items"][0]["result"] == "fail"
+    assert denied_tables["items"][0]["cause"] == "permission"
+
+    stages = inspect_capture(
         "oracle", Conn([], default=RuntimeError("denied")), {"owner": "APP"}, "stored",
     )
-    assert _by_key(items)["archivelog"]["result"] == "unknown"
-    assert _by_key(items)["privileges"]["result"] == "unknown"
+    found = _by_key(stages)
+    assert found["archivelog"]["result"] == "fail"
+    assert found["archivelog"]["action"] == "grant_select_catalog_role"
+    assert found["privileges"]["result"] == "fail"
+    assert found["privileges"]["action"] == "grant_mining"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "archivelog"
+    _assert_no_unknown(stages)
 
 
 def test_table_results_sort_failures_first_and_cap_at_200():
@@ -296,11 +496,12 @@ def test_table_results_sort_failures_first_and_cap_at_200():
         readable = index == 0
         rows.append((f"t{index:03d}", None, None, None, ["id"], False, readable))
     connection = Conn([
+        ("n.nspname", [("public",)]),
         ("current_database", [("app", "logical", 1, True, False)]),
         ("SELECT DISTINCT published.pubname", [("pub",)]),
         ("has_table_privilege(relation.oid", rows),
     ])
-    _items, tables = inspect_capture("postgresql", connection, {"schema": "public"}, "stored")
+    tables = _tables(inspect_capture("postgresql", connection, {"schema": "public"}, "stored"))
     assert tables["total"] == 205
     assert tables["truncated"] is True
     assert len(tables["items"]) == 200
@@ -331,9 +532,39 @@ def _canned(**kwargs):
 
     return PrecheckResult(
         ok=True, credential=kwargs["credential"], engine=kwargs["engine"],
-        items=[{"key": "wal_level", "result": "unknown", "expected": None, "observed": None,
-                "action": "unobserved", "note": None}],
-        tables={"total": 0, "truncated": False, "limit": 200, "items": []},
+        stages=[
+            {
+                "key": "connectivity", "status": "pass", "blocked_by": None,
+                "items": [{
+                    "key": "endpoint_connection", "result": "pass", "expected": None,
+                    "observed": None, "action": None, "note": None, "blocked_by": None,
+                }],
+            },
+            {
+                "key": "privileges", "status": "blocked", "blocked_by": "catalog_scope",
+                "items": [{
+                    "key": "replication_role", "result": "blocked", "expected": None,
+                    "observed": None, "action": None, "note": None, "blocked_by": "catalog_scope",
+                }],
+            },
+            {
+                "key": "changelog", "status": "fail", "blocked_by": None,
+                "items": [{
+                    "key": "wal_level", "result": "fail", "expected": None, "observed": None,
+                    "action": "catalog_unreadable", "note": None, "blocked_by": None,
+                }],
+            },
+            {
+                "key": "tables", "status": "fail", "blocked_by": None, "items": [],
+                "tables": {
+                    "total": 1, "truncated": False, "limit": 200,
+                    "items": [{
+                        "name": "public.orders", "result": "fail", "cause": "permission",
+                        "observed": "select=0", "note": None, "blocked_by": None,
+                    }],
+                },
+            },
+        ],
     )
 
 
@@ -367,6 +598,11 @@ def test_http_hides_secrets_and_uses_the_selected_login(client, monkeypatch):
     assert events[0].resource_id == "draft"
     detail = str(events[0].detail)
     assert events[0].detail["credential"] == "request"
+    assert events[0].detail["stages"]["privileges"] == "blocked"
+    assert events[0].detail["items"]["blocked"] == 1
+    assert events[0].detail["items"]["fail"] == 1
+    assert "unknown" not in events[0].detail["items"]
+    assert events[0].detail["tables"]["fail"] == 1
     assert "capture-secret-value" not in detail
     assert "capture-user" not in detail
     assert "ordinary-user" not in detail
@@ -436,6 +672,7 @@ def test_capture_check_permission_and_missing_source(client):
 
 def test_connection_failure_and_timeout_hide_the_driver_error(monkeypatch):
     from backend.metadata.capture import precheck as precheck_mod
+    from backend.metadata.schemas.sources import CaptureCheckResponse
 
     class Boom:
         engine = "postgresql"
@@ -454,6 +691,16 @@ def test_connection_failure_and_timeout_hide_the_driver_error(monkeypatch):
     assert failed.ok is False
     assert failed.code == "SOURCE_CAPTURE_CHECK_FAILED"
     assert "super-secret-token" not in failed.message
+    body = failed.public()
+    assert "super-secret-token" not in str(body)
+    assert body["advisory"] is True
+    assert body["stages"][0]["status"] == "fail"
+    assert body["stages"][0]["items"][0]["key"] == "endpoint_connection"
+    assert body["stages"][0]["items"][0]["action"] == "connect_failed"
+    assert body["stages"][1]["status"] == "blocked"
+    assert body["stages"][1]["blocked_by"] == "endpoint_connection"
+    assert body["stages"][3]["status"] == "blocked"
+    CaptureCheckResponse.model_validate(body)
 
     class Hang:
         engine = "postgresql"
@@ -469,5 +716,38 @@ def test_connection_failure_and_timeout_hide_the_driver_error(monkeypatch):
     )
     started = time.monotonic()
     timed_out = run_capture_precheck(engine="postgresql", access=_access())
+    assert timed_out.ok is False
     assert timed_out.code == "SOURCE_CAPTURE_CHECK_TIMEOUT"
     assert time.monotonic() - started < 1
+    assert timed_out.public()["stages"][0]["items"][0]["action"] == "connect_timed_out"
+    CaptureCheckResponse.model_validate(timed_out.public())
+
+
+def test_inspection_timeout_keeps_the_open_connection(monkeypatch):
+    from backend.metadata.capture import precheck as precheck_mod
+
+    class Slow:
+        engine = "postgresql"
+
+        @contextmanager
+        def inspection_connection(self, endpoint):
+            yield Conn([("n.nspname", [("public",)])], sleep_on="n.nspname")
+
+    monkeypatch.setattr(precheck_mod, "PRECHECK_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        "backend.metadata.connectors.runtime.get_connector", lambda engine: Slow(),
+    )
+    started = time.monotonic()
+    partial = run_capture_precheck(engine="postgresql", access=_access())
+    assert time.monotonic() - started < 1
+    assert partial.ok is True
+    assert partial.code is None
+    found = _by_key(partial.stages)
+    assert found["endpoint_connection"]["result"] == "pass"
+    assert found["catalog_scope"]["result"] == "fail"
+    assert found["catalog_scope"]["action"] == "check_timed_out"
+    assert found["wal_level"]["result"] == "fail"
+    assert found["wal_level"]["action"] == "check_timed_out"
+    assert found["table_list"]["result"] == "blocked"
+    assert found["table_list"]["blocked_by"] == "catalog_scope"
+    _assert_no_unknown(partial.stages)

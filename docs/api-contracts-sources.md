@@ -290,7 +290,7 @@ When `credential` is `access`, permission observations were not made as the capt
 
 #### Completed result
 
-Connected inspection returns HTTP 200:
+Inspection returns HTTP 200. A connected inspection uses `ok: true`. A failure to open the connection also returns the four stages, with `ok: false`.
 
 ```json
 {
@@ -298,44 +298,92 @@ Connected inspection returns HTTP 200:
   "advisory": true,
   "credential": "stored",
   "engine": "mssql",
-  "items": [
+  "stages": [
     {
-      "key": "cdc_enabled",
-      "result": "fail",
-      "expected": "enabled",
-      "observed": "0",
-      "action": "enable_database_cdc",
-      "note": null
-    }
-  ],
-  "tables": {
-    "total": 2,
-    "truncated": false,
-    "limit": 200,
-    "items": [
-      {
-        "name": "dbo.orders",
-        "result": "fail",
-        "cause": "schema",
-        "observed": "instances=0",
-        "note": null
+      "key": "changelog",
+      "status": "fail",
+      "blocked_by": null,
+      "items": [
+        {
+          "key": "cdc_enabled",
+          "result": "fail",
+          "expected": "enabled",
+          "observed": "0",
+          "action": "enable_database_cdc",
+          "note": null,
+          "blocked_by": null
+        },
+        {
+          "key": "retention",
+          "result": "blocked",
+          "expected": null,
+          "observed": null,
+          "action": null,
+          "note": null,
+          "blocked_by": "cdc_enabled"
+        }
+      ]
+    },
+    {
+      "key": "tables",
+      "status": "fail",
+      "blocked_by": null,
+      "items": [],
+      "tables": {
+        "total": 2,
+        "truncated": false,
+        "limit": 200,
+        "items": [
+          {
+            "name": "dbo.secret",
+            "result": "fail",
+            "cause": "permission",
+            "observed": "select=0",
+            "note": null,
+            "blocked_by": null
+          },
+          {
+            "name": "dbo.orders",
+            "result": "blocked",
+            "cause": "schema",
+            "observed": null,
+            "note": null,
+            "blocked_by": "cdc_enabled"
+          }
+        ]
       }
-    ]
-  }
+    }
+  ]
 }
 ```
 
-`advisory` is always true on success. `items` are source-level. `result` is `pass`, `fail`, `unknown`, or `not_applicable`. `tables.items[].result` is `pass`, `fail`, or `unknown`. `cause` is `schema`, `permission`, or null. `expected`, `observed`, and `action` are short secret-free strings or null. `observed` is null when nothing was read.
+`stages` is ordered `connectivity`, `privileges`, `changelog`, `tables` for every engine. `advisory` is true whenever `stages` is present. `status` is the worst of `fail`, `blocked`, and `pass` among that stage's judged facts. `not_applicable` does not change `status`. `blocked_by` is set when `status` is `blocked` and every blocked fact in the stage names the same earlier key; otherwise it is null.
 
-A fact the login cannot read is `unknown`, never `pass`. A comparison that needs a pinned profile value is `not_applicable` and returns the observed value: server version on every engine, cleanup or binlog or archived-log retention, MySQL `gtid_mode`, and MySQL server uuid and server id are not judged against a pin. SQL Server Express and Web editions are `fail`. Standard, Developer, Enterprise, Evaluation, and Business Intelligence editions are `pass`. Any other observed edition is `unknown`.
+Item `result` is `pass`, `fail`, `blocked`, or `not_applicable`. Table `result` is `pass`, `fail`, or `blocked`. `cause` is `schema`, `permission`, or null. `expected`, `observed`, `action`, and `blocked_by` are short secret-free strings or null. `observed` is null when nothing was read. `blocked` means the fact was not judged because the fact named by `blocked_by` failed. A blocked fact keeps an observed value when one was read, and its `action` is null.
 
-Table scope is the permanent base tables in the access schema (PostgreSQL and SQL Server), owner (Oracle), or database (MySQL). At most 200 tables are inspected, chosen by qualified name order. `total` counts the base tables in scope. `truncated` is true when `total` exceeds 200. Returned table items are the inspected subset, ordered `fail`, then `unknown`, then `pass`, then name. One failing table does not hide the others. PostgreSQL passes a table when some publication covers every live column, with no row filter and no generated column, and the login can `SELECT`. SQL Server passes when the table has exactly one capture instance, the captured columns equal the live columns, and the login can `SELECT`.
+`connectivity` is `endpoint_connection` and `catalog_scope`. The declared schema (PostgreSQL, SQL Server), database (MySQL), or owner (Oracle, matched in upper case) must exist. A missing scope is `fail` with action `scope_missing`. An unreadable scope is `fail` with action `catalog_unreadable`. `privileges` is the capture-account facts: PostgreSQL `replication_role`, MySQL `privileges`, SQL Server `view_server_state` and `cdc_jobs_readable`, Oracle `privileges`. `changelog` is the server and log facts, including the unjudged server version. `tables` is `table_list` when the list was not inspected, plus the table envelope.
 
-A connection, authentication, or timeout failure is HTTP 200 `{ "ok": false, "code": "SOURCE_CAPTURE_CHECK_FAILED" | "SOURCE_CAPTURE_CHECK_TIMEOUT", "message": "..." }`. `message` is a fixed sentence. It does not include the driver exception, username, password, connection string, or ciphertext. The timeout bound matches the reachability probe (about 10 seconds) for the whole inspection.
+A fact the login cannot read is `fail`, never `pass`. `action` names the missing prerequisite: `catalog_unreadable` when the catalog read fails, `retention_unreadable` when retention cannot be read, `table_list_unreadable` when the table list cannot be read, `grant_performance_schema_read` when MySQL `performance_schema` cannot be read, and `grant_select_catalog_role` when an Oracle `v$` read fails. An unreadable MySQL privilege catalog, Oracle privilege catalog, or SQL Server CDC job catalog uses `grant_replication_privileges`, `grant_mining`, or `grant_cdc_jobs`. A comparison that needs a pinned profile value is `not_applicable` and returns the observed value: server version on every engine, cleanup or binlog or archived-log retention, and MySQL `gtid_mode` are not judged against a pin. SQL Server Express and Web editions are `fail`. Standard, Developer, Enterprise, Evaluation, and Business Intelligence editions are `pass`. Any other edition, including one that was not read, is `fail` with action `edition_unsupported`.
+
+Blocking rules, applied after the reads:
+
+- `endpoint_connection` `fail` blocks every later fact, including `catalog_scope` and the table stage (`blocked_by` `endpoint_connection`).
+- `catalog_scope` `fail` blocks PostgreSQL `publications` and the table stage.
+- SQL Server `edition` `fail` blocks `cdc_enabled`, `agent_running`, `retention`, and the table stage.
+- SQL Server `view_server_state` `fail` blocks `agent_running` only when that fact was not read.
+- SQL Server `cdc_enabled` `fail` blocks `retention` and blocks table capture shape. A table the login cannot `SELECT` stays `fail` with `cause` `permission`.
+- SQL Server `cdc_jobs_readable` other than `pass` blocks `retention` only when the retention action is `retention_unreadable`.
+- Oracle `archivelog` `fail` blocks `retention` when retention is `fail`.
+- MySQL `binlog_enabled` `fail` blocks `row_format` and `full_row_image` when they are not `pass`, and blocks `retention` when retention is `fail`.
+- PostgreSQL `publications` `fail` blocks a table whose login can `SELECT` and which is in no publication (`blocked_by` `publications`). A table that is published with the wrong column set stays `fail`.
+
+Table scope is the permanent base tables in the access schema (PostgreSQL and SQL Server), owner (Oracle), or database (MySQL). At most 200 tables are inspected, chosen by qualified name order. `total` counts the base tables in scope. `truncated` is true when `total` exceeds 200. Returned table items are the inspected subset, ordered `fail`, then `blocked`, then `pass`, then name. One failing table does not hide the others. The table `SELECT` privilege is judged even when database CDC or a publication is off. PostgreSQL passes a table when some publication covers every live column, with no row filter and no generated column, and the login can `SELECT`. SQL Server passes when CDC is enabled, the table has exactly one capture instance, the captured columns equal the live columns, and the login can `SELECT`. A missing catalog scope, an unsupported SQL Server edition, or a closed connection does not inspect table rows; the table stage is `blocked` and `table_list` is `blocked`.
+
+A connection or authentication failure before the connection opens is HTTP 200 `{ "ok": false, "code": "SOURCE_CAPTURE_CHECK_FAILED", "message": "...", "stages": [ ... ] }`. `endpoint_connection` is `fail` with action `connect_failed`. A timeout before the connection opens uses `SOURCE_CAPTURE_CHECK_TIMEOUT` and action `connect_timed_out`. `message` is a fixed sentence. It does not include the driver exception, username, password, connection string, or ciphertext. A timeout after the connection opens keeps `ok: true`. Facts already read keep their results. Facts not read are `fail` with action `check_timed_out`, unless a blocking rule above reclassifies them. The timeout bound matches the reachability probe (about 10 seconds) for the whole inspection.
 
 Validation and missing-Source errors use the same status codes as the reachability probe. The check does not block save and stores nothing.
 
-Audit action is `source.capture_check`. Detail is `engine`, `host`, `port`, `credential` (`request`, `stored`, or `access`), `ok`, `code`, and, on success, counts of item and table results. Detail never includes a username, password, ciphertext, observed row, or connection string.
+Audit action is `source.capture_check`. Detail is `engine`, `host`, `port`, `credential` (`request`, `stored`, or `access`), `ok`, `code`, and, when stages are present, `stages` (stage key to `status`) plus counts of item and table results, including `blocked`. Detail never includes a username, password, ciphertext, observed row, or connection string.
 
 ### 3.1 Source Membership
 

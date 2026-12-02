@@ -343,7 +343,7 @@ Avoid calling it Identity Source or Client. Avoid assuming every Source is an en
 
 ### Capture Precheck
 
-A read-only observation of whether a database **Source** currently exposes the engine facts capture needs. It uses the same catalog queries as the engine capture profile and reports source-level and table-level results of pass, fail, unknown, or not applicable. The result is not stored.
+A read-only observation of whether a database **Source** currently exposes the engine facts capture needs. It uses the same catalog queries as the engine capture profile and groups them into four stages: connection and catalog scope, capture account, server and change log, and table capture. Each fact is pass, fail, blocked, or not applicable. A fact the login cannot read is fail, and its action names the missing grant. Blocked means an earlier fact failed, so this fact was not judged. The result is not stored.
 Avoid treating it as capture readiness, qualification, component availability, or a substitute for the runtime profile. Avoid enabling CDC, publications, supplemental logging, or grants from the check.
 
 ### Source Membership

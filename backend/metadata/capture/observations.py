@@ -58,6 +58,44 @@ ORACLE_LOGGING_SQL = (
 )
 ORACLE_MINING_PRIVILEGES = {"CREATE SESSION", "LOGMINING", "SELECT ANY TRANSACTION"}
 
+PG_SCOPE_SQL = (
+    "SELECT n.nspname FROM pg_catalog.pg_namespace AS n WHERE n.nspname = :schema"
+)
+MSSQL_SCOPE_SQL = "SELECT s.name FROM sys.schemas AS s WHERE s.name = :schema"
+MYSQL_SCOPE_SQL = (
+    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+    "WHERE BINARY SCHEMA_NAME = BINARY :database"
+)
+ORACLE_SCOPE_SQL = "SELECT username FROM all_users WHERE username = :owner"
+
+_SCOPE_SQL = {
+    "postgresql": ("schema", "schema", PG_SCOPE_SQL),
+    "mssql": ("schema", "schema", MSSQL_SCOPE_SQL),
+    "mysql": ("database", "database", MYSQL_SCOPE_SQL),
+    "oracle": ("owner", "owner", ORACLE_SCOPE_SQL),
+}
+
+
+def catalog_scope_present(connection, engine, access):
+    """Whether the declared catalog scope exists on this connection.
+
+    Returns ``(scope, True)`` when the schema, database, or owner is visible,
+    ``(scope, False)`` when it is absent, and ``(scope, None)`` when the
+    catalog cannot be read. Oracle owners are matched in upper case, the same
+    way the Oracle connector proves scope.
+    """
+    field, param, sql = _SCOPE_SQL[engine]
+    scope = str(access.get(field) or "")
+    if engine == "oracle":
+        scope = scope.upper()
+    if not scope:
+        return scope, False
+    try:
+        found = connection.execute(text(sql), {param: scope}).scalar()
+    except Exception:
+        return scope, None
+    return scope, found is not None
+
 
 def read_outcome(connection, sql, params=None):
     """``(value, True)`` when the statement ran, ``(None, False)`` when it did not."""

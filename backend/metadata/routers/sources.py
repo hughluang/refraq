@@ -186,7 +186,7 @@ async def test_source_draft(
 
 
 def _capture_counts(entries: list[dict] | None) -> dict[str, int]:
-    counts = {"pass": 0, "fail": 0, "unknown": 0, "not_applicable": 0}
+    counts = {"pass": 0, "fail": 0, "blocked": 0, "not_applicable": 0}
     for entry in entries or []:
         result = entry.get("result")
         if result in counts:
@@ -203,9 +203,14 @@ def _audit_capture_check(*, user, request, resource_id, engine, access, credenti
         "ok": result.ok,
         "code": result.code,
     }
-    if result.ok:
-        detail["items"] = _capture_counts(result.items)
-        detail["tables"] = _capture_counts((result.tables or {}).get("items"))
+    if result.stages:
+        detail["stages"] = {stage["key"]: stage["status"] for stage in result.stages}
+        detail["items"] = _capture_counts(
+            [item for stage in result.stages for item in stage["items"]]
+        )
+        detail["tables"] = _capture_counts(
+            [row for stage in result.stages for row in (stage.get("tables") or {}).get("items", [])]
+        )
     persist_audit_event(
         actor_user_id=user.id,
         actor_token_id=get_actor_token_id(request),
