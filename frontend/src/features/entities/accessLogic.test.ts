@@ -286,7 +286,7 @@ describe("access console phrasing", () => {
       false,
     );
     const labels: Record<string, string> = {
-      "entities.access.summary.allClear": "All columns in full",
+      "entities.access.summary.allClear": "All attributes in full",
       "entities.access.action.read": "Read",
       "entities.access.action.write": "Write",
       "entities.access.summary.actionJoin": ", ",
@@ -305,7 +305,7 @@ describe("access console phrasing", () => {
         attributeName: (id) => id,
         attributeType: () => null,
       }),
-    ).toBe("Super Admin · All columns in full · Read, Write · All rows");
+    ).toBe("Super Admin · All attributes in full · Read, Write · All rows");
     expect(
       formatGrantLine((key) => labels[key] ?? key, {
         subject: "Ada",

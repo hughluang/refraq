@@ -1,4 +1,4 @@
-"""Published port for Business Entity -> Data Channel link counts.
+"""Published port for Business Entity -> Data Channel links.
 
 Entity never imports channel. Composition (main.py) binds the adapter.
 """
@@ -8,24 +8,42 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from backend.admin.user_store import UserRecord
+
 __all__ = [
     "EntityChannelLinkPort",
     "EntityChannelLinkSummary",
+    "EntityChannelLinkTarget",
     "bind_channel_link_port",
-    "read_channel_link_counts",
+    "read_channel_links",
 ]
 
 
 @dataclass(frozen=True, slots=True)
+class EntityChannelLinkTarget:
+    channel_id: str
+    name: str | None = None
+    inaccessible: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class EntityChannelLinkSummary:
-    writer_count: int = 0
-    reader_count: int = 0
+    writes: tuple[EntityChannelLinkTarget, ...] = ()
+    reads: tuple[EntityChannelLinkTarget, ...] = ()
+
+    @property
+    def writer_count(self) -> int:
+        return len(self.writes)
+
+    @property
+    def reader_count(self) -> int:
+        return len(self.reads)
 
 
 class EntityChannelLinkPort(Protocol):
-    def counts_for_entities(
-        self, entity_ids: list[str]
-    ) -> dict[str, tuple[int, int]]: ...
+    def links_for_entities(
+        self, entity_ids: list[str], *, user: UserRecord | None
+    ) -> dict[str, EntityChannelLinkSummary]: ...
 
 
 _port: EntityChannelLinkPort | None = None
@@ -36,16 +54,12 @@ def bind_channel_link_port(port: EntityChannelLinkPort | None) -> None:
     _port = port
 
 
-def read_channel_link_counts(
+def read_channel_links(
     entity_ids: list[str],
+    *,
+    user: UserRecord | None,
 ) -> dict[str, EntityChannelLinkSummary]:
     if not entity_ids or _port is None:
         return {eid: EntityChannelLinkSummary() for eid in entity_ids}
-    raw = _port.counts_for_entities(entity_ids)
-    return {
-        eid: EntityChannelLinkSummary(
-            writer_count=raw.get(eid, (0, 0))[0],
-            reader_count=raw.get(eid, (0, 0))[1],
-        )
-        for eid in entity_ids
-    }
+    raw = _port.links_for_entities(entity_ids, user=user)
+    return {eid: raw.get(eid, EntityChannelLinkSummary()) for eid in entity_ids}

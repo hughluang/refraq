@@ -107,11 +107,11 @@ describe("entity data query controls", () => {
 
   it("selects a published dictionary code or date directly from quick lookup", () => {
     const { change } = mount();
-    choose("Search column", "state");
+    choose("Search attribute", "state");
     choose("Exact state", "Retired (old)");
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(change.mock.lastCall?.[0].lookup).toEqual({ field: "state", value: "old" });
-    choose("Search column", "due");
+    choose("Search attribute", "due");
     const date = screen.getByLabelText("Exact due") as HTMLInputElement;
     expect(date.type).toEqual("date");
     fireEvent.change(date, { target: { value: "2026-11-24" } });

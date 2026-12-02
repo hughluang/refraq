@@ -201,13 +201,21 @@ A config key that belongs to another type, an unknown config key, or a top-level
   "domain_id": null,
   "domain": null,
   "tags": [],
-  "tag_revision": 1
+  "tag_revision": 1,
+  "channel_links": {
+    "writer_count": 0,
+    "reader_count": 0,
+    "writes": [],
+    "reads": []
+  }
 }
 ```
 
 `deprecated_at` is an **Instant** after Deprecate, otherwise `null`. `ever_published` is `true` when any version is or has been `published`, or when `deprecated_at` is set.
 
 `tags` is `{ "id", "name" }[]`, ordered by comparison form, then id. `tag_revision` starts at 1 and increases by 1 only when the set changes. List items, detail, and the create response include both. Comparison form is not a response field.
+
+`channel_links` is present on list items, detail, and every response that returns an Entity. It is `{ "writer_count", "reader_count", "writes", "reads" }`. `writes` and `reads` list Data Channels whose effective graph writes or reads this Entity. The effective graph is the published version when one exists, otherwise the draft. Each item is `{ "channel_id", "name", "inaccessible" }`. A channel id appears at most once in each list, in first-seen order. `writer_count` is the length of `writes`. `reader_count` is the length of `reads`. When the caller holds `channel:read` and the Channel still exists, `name` is the Channel name and `inaccessible` is false. Otherwise `name` is null and `inaccessible` is true. The field is not accepted on create or patch.
 
 List items use this shape. Entity detail (`GET /entities/{id}`) adds `inbound_references`, `change_log_recording`, and, only while the current version is `unpublished`, `effective_change_log`. `change_log_recording` is the effective recording switch. It is present when the current version is published and when it is unpublished. `effective_change_log` is `{ "enabled", "retention_days" }`. `retention_days` is `null` for never-expire, otherwise a whole number of days of at least 1. The field is omitted when the current version is not `unpublished`. The nested `current_version` does not include `change_log_enabled` or `change_log_retention_days`; those fields are on the version resource (§3.2). Callers load versions and attributes from the nested endpoints. List items omit `inbound_references`, `change_log_recording`, and `effective_change_log`.
 

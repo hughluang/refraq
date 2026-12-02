@@ -183,9 +183,17 @@ class EntityDomainOut(BaseModel):
     path: list[EntityDomainBreadcrumbOut] = Field(default_factory=list)
 
 
+class EntityChannelLinkTargetOut(BaseModel):
+    channel_id: str
+    name: str | None = None
+    inaccessible: bool = False
+
+
 class EntityChannelLinksOut(BaseModel):
     writer_count: int = 0
     reader_count: int = 0
+    writes: list[EntityChannelLinkTargetOut] = Field(default_factory=list)
+    reads: list[EntityChannelLinkTargetOut] = Field(default_factory=list)
 
 
 class EffectiveChangeLogOut(BaseModel):

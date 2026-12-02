@@ -25,13 +25,16 @@ import {
 } from "react";
 
 import { CreateListAction } from "@/components/access/CreateListAction";
+import {
+  DirectionBadges,
+  type DirectionBadgeItem,
+} from "@/components/display/DirectionBadges";
 import { ListTable } from "@/components/display/ListTable";
 import { ListToolbar } from "@/components/display/ListToolbar";
 import { RecordReference } from "@/components/display/RecordReference";
 import { SelectionActionBar } from "@/components/display/SelectionActionBar";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { SubchannelIcon } from "@/components/icons";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
@@ -40,7 +43,10 @@ import { DomainIcon } from "@/features/domains/DomainIcon";
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
 import { truncateMiddlePath } from "@/features/domains/treeUtils";
 import type { DomainTreeResponse } from "@/features/domains/types";
-import { EntityLifecycleCell } from "@/features/entities/EntityLifecycleCell";
+import {
+  EntityLifecycleStatus,
+  EntityLifecycleVersion,
+} from "@/features/entities/EntityLifecycleCell";
 import { EntityRowActions } from "@/features/entities/EntityRowActions";
 import {
   addEntityTags,
@@ -62,7 +68,11 @@ import {
   type EntitySavedFilter,
   type EntitySavedQuery,
 } from "@/features/entities/entityListFilter";
-import type { BusinessEntity, EntityFacets } from "@/features/entities/types";
+import type {
+  BusinessEntity,
+  EntityChannelLinkTarget,
+  EntityFacets,
+} from "@/features/entities/types";
 import { listTags } from "@/features/tags/api";
 import { SavedViewsBar } from "@/features/tags/SavedViewsBar";
 import { TagFacetPopover } from "@/features/tags/TagFacetPopover";
@@ -76,6 +86,30 @@ import type { PageQuery } from "@/lib/pagination";
 const PAGE_SIZE = 50;
 const NO_TAG_IDS: readonly string[] = [];
 const NO_PUB_STATUSES: readonly string[] = [];
+
+function channelDirectionItems(
+  entity: BusinessEntity,
+  labelFor: (key: string) => string,
+): DirectionBadgeItem[] {
+  const item = (
+    target: EntityChannelLinkTarget,
+    direction: "write" | "read",
+  ): DirectionBadgeItem => {
+    const inaccessible = target.inaccessible === true || !target.name;
+    return {
+      id: `${direction}:${target.channel_id}`,
+      direction,
+      label: inaccessible
+        ? labelFor("entities.channelRestricted")
+        : target.name!,
+      href: inaccessible ? undefined : `/console/channels/${target.channel_id}`,
+    };
+  };
+  return [
+    ...(entity.channel_links?.writes ?? []).map((target) => item(target, "write")),
+    ...(entity.channel_links?.reads ?? []).map((target) => item(target, "read")),
+  ];
+}
 
 type Gate = "reading" | "ready" | "failed";
 type BulkVerb = "add" | "remove";
@@ -586,7 +620,7 @@ export function EntityList() {
     [gate, list],
   );
 
-  const columnCount = canEdit ? 7 : 6;
+  const columnCount = canEdit ? 9 : 8;
 
   const workingCount =
     (facets?.by_status?.not_serving ?? 0) + (facets?.by_status?.serving ?? 0);
@@ -595,9 +629,7 @@ export function EntityList() {
 
   const renderEntityRow = (entity: BusinessEntity, index: number) => {
     const attrCount = entity.current_version?.attribute_count;
-    const writerCount = entity.channel_links?.writer_count ?? 0;
-    const readerCount = entity.channel_links?.reader_count ?? 0;
-    const totalChannels = writerCount + readerCount;
+    const channelItems = channelDirectionItems(entity, t);
     const visibleTags = entity.tags.slice(0, 3);
     const extraTags = entity.tags.slice(3);
 
@@ -668,33 +700,22 @@ export function EntityList() {
           </Stack>
         </Table.Td>
         <Table.Td>
-          <EntityLifecycleCell entity={entity} />
+          <EntityLifecycleStatus entity={entity} />
         </Table.Td>
         <Table.Td>
-          <Group gap={6} wrap="nowrap">
-            {attrCount !== undefined && (
-              <Badge size="xs" variant="outline" color="gray" tt="none">
-                {t("entities.attrsCount", { count: attrCount })}
-              </Badge>
-            )}
-            {totalChannels > 0 ? (
-              <Anchor href={`/console/channels?entity_id=${entity.id}`}>
-                <Badge
-                  size="xs"
-                  variant="light"
-                  color="blue"
-                  tt="none"
-                  leftSection={<SubchannelIcon size={11} />}
-                >
-                  {t("entities.channelsCount", { count: totalChannels })}
-                </Badge>
-              </Anchor>
-            ) : (
-              <Text size="xs" c="dimmed">
-                —
-              </Text>
-            )}
-          </Group>
+          <EntityLifecycleVersion entity={entity} />
+        </Table.Td>
+        <Table.Td>
+          {attrCount === undefined ? (
+            <Text size="xs" c="dimmed">
+              —
+            </Text>
+          ) : (
+            <Text size="xs">{attrCount}</Text>
+          )}
+        </Table.Td>
+        <Table.Td>
+          <DirectionBadges items={channelItems} />
         </Table.Td>
         <Table.Td>
           {entity.tags.length === 0 ? (
@@ -972,8 +993,10 @@ export function EntityList() {
                 </Table.Th>
               )}
               <Table.Th>{t("entities.fields.name")}</Table.Th>
-              <Table.Th>{t("entities.columns.lifecycle")}</Table.Th>
-              <Table.Th>{t("entities.columns.structureLinks")}</Table.Th>
+              <Table.Th>{t("entities.columns.status")}</Table.Th>
+              <Table.Th>{t("entities.columns.version")}</Table.Th>
+              <Table.Th>{t("entities.columns.attributes")}</Table.Th>
+              <Table.Th>{t("entities.columns.channels")}</Table.Th>
               <Table.Th>{t("entities.fields.tags")}</Table.Th>
               <Table.Th>{t("entities.fields.updatedAt")}</Table.Th>
               <Table.Th w={48} />

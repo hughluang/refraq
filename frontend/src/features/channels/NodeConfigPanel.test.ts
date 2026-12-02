@@ -47,7 +47,7 @@ const LABELS: Record<string, string> = {
   "channels.config.fields.value": "Value",
   "channels.config.fields.mode": "Mode",
   "channels.config.fields.match_key": "Match key",
-  "channels.config.fields.mapping": "Mapping",
+  "channels.config.fields.mapping": "Attribute mapping",
   "channels.config.fields.payload": "Output",
   "channels.config.json.hint":
     'A JSON object copied into this node\'s output. Leave empty for {}. Example: {"status": "ready"}.',
@@ -406,7 +406,7 @@ describe("NodeConfigPanel grids", () => {
     const cell = screen.getAllByRole("combobox", { name: "Attribute" })[0];
     expect(cell?.getAttribute("aria-invalid")).not.toBe("true");
     expect(screen.queryByText(/should be non-empty/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Mapping Problems" }));
+    fireEvent.click(screen.getByRole("button", { name: "Attribute mapping Problems" }));
     expect(
       screen.getByText(
         "A node configuration is invalid: mapping.0.attribute — '' should be non-empty",
@@ -430,7 +430,7 @@ describe("NodeConfigPanel grids", () => {
       }),
     );
 
-    expect(screen.queryByText("Mapping")).toBeTruthy();
+    expect(screen.queryByText("Attribute mapping")).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
   });
 
