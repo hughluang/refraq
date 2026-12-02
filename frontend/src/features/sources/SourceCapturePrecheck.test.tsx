@@ -73,7 +73,7 @@ it("renders inline report and copies readiness brief", async () => {
         key: "changelog",
         status: "fail",
         items: [
-          { key: "wal_level", result: "fail", expected: "logical", observed: "replica", action: "set_wal_level_logical" },
+          { key: "wal_level", result: "fail", expected: "logical", observed: "replica", action: "set_wal_level" },
         ],
       },
       { key: "tables", status: "blocked", blocked_by: "wal_level", items: [] },
@@ -85,7 +85,15 @@ it("renders inline report and copies readiness brief", async () => {
 
   await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("src_1", {}));
   expect(await screen.findByText(/3\. Server and change log/)).toBeTruthy();
+  expect(screen.getByText(en["sources.precheck.remediation.title"])).toBeTruthy();
+  expect(screen.getByText(en["sources.precheck.remediation.pg.set_wal_level.steps"])).toBeTruthy();
 
+  fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.remediation.showSnippet"] }));
+  expect(screen.getByText(/ALTER SYSTEM SET wal_level = 'logical';/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.remediation.copySnippet"] }));
+  await waitFor(() => expect(state.copyText).toHaveBeenCalledWith(expect.stringContaining("wal_level = 'logical'")));
+
+  state.copyText.mockClear();
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.brief.copy"] }));
   await waitFor(() => expect(state.copyText).toHaveBeenCalledTimes(1));
   expect(state.copyText.mock.calls[0]?.[0]).toContain("src_1");
