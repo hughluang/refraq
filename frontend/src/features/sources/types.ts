@@ -8,7 +8,11 @@ export type SourceAccess = Record<string, unknown>;
 export type CaptureCredential = { username: string; password: string };
 export type SnapshotWindow = { start: string; end: string };
 
-export type CaptureCheckResultName = "pass" | "fail" | "unknown" | "not_applicable";
+export type CaptureCheckResultName = "pass" | "fail" | "blocked" | "not_applicable";
+
+export type CaptureCheckStageKey = "connectivity" | "privileges" | "changelog" | "tables";
+
+export type CaptureCheckStageStatus = "pass" | "fail" | "blocked";
 
 export type CaptureCheckItem = {
   key: string;
@@ -17,6 +21,7 @@ export type CaptureCheckItem = {
   observed?: string | null;
   action?: string | null;
   note?: "access_credential" | null;
+  blocked_by?: string | null;
 };
 
 export type CaptureCheckTable = {
@@ -25,6 +30,22 @@ export type CaptureCheckTable = {
   cause?: "schema" | "permission" | null;
   observed?: string | null;
   note?: "access_credential" | null;
+  blocked_by?: string | null;
+};
+
+export type CaptureCheckTables = {
+  total: number;
+  truncated: boolean;
+  limit: number;
+  items: CaptureCheckTable[];
+};
+
+export type CaptureCheckStage = {
+  key: CaptureCheckStageKey;
+  status: CaptureCheckStageStatus;
+  blocked_by?: string | null;
+  items: CaptureCheckItem[];
+  tables?: CaptureCheckTables | null;
 };
 
 export type CaptureCheckResult = {
@@ -34,13 +55,7 @@ export type CaptureCheckResult = {
   advisory?: boolean;
   credential?: "request" | "stored" | "access";
   engine?: string;
-  items?: CaptureCheckItem[];
-  tables?: {
-    total: number;
-    truncated: boolean;
-    limit: number;
-    items: CaptureCheckTable[];
-  };
+  stages?: CaptureCheckStage[];
 };
 
 export type ConnectorSpec = {

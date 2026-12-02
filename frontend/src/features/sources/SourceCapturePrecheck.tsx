@@ -1,8 +1,8 @@
 "use client";
 
-import { Button, Group, Modal, Stack, Tabs, Text } from "@mantine/core";
+import { Accordion, Button, Group, Modal, Pagination, SegmentedControl, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { checkCapture, checkCaptureDraft } from "@/features/sources/api/sources";
@@ -10,7 +10,10 @@ import type { Tone } from "@/components/display/statusTone";
 import type {
   CaptureCheckItem,
   CaptureCheckResult,
+  CaptureCheckStage,
+  CaptureCheckStageStatus,
   CaptureCheckTable,
+  CaptureCheckTables,
   CaptureCredential,
   Engine,
   SourceAccess,
@@ -25,12 +28,10 @@ type Props = {
   validate: () => boolean;
 };
 
-type ResultTab = "items" | "tables";
-
 const TONE: Record<CaptureCheckItem["result"], Tone> = {
   pass: "success",
   fail: "danger",
-  unknown: "warning",
+  blocked: "neutral",
   not_applicable: "neutral",
 };
 
@@ -43,7 +44,7 @@ export function SourceCapturePrecheck({
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<"failed" | "timeout" | "unavailable" | null>(null);
   const [result, setResult] = useState<CaptureCheckResult | null>(null);
-  const [tab, setTab] = useState<ResultTab>("items");
+  const [reportKey, setReportKey] = useState(0);
   const fingerprint = JSON.stringify({ sourceId, engine, draftAccess, captureCredential });
 
   useLayoutEffect(() => {
@@ -67,13 +68,14 @@ export function SourceCapturePrecheck({
         ? await checkCapture(sourceId, body)
         : await checkCaptureDraft({ engine, access: draftAccess ?? {}, ...body });
       if (attempt !== generation.current) return;
-      if (!next.ok) {
-        setFailure(next.code === "SOURCE_CAPTURE_CHECK_TIMEOUT" ? "timeout" : "failed");
-        open?.({ type: "error", message: t(next.code === "SOURCE_CAPTURE_CHECK_TIMEOUT" ? "sources.precheck.timeout" : "sources.precheck.failed") });
+      if (next.stages?.length) {
+        setReportKey((key) => key + 1);
+        setResult(next);
         return;
       }
-      setTab("items");
-      setResult(next);
+      const code = next.code === "SOURCE_CAPTURE_CHECK_TIMEOUT" ? "timeout" : next.ok ? "unavailable" : "failed";
+      setFailure(code);
+      open?.({ type: "error", message: t(`sources.precheck.${code}`) });
     } catch {
       if (attempt !== generation.current) return;
       setFailure("unavailable");
@@ -82,6 +84,8 @@ export function SourceCapturePrecheck({
       if (attempt === generation.current) setPending(false);
     }
   }
+
+  const report = result?.stages?.length ? result : null;
 
   return (
     <Stack gap="sm">
@@ -94,95 +98,338 @@ export function SourceCapturePrecheck({
         </span>
       </Group>
       <Modal
-        opened={Boolean(result?.ok)}
+        opened={Boolean(report)}
         onClose={() => setResult(null)}
         title={t("sources.precheck.title")}
         size="lg"
         closeButtonProps={{ "aria-label": t("form.dialog.close") }}
       >
-        {result?.ok && (
-          <CheckResult result={result} tab={tab} onTab={setTab} />
-        )}
+        {report?.stages && <CheckResult key={reportKey} result={report} stages={report.stages} />}
       </Modal>
     </Stack>
   );
 }
 
 function CheckResult({
-  result, tab, onTab,
+  result, stages,
 }: {
   result: CaptureCheckResult;
-  tab: ResultTab;
-  onTab: (tab: ResultTab) => void;
+  stages: CaptureCheckStage[];
 }) {
   const t = useTranslate();
-  const tables = result.tables?.items ?? [];
-  const counts = {
-    failing: tables.filter((table) => table.result === "fail").length,
-    unknown: tables.filter((table) => table.result === "unknown").length,
-    passing: tables.filter((table) => table.result === "pass").length,
-  };
+  const [open, setOpen] = useState<string[]>(() =>
+    stages
+      .filter((stage) => stage.status === "fail")
+      .map((stage) => stage.key),
+  );
 
   return (
     <Stack gap="sm">
+      {!result.ok && (
+        <Text size="sm" c="red">
+          {t(result.code === "SOURCE_CAPTURE_CHECK_TIMEOUT" ? "sources.precheck.timeout" : "sources.precheck.failed")}
+        </Text>
+      )}
       <Text size="sm" c="dimmed">{t("sources.precheck.advisory")}</Text>
       {result.credential && <Text size="sm">{t(`sources.precheck.credential.${result.credential}`)}</Text>}
       {result.credential === "access" && (
         <Text size="sm">{t("sources.precheck.note.access_credential")}</Text>
       )}
-      <Tabs keepMounted={false} value={tab} onChange={(next) => { if (next === "items" || next === "tables") onTab(next); }}>
-        <Tabs.List>
-          <Tabs.Tab value="items">{t("sources.precheck.tab.items")}</Tabs.Tab>
-          <Tabs.Tab value="tables">{t("sources.precheck.tab.tables")}</Tabs.Tab>
-        </Tabs.List>
-        <Tabs.Panel value="items">
-          <Stack gap="xs" pt="md">
-            {(result.items ?? []).map((entry) => (
-              <Group key={entry.key} gap="sm" align="flex-start" wrap="nowrap">
-                <StatusBadge tone={TONE[entry.result]} labelKey={`sources.precheck.result.${entry.result}`} />
-                <Stack gap={0}>
-                  <Text size="sm">{t(`sources.precheck.item.${entry.key}`)}</Text>
-                  {entry.observed != null && entry.observed !== "" && (
-                    <Text size="xs" c="dimmed">{t("sources.precheck.observed", { value: entry.observed })}</Text>
-                  )}
-                  {entry.action && <Text size="xs">{t(`sources.precheck.action.${entry.action}`)}</Text>}
-                </Stack>
+      <Group gap="md" role="list" aria-label={t("sources.precheck.stages")}>
+        {stages.map((stage, index) => (
+          <Group key={stage.key} gap={6} role="listitem" wrap="nowrap">
+            <Text size="xs" c="dimmed">{index + 1}</Text>
+            <Text size="xs">{t(`sources.precheck.stage.${stage.key}`)}</Text>
+            <StatusBadge size="xs" tone={TONE[stage.status]} labelKey={`sources.precheck.result.${stage.status}`} />
+          </Group>
+        ))}
+      </Group>
+      <Accordion multiple value={open} onChange={setOpen}>
+        {stages.map((stage, index) => (
+          <Accordion.Item key={stage.key} value={stage.key}>
+            <Accordion.Control>
+              <Group justify="space-between" wrap="nowrap" gap="sm">
+                <Text size="sm">{index + 1}. {t(`sources.precheck.stage.${stage.key}`)}</Text>
+                <StatusBadge size="sm" tone={TONE[stage.status]} labelKey={`sources.precheck.result.${stage.status}`} />
               </Group>
-            ))}
-          </Stack>
-        </Tabs.Panel>
-        <Tabs.Panel value="tables">
-          <Stack gap="xs" pt="md">
-            {result.tables && <Text size="sm">{t("sources.precheck.tables.summary", counts)}</Text>}
-            {result.tables?.truncated && (
-              <Text size="xs" c="dimmed">
-                {t("sources.precheck.tables.truncated", { shown: tables.length, total: result.tables.total })}
-              </Text>
-            )}
-            {tables.length === 0 ? (
-              <Text size="sm" c="dimmed">{t("sources.precheck.tables.none")}</Text>
-            ) : (
-              tables.map((table) => <TableRow key={table.name} table={table} />)
-            )}
-          </Stack>
-        </Tabs.Panel>
-      </Tabs>
+            </Accordion.Control>
+            <Accordion.Panel>
+              {open.includes(stage.key) && <StageBody stage={stage} />}
+            </Accordion.Panel>
+          </Accordion.Item>
+        ))}
+      </Accordion>
     </Stack>
   );
 }
 
-function TableRow({ table }: { table: CaptureCheckTable }) {
+function StageBody({ stage }: { stage: CaptureCheckStage }) {
+  const t = useTranslate();
+  const active = stage.items.filter((entry) => entry.result !== "blocked");
+  const blocked = stage.items.filter((entry) => entry.result === "blocked");
+
+  return (
+    <Stack gap="xs">
+      {stage.status === "blocked" && stage.blocked_by && (
+        <Text size="sm">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${stage.blocked_by}`) })}</Text>
+      )}
+      {active.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+      {blocked.length > 0 && active.length > 0 && (
+        <Disclosure label={t("sources.precheck.blocked_items", { count: blocked.length })}>
+          {blocked.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+        </Disclosure>
+      )}
+      {blocked.length > 0 && active.length === 0 && blocked.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+      {stage.tables && <TableSection tables={stage.tables} stageStatus={stage.status} />}
+    </Stack>
+  );
+}
+
+function FactRow({ entry }: { entry: CaptureCheckItem }) {
   const t = useTranslate();
   return (
     <Group gap="sm" align="flex-start" wrap="nowrap">
-      <StatusBadge tone={TONE[table.result]} labelKey={`sources.precheck.result.${table.result}`} />
+      <StatusBadge tone={TONE[entry.result]} labelKey={`sources.precheck.result.${entry.result}`} />
       <Stack gap={0}>
-        <Text size="sm">{table.name}</Text>
-        {table.cause && <Text size="xs">{t(`sources.precheck.cause.${table.cause}`)}</Text>}
-        {table.observed != null && table.observed !== "" && (
-          <Text size="xs" c="dimmed">{t("sources.precheck.observed", { value: table.observed })}</Text>
+        <Text size="sm">{t(`sources.precheck.item.${entry.key}`)}</Text>
+        {entry.observed != null && entry.observed !== "" && (
+          <Text size="xs" c="dimmed">{t("sources.precheck.observed", { value: entry.observed })}</Text>
+        )}
+        {entry.action && <Text size="xs">{t(`sources.precheck.action.${entry.action}`)}</Text>}
+        {entry.blocked_by && (
+          <Text size="xs">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${entry.blocked_by}`) })}</Text>
         )}
       </Stack>
+    </Group>
+  );
+}
+
+const TABLE_PAGE_SIZE = 10;
+const TABLE_FILTERS = ["all", "fail", "blocked", "pass"] as const;
+type TableStatusFilter = (typeof TABLE_FILTERS)[number];
+
+const TABLE_SEVERITY: Record<CaptureCheckTable["result"], number> = {
+  fail: 0,
+  blocked: 1,
+  pass: 2,
+};
+
+type CauseGroup = {
+  key: string;
+  result: CaptureCheckTable["result"];
+  cause: CaptureCheckTable["cause"];
+  observed: string | null;
+  blockedBy: string | null;
+  count: number;
+};
+
+function isTableFilter(value: string): value is TableStatusFilter {
+  return (TABLE_FILTERS as readonly string[]).includes(value);
+}
+
+function causeGroups(tables: CaptureCheckTable[]) {
+  const groups = new Map<string, CauseGroup>();
+  for (const table of tables) {
+    if (table.result === "pass") continue;
+    const cause = table.cause ?? null;
+    const observed = table.observed != null && table.observed !== "" ? table.observed : null;
+    const blockedBy = table.blocked_by ?? null;
+    const key = [table.result, cause ?? "", observed ?? "", blockedBy ?? ""].join("\u0000");
+    const current = groups.get(key);
+    if (current) current.count += 1;
+    else groups.set(key, { key, result: table.result, cause, observed, blockedBy, count: 1 });
+  }
+  return [...groups.values()].sort((left, right) =>
+    TABLE_SEVERITY[left.result] - TABLE_SEVERITY[right.result]
+    || right.count - left.count
+    || left.key.localeCompare(right.key));
+}
+
+function TableSection({
+  tables, stageStatus,
+}: {
+  tables: CaptureCheckTables;
+  stageStatus: CaptureCheckStageStatus;
+}) {
+  const t = useTranslate();
+  const rows = tables.items;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [filter, setFilter] = useState<TableStatusFilter>("all");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const allPassed = rows.length > 0
+    ? rows.every((table) => table.result === "pass")
+    : stageStatus === "pass";
+  const counts: Record<TableStatusFilter, number> = {
+    all: rows.length,
+    fail: rows.filter((table) => table.result === "fail").length,
+    blocked: rows.filter((table) => table.result === "blocked").length,
+    pass: rows.filter((table) => table.result === "pass").length,
+  };
+  const groups = causeGroups(rows);
+  const needle = query.trim().toLowerCase();
+  const filtered = rows.filter((table) => {
+    if (filter !== "all" && table.result !== filter) return false;
+    return needle.length === 0 || table.name.toLowerCase().includes(needle);
+  });
+  const pageCount = Math.max(1, Math.ceil(filtered.length / TABLE_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const visible = filtered.slice((currentPage - 1) * TABLE_PAGE_SIZE, currentPage * TABLE_PAGE_SIZE);
+  if (rows.length === 0 && stageStatus !== "pass") return null;
+
+  function showCause(result: CaptureCheckTable["result"]) {
+    setDetailsOpen(true);
+    setFilter(result);
+    setQuery("");
+    setPage(1);
+  }
+
+  return (
+    <Stack gap="xs">
+      <Text size="sm">{t("sources.precheck.tables.summary", {
+        failing: counts.fail,
+        blocked: counts.blocked,
+        passing: counts.pass,
+      })}</Text>
+      {tables.truncated && (
+        <Text size="xs" c="dimmed">
+          {t("sources.precheck.tables.truncated", { shown: rows.length, total: tables.total })}
+        </Text>
+      )}
+      {allPassed && <Text size="sm" c="dimmed">{t("sources.precheck.tables.none")}</Text>}
+      {groups.length > 0 && (
+        <Stack gap={4}>
+          <Text size="xs" c="dimmed">{t("sources.precheck.tables.causes")}</Text>
+          <Stack
+            component="ul"
+            role="list"
+            aria-label={t("sources.precheck.tables.causes")}
+            gap={4}
+            style={{ listStyle: "none", margin: 0, padding: 0 }}
+          >
+            {groups.map((group) => (
+              <li key={group.key}>
+                <CauseGroupRow group={group} onSelect={showCause} />
+              </li>
+            ))}
+          </Stack>
+        </Stack>
+      )}
+      {rows.length > 0 && (
+        <Stack gap="xs">
+          <Button
+            type="button"
+            variant="subtle"
+            size="compact-sm"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((open) => !open)}
+          >
+            {detailsOpen
+              ? t("sources.precheck.tables.details.hide")
+              : t("sources.precheck.tables.details.show", { count: rows.length })}
+          </Button>
+          {detailsOpen && (
+            <Stack gap="xs">
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                value={filter}
+                data={TABLE_FILTERS.filter((value) => value === "all" || counts[value] > 0).map((value) => ({
+                  value,
+                  label: t(`sources.precheck.tables.filter.${value}`, { count: counts[value] }),
+                }))}
+                onChange={(value) => {
+                  if (!isTableFilter(value)) return;
+                  setFilter(value);
+                  setPage(1);
+                }}
+              />
+              <TextInput
+                size="xs"
+                value={query}
+                placeholder={t("sources.precheck.tables.search")}
+                aria-label={t("sources.precheck.tables.search")}
+                onChange={(event) => {
+                  setQuery(event.currentTarget.value);
+                  setPage(1);
+                }}
+              />
+              {filtered.length === 0
+                ? <Text size="sm" c="dimmed">{t("sources.precheck.tables.empty")}</Text>
+                : visible.map((table) => <TableRow key={table.name} table={table} />)}
+              <Pagination
+                hideWithOnePage
+                withControls={false}
+                size="xs"
+                value={currentPage}
+                total={pageCount}
+                onChange={setPage}
+                getItemProps={(pageNumber) => ({
+                  "aria-label": t("sources.precheck.tables.page", { page: pageNumber }),
+                })}
+              />
+            </Stack>
+          )}
+        </Stack>
+      )}
+    </Stack>
+  );
+}
+
+function Disclosure({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Stack gap="xs">
+      <Button type="button" variant="subtle" size="compact-sm" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {label}
+      </Button>
+      {open && <Stack gap="xs">{children}</Stack>}
+    </Stack>
+  );
+}
+
+function CauseGroupRow({
+  group, onSelect,
+}: {
+  group: CauseGroup;
+  onSelect: (result: CaptureCheckTable["result"]) => void;
+}) {
+  const t = useTranslate();
+  const detail = factText({ cause: group.cause, observed: group.observed, blocked_by: group.blockedBy }, t);
+  return (
+    <UnstyledButton type="button" onClick={() => onSelect(group.result)} style={{ display: "block", width: "100%", textAlign: "left" }}>
+      <Group justify="space-between" wrap="nowrap" gap="sm">
+        <Group gap="xs" wrap="wrap" align="center">
+          <StatusBadge size="xs" tone={TONE[group.result]} labelKey={`sources.precheck.result.${group.result}`} />
+          {detail && <Text size="xs">{detail}</Text>}
+        </Group>
+        <Text size="xs" c="dimmed">{t("sources.precheck.tables.causeCount", { count: group.count })}</Text>
+      </Group>
+    </UnstyledButton>
+  );
+}
+
+function factText(
+  facts: { cause?: CaptureCheckTable["cause"]; observed?: string | null; blocked_by?: string | null },
+  t: (key: string, options?: Record<string, unknown>) => string,
+) {
+  const parts: string[] = [];
+  if (facts.cause) parts.push(t(`sources.precheck.cause.${facts.cause}`));
+  if (facts.observed) parts.push(t("sources.precheck.observed", { value: facts.observed }));
+  if (facts.blocked_by) {
+    parts.push(t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${facts.blocked_by}`) }));
+  }
+  return parts.join(" · ");
+}
+
+function TableRow({ table }: { table: CaptureCheckTable }) {
+  const t = useTranslate();
+  const detail = factText(table, t);
+  return (
+    <Group gap="xs" wrap="wrap" align="center">
+      <StatusBadge size="xs" tone={TONE[table.result]} labelKey={`sources.precheck.result.${table.result}`} />
+      <Text size="sm">{table.name}</Text>
+      {detail && <Text size="xs" c="dimmed">{detail}</Text>}
     </Group>
   );
 }
