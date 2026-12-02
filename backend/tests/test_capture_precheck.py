@@ -136,7 +136,7 @@ def test_mssql_precheck_reports_pass_and_fail():
     stages = inspect_capture("mssql", passing, {"schema": "dbo"}, "stored")
     found = _by_key(stages)
     assert [stage["key"] for stage in stages] == [
-        "connectivity", "privileges", "changelog", "tables",
+        "connectivity", "changelog", "privileges", "tables",
     ]
     assert _stage(stages, "connectivity")["status"] == "pass"
     assert found["catalog_scope"]["observed"] == "dbo"
@@ -173,6 +173,8 @@ def test_mssql_precheck_reports_pass_and_fail():
     assert found["cdc_enabled"]["blocked_by"] == "edition"
     assert found["agent_running"]["result"] == "blocked"
     assert found["agent_running"]["blocked_by"] == "edition"
+    assert found["cdc_jobs_readable"]["result"] == "blocked"
+    assert found["cdc_jobs_readable"]["blocked_by"] == "edition"
     assert found["retention"]["result"] == "blocked"
     assert found["retention"]["blocked_by"] == "edition"
     assert found["view_server_state"]["note"] == "access_credential"
@@ -187,8 +189,8 @@ def test_mssql_precheck_reports_pass_and_fail():
     assert found["endpoint_connection"]["result"] == "pass"
     assert found["catalog_scope"]["result"] == "fail"
     assert found["catalog_scope"]["action"] == "catalog_unreadable"
-    assert found["cdc_jobs_readable"]["result"] == "fail"
-    assert found["cdc_jobs_readable"]["action"] == "grant_cdc_jobs"
+    assert found["cdc_jobs_readable"]["result"] == "blocked"
+    assert found["cdc_jobs_readable"]["blocked_by"] == "edition"
     assert found["edition"]["result"] == "fail"
     assert found["edition"]["action"] == "edition_unsupported"
     assert found["retention"]["result"] == "blocked"
@@ -218,6 +220,8 @@ def test_mssql_cdc_off_blocks_shape_but_reports_select():
     ]), {"schema": "dbo"}, "access")
     found = _by_key(stages)
     assert found["cdc_enabled"]["result"] == "fail"
+    assert found["cdc_jobs_readable"]["result"] == "blocked"
+    assert found["cdc_jobs_readable"]["blocked_by"] == "cdc_enabled"
     assert found["retention"]["result"] == "blocked"
     assert found["retention"]["blocked_by"] == "cdc_enabled"
     assert _stage(stages, "tables")["status"] == "fail"
@@ -253,11 +257,11 @@ def test_mssql_missing_view_server_state_blocks_an_unread_agent():
 
 
 def test_postgresql_precheck_reports_pass_and_fail():
-    covered = ("orders", "capture_pub", False, ["id", "body"], ["body", "id"], False, True)
+    covered = ("orders", "capture_pub", False, ["id", "body"], ["body", "id"], False, True, False, True, True, True, True)
     passing = Conn([
         ("n.nspname", [("public",)]),
         ("current_database", [("app", "logical", 180000, True, False)]),
-        ("SELECT DISTINCT published.pubname", [("capture_pub",)]),
+        ("FROM pg_catalog.pg_publication AS pub", [("capture_pub", False, True, True, True, True)]),
         ("has_table_privilege(relation.oid", [covered]),
     ])
     stages = inspect_capture("postgresql", passing, {"schema": "public"}, "request")
@@ -274,8 +278,8 @@ def test_postgresql_precheck_reports_pass_and_fail():
     failing = Conn([
         ("n.nspname", [("public",)]),
         ("current_database", [("app", "replica", 180000, True, True)]),
-        ("SELECT DISTINCT published.pubname", []),
-        ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, False)]),
+        ("FROM pg_catalog.pg_publication AS pub", []),
+        ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, False, None, None, None, None, None)]),
     ])
     stages = inspect_capture("postgresql", failing, {"schema": "public"}, "stored")
     found = _by_key(stages)
@@ -283,6 +287,7 @@ def test_postgresql_precheck_reports_pass_and_fail():
     assert found["replication_role"]["result"] == "fail"
     assert found["replication_role"]["action"] == "reject_superuser"
     assert found["publications"]["result"] == "fail"
+    assert found["publications"]["action"] == "create_publication"
     assert _tables(stages)["items"][0]["result"] == "fail"
     assert _tables(stages)["items"][0]["cause"] == "permission"
     assert _tables(stages)["items"][0]["observed"] == "select=0"
@@ -290,10 +295,25 @@ def test_postgresql_precheck_reports_pass_and_fail():
     unpublished = Conn([
         ("n.nspname", [("public",)]),
         ("current_database", [("app", "logical", 180000, True, False)]),
-        ("SELECT DISTINCT published.pubname", []),
-        ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, True)]),
+        ("FROM pg_catalog.pg_publication AS pub", []),
+        ("has_table_privilege(relation.oid", [("orders", None, None, None, ["id"], False, True, None, None, None, None, None)]),
     ])
     stages = inspect_capture("postgresql", unpublished, {"schema": "public"}, "stored")
+    assert _tables(stages)["items"][0]["result"] == "blocked"
+    assert _tables(stages)["items"][0]["blocked_by"] == "publications"
+    assert _tables(stages)["items"][0]["observed"] == "unpublished"
+
+    for_all_tables = Conn([
+        ("n.nspname", [("public",)]),
+        ("current_database", [("app", "logical", 180000, True, False)]),
+        ("FROM pg_catalog.pg_publication AS pub", [("all_pub", True, True, True, True, True)]),
+        ("has_table_privilege(relation.oid", [("orders", "all_pub", False, ["id"], ["id"], False, True, True, True, True, True, True)]),
+    ])
+    stages = inspect_capture("postgresql", for_all_tables, {"schema": "public"}, "stored")
+    found = _by_key(stages)
+    assert found["publications"]["result"] == "fail"
+    assert found["publications"]["action"] == "configure_publication"
+    assert found["publications"]["observed"] == "all_pub"
     assert _tables(stages)["items"][0]["result"] == "blocked"
     assert _tables(stages)["items"][0]["blocked_by"] == "publications"
     assert _tables(stages)["items"][0]["observed"] == "unpublished"
@@ -315,7 +335,7 @@ def test_missing_catalog_scope_blocks_publications_and_tables():
     stages = inspect_capture("postgresql", Conn([
         ("n.nspname", []),
         ("current_database", [("app", "logical", 180000, True, False)]),
-        ("SELECT DISTINCT published.pubname", []),
+        ("FROM pg_catalog.pg_publication AS pub", []),
     ]), {"schema": "missing"}, "stored")
     found = _by_key(stages)
     assert found["catalog_scope"]["result"] == "fail"
@@ -494,11 +514,11 @@ def test_table_results_sort_failures_first_and_cap_at_200():
     rows = []
     for index in range(205):
         readable = index == 0
-        rows.append((f"t{index:03d}", None, None, None, ["id"], False, readable))
+        rows.append((f"t{index:03d}", None, None, None, ["id"], False, readable, None, None, None, None, None))
     connection = Conn([
         ("n.nspname", [("public",)]),
         ("current_database", [("app", "logical", 1, True, False)]),
-        ("SELECT DISTINCT published.pubname", [("pub",)]),
+        ("FROM pg_catalog.pg_publication AS pub", [("pub", False, True, True, True, True)]),
         ("has_table_privilege(relation.oid", rows),
     ])
     tables = _tables(inspect_capture("postgresql", connection, {"schema": "public"}, "stored"))
@@ -751,3 +771,64 @@ def test_inspection_timeout_keeps_the_open_connection(monkeypatch):
     assert found["table_list"]["result"] == "blocked"
     assert found["table_list"]["blocked_by"] == "catalog_scope"
     _assert_no_unknown(partial.stages)
+
+
+def test_mssql_cdc_jobs_readable_fails_only_when_cdc_is_enabled():
+    stages = inspect_capture("mssql", Conn([
+        ("sys.schemas", [("dbo",)]),
+        ("ProductVersion", [("16.0.1000.6",)]),
+        ("Edition", [("Enterprise Edition",)]),
+        ("is_cdc_enabled", [(1,)]),
+        ("dm_server_services", [("Running",)]),
+        ("cdc_jobs", RuntimeError("denied")),
+        ("VIEW SERVER STATE", [(0,)]),
+        ("INFORMATION_SCHEMA.TABLES", []),
+    ]), {"schema": "dbo"}, "request")
+    found = _by_key(stages)
+    assert found["view_server_state"]["result"] == "fail"
+    assert found["view_server_state"]["action"] == "grant_view_server_state"
+    assert found["cdc_jobs_readable"]["result"] == "fail"
+    assert found["cdc_jobs_readable"]["action"] == "grant_cdc_jobs"
+    assert found["retention"]["result"] == "blocked"
+    assert found["retention"]["blocked_by"] == "cdc_jobs_readable"
+
+
+def test_precheck_never_echoes_remediation_or_principals(monkeypatch, client):
+    from backend.admin.audit_store import get_audit_store
+    from backend.metadata.schemas.sources import CaptureCheckResponse
+
+    source = _make_source(client)
+
+    class StageFail:
+        engine = "postgresql"
+
+        @contextmanager
+        def inspection_connection(self, endpoint):
+            yield Conn([
+                ("pg_catalog.pg_class", []),
+                ("pg_catalog.pg_namespace", [("public",)]),
+                ("pg_roles", [("orders", "logical", 160004, False, False)]),
+                ("FROM pg_catalog.pg_publication AS pub", [("pub_a", False, True, True, True, True)]),
+            ])
+
+    monkeypatch.setattr(
+        "backend.metadata.connectors.runtime.get_connector", lambda engine: StageFail(),
+    )
+    response = client.post(
+        f"/sources/{source['id']}/capture-check",
+        json={"capture_credential": {"username": "cdc_reader", "password": "secret"}},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    CaptureCheckResponse.model_validate(body)
+    assert [stage["key"] for stage in body["stages"]] == [
+        "connectivity", "changelog", "privileges", "tables",
+    ]
+    assert "cdc_reader" not in response.text
+    assert "remediation" not in response.text
+    events, _total = get_audit_store().list_events(action="source.capture_check")
+    matched = [event for event in events if event.resource_id == source["id"]]
+    assert len(matched) == 1
+    assert "cdc_reader" not in str(matched[0].detail)
+    assert "remediation" not in str(matched[0].detail)
+

@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 
@@ -40,6 +41,7 @@ from backend.metadata.capture.observations import (
     oracle_privileges,
     oracle_select_probe,
     pg_column_coverage_failed,
+    pg_publication_qualifies,
     read_outcome,
 )
 from backend.metadata.connectors.base import ConnectorError
@@ -48,46 +50,187 @@ from backend.metadata.errors import SourceEngineUnsupported
 
 PRECHECK_TIMEOUT_SECONDS = 10
 TABLE_LIMIT = 200
-_STAGES = ("connectivity", "privileges", "changelog", "tables")
+_STAGES = ("connectivity", "changelog", "privileges", "tables")
 _STATUS_RANK = {"fail": 0, "blocked": 1, "pass": 2}
 _MSSQL_IDENT = re.compile(r"[A-Za-z0-9_$#@]{1,128}")
 _MYSQL_IDENT = re.compile(r"[A-Za-z0-9_$]{1,64}")
 _ORACLE_IDENT = re.compile(r"[A-Z][A-Z0-9_$#]{0,127}")
-_PERMISSION_ITEMS = {
-    "mssql": frozenset({"view_server_state", "cdc_jobs_readable"}),
-    "postgresql": frozenset({"replication_role"}),
-    "mysql": frozenset({"privileges"}),
-    "oracle": frozenset({"privileges"}),
-}
-_STAGE_ITEMS = {
-    "postgresql": {
-        "connectivity": ("endpoint_connection", "catalog_scope"),
-        "privileges": ("replication_role",),
-        "changelog": ("engine_version", "wal_level", "publications"),
-        "tables": ("table_list",),
-    },
-    "mysql": {
-        "connectivity": ("endpoint_connection", "catalog_scope"),
-        "privileges": ("privileges",),
-        "changelog": (
-            "engine_version", "binlog_enabled", "row_format", "full_row_image",
-            "lineage_mode", "retention",
+
+StageKey = Literal["connectivity", "changelog", "privileges"]
+DepPredicate = Literal[
+    "always",
+    "self_not_pass",
+    "self_fail",
+    "self_unread",
+    "self_retention_unreadable",
+]
+
+
+@dataclass(frozen=True)
+class FactDep:
+    upstream: str
+    when: DepPredicate = "always"
+
+
+@dataclass(frozen=True)
+class FactSpec:
+    key: str
+    stage: StageKey
+    deps: tuple[FactDep, ...] = ()
+    is_permission: bool = False
+
+
+@dataclass(frozen=True)
+class EnginePrecheckSpec:
+    facts: tuple[FactSpec, ...]
+    table_stage_deps: tuple[FactDep, ...] = ()
+
+    @property
+    def fact_map(self) -> dict[str, FactSpec]:
+        return {fact.key: fact for fact in self.facts}
+
+    @property
+    def permission_keys(self) -> frozenset[str]:
+        return frozenset(fact.key for fact in self.facts if fact.is_permission)
+
+    def stage_keys(self, stage: StageKey) -> tuple[str, ...]:
+        return tuple(fact.key for fact in self.facts if fact.stage == stage)
+
+
+def topological_fact_order(spec: EnginePrecheckSpec) -> tuple[str, ...]:
+    """Validate the engine dependency graph is acyclic and return topological order."""
+    by_key = spec.fact_map
+    if len(by_key) != len(spec.facts):
+        raise ValueError("duplicate fact key in EnginePrecheckSpec")
+    indegree: dict[str, int] = {fact.key: 0 for fact in spec.facts}
+    dependents: dict[str, list[str]] = {fact.key: [] for fact in spec.facts}
+    for fact in spec.facts:
+        for dep in fact.deps:
+            if dep.upstream not in by_key:
+                raise ValueError(f"unknown upstream fact {dep.upstream!r} for {fact.key!r}")
+            indegree[fact.key] += 1
+            dependents[dep.upstream].append(fact.key)
+    for dep in spec.table_stage_deps:
+        if dep.upstream not in by_key:
+            raise ValueError(f"unknown table-stage upstream fact {dep.upstream!r}")
+    queue = deque(fact.key for fact in spec.facts if indegree[fact.key] == 0)
+    order: list[str] = []
+    while queue:
+        key = queue.popleft()
+        order.append(key)
+        for child in dependents[key]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                queue.append(child)
+    if len(order) != len(spec.facts):
+        raise ValueError("cycle detected in EnginePrecheckSpec")
+    return tuple(order)
+
+
+_COMMON_CONNECTIVITY = (
+    FactSpec("endpoint_connection", "connectivity"),
+    FactSpec("catalog_scope", "connectivity", (FactDep("endpoint_connection"),)),
+)
+
+
+def _conn_dep(*extra: FactDep) -> tuple[FactDep, ...]:
+    return (FactDep("endpoint_connection"), *extra)
+
+
+ENGINE_PRECHECK_SPECS: dict[str, EnginePrecheckSpec] = {
+    "postgresql": EnginePrecheckSpec(
+        facts=(
+            *_COMMON_CONNECTIVITY,
+            FactSpec("engine_version", "changelog", _conn_dep()),
+            FactSpec("wal_level", "changelog", _conn_dep()),
+            FactSpec("publications", "changelog", _conn_dep(FactDep("catalog_scope"))),
+            FactSpec("replication_role", "privileges", _conn_dep(), is_permission=True),
         ),
-        "tables": ("table_list",),
-    },
-    "mssql": {
-        "connectivity": ("endpoint_connection", "catalog_scope"),
-        "privileges": ("view_server_state", "cdc_jobs_readable"),
-        "changelog": ("engine_version", "edition", "cdc_enabled", "agent_running", "retention"),
-        "tables": ("table_list",),
-    },
-    "oracle": {
-        "connectivity": ("endpoint_connection", "catalog_scope"),
-        "privileges": ("privileges",),
-        "changelog": ("engine_version", "archivelog", "supplemental_logging", "retention"),
-        "tables": ("table_list",),
-    },
+        table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    ),
+    "mysql": EnginePrecheckSpec(
+        facts=(
+            *_COMMON_CONNECTIVITY,
+            FactSpec("engine_version", "changelog", _conn_dep()),
+            FactSpec("binlog_enabled", "changelog", _conn_dep()),
+            FactSpec(
+                "row_format",
+                "changelog",
+                _conn_dep(FactDep("binlog_enabled", "self_not_pass")),
+            ),
+            FactSpec(
+                "full_row_image",
+                "changelog",
+                _conn_dep(FactDep("binlog_enabled", "self_not_pass")),
+            ),
+            FactSpec("lineage_mode", "changelog", _conn_dep()),
+            FactSpec(
+                "retention",
+                "changelog",
+                _conn_dep(FactDep("binlog_enabled", "self_fail")),
+            ),
+            FactSpec("privileges", "privileges", _conn_dep(), is_permission=True),
+        ),
+        table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    ),
+    "mssql": EnginePrecheckSpec(
+        facts=(
+            *_COMMON_CONNECTIVITY,
+            FactSpec("engine_version", "changelog", _conn_dep()),
+            FactSpec("edition", "changelog", _conn_dep()),
+            FactSpec("cdc_enabled", "changelog", _conn_dep(FactDep("edition"))),
+            FactSpec(
+                "agent_running",
+                "changelog",
+                _conn_dep(
+                    FactDep("edition"),
+                    FactDep("view_server_state", "self_unread"),
+                ),
+            ),
+            FactSpec(
+                "retention",
+                "changelog",
+                _conn_dep(
+                    FactDep("cdc_enabled"),
+                    FactDep("cdc_jobs_readable", "self_retention_unreadable"),
+                ),
+            ),
+            FactSpec("view_server_state", "privileges", _conn_dep(), is_permission=True),
+            FactSpec(
+                "cdc_jobs_readable",
+                "privileges",
+                _conn_dep(FactDep("cdc_enabled")),
+                is_permission=True,
+            ),
+        ),
+        table_stage_deps=(
+            FactDep("endpoint_connection"),
+            FactDep("catalog_scope"),
+            FactDep("edition"),
+        ),
+    ),
+    "oracle": EnginePrecheckSpec(
+        facts=(
+            *_COMMON_CONNECTIVITY,
+            FactSpec("engine_version", "changelog", _conn_dep()),
+            FactSpec("archivelog", "changelog", _conn_dep()),
+            FactSpec("supplemental_logging", "changelog", _conn_dep()),
+            FactSpec(
+                "retention",
+                "changelog",
+                _conn_dep(FactDep("archivelog", "self_fail")),
+            ),
+            FactSpec("privileges", "privileges", _conn_dep(), is_permission=True),
+        ),
+        table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    ),
 }
+
+_TOPO_ORDER: dict[str, tuple[str, ...]] = {
+    engine: topological_fact_order(spec)
+    for engine, spec in ENGINE_PRECHECK_SPECS.items()
+}
+
 _FAILED = "Capture precheck could not read the source"
 _MSSQL_TABLES_SQL = (
     "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
@@ -98,10 +241,19 @@ _MYSQL_TABLES_SQL = (
     "AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
 )
 _ORACLE_TABLES_SQL = "SELECT table_name FROM all_tables WHERE owner = :owner ORDER BY table_name"
-_PG_PUBLICATIONS_SQL = (
-    "SELECT DISTINCT published.pubname FROM pg_catalog.pg_publication_tables AS published "
-    "WHERE published.schemaname = :schema ORDER BY published.pubname"
-)
+_PG_PUBLICATIONS_SQL = """
+    SELECT DISTINCT pub.pubname,
+           pub.puballtables,
+           pub.pubinsert,
+           pub.pubupdate,
+           pub.pubdelete,
+           pub.pubtruncate
+    FROM pg_catalog.pg_publication AS pub
+    JOIN pg_catalog.pg_publication_tables AS published
+      ON published.pubname = pub.pubname
+    WHERE published.schemaname = :schema
+    ORDER BY pub.pubname
+"""
 _PG_SCHEMA_TABLES_SQL = """
     SELECT relation.relname,
            published.pubname,
@@ -109,11 +261,18 @@ _PG_SCHEMA_TABLES_SQL = """
            published.attnames,
            attributes.names,
            attributes.has_generated,
-           has_table_privilege(relation.oid, 'SELECT')
+           has_table_privilege(relation.oid, 'SELECT'),
+           pub.puballtables,
+           pub.pubinsert,
+           pub.pubupdate,
+           pub.pubdelete,
+           pub.pubtruncate
     FROM pg_catalog.pg_class AS relation
     JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
     LEFT JOIN pg_catalog.pg_publication_tables AS published
       ON published.schemaname = namespace.nspname AND published.tablename = relation.relname
+    LEFT JOIN pg_catalog.pg_publication AS pub
+      ON pub.pubname = published.pubname
     CROSS JOIN LATERAL (
         SELECT array_agg(attname) AS names, bool_or(attgenerated <> '') AS has_generated
         FROM pg_catalog.pg_attribute
@@ -255,7 +414,10 @@ def inspect_capture(engine, connection, access, credential, *, deadline=None, pr
     )
     for entry in raw:
         add(entry)
-    return _finalize(engine, credential, items, tables, timed_out=budget.timed_out)
+    return _finalize(
+        engine, credential, items, tables,
+        timed_out=budget.timed_out,
+    )
 
 
 def mssql_edition_result(edition: str | None) -> str:
@@ -406,20 +568,11 @@ def _catalog_scope(connection, engine, access):
     return item("catalog_scope", "fail", observed=shown, action="scope_missing")
 
 
-def _source_item_keys(engine):
-    keys = []
-    for stage in _STAGES:
-        for key in _STAGE_ITEMS[engine][stage]:
-            if key != "table_list":
-                keys.append(key)
-    return keys
-
-
 def _fill_missing(engine, items, action):
     present = {entry["key"] for entry in items}
-    for key in _source_item_keys(engine):
-        if key not in present:
-            items.append(item(key, "fail", action=action))
+    for fact in ENGINE_PRECHECK_SPECS[engine].facts:
+        if fact.key not in present:
+            items.append(item(fact.key, "fail", action=action))
 
 
 def _block(entry, blocked_by):
@@ -430,67 +583,60 @@ def _block(entry, blocked_by):
     entry["blocked_by"] = blocked_by
 
 
+def _dep_matches(dep: FactDep, entry: dict[str, Any], upstream_entry: dict[str, Any]) -> bool:
+    if upstream_entry["result"] not in {"fail", "blocked"}:
+        return False
+    if dep.when == "always":
+        return True
+    if dep.when == "self_not_pass":
+        return entry["result"] != "pass"
+    if dep.when == "self_fail":
+        return entry["result"] == "fail"
+    if dep.when == "self_unread":
+        return entry["observed"] is None
+    if dep.when == "self_retention_unreadable":
+        return entry["action"] == "retention_unreadable"
+    return False
+
+
+def _root_blocker(by_key: dict[str, dict[str, Any]], key: str) -> str:
+    seen: set[str] = set()
+    current = key
+    while current not in seen:
+        seen.add(current)
+        entry = by_key[current]
+        if entry["result"] == "blocked" and entry.get("blocked_by"):
+            current = entry["blocked_by"]
+        else:
+            return current
+    return key
+
+
 def _apply_blocks(engine, items):
+    spec = ENGINE_PRECHECK_SPECS[engine]
+    fact_map = spec.fact_map
     by_key = {entry["key"]: entry for entry in items}
-    if by_key["endpoint_connection"]["result"] == "fail":
-        for key, entry in by_key.items():
-            if key != "endpoint_connection":
-                _block(entry, "endpoint_connection")
-        return
-    if by_key["catalog_scope"]["result"] == "fail" and "publications" in by_key:
-        _block(by_key["publications"], "catalog_scope")
-    if engine == "mssql":
-        _block_mssql(by_key)
-    elif engine == "mysql":
-        _block_mysql(by_key)
-    elif engine == "oracle":
-        _block_oracle(by_key)
-
-
-def _block_mssql(by_key):
-    if by_key["edition"]["result"] == "fail":
-        for key in ("cdc_enabled", "agent_running", "retention"):
-            _block(by_key[key], "edition")
-    if (by_key["view_server_state"]["result"] == "fail"
-            and by_key["agent_running"]["observed"] is None):
-        _block(by_key["agent_running"], "view_server_state")
-    if by_key["cdc_enabled"]["result"] == "fail":
-        _block(by_key["retention"], "cdc_enabled")
-    if (by_key["cdc_jobs_readable"]["result"] != "pass"
-            and by_key["retention"]["action"] == "retention_unreadable"):
-        _block(by_key["retention"], "cdc_jobs_readable")
-
-
-def _block_mysql(by_key):
-    if by_key["binlog_enabled"]["result"] != "fail":
-        return
-    for key in ("row_format", "full_row_image"):
-        if by_key[key]["result"] != "pass":
-            _block(by_key[key], "binlog_enabled")
-    if by_key["retention"]["result"] == "fail":
-        _block(by_key["retention"], "binlog_enabled")
-
-
-def _block_oracle(by_key):
-    if (by_key["archivelog"]["result"] == "fail"
-            and by_key["retention"]["result"] == "fail"):
-        _block(by_key["retention"], "archivelog")
+    for key in _TOPO_ORDER[engine]:
+        entry = by_key[key]
+        for dep in fact_map[key].deps:
+            upstream_entry = by_key[dep.upstream]
+            if _dep_matches(dep, entry, upstream_entry):
+                _block(entry, _root_blocker(by_key, dep.upstream))
+                break
 
 
 def _stage_blocker(engine, items):
     by_key = {entry["key"]: entry for entry in items}
-    if by_key["endpoint_connection"]["result"] == "fail":
-        return "endpoint_connection"
-    if by_key["catalog_scope"]["result"] == "fail":
-        return "catalog_scope"
-    if engine == "mssql" and by_key["edition"]["result"] == "fail":
-        return "edition"
+    for dep in ENGINE_PRECHECK_SPECS[engine].table_stage_deps:
+        if by_key[dep.upstream]["result"] in {"fail", "blocked"}:
+            return _root_blocker(by_key, dep.upstream)
     return None
 
 
 def _annotate(engine, items, tables):
+    permission_keys = ENGINE_PRECHECK_SPECS[engine].permission_keys
     for entry in items:
-        if entry["key"] in _PERMISSION_ITEMS[engine]:
+        if entry["key"] in permission_keys:
             entry["note"] = "access_credential"
     for entry in tables["items"]:
         entry["note"] = "access_credential"
@@ -519,11 +665,16 @@ def _summarize(items, tables):
 
 
 def _stages(engine, items, tables):
+    spec = ENGINE_PRECHECK_SPECS[engine]
     by_key = {entry["key"]: entry for entry in items}
     stages = []
     for key in _STAGES:
-        stage_items = [by_key[name] for name in _STAGE_ITEMS[engine][key] if name in by_key]
-        stage_tables = tables if key == "tables" else None
+        if key == "tables":
+            stage_items = [by_key["table_list"]] if "table_list" in by_key else []
+            stage_tables = tables
+        else:
+            stage_items = [by_key[name] for name in spec.stage_keys(key) if name in by_key]
+            stage_tables = None
         status, blocked_by = _summarize(stage_items, stage_tables)
         stage = {"key": key, "status": status, "blocked_by": blocked_by, "items": stage_items}
         if key == "tables":
@@ -683,17 +834,36 @@ def _replication(replication, superuser):
 
 
 def _publications(connection, schema):
+    expected = "explicit tables; insert, update, delete, truncate"
     try:
-        names = [str(name) for name in connection.execute(
-            text(_PG_PUBLICATIONS_SQL), {"schema": schema}).scalars().all() if name]
+        rows = connection.execute(
+            text(_PG_PUBLICATIONS_SQL), {"schema": schema},
+        ).all()
     except Exception:
         return item("publications", "fail", action="catalog_unreadable")
-    if not names:
-        return item("publications", "fail", expected="publication", action="create_publication")
-    observed = ", ".join(names[:20])
-    if len(names) > 20:
+    if not rows:
+        return item("publications", "fail", expected=expected, action="create_publication")
+    qualified = [
+        str(row[0])
+        for row in rows
+        if row[0] and pg_publication_qualifies(row[1], row[2], row[3], row[4], row[5])
+    ]
+    if not qualified:
+        all_names = [str(row[0]) for row in rows if row[0]]
+        observed = ", ".join(all_names[:20])
+        if len(all_names) > 20:
+            observed += ", ..."
+        return item(
+            "publications",
+            "fail",
+            expected=expected,
+            observed=observed,
+            action="configure_publication",
+        )
+    observed = ", ".join(qualified[:20])
+    if len(qualified) > 20:
         observed += ", ..."
-    return item("publications", "pass", observed=observed)
+    return item("publications", "pass", expected=expected, observed=observed)
 
 
 def _postgresql_tables(connection, schema, budget, progress, publications_failed):
@@ -721,7 +891,12 @@ def _postgresql_tables(connection, schema, budget, progress, publications_failed
         if readable is not True:
             items.append(_table(qualified, "fail", "permission"))
             continue
-        published = [entry for entry in entries if entry[1] is not None]
+        published = [
+            entry for entry in entries
+            if entry[1] is not None and pg_publication_qualifies(
+                entry[7], entry[8], entry[9], entry[10], entry[11],
+            )
+        ]
         if not published:
             if publications_failed:
                 items.append(_table(

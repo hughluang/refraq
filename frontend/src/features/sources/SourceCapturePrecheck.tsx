@@ -1,11 +1,17 @@
 "use client";
 
-import { Accordion, Button, Group, Modal, Pagination, SegmentedControl, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
+import { Accordion, Button, Code, Group, Pagination, Paper, SegmentedControl, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { StatusBadge } from "@/components/display/StatusBadge";
-import { checkCapture, checkCaptureDraft } from "@/features/sources/api/sources";
+import { checkCapture } from "@/features/sources/api/sources";
+import {
+  buildPrecheckReadinessBrief,
+  hasPrecheckFailures,
+  precheckConstraintKey,
+} from "@/features/sources/precheckReadinessBrief";
+import { copyText } from "@/lib/copy-text";
 import type { Tone } from "@/components/display/statusTone";
 import type {
   CaptureCheckItem,
@@ -20,12 +26,14 @@ import type {
 } from "@/features/sources/types";
 
 type Props = {
-  sourceId?: string;
+  sourceId: string;
+  sourceName?: string;
   engine: Engine;
-  draftAccess?: SourceAccess;
+  endpointAccess?: SourceAccess | null;
   captureCredential?: CaptureCredential;
   disabled: boolean;
   validate: () => boolean;
+  buttonLabel?: string;
 };
 
 const TONE: Record<CaptureCheckItem["result"], Tone> = {
@@ -36,7 +44,14 @@ const TONE: Record<CaptureCheckItem["result"], Tone> = {
 };
 
 export function SourceCapturePrecheck({
-  sourceId, engine, draftAccess, captureCredential, disabled, validate,
+  sourceId,
+  sourceName,
+  engine,
+  endpointAccess,
+  captureCredential,
+  disabled,
+  validate,
+  buttonLabel,
 }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -45,7 +60,7 @@ export function SourceCapturePrecheck({
   const [failure, setFailure] = useState<"failed" | "timeout" | "unavailable" | null>(null);
   const [result, setResult] = useState<CaptureCheckResult | null>(null);
   const [reportKey, setReportKey] = useState(0);
-  const fingerprint = JSON.stringify({ sourceId, engine, draftAccess, captureCredential });
+  const fingerprint = JSON.stringify({ sourceId, engine, captureCredential });
 
   useLayoutEffect(() => {
     setResult(null);
@@ -59,14 +74,9 @@ export function SourceCapturePrecheck({
     setPending(true);
     setFailure(null);
     setResult(null);
-    const body = {
-      ...(draftAccess ? { engine, access: draftAccess } : {}),
-      ...(captureCredential ? { capture_credential: captureCredential } : {}),
-    };
+    const body = captureCredential ? { capture_credential: captureCredential } : {};
     try {
-      const next = sourceId
-        ? await checkCapture(sourceId, body)
-        : await checkCaptureDraft({ engine, access: draftAccess ?? {}, ...body });
+      const next = await checkCapture(sourceId, body);
       if (attempt !== generation.current) return;
       if (next.stages?.length) {
         setReportKey((key) => key + 1);
@@ -86,42 +96,84 @@ export function SourceCapturePrecheck({
   }
 
   const report = result?.stages?.length ? result : null;
+  const reportNode = report?.stages ? (
+    <CaptureCheckReport
+      key={reportKey}
+      result={report}
+      stages={report.stages}
+      engine={report.engine ?? engine}
+      sourceId={sourceId}
+      sourceName={sourceName}
+      endpointAccess={endpointAccess}
+    />
+  ) : null;
 
   return (
     <Stack gap="sm">
       <Group gap="sm" align="center">
         <Button type="button" size="sm" variant="light" disabled={disabled} loading={pending} onClick={() => void check()}>
-          {t("sources.precheck.check")}
+          {buttonLabel ?? t("sources.precheck.check")}
         </Button>
         <span role="status" aria-live="polite">
           {failure && <StatusBadge tone="danger" labelKey={`sources.precheck.${failure}`} />}
         </span>
       </Group>
-      <Modal
-        opened={Boolean(report)}
-        onClose={() => setResult(null)}
-        title={t("sources.precheck.title")}
-        size="lg"
-        closeButtonProps={{ "aria-label": t("form.dialog.close") }}
-      >
-        {report?.stages && <CheckResult key={reportKey} result={report} stages={report.stages} />}
-      </Modal>
+      {reportNode && (
+        <Paper withBorder p="md" radius="sm" aria-label={t("sources.precheck.title")}>
+          <Stack gap="sm">
+            <Group justify="space-between" align="center" gap="sm">
+              <Text fw={600} size="sm">{t("sources.precheck.title")}</Text>
+              <Button type="button" size="compact-xs" variant="subtle" onClick={() => setResult(null)}>
+                {t("form.dialog.close")}
+              </Button>
+            </Group>
+            {reportNode}
+          </Stack>
+        </Paper>
+      )}
     </Stack>
   );
 }
 
-function CheckResult({
-  result, stages,
+function CaptureCheckReport({
+  result, stages, engine, sourceId, sourceName, endpointAccess,
 }: {
   result: CaptureCheckResult;
   stages: CaptureCheckStage[];
+  engine: string;
+  sourceId: string;
+  sourceName?: string;
+  endpointAccess?: SourceAccess | null;
 }) {
   const t = useTranslate();
+  const { open: notify } = useNotification();
   const [open, setOpen] = useState<string[]>(() =>
     stages
       .filter((stage) => stage.status === "fail")
       .map((stage) => stage.key),
   );
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const hasFailures = hasPrecheckFailures(stages);
+  const brief = hasFailures
+    ? buildPrecheckReadinessBrief(t, {
+      result,
+      engine,
+      sourceId,
+      sourceName,
+      endpointAccess,
+    })
+    : null;
+
+  async function copyBrief() {
+    if (!brief) return;
+    try {
+      await copyText(brief);
+      notify?.({ type: "success", message: t("sources.precheck.brief.copied") });
+    } catch {
+      notify?.({ type: "error", message: t("sources.precheck.brief.copy_failed") });
+    }
+  }
 
   return (
     <Stack gap="sm">
@@ -135,15 +187,42 @@ function CheckResult({
       {result.credential === "access" && (
         <Text size="sm">{t("sources.precheck.note.access_credential")}</Text>
       )}
-      <Group gap="md" role="list" aria-label={t("sources.precheck.stages")}>
-        {stages.map((stage, index) => (
-          <Group key={stage.key} gap={6} role="listitem" wrap="nowrap">
-            <Text size="xs" c="dimmed">{index + 1}</Text>
-            <Text size="xs">{t(`sources.precheck.stage.${stage.key}`)}</Text>
-            <StatusBadge size="xs" tone={TONE[stage.status]} labelKey={`sources.precheck.result.${stage.status}`} />
-          </Group>
-        ))}
-      </Group>
+      {brief && (
+        <Paper withBorder p="xs" radius="sm">
+          <Stack gap="xs">
+            <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+              <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
+                <Text size="sm" fw={500}>{t("sources.precheck.brief.title")}</Text>
+                <Text size="xs" c="dimmed">{t("sources.precheck.brief.help")}</Text>
+              </Stack>
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  type="button"
+                  size="compact-xs"
+                  variant="subtle"
+                  aria-expanded={previewOpen}
+                  onClick={() => setPreviewOpen((value) => !value)}
+                >
+                  {t(previewOpen ? "sources.precheck.brief.preview_hide" : "sources.precheck.brief.preview_show")}
+                </Button>
+                <Button
+                  type="button"
+                  size="compact-xs"
+                  variant="default"
+                  onClick={() => void copyBrief()}
+                >
+                  {t("sources.precheck.brief.copy")}
+                </Button>
+              </Group>
+            </Group>
+            {previewOpen && (
+              <Code block style={{ maxWidth: "100%", overflowX: "auto", whiteSpace: "pre-wrap" }}>
+                {brief}
+              </Code>
+            )}
+          </Stack>
+        </Paper>
+      )}
       <Accordion multiple value={open} onChange={setOpen}>
         {stages.map((stage, index) => (
           <Accordion.Item key={stage.key} value={stage.key}>
@@ -154,7 +233,9 @@ function CheckResult({
               </Group>
             </Accordion.Control>
             <Accordion.Panel>
-              {open.includes(stage.key) && <StageBody stage={stage} />}
+              {open.includes(stage.key) && (
+                <StageBody stage={stage} engine={engine} />
+              )}
             </Accordion.Panel>
           </Accordion.Item>
         ))}
@@ -163,7 +244,7 @@ function CheckResult({
   );
 }
 
-function StageBody({ stage }: { stage: CaptureCheckStage }) {
+function StageBody({ stage, engine }: { stage: CaptureCheckStage; engine: string }) {
   const t = useTranslate();
   const active = stage.items.filter((entry) => entry.result !== "blocked");
   const blocked = stage.items.filter((entry) => entry.result === "blocked");
@@ -173,29 +254,46 @@ function StageBody({ stage }: { stage: CaptureCheckStage }) {
       {stage.status === "blocked" && stage.blocked_by && (
         <Text size="sm">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${stage.blocked_by}`) })}</Text>
       )}
-      {active.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+      {active.map((entry) => (
+        <FactRow key={entry.key} entry={entry} engine={engine} />
+      ))}
       {blocked.length > 0 && active.length > 0 && (
         <Disclosure label={t("sources.precheck.blocked_items", { count: blocked.length })}>
-          {blocked.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+          {blocked.map((entry) => (
+            <FactRow key={entry.key} entry={entry} engine={engine} />
+          ))}
         </Disclosure>
       )}
-      {blocked.length > 0 && active.length === 0 && blocked.map((entry) => <FactRow key={entry.key} entry={entry} />)}
+      {blocked.length > 0 && active.length === 0 && blocked.map((entry) => (
+        <FactRow key={entry.key} entry={entry} engine={engine} />
+      ))}
       {stage.tables && <TableSection tables={stage.tables} stageStatus={stage.status} />}
     </Stack>
   );
 }
 
-function FactRow({ entry }: { entry: CaptureCheckItem }) {
+function FactRow({ entry, engine }: { entry: CaptureCheckItem; engine: string }) {
   const t = useTranslate();
+  const comparison: string[] = [];
+  if (entry.expected != null && entry.expected !== "") {
+    comparison.push(t("sources.precheck.expected", { value: entry.expected }));
+  }
+  if (entry.observed != null && entry.observed !== "") {
+    comparison.push(t("sources.precheck.observed", { value: entry.observed }));
+  }
+  const constraintKey = entry.result === "fail" ? precheckConstraintKey(engine, entry) : null;
   return (
     <Group gap="sm" align="flex-start" wrap="nowrap">
       <StatusBadge tone={TONE[entry.result]} labelKey={`sources.precheck.result.${entry.result}`} />
-      <Stack gap={0}>
+      <Stack gap={4} style={{ flex: 1, minWidth: 0 }}>
         <Text size="sm">{t(`sources.precheck.item.${entry.key}`)}</Text>
-        {entry.observed != null && entry.observed !== "" && (
-          <Text size="xs" c="dimmed">{t("sources.precheck.observed", { value: entry.observed })}</Text>
+        {comparison.length > 0 && (
+          <Text size="xs" c="dimmed">{comparison.join(" · ")}</Text>
         )}
         {entry.action && <Text size="xs">{t(`sources.precheck.action.${entry.action}`)}</Text>}
+        {constraintKey && (
+          <Text size="xs" c="dimmed">{t(`sources.precheck.constraint.${constraintKey}`)}</Text>
+        )}
         {entry.blocked_by && (
           <Text size="xs">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${entry.blocked_by}`) })}</Text>
         )}

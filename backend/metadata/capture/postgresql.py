@@ -6,7 +6,11 @@ import re
 import psycopg
 
 from backend.core.secrets import decrypt_secret
-from backend.metadata.capture.observations import PG_SERVER_SQL, pg_column_coverage_failed
+from backend.metadata.capture.observations import (
+    PG_SERVER_SQL,
+    pg_column_coverage_failed,
+    pg_publication_qualifies,
+)
 from backend.metadata.capture.scope import selected_tables
 from backend.metadata.capture.runtime_store import RuntimeBlocked, TablePrerequisiteFailed
 
@@ -129,7 +133,8 @@ class PostgreSQLCaptureProfile:
                             or version != p["server_version_num"] or not replication or superuser):
                         raise ValueError()
                     cursor.execute(_PUBLICATION_SQL, (p["publication"],))
-                    if cursor.fetchone() != (False, True, True, True, True):
+                    pub_row = cursor.fetchone()
+                    if not pub_row or not pg_publication_qualifies(*pub_row):
                         raise ValueError()
                     cursor.execute(_PUBLISHED_TABLES_SQL, (p["publication"], len(tables) + 1))
                     published_tables = cursor.fetchall()

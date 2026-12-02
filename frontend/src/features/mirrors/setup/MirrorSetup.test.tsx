@@ -12,8 +12,13 @@ const state = vi.hoisted(() => ({
   guide: vi.fn(),
   source: vi.fn(),
   inventory: vi.fn(),
+  checkCapture: vi.fn(),
+  patchSource: vi.fn(),
+  canWrite: true,
   push: vi.fn(),
+  replace: vi.fn(),
   open: vi.fn(),
+  copyText: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("@refinedev/core", () => ({
@@ -22,20 +27,28 @@ vi.mock("@refinedev/core", () => ({
     for (const [name, value] of Object.entries(params)) text = text.replaceAll(`{{${name}}}`, String(value));
     return text;
   },
-  useCan: () => ({ data: { can: true } }),
+  useCan: ({ resource }: { resource?: string } = {}) => ({
+    data: { can: resource === "sources" ? state.canWrite : true },
+  }),
   useNotification: () => ({ open: state.open }),
 }));
 vi.mock("@/components/navigation/useConsoleNavigation", () => ({
   useConsoleLocation: () => ({ pathname: location.pathname, search: new URLSearchParams(location.search), href: `${location.pathname}?${location.search}` }),
-  useConsoleNavigation: () => ({ push: state.push, replace: vi.fn() }),
+  useConsoleNavigation: () => ({ push: state.push, replace: state.replace }),
 }));
 vi.mock("@/components/navigation/ConsoleLink", () => ({ ConsoleLink: forwardRef<HTMLAnchorElement, ComponentProps<"a">>((props, ref) => createElement("a", { ...props, ref })) }));
 vi.mock("@/components/layout/PageChrome", () => ({
-  PageChrome: ({ title, description, tabs, children }: { title: string; description?: string; tabs?: ReactNode; children?: ReactNode }) =>
-    createElement("section", null, createElement("h1", null, title), description, tabs, children),
+  PageChrome: ({ title, description, actions, tabs, children }: { title: string; description?: string; actions?: ReactNode; tabs?: ReactNode; children?: ReactNode }) =>
+    createElement("section", null, createElement("h1", null, title), description, actions, tabs, children),
 }));
+vi.mock("@/lib/copy-text", () => ({ copyText: state.copyText }));
 vi.mock("../api", () => ({ getMirrorSetup: state.guide, listMirrorInventory: state.inventory, listFleetSources: vi.fn() }));
-vi.mock("@/features/sources/api/sources", () => ({ getSource: state.source, listSources: vi.fn().mockResolvedValue({ items: [], total: 0 }) }));
+vi.mock("@/features/sources/api/sources", () => ({
+  getSource: state.source,
+  listSources: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  checkCapture: state.checkCapture,
+  patchSource: state.patchSource,
+}));
 
 const guide: SetupGuide = {
   connector_version: "3.7.1.Final",
@@ -82,33 +95,156 @@ beforeAll(() => {
   window.matchMedia = vi.fn().mockImplementation(query => ({ matches: false, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn() }));
   global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 });
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  location.search = "source_id=source-1&step=target";
+  state.canWrite = true;
+});
 
-function renderSetup() {
+function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
   state.guide.mockResolvedValue(guide);
-  state.source.mockResolvedValue({ source: { id: "source-1", name: "Sales", engine: "postgresql", access: { host: "db.example", port: 5432, database: "app", username: "secretuser" } } });
+  state.source.mockResolvedValue({
+    source: {
+      id: "source-1",
+      name: "Sales",
+      engine: "postgresql",
+      can_write: true,
+      capture_credential_set: false,
+      capture_credential_updated_at: null,
+      access: { host: "db.example", port: 5432, database: "app", username: "secretuser" },
+      ...sourceOverrides,
+    },
+  });
   state.inventory.mockResolvedValue({ items: [{ qualified_table: "public.orders" }], total: 1 });
   return render(createElement(MirrorSetup), { wrapper: ({ children }: { children: ReactNode }) => createElement(MantineProvider, null, children) });
 }
 
-it("fills the selected Source and keeps an invalid gateway origin as a placeholder", async () => {
+it("renders Source overview, navigates topology/stepper, updates live previews, and copies instruction from drawer", async () => {
   renderSetup();
+
+  // 1. Source overview renders endpoint & table without leaking username
   expect((await screen.findAllByText(/db\.example:5432\/app/)).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/public\.orders/).length).toBeGreaterThan(0);
   expect(document.body.textContent).not.toContain("secretuser");
   expect(screen.queryByRole("button", { name: "Find Source" })).toBeNull();
-  const target = document.getElementById("setup-target") as HTMLDetailsElement;
-  expect(target.open).toBe(true);
-  expect(target.textContent).toContain("docker compose run --rm --no-deps -e MIRROR_ADMIN_URL api");
-  expect(document.getElementById("setup-source")?.hasAttribute("open")).toBe(false);
+
+  // 2. Deep-linking ?step=target opens #setup-target with bootstrap command & REFRAQ_MIRROR_TARGET
+  const target = document.getElementById("setup-target");
+  expect(target).toBeTruthy();
+  expect(target?.textContent).toContain("docker compose run --rm --no-deps -e MIRROR_ADMIN_URL api");
+  expect(target?.textContent).toContain("REFRAQ_MIRROR_TARGET");
+  expect(document.getElementById("setup-source")).toBeNull();
+
+  // 3. Navigating to gateway step via stepper/topology updates URL and validates gateway origin
+  const gatewayTab = screen.getByRole("tab", { name: /Gateway/i });
+  fireEvent.click(gatewayTab);
+  expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=gateway");
+  const gatewaySection = document.getElementById("setup-gateway");
+  expect(gatewaySection).toBeTruthy();
 
   const origin = screen.getByLabelText("Signed evidence gateway origin");
   fireEvent.change(origin, { target: { value: "http://gateway.internal" } });
   expect(screen.getByText("Use an https origin with a host and no user, path, query, or fragment.")).toBeTruthy();
-  expect(document.body.textContent).toContain("<GATEWAY_ORIGIN>");
+  expect(gatewaySection?.textContent).toContain("<GATEWAY_ORIGIN>");
 
   fireEvent.change(origin, { target: { value: "https://gateway.internal" } });
-  await waitFor(() => expect(document.body.textContent).not.toContain("<GATEWAY_ORIGIN>"));
-  expect(document.body.textContent).toContain("https://gateway.internal");
+  await waitFor(() => expect(gatewaySection?.textContent).not.toContain("<GATEWAY_ORIGIN>"));
+  expect(gatewaySection?.textContent).toContain("https://gateway.internal");
   expect(screen.queryByText("Use an https origin with a host and no user, path, query, or fragment.")).toBeNull();
+
+  // 4. Navigating to config step shows live derived directory tree updating
+  const runtimeNode = screen.getByRole("button", { name: /Capture Runtime/i });
+  fireEvent.click(runtimeNode);
+  expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=config");
+  const configSection = document.getElementById("setup-config");
+  expect(configSection).toBeTruthy();
+  expect(configSection?.textContent).toContain("<CONFIG_DIRECTORY>/");
+
+  const configDirInput = screen.getByLabelText("Configuration directory");
+  fireEvent.change(configDirInput, { target: { value: "/etc/refraq/capture" } });
+  await waitFor(() => expect(configSection?.textContent).toContain("/etc/refraq/capture/"));
+  expect(configSection?.textContent).toContain("runtime.json");
+
+  // 5. Opening Agent instruction drawer via Preview instruction and copying via Copy instruction
+  fireEvent.click(screen.getByRole("button", { name: "Preview instruction" }));
+  await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+  const copyButtons = screen.getAllByRole("button", { name: "Copy instruction" });
+  fireEvent.click(copyButtons[copyButtons.length - 1]!);
+  await waitFor(() => expect(state.copyText).toHaveBeenCalledTimes(1));
+  expect(state.copyText.mock.calls[0]?.[0]).toContain("source-1");
+  expect(state.copyText.mock.calls[0]?.[0]).toContain("https://gateway.internal");
+});
+
+const precheckPass = {
+  ok: true,
+  advisory: true,
+  credential: "stored" as const,
+  engine: "postgresql",
+  stages: [
+    { key: "connectivity", status: "pass", items: [{ key: "connect", result: "pass" }] },
+    { key: "privileges", status: "pass", items: [] },
+    { key: "changelog", status: "pass", items: [] },
+    { key: "tables", status: "pass", items: [] },
+  ],
+};
+
+it("runs Capture Precheck inline in the Source step without leaving the page", async () => {
+  location.search = "source_id=source-1&step=source";
+  state.checkCapture.mockResolvedValue(precheckPass);
+  renderSetup();
+
+  const checkBtn = await screen.findByRole("button", { name: "Check capture conditions" });
+  expect(screen.queryByRole("link", { name: "Open Source precheck" })).toBeNull();
+
+  fireEvent.click(checkBtn);
+  await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("source-1", {}));
+  expect(await screen.findByText(/1\. Connection and scope/)).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("tests a temporary capture login and saves or clears the Source capture credential", async () => {
+  location.search = "source_id=source-1&step=source";
+  state.checkCapture.mockResolvedValue({ ...precheckPass, credential: "request" });
+  state.patchSource.mockResolvedValue({ source: { id: "source-1" } });
+  renderSetup();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Set capture credential" }));
+  fireEvent.change(screen.getByLabelText(/Capture username/), { target: { value: "cdc_reader" } });
+  fireEvent.change(screen.getByLabelText(/Capture password/), { target: { value: "s3cr3t" } });
+
+  fireEvent.click(screen.getByRole("button", { name: "Check with this login" }));
+  await waitFor(() =>
+    expect(state.checkCapture).toHaveBeenCalledWith("source-1", {
+      capture_credential: { username: "cdc_reader", password: "s3cr3t" },
+    }),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Save as capture credential" }));
+  await waitFor(() =>
+    expect(state.patchSource).toHaveBeenCalledWith("source-1", {
+      capture_credential: { username: "cdc_reader", password: "s3cr3t" },
+    }),
+  );
+  await waitFor(() => expect(state.source).toHaveBeenCalledTimes(2));
+
+  cleanup();
+  state.source.mockClear();
+  state.patchSource.mockClear();
+  renderSetup({ capture_credential_set: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Clear capture credential" }));
+  const dialog = await screen.findByRole("dialog");
+  const confirmButtons = dialog.querySelectorAll("button");
+  fireEvent.click(confirmButtons[confirmButtons.length - 1]!);
+  await waitFor(() => expect(state.patchSource).toHaveBeenCalledWith("source-1", { capture_credential: null }));
+});
+
+it("shows a permission hint instead of precheck actions when the Source is not writable", async () => {
+  location.search = "source_id=source-1&step=source";
+  state.canWrite = false;
+  renderSetup({ can_write: false });
+
+  expect(await screen.findByText("Source write permission is required to run Capture Precheck or update the capture credential.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Check capture conditions" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Set capture credential" })).toBeNull();
 });

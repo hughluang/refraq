@@ -5,8 +5,8 @@ import { useCan, useNotification, usePermissions, useTranslate } from "@refinede
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { FormSection } from "@/components/form/FormSection";
-import { SourceCapturePrecheck } from "@/features/sources/SourceCapturePrecheck";
 import { SourceConnectionProbe } from "@/features/sources/SourceConnectionProbe";
+import { setupHref } from "@/features/mirrors/setup/setupLinks";
 import { DisplayField } from "@/components/display/DisplayField";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
@@ -75,9 +75,6 @@ type Values = {
   status: "active" | "disabled";
   engine: Engine | "";
   access: SourceAccess;
-  captureIntent: "retain" | "replace" | "clear";
-  captureUsername: string;
-  capturePassword: string;
   anyTime: boolean;
   windowStart: string;
   windowEnd: string;
@@ -92,9 +89,6 @@ const EMPTY: Values = {
   status: "active",
   engine: "",
   access: {},
-  captureIntent: "retain",
-  captureUsername: "",
-  capturePassword: "",
   anyTime: true,
   windowStart: "",
   windowEnd: "",
@@ -126,18 +120,7 @@ function snapshotWrite(values: Values, existing?: Source) {
   return { snapshot_window: window };
 }
 
-function captureWrite(values: Values) {
-  if (values.captureIntent === "clear") return { capture_credential: null };
-  if (values.captureIntent === "replace") {
-    return { capture_credential: { username: values.captureUsername, password: values.capturePassword } };
-  }
-  return {};
-}
-
 const CAPTURE_ERROR_ALIASES = {
-  "capture_credential.username": "captureUsername",
-  "capture_credential.password": "capturePassword",
-  capture_credential: "captureUsername",
   "snapshot_window.start": "windowStart",
   "snapshot_window.end": "windowEnd",
   snapshot_window: "windowStart",
@@ -150,10 +133,6 @@ function validateDefinition(values: Values, schema: ConnectorSpec | null, create
   if (!values.name.trim()) errors.name = required;
   if (!values.engine) errors.engine = required;
   if (schema) Object.assign(errors, validateSourceAccess(schema, values.access, t));
-  if (values.captureIntent === "replace") {
-    if (!values.captureUsername) errors.captureUsername = required;
-    if (!values.capturePassword) errors.capturePassword = required;
-  }
   if (!values.anyTime) {
     const time = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
     if (!time.test(values.windowStart)) errors.windowStart = t("sources.capture.invalidTime");
@@ -295,11 +274,9 @@ function SourceCreate() {
             description: values.description.trim() || null,
             engine,
             access: values.access,
-            ...captureWrite(values),
             ...snapshotWrite(values),
           })
             .then((created) => {
-              form.setValues({ ...values, captureIntent: "retain", captureUsername: "", capturePassword: "" });
               form.markSaved();
               suppressLeaveGuard();
               open?.({ type: "success", message: t("sources.create.success") });
@@ -528,7 +505,6 @@ function SourceExisting({
         ...(values.status !== record.status && { status: values.status }),
         ...(engineChanged && { engine }),
         ...(editingAccess && (record.has_access === false || form.isDirty("access") || engineChanged) && { access: values.access }),
-        ...captureWrite(values),
         ...snapshotWrite(values, record),
       });
       setRecord(updated.source);
@@ -890,11 +866,6 @@ function SourceFields({
               form={form}
               source={source}
               editable={editable}
-              canCheck={canTest && Boolean(engine)}
-              engine={engine}
-              draftAccess={!source || (connectionEditable && (form.isDirty("access") || form.isDirty("engine"))) ? form.values.access : undefined}
-              checkDisabled={switching || form.submitting || Boolean(loadingAccess)}
-              validateAccess={validateProbe}
             />
           </>
         )}
@@ -903,44 +874,31 @@ function SourceFields({
   );
 }
 
-function CaptureSettings({ form, source, editable, canCheck, engine, draftAccess, checkDisabled, validateAccess }: {
+function CaptureSettings({ form, source, editable }: {
   form: UseConsoleFormReturn<Values>;
   source?: Source;
   editable: boolean;
-  canCheck: boolean;
-  engine?: Engine;
-  draftAccess?: SourceAccess;
-  checkDisabled: boolean;
-  validateAccess: () => boolean;
 }) {
   const t = useTranslate();
+  const { data: mirrorAccess } = useCan({ resource: ModuleId.mirrors, action: ModuleAction.show });
   const [expanded, setExpanded] = useState(Boolean(source?.capture_credential_set || source?.snapshot_window));
-  const intent = form.values.captureIntent;
   useEffect(() => {
-    if (form.errors.captureUsername || form.errors.capturePassword || form.errors.windowStart || form.errors.windowEnd) {
+    if (form.errors.windowStart || form.errors.windowEnd) {
       setExpanded(true);
     }
   }, [form.errors]);
   const configured = Boolean(source?.capture_credential_set);
   const credential = t(configured ? "sources.capture.set" : "sources.capture.unset");
-  const credentialSummary = intent === "retain" ? credential : t(
-    intent === "clear" ? "sources.workflow.credentialCleared" : "sources.workflow.credentialPending",
-  );
   const windowSummary = form.values.anyTime
     ? t("sources.capture.anyTime")
     : [form.values.windowStart, form.values.windowEnd].filter(Boolean).join("–") || t("sources.workflow.window");
-  const changeIntent = (captureIntent: Values["captureIntent"]) => {
-    form.setValues({ captureIntent, captureUsername: "", capturePassword: "" });
-    form.clearFieldError("captureUsername");
-    form.clearFieldError("capturePassword");
-  };
   return (
     <Paper withBorder p="md">
       <Stack gap="md">
         <Group justify="space-between" align="center">
           <Stack gap={2}>
             <Title order={2}>{t("sources.workflow.capture")}</Title>
-            {!expanded && <Text size="sm" c="dimmed">{credentialSummary} · {windowSummary}</Text>}
+            {!expanded && <Text size="sm" c="dimmed">{credential} · {windowSummary}</Text>}
           </Stack>
           <Button
             type="button" size="sm" variant="subtle" aria-expanded={expanded}
@@ -950,58 +908,12 @@ function CaptureSettings({ form, source, editable, canCheck, engine, draftAccess
           </Button>
         </Group>
         <Stack id="source-capture-settings" gap="lg" hidden={!expanded} style={!expanded ? { display: "none" } : undefined}>
-          <Stack gap="sm">
+          <Stack gap="xs">
             <DisplayField label={t("sources.capture.credential")} value={credential} helper={t("sources.capture.helper")} />
-            {editable && (
-              <Group gap="xs">
-                {intent === "retain" ? (
-                  <>
-                    <Button type="button" variant="default" size="sm" onClick={() => changeIntent("replace")}>
-                      {t(configured ? "sources.capture.replace" : "sources.workflow.setCredential")}
-                    </Button>
-                    {configured && (
-                      <Button type="button" variant="light" color="red" size="sm" onClick={() => changeIntent("clear")}>
-                        {t("sources.capture.clear")}
-                      </Button>
-                    )}
-                  </>
-                ) : (
-                  <Button type="button" variant="default" size="sm" onClick={() => changeIntent("retain")}>
-                    {t("sources.workflow.undoCredential")}
-                  </Button>
-                )}
-              </Group>
-            )}
-            {intent === "clear" && <Text size="sm" c="red">{t("sources.capture.clearHint")}</Text>}
-            {intent === "replace" && (
-              <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                <TextField editable label={t("sources.capture.username")} required autoComplete="off" {...form.fieldProps("captureUsername")} />
-                <TextField editable type="password" label={t("sources.capture.password")} required autoComplete="new-password" {...form.fieldProps("capturePassword")} />
-              </SimpleGrid>
-            )}
-            {canCheck && engine && (
-              <SourceCapturePrecheck
-                sourceId={source?.id}
-                engine={engine}
-                draftAccess={draftAccess}
-                captureCredential={intent === "replace" ? { username: form.values.captureUsername, password: form.values.capturePassword } : undefined}
-                disabled={checkDisabled}
-                validate={() => {
-                  if (draftAccess && !validateAccess()) return false;
-                  if (intent !== "replace") return true;
-                  const required = t("sources.validation.required");
-                  let ready = true;
-                  if (!form.values.captureUsername) {
-                    form.setFieldError("captureUsername", required);
-                    ready = false;
-                  }
-                  if (!form.values.capturePassword) {
-                    form.setFieldError("capturePassword", required);
-                    ready = false;
-                  }
-                  return ready;
-                }}
-              />
+            {source?.id && mirrorAccess?.can && (
+              <ConsoleLink href={setupHref(source.id, "source")}>
+                {t("mirrorSetup.openStep")}
+              </ConsoleLink>
             )}
           </Stack>
           <FormSection order={3} title={t("sources.workflow.window")}>

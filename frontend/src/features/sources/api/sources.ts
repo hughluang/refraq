@@ -119,18 +119,6 @@ export function testSource(
   });
 }
 
-export function checkCaptureDraft(body: {
-  engine: Engine;
-  access: SourceAccess;
-  capture_credential?: CaptureCredential;
-}) {
-  return apiClient<CaptureCheckResult>("/sources/capture-check", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
 export function checkCapture(
   sourceId: string,
   body: {
