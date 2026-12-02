@@ -166,7 +166,14 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   await waitFor(() => expect(configSection?.textContent).toContain("/etc/refraq/capture/"));
   expect(configSection?.textContent).toContain("runtime.json");
 
-  // 5. Opening Agent instruction drawer via Preview instruction and copying via Copy instruction
+  // 5. Global instruction actions are absent on non-verify steps and available on verify step
+  expect(screen.queryByRole("button", { name: "Preview instruction" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy instruction" })).toBeNull();
+
+  const verifyTab = screen.getByRole("tab", { name: /Verify/i });
+  fireEvent.click(verifyTab);
+  expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=verify");
+
   fireEvent.click(screen.getByRole("button", { name: "Preview instruction" }));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
   const copyButtons = screen.getAllByRole("button", { name: "Copy instruction" });

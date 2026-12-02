@@ -11,6 +11,10 @@ import {
   hasPrecheckFailures,
   precheckConstraintKey,
 } from "@/features/sources/precheckReadinessBrief";
+import {
+  getPrecheckRemediation,
+  getTableCauseRemediationKey,
+} from "@/features/sources/precheckRemediation";
 import { copyText } from "@/lib/copy-text";
 import type { Tone } from "@/components/display/statusTone";
 import type {
@@ -234,7 +238,7 @@ function CaptureCheckReport({
             </Accordion.Control>
             <Accordion.Panel>
               {open.includes(stage.key) && (
-                <StageBody stage={stage} engine={engine} />
+                <StageBody stage={stage} engine={engine} endpointAccess={endpointAccess} />
               )}
             </Accordion.Panel>
           </Accordion.Item>
@@ -244,7 +248,13 @@ function CaptureCheckReport({
   );
 }
 
-function StageBody({ stage, engine }: { stage: CaptureCheckStage; engine: string }) {
+function StageBody({
+  stage, engine, endpointAccess,
+}: {
+  stage: CaptureCheckStage;
+  engine: string;
+  endpointAccess?: SourceAccess | null;
+}) {
   const t = useTranslate();
   const active = stage.items.filter((entry) => entry.result !== "blocked");
   const blocked = stage.items.filter((entry) => entry.result === "blocked");
@@ -255,25 +265,33 @@ function StageBody({ stage, engine }: { stage: CaptureCheckStage; engine: string
         <Text size="sm">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${stage.blocked_by}`) })}</Text>
       )}
       {active.map((entry) => (
-        <FactRow key={entry.key} entry={entry} engine={engine} />
+        <FactRow key={entry.key} entry={entry} engine={engine} endpointAccess={endpointAccess} />
       ))}
       {blocked.length > 0 && active.length > 0 && (
         <Disclosure label={t("sources.precheck.blocked_items", { count: blocked.length })}>
           {blocked.map((entry) => (
-            <FactRow key={entry.key} entry={entry} engine={engine} />
+            <FactRow key={entry.key} entry={entry} engine={engine} endpointAccess={endpointAccess} />
           ))}
         </Disclosure>
       )}
       {blocked.length > 0 && active.length === 0 && blocked.map((entry) => (
-        <FactRow key={entry.key} entry={entry} engine={engine} />
+        <FactRow key={entry.key} entry={entry} engine={engine} endpointAccess={endpointAccess} />
       ))}
-      {stage.tables && <TableSection tables={stage.tables} stageStatus={stage.status} />}
+      {stage.tables && <TableSection tables={stage.tables} stageStatus={stage.status} engine={engine} />}
     </Stack>
   );
 }
 
-function FactRow({ entry, engine }: { entry: CaptureCheckItem; engine: string }) {
+function FactRow({
+  entry, engine, endpointAccess,
+}: {
+  entry: CaptureCheckItem;
+  engine: string;
+  endpointAccess?: SourceAccess | null;
+}) {
   const t = useTranslate();
+  const { open: notify } = useNotification();
+  const [snippetOpen, setSnippetOpen] = useState(false);
   const comparison: string[] = [];
   if (entry.expected != null && entry.expected !== "") {
     comparison.push(t("sources.precheck.expected", { value: entry.expected }));
@@ -282,6 +300,17 @@ function FactRow({ entry, engine }: { entry: CaptureCheckItem; engine: string })
     comparison.push(t("sources.precheck.observed", { value: entry.observed }));
   }
   const constraintKey = entry.result === "fail" ? precheckConstraintKey(engine, entry) : null;
+  const remediation = entry.result === "fail" ? getPrecheckRemediation(engine, entry, endpointAccess) : null;
+
+  async function copySnippet(snippet: string) {
+    try {
+      await copyText(snippet);
+      notify?.({ type: "success", message: t("sources.precheck.remediation.copied") });
+    } catch {
+      notify?.({ type: "error", message: t("sources.precheck.remediation.copyFailed") });
+    }
+  }
+
   return (
     <Group gap="sm" align="flex-start" wrap="nowrap">
       <StatusBadge tone={TONE[entry.result]} labelKey={`sources.precheck.result.${entry.result}`} />
@@ -293,6 +322,45 @@ function FactRow({ entry, engine }: { entry: CaptureCheckItem; engine: string })
         {entry.action && <Text size="xs">{t(`sources.precheck.action.${entry.action}`)}</Text>}
         {constraintKey && (
           <Text size="xs" c="dimmed">{t(`sources.precheck.constraint.${constraintKey}`)}</Text>
+        )}
+        {remediation && (
+          <Paper withBorder p="xs" radius="sm">
+            <Stack gap={4}>
+              <Text size="xs" fw={500}>{t("sources.precheck.remediation.title")}</Text>
+              <Text size="xs">{t(remediation.stepsKey)}</Text>
+              {remediation.noteKey && (
+                <Text size="xs" c="dimmed">{t(remediation.noteKey)}</Text>
+              )}
+              {remediation.snippet && (
+                <Stack gap={4}>
+                  <Group gap="xs" wrap="wrap">
+                    <Button
+                      type="button"
+                      size="compact-xs"
+                      variant="subtle"
+                      aria-expanded={snippetOpen}
+                      onClick={() => setSnippetOpen((value) => !value)}
+                    >
+                      {t(snippetOpen ? "sources.precheck.remediation.hideSnippet" : "sources.precheck.remediation.showSnippet")}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact-xs"
+                      variant="default"
+                      onClick={() => void copySnippet(remediation.snippet!)}
+                    >
+                      {t("sources.precheck.remediation.copySnippet")}
+                    </Button>
+                  </Group>
+                  {snippetOpen && (
+                    <Code block style={{ maxWidth: "100%", overflowX: "auto", whiteSpace: "pre-wrap" }}>
+                      {remediation.snippet}
+                    </Code>
+                  )}
+                </Stack>
+              )}
+            </Stack>
+          </Paper>
         )}
         {entry.blocked_by && (
           <Text size="xs">{t("sources.precheck.blocked_by", { item: t(`sources.precheck.item.${entry.blocked_by}`) })}</Text>
@@ -344,10 +412,11 @@ function causeGroups(tables: CaptureCheckTable[]) {
 }
 
 function TableSection({
-  tables, stageStatus,
+  tables, stageStatus, engine,
 }: {
   tables: CaptureCheckTables;
   stageStatus: CaptureCheckStageStatus;
+  engine: string;
 }) {
   const t = useTranslate();
   const rows = tables.items;
@@ -405,11 +474,19 @@ function TableSection({
             gap={4}
             style={{ listStyle: "none", margin: 0, padding: 0 }}
           >
-            {groups.map((group) => (
-              <li key={group.key}>
-                <CauseGroupRow group={group} onSelect={showCause} />
-              </li>
-            ))}
+            {groups.map((group) => {
+              const causeHintKey = group.result === "fail" ? getTableCauseRemediationKey(engine, group.cause) : null;
+              return (
+                <li key={group.key}>
+                  <Stack gap={2}>
+                    <CauseGroupRow group={group} onSelect={showCause} />
+                    {causeHintKey && (
+                      <Text size="xs" c="dimmed">{t(causeHintKey)}</Text>
+                    )}
+                  </Stack>
+                </li>
+              );
+            })}
           </Stack>
         </Stack>
       )}

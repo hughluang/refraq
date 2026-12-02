@@ -13,7 +13,6 @@ import {
   NavCollapseIcon,
   NavExpandIcon,
 } from "@/components/icons";
-import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { useConsoleLocation, useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
@@ -237,24 +236,6 @@ export function MirrorSetup() {
       status={status}
       forbiddenReason="mirror:read"
       onRetry={() => setAttempt(value => value + 1)}
-      actions={
-        <HeaderActions
-          standard={
-            <>
-              <HeaderAction>
-                <Button variant="default" leftSection={<EyeIcon />} onClick={() => setPromptOpen(true)}>
-                  {t("mirrorSetup.prompt.preview")}
-                </Button>
-              </HeaderAction>
-              <HeaderAction primary>
-                <Button leftSection={<CopyIcon />} onClick={() => void copy(instruction)}>
-                  {t("mirrorSetup.prompt.copy")}
-                </Button>
-              </HeaderAction>
-            </>
-          }
-        />
-      }
       tabs={<OperationsNavigation view="setup" scope={sourceId ? { source_id: sourceId } : {}} />}
     >
       {guide && selection && built && (
@@ -840,9 +821,14 @@ export function MirrorSetup() {
                           {built.vars.missing}
                         </Code>
                       </Stack>
-                      <Button variant="default" leftSection={<EyeIcon />} w="fit-content" onClick={() => setPromptOpen(true)}>
-                        {t("mirrorSetup.prompt.preview")}
-                      </Button>
+                      <Group gap="xs" wrap="wrap">
+                        <Button variant="default" leftSection={<EyeIcon />} onClick={() => setPromptOpen(true)}>
+                          {t("mirrorSetup.prompt.preview")}
+                        </Button>
+                        <Button leftSection={<CopyIcon />} onClick={() => void copy(instruction)}>
+                          {t("mirrorSetup.prompt.copy")}
+                        </Button>
+                      </Group>
                     </Stack>
                   )}
                 </Stack>
