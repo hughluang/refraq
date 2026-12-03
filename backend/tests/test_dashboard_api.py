@@ -288,3 +288,28 @@ def test_place_flow_packs_side_by_side_and_rejects_unplaceable() -> None:
                 ("recent_records", 6, 3, {}),
             ]
         )
+
+
+def test_default_layout_metadata_mcp_health_follows_widget_permissions() -> None:
+    from backend.admin.dashboard.catalog import (
+        CATALOG_BY_KIND,
+        is_window_permitted,
+        synthesize_default_layout,
+    )
+
+    minimal = synthesize_default_layout(("console:access", "dashboard:read"))
+    assert [item["kind"] for item in minimal] == ["attention_signals", "recent_records"]
+    assert [(item["x"], item["y"]) for item in minimal] == [(0, 0), (6, 0)]
+    assert all(
+        is_window_permitted(CATALOG_BY_KIND[item["kind"]], ("console:access", "dashboard:read"))
+        for item in minimal
+    )
+
+    for extra in ("metadata:read", "host:read"):
+        laid_out = synthesize_default_layout(("console:access", "dashboard:read", extra))
+        widget = next(item for item in laid_out if item["kind"] == "metadata_mcp_health")
+        assert widget["config"] == {"window": "1h"}
+        assert all(
+            is_window_permitted(CATALOG_BY_KIND[item["kind"]], ("console:access", "dashboard:read", extra))
+            for item in laid_out
+        )
