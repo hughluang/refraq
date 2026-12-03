@@ -267,12 +267,18 @@ def _place_flow(entries: list[tuple[str, int, int, dict[str, Any]]]) -> list[dic
         )
 
     for idx, (kind, w, h, config) in enumerate(entries, start=1):
-        x, y = next(
-            (x, y)
-            for y in range(0, MAX_GRID_ROWS - h + 1)
-            for x in range(0, GRID_COLUMNS - w + 1)
-            if not _overlaps(x, y, w, h)
+        pos = next(
+            (
+                (x, y)
+                for y in range(0, MAX_GRID_ROWS - h + 1)
+                for x in range(0, GRID_COLUMNS - w + 1)
+                if not _overlaps(x, y, w, h)
+            ),
+            None,
         )
+        if pos is None:
+            raise ValueError(f"No grid position for widget {kind} ({w}x{h})")
+        x, y = pos
         occupied.append((x, y, w, h))
         placed.append(
             {
