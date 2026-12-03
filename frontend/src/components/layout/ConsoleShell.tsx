@@ -74,7 +74,17 @@ type ConsoleShellProps = { children: ReactNode };
 
 type NavErrorKind = "forbidden" | "failed";
 
-function NavSkeleton() {
+function NavSkeleton({ rail }: { rail: boolean }) {
+  if (rail) {
+    // NavLink row is 8px padding around a 16px icon.
+    return (
+      <Stack gap="sm" align="center">
+        {Array.from({ length: 4 }, (_, index) => (
+          <Skeleton key={index} height={32} width={32} radius="sm" />
+        ))}
+      </Stack>
+    );
+  }
   return (
     <Stack gap="sm" px="sm">
       <Skeleton height={10} width="40%" />
@@ -303,7 +313,7 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
           component="nav"
           aria-label={t("layout.nav.label")}
         >
-          {navLoading ? <NavSkeleton /> : null}
+          {navLoading ? <NavSkeleton rail={rail} /> : null}
           {!navLoading && navError && navErrorKind !== "forbidden" ? (
             <PageError
               message={

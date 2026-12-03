@@ -1,0 +1,81 @@
+.mantine-NavLink-root[data-pending],
+.mantine-Button-root[data-pending],
+a[data-pending]:not(.mantine-NavLink-root):not(.mantine-Button-root) {
+  position: relative;
+}
+
+.mantine-NavLink-root[data-pending]::after,
+.mantine-Button-root[data-pending]::after,
+a[data-pending]:not(.mantine-NavLink-root):not(.mantine-Button-root)::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  animation-duration: var(--refraq-motion-fast), var(--refraq-motion-slow);
+  animation-delay: var(--refraq-nav-pending-delay), var(--refraq-nav-pending-delay);
+  animation-timing-function: var(--refraq-ease-enter), var(--refraq-ease-standard);
+  animation-iteration-count: 1, infinite;
+  animation-fill-mode: forwards, none;
+}
+
+.mantine-NavLink-root[data-pending]::after,
+a[data-pending]:not(.mantine-NavLink-root):not(.mantine-Button-root)::after {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--mantine-primary-color-filled);
+  animation-name: console-link-pending-in, console-link-pending-pulse;
+}
+
+.mantine-Button-root[data-pending]::after {
+  inset: 0;
+  border-radius: inherit;
+  background: var(--mantine-primary-color-filled);
+  animation-name: console-link-pending-veil-in, console-link-pending-veil-pulse;
+}
+
+@keyframes console-link-pending-in {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes console-link-pending-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes console-link-pending-veil-in {
+  to {
+    opacity: 0.16;
+  }
+}
+
+@keyframes console-link-pending-veil-pulse {
+  50% {
+    opacity: 0.06;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mantine-NavLink-root[data-pending]::after,
+  a[data-pending]:not(.mantine-NavLink-root):not(.mantine-Button-root)::after {
+    animation-name: console-link-pending-in;
+    animation-duration: var(--refraq-nav-pending-delay);
+    animation-delay: 0s;
+    animation-timing-function: step-end;
+    animation-iteration-count: 1;
+    animation-fill-mode: forwards;
+  }
+
+  .mantine-Button-root[data-pending]::after {
+    animation-name: console-link-pending-veil-in;
+    animation-duration: var(--refraq-nav-pending-delay);
+    animation-delay: 0s;
+    animation-timing-function: step-end;
+    animation-iteration-count: 1;
+    animation-fill-mode: forwards;
+  }
+}

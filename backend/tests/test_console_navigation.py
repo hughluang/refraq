@@ -110,7 +110,11 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "type-mappings",
     ]
     assert [m["id"] for m in groups["domain"]["modules"]] == ["domains"]
-    assert [m["id"] for m in groups["entity"]["modules"]] == ["entities", "dictionaries"]
+    assert [m["id"] for m in groups["entity"]["modules"]] == [
+        "entities",
+        "dictionaries",
+        "entity-monitoring",
+    ]
     assert [m["id"] for m in groups["tags"]["modules"]] == ["tags"]
     assert [m["id"] for m in groups["channel"]["modules"]] == [
         "channels",
@@ -122,6 +126,7 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
         "jobs",
         "schedules",
         "host",
+        "services",
         "mirrors",
     ]
     assert [g["id"] for g in response.json()["groups"]] == [

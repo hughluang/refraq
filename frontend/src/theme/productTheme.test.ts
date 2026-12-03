@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { appTheme } from "@/features/branding/theme";
 import { productCssVariablesResolver, productTheme } from "@/theme/productTheme";
-import { FEEDBACK_DELAY_MS, MOTION_MS } from "@/theme/tokens";
+import { FEEDBACK_DELAY_MS, MOTION_MS, NAV_PENDING_DELAY_MS } from "@/theme/tokens";
 
 const TEN_SHADES = [
   "#f5f5f5",
@@ -43,6 +43,7 @@ describe("productTheme", () => {
     expect(vars.variables["--refraq-motion-fast"]).toBe("120ms");
     expect(vars.variables["--refraq-motion-base"]).toBe("200ms");
     expect(vars.variables["--refraq-motion-slow"]).toBe("300ms");
+    expect(vars.variables["--refraq-nav-pending-delay"]).toBe(`${NAV_PENDING_DELAY_MS}ms`);
     expect(vars.light["--refraq-tone-running"]).toBe(theme.colors.cyan[6]);
     expect(vars.dark["--refraq-tone-running"]).toBe(theme.colors.cyan[4]);
     expect(vars.light["--refraq-tone-running"]).not.toBe(vars.dark["--refraq-tone-running"]);
