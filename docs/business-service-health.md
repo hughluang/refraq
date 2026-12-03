@@ -1,0 +1,45 @@
+# refraq Business Rules: Service Health & Telemetry
+
+## 1. Purpose
+
+Defines the in-process telemetry, **Service Event** capture, retention, and Console operational visibility for the HTTP processes (`api`, `mcp`, `entity_mcp`).
+
+## 2. Invariant
+
+Every HTTP request and every MCP tool call is measured once at its process boundary (`ServiceTelemetryMiddleware` and `MCPServer.call_tool` wrapper). Business logic does not instrument individual handlers.
+
+## 3. Metrics & Structured Log
+
+- HTTP metrics (`backend/core/metrics.py`):
+  - `refraq_http_requests_total{process, route, method, status_class, code}` using matched route templates (or `<unmatched>`) to bound label cardinality.
+  - `refraq_http_request_seconds{process, route}`.
+- MCP tool metrics:
+  - `refraq_mcp_tool_calls_total{surface, tool, outcome}` where `outcome` is `"ok"` or the envelope Problem Code (`_err`).
+  - `refraq_mcp_tool_seconds{surface, tool}`.
+- Event loop health:
+  - `refraq_event_loop_lag_seconds` sampled every 1 second by `loop_heartbeat()`.
+- Each HTTP request emits one structured JSON line on `refraq.telemetry` carrying `request_id`, `process`, `surface`, `target`, `method`, `status`, `code`, `duration_ms`, `user_id`, and `actor_token_id`.
+
+## 4. Service Event Rules
+
+A **Service Event** is persisted in `service_events` when:
+
+1. An HTTP request returns `status >= 500`, returns a non-auth `4xx` Problem Code, or exceeds `5000 ms` (`SLOW_REQUEST_THRESHOLD_MS`); or
+2. An MCP tool call returns a non-`ok` outcome or exceeds `5000 ms`.
+
+Rules:
+
+- Normal authentication rejections (`AUTH_UNAUTHENTICATED`, `AUTH_PAT_INVALID`, `AUTH_INVALID_CREDENTIALS`, `AUTH_FORBIDDEN`, `AUTH_CONSOLE_ACCESS_REQUIRED`, `AUTH_ACCOUNT_DISABLED`) with `status < 500` and duration under `5000 ms` are counted in Prometheus metrics and logged, without flooding `service_events`.
+- `message` is normalized and truncated to 500 characters. Raw SQL, request bodies, and credentials are never stored.
+- Persistence runs off the event loop and never fails or delays the caller if Postgres is unavailable; write failures increment `refraq_service_event_write_errors_total`.
+- Retention is **7 days** (`SERVICE_EVENT_RETENTION_DAYS = 7`), pruned daily by the worker schedule `system:service-event-purge`.
+- `entity_access_logs` remains separate and is correlated by `request_id` on detail reads.
+
+## 5. Attention Signal Thresholds
+
+The `ops_service_health` signal provider (`host:read`) emits Console home signals when:
+
+- `up{job="refraq_app"} < 1` (`PROCESS_DOWN`, danger);
+- `refraq_event_loop_lag_seconds >= 5.0` (`EVENT_LOOP_LAG`, danger);
+- 5-minute 5xx or MCP tool error rate `>= 5%` with `>= 20` calls (`HIGH_ERROR_RATE` / `MCP_HIGH_ERROR_RATE`, danger);
+- `p95 >= 10.0` seconds (`HIGH_LATENCY_P95`, warning).

@@ -28,6 +28,7 @@ from backend.core.redis_client import reset_redis_singleton
 from backend.core.time import reset_clock
 from backend.admin.audit_store import reset_audit_store
 from backend.admin.dashboard import reset_dashboard_store
+from backend.admin.service_health import reset_service_event_store
 from backend.admin.role_store import reset_role_store
 from backend.admin.session_store import reset_session_store
 from backend.admin.token_store import reset_token_store
@@ -105,6 +106,7 @@ def _reset_foundation_singletons() -> None:
     reset_token_store()
     reset_audit_store()
     reset_dashboard_store()
+    reset_service_event_store()
     reset_job_store()
     reset_source_store()
     reset_catalog_store()
@@ -152,6 +154,7 @@ def _reset_foundation_singletons() -> None:
     reset_token_store()
     reset_audit_store()
     reset_dashboard_store()
+    reset_service_event_store()
     reset_job_store()
     reset_source_store()
     reset_catalog_store()

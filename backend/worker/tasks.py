@@ -12,6 +12,11 @@ from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import utc_now
 
+from backend.admin.service_health import (
+    SERVICE_EVENT_SCHEDULE_KEY,
+    SERVICE_EVENT_TASK_NAME,
+    purge_expired_service_events,
+)
 from backend.channel.tasks import seal_dataset_expiry, settle_orphaned_subchannel_runs
 from backend.entity.tasks import (
     ACCESS_LOG_SCHEDULE_KEY,
@@ -81,3 +86,11 @@ def purge_change_logs() -> dict[str, int]:
     if record is not None:
         consume_due_tick(record.id)
     return {"deleted": purge_expired_change_logs()}
+
+
+@shared_task(name=SERVICE_EVENT_TASK_NAME)
+def purge_service_events() -> dict[str, int]:
+    record = get_schedule_store().get_by_key(SERVICE_EVENT_SCHEDULE_KEY)
+    if record is not None:
+        consume_due_tick(record.id)
+    return {"deleted": purge_expired_service_events()}

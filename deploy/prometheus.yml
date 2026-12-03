@@ -26,7 +26,7 @@ scrape_configs:
       - targets: ["postgres-exporter:9187"]
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: pg_stat_database_numbackends|pg_settings_max_connections|pg_stat_activity_count|pg_stat_checkpointer_num_timed_total|pg_stat_checkpointer_num_requested_total|pg_stat_checkpointer_write_time_total|pg_stat_checkpointer_sync_time_total|pg_stat_checkpointer_buffers_written_total|pg_stat_database_temp_files|pg_stat_database_temp_bytes|up
+        regex: pg_stat_database_numbackends|pg_settings_max_connections|pg_stat_activity_count|pg_stat_activity_max_tx_duration|pg_stat_checkpointer_num_timed_total|pg_stat_checkpointer_num_requested_total|pg_stat_checkpointer_write_time_total|pg_stat_checkpointer_sync_time_total|pg_stat_checkpointer_buffers_written_total|pg_stat_database_temp_files|pg_stat_database_temp_bytes|up
         action: keep
 
   - job_name: cadvisor
@@ -34,5 +34,21 @@ scrape_configs:
       - targets: ["cadvisor:8080"]
     metric_relabel_configs:
       - source_labels: [__name__, container_label_com_docker_compose_service]
-        regex: up;.*|(container_cpu_usage_seconds_total|container_memory_working_set_bytes);(postgres|redis|api|worker|beat|mcp|entity-mcp|web)
+        regex: up;.*|(container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_network_receive_packets_dropped_total|container_network_transmit_packets_dropped_total|container_network_receive_errors_total|container_network_transmit_errors_total);(postgres|redis|api|worker|beat|mcp|entity-mcp|web)
+        action: keep
+
+  - job_name: refraq_app
+    static_configs:
+      - targets: ["api:8000"]
+        labels:
+          process: api
+      - targets: ["mcp:8001"]
+        labels:
+          process: mcp
+      - targets: ["entity-mcp:8002"]
+        labels:
+          process: entity_mcp
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: refraq_.*|up
         action: keep

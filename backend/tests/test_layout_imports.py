@@ -52,6 +52,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "admin.subjects",
             "admin.host",
             "admin.dashboard",
+            "admin.service_health",
             "admin.notifications.service",
             "admin.routers",
         }

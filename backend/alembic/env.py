@@ -11,6 +11,7 @@ from backend.core.db import Base
 import backend.admin.models  # noqa: F401 — register Foundation tables
 import backend.admin.branding.models  # noqa: F401 — register branding tables
 import backend.admin.notifications.models  # noqa: F401 — register notification tables
+import backend.admin.service_health.store  # noqa: F401 — register service_events table
 import backend.jobs.models  # noqa: F401 — register Job tables
 import backend.metadata.models  # noqa: F401 — register Source/Catalog tables
 import backend.metadata.mirrors.models  # noqa: F401 — register mirror registry

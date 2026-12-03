@@ -14,7 +14,7 @@ from backend.admin.permissions import permissions_include
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
 from backend.core.config import get_settings
-from backend.core.time import utc_now
+from backend.core.time import format_instant, utc_now
 from backend.entity.access.store import get_access_store
 from backend.entity.embed_jobs.index_state import get_entity_index_store
 from backend.entity.entity_db import get_entity_engine
@@ -22,7 +22,11 @@ from backend.entity.lifecycle import entity_list_status
 from backend.entity.service import _sees_every_definition, _visible_ids
 from backend.entity.store import get_entity_store
 
-__all__ = ["collect_entity_health_signals", "get_entity_serving_health"]
+__all__ = [
+    "collect_entity_health_signals",
+    "entity_access_logs_for_request",
+    "get_entity_serving_health",
+]
 
 _API_READ_VERBS = frozenset({"schema", "get", "query", "resolve"})
 _API_WRITE_VERBS = frozenset(
@@ -210,6 +214,24 @@ def get_entity_serving_health(
         },
         "issues": issues[:8],
     }
+
+
+def entity_access_logs_for_request(request_id: str) -> list[dict[str, Any]]:
+    rows = get_access_store().logs_for_request(request_id)
+    return [
+        {
+            "id": row.id,
+            "created_at": format_instant(row.created_at),
+            "entity_id": row.entity_id,
+            "verb": row.verb,
+            "outcome_code": row.outcome_code,
+            "duration_ms": row.duration_ms,
+            "row_count": row.row_count,
+            "pat_id": row.pat_id,
+            "view_name": row.view_name,
+        }
+        for row in rows
+    ]
 
 
 def collect_entity_health_signals(

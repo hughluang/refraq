@@ -18,6 +18,7 @@ import { MetadataMcpHealthWindow } from "./MetadataMcpHealthWindow";
 import { OpsHostVitalsWindow } from "./OpsHostVitalsWindow";
 import { OpsJobsSchedulesWindow } from "./OpsJobsSchedulesWindow";
 import { OpsMirrorReplicationWindow } from "./OpsMirrorReplicationWindow";
+import { OpsServiceHealthWindow } from "./OpsServiceHealthWindow";
 import { RecentRecordsWindow } from "./RecentRecordsWindow";
 import { SourceCollectionHealthWindow } from "./SourceCollectionHealthWindow";
 import type { WindowChrome } from "./widgetKit";
@@ -36,6 +37,7 @@ const WINDOWS = {
   ops_jobs_schedules: OpsJobsSchedulesWindow,
   ops_mirror_replication: OpsMirrorReplicationWindow,
   ops_host_vitals: OpsHostVitalsWindow,
+  ops_service_health: OpsServiceHealthWindow,
   admin_governance_feed: AdminGovernanceFeedWindow,
 } as const;
 

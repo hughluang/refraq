@@ -15,14 +15,16 @@ from starlette.routing import Mount, Route
 
 from backend.admin.mcp_gate import McpResourceGate
 from backend.admin.principal import ResourceSurface
+from backend.admin.service_health import record_service_event
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.config import get_settings
 from backend.core.health import readyz as core_readyz
-from backend.core.http_runtime import apply_http_runtime
+from backend.core.http_runtime import apply_http_runtime, loop_heartbeat
 from backend.core.load_shed import LoadSheddingMiddleware
 from backend.core.metrics import metrics_response
 from backend.core.request_id import RequestIdMiddleware
 from backend.core.runtime import get_runtime_capacity, set_process_role
+from backend.core.telemetry import ServiceTelemetryMiddleware, bind_service_event_sink
 from backend.entity.entity_db import open_entity_reader_pool_when_persistent
 from backend.entity.mcp.catalog import MCP_PUBLIC_PATH
 from backend.entity.mcp.server import mcp
@@ -70,12 +72,14 @@ def create_mcp_http_app() -> Starlette:
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         apply_http_runtime()
+        bind_service_event_sink(record_service_event)
         open_entity_reader_pool_when_persistent()
-        async with inner_lifespan(inner):
-            try:
-                yield
-            finally:
-                reset_peek_bulkhead()
+        async with loop_heartbeat():
+            async with inner_lifespan(inner):
+                try:
+                    yield
+                finally:
+                    reset_peek_bulkhead()
 
     return Starlette(
         routes=[
@@ -86,6 +90,7 @@ def create_mcp_http_app() -> Starlette:
         lifespan=lifespan,
         middleware=[
             Middleware(RequestIdMiddleware),
+            Middleware(ServiceTelemetryMiddleware, surface="entity_mcp"),
             Middleware(LoadSheddingMiddleware),
         ],
     )

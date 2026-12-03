@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
@@ -30,6 +31,12 @@ from backend.metadata.mcp_guidance import (
 )
 from backend.core.admission import await_admitted
 from backend.core.errors import AppError
+from backend.core.telemetry import (
+    current_mcp_outcome,
+    record_mcp_outcome,
+    record_mcp_tool_result,
+    reset_mcp_outcome,
+)
 from backend.core.pagination import (
     CATALOG_OBJECT_LIST,
     CATALOG_SEARCH,
@@ -82,6 +89,34 @@ class RefraqMetadataMcp(MCPServer):
             _with_execution(tools[spec.name], spec.execution)
             for spec in tools_for_permissions(principal.effective_permissions)
         ]
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Any = None
+    ) -> Any:
+        reset_mcp_outcome()
+        started = time.perf_counter()
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except Exception as exc:
+            elapsed = max(0.0, time.perf_counter() - started)
+            record_mcp_tool_result(
+                surface="metadata_mcp",
+                tool=name,
+                seconds=elapsed,
+                outcome="MCP_TOOL_ERROR",
+                message=str(exc),
+            )
+            raise
+        elapsed = max(0.0, time.perf_counter() - started)
+        code, msg = current_mcp_outcome()
+        record_mcp_tool_result(
+            surface="metadata_mcp",
+            tool=name,
+            seconds=elapsed,
+            outcome=code or "ok",
+            message=msg,
+        )
+        return result
 
 
 mcp = RefraqMetadataMcp(
@@ -148,6 +183,7 @@ def _err(exc: Exception) -> str:
         payload: dict[str, str] = {"code": exc.code, "message": exc.message}
     else:
         payload = {"code": "MCP_ERROR", "message": str(exc)}
+    record_mcp_outcome(payload["code"], payload["message"])
     return json.dumps({"error": payload})
 
 def _json_default(obj: object) -> Any:

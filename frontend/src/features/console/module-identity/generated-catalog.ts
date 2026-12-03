@@ -4,11 +4,37 @@ import type { ModuleIdentity } from "@/features/console/module-identity/types";
 
 export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
   {
-    id: "mirrors",
-    label_key: "mirrors.title",
-    icon: "database",
-    routes: { list: "/console/mirrors", create: null, edit: null, show: "/console/mirrors/:id", aliases: [{ path: "/console/mirrors/diagnostics", action: "list" }, { path: "/console/mirrors/inventory", action: "list" }, { path: "/console/mirrors/setup", action: "list" }] },
-    actions: { list: "mirror:read", create: null, edit: "mirror:write", delete: "mirror:write", show: "mirror:read", sample: null },
+    "id": "mirrors",
+    "label_key": "mirrors.title",
+    "icon": "database",
+    "routes": {
+      "list": "/console/mirrors",
+      "create": null,
+      "edit": null,
+      "show": "/console/mirrors/:id",
+      "aliases": [
+        {
+          "path": "/console/mirrors/diagnostics",
+          "action": "list"
+        },
+        {
+          "path": "/console/mirrors/inventory",
+          "action": "list"
+        },
+        {
+          "path": "/console/mirrors/setup",
+          "action": "list"
+        }
+      ]
+    },
+    "actions": {
+      "list": "mirror:read",
+      "create": null,
+      "edit": "mirror:write",
+      "delete": "mirror:write",
+      "show": "mirror:read",
+      "sample": null
+    }
   },
   {
     "id": "dashboard",
@@ -107,6 +133,26 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "edit": "identity_providers:write",
       "delete": "identity_providers:write",
       "show": "identity_providers:read",
+      "sample": null
+    }
+  },
+  {
+    "id": "oauth-clients",
+    "label_key": "oauthClients.title",
+    "icon": "key",
+    "routes": {
+      "list": "/console/oauth-clients",
+      "create": "/console/oauth-clients/new",
+      "edit": "/console/oauth-clients/:id/edit",
+      "show": "/console/oauth-clients/:id",
+      "aliases": []
+    },
+    "actions": {
+      "list": "oauth_client:read",
+      "create": "oauth_client:write",
+      "edit": "oauth_client:write",
+      "delete": "oauth_client:write",
+      "show": "oauth_client:read",
       "sample": null
     }
   },
@@ -425,6 +471,26 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     }
   },
   {
+    "id": "services",
+    "label_key": "services.title",
+    "icon": "activity",
+    "routes": {
+      "list": "/console/services",
+      "create": null,
+      "edit": null,
+      "show": null,
+      "aliases": []
+    },
+    "actions": {
+      "list": "host:read",
+      "create": null,
+      "edit": null,
+      "delete": null,
+      "show": null,
+      "sample": null
+    }
+  },
+  {
     "id": "settings",
     "label_key": "settings.title",
     "icon": "settings",
@@ -433,7 +499,12 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "create": null,
       "edit": null,
       "show": null,
-      "aliases": [{ "path": "/console/settings/notification-channel", "action": "list" }]
+      "aliases": [
+        {
+          "path": "/console/settings/notification-channel",
+          "action": "list"
+        }
+      ]
     },
     "actions": {
       "list": "settings:read",
@@ -541,26 +612,6 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "edit": "inbound_credential:write",
       "delete": "inbound_credential:write",
       "show": "inbound_credential:read",
-      "sample": null
-    }
-  },
-  {
-    "id": "oauth-clients",
-    "label_key": "oauthClients.title",
-    "icon": "key",
-    "routes": {
-      "list": "/console/oauth-clients",
-      "create": "/console/oauth-clients/new",
-      "edit": "/console/oauth-clients/:id/edit",
-      "show": "/console/oauth-clients/:id",
-      "aliases": []
-    },
-    "actions": {
-      "list": "oauth_client:read",
-      "create": "oauth_client:write",
-      "edit": "oauth_client:write",
-      "delete": "oauth_client:write",
-      "show": "oauth_client:read",
       "sample": null
     }
   },

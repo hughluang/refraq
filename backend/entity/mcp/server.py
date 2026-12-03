@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from mcp.server import CacheHint, MCPServer
@@ -12,6 +13,12 @@ from pydantic.json_schema import SkipJsonSchema
 
 from backend.admin.principal import require_current_principal
 from backend.core.errors import AppError
+from backend.core.telemetry import (
+    current_mcp_outcome,
+    record_mcp_outcome,
+    record_mcp_tool_result,
+    reset_mcp_outcome,
+)
 from backend.core.pagination import ENTITY_LIST
 from backend.domains.api import (
     DomainRef,
@@ -51,6 +58,34 @@ class RefraqEntityMcp(MCPServer):
             for spec in tools_for_permissions(principal.effective_permissions)
         ]
 
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Any = None
+    ) -> Any:
+        reset_mcp_outcome()
+        started = time.perf_counter()
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except Exception as exc:
+            elapsed = max(0.0, time.perf_counter() - started)
+            record_mcp_tool_result(
+                surface="entity_mcp",
+                tool=name,
+                seconds=elapsed,
+                outcome="MCP_TOOL_ERROR",
+                message=str(exc),
+            )
+            raise
+        elapsed = max(0.0, time.perf_counter() - started)
+        code, msg = current_mcp_outcome()
+        record_mcp_tool_result(
+            surface="entity_mcp",
+            tool=name,
+            seconds=elapsed,
+            outcome=code or "ok",
+            message=msg,
+        )
+        return result
+
 
 mcp = RefraqEntityMcp(
     "refraq-entity",
@@ -68,6 +103,7 @@ def _err(exc: Exception) -> str:
         payload: dict[str, str] = {"code": exc.code, "message": exc.message}
     else:
         payload = {"code": "MCP_ERROR", "message": str(exc)}
+    record_mcp_outcome(payload["code"], payload["message"])
     return json.dumps({"error": payload})
 
 
