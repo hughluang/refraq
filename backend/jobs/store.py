@@ -144,6 +144,39 @@ class MemoryJobStore:
                 return items[start:], total
             return items[start : start + max(0, limit)], total
 
+    def facets(
+        self,
+        *,
+        since: datetime,
+        kind: str | None = None,
+        access_stamps: AbstractSet[str] | None = None,
+    ) -> tuple[int, int, int, int, dict[str, int]]:
+        with self._lock:
+            items = list(self._by_id.values())
+            if kind is not None:
+                items = [r for r in items if r.kind == kind]
+            items = _visible_stamps(items, access_stamps)
+            queued = 0
+            running = 0
+            succeeded_24h = 0
+            failed_24h = 0
+            by_kind: dict[str, int] = {}
+            for r in items:
+                if r.status == "queued":
+                    queued += 1
+                    by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+                elif r.status == "running":
+                    running += 1
+                    by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+                elif r.finished_at is not None and r.finished_at >= since:
+                    if r.status == "succeeded":
+                        succeeded_24h += 1
+                        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+                    elif r.status == "failed":
+                        failed_24h += 1
+                        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+            return queued, running, succeeded_24h, failed_24h, by_kind
+
     def recent_by_trigger_refs(
         self,
         *,
@@ -385,6 +418,59 @@ class SqlJobStore:
                 stmt = stmt.limit(limit)
             rows = session.scalars(stmt).all()
             return [_row_to_job(row) for row in rows], total
+
+    def facets(
+        self,
+        *,
+        since: datetime,
+        kind: str | None = None,
+        access_stamps: AbstractSet[str] | None = None,
+    ) -> tuple[int, int, int, int, dict[str, int]]:
+        with session_scope() as session:
+            filters = []
+            if kind is not None:
+                filters.append(JobRow.kind == kind)
+            stamp_clause = opaque_stamp_clause(JobRow.access_stamp, access_stamps)
+            if stamp_clause is not None:
+                filters.append(stamp_clause)
+
+            def _count(extra_clauses: list[Any]) -> int:
+                stmt = select(func.count()).select_from(JobRow).where(*filters, *extra_clauses)
+                return int(session.execute(stmt).scalar_one())
+
+            queued = _count([JobRow.status == "queued"])
+            running = _count([JobRow.status == "running"])
+            succeeded_24h = _count(
+                [
+                    JobRow.status == "succeeded",
+                    JobRow.finished_at.is_not(None),
+                    JobRow.finished_at >= since,
+                ]
+            )
+            failed_24h = _count(
+                [
+                    JobRow.status == "failed",
+                    JobRow.finished_at.is_not(None),
+                    JobRow.finished_at >= since,
+                ]
+            )
+            kind_rows = session.execute(
+                select(JobRow.kind, func.count())
+                .where(
+                    *filters,
+                    (
+                        JobRow.status.in_(("queued", "running"))
+                        | (
+                            JobRow.status.in_(("succeeded", "failed"))
+                            & JobRow.finished_at.is_not(None)
+                            & (JobRow.finished_at >= since)
+                        )
+                    ),
+                )
+                .group_by(JobRow.kind)
+            ).all()
+            by_kind = {str(k): int(c) for k, c in kind_rows}
+            return queued, running, succeeded_24h, failed_24h, by_kind
 
     def recent_by_trigger_refs(
         self,

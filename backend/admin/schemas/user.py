@@ -31,6 +31,14 @@ class UserListResponse(OffsetPage[UserSummary]):
     pass
 
 
+class UserFacetsResponse(BaseModel):
+    total: int
+    active: int
+    disabled: int
+    federated_bound_users: int
+    pending_identities_active: int
+
+
 class CreateUserRequest(BaseModel):
     account: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=64)

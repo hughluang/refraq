@@ -51,6 +51,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "admin.model_services",
             "admin.subjects",
             "admin.host",
+            "admin.dashboard",
             "admin.notifications.service",
             "admin.routers",
         }
@@ -82,6 +83,8 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "metadata.mcp_catalog",
             "metadata.mcp_server",
             "metadata.mcp_http",
+            "metadata.mcp_health",
+            "metadata.collection_health",
             "metadata.tasks",
             "metadata.routers",
         }
@@ -102,6 +105,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "entity.channel_links",
             "entity.statements",
             "entity.datasets",
+            "entity.serving_health",
             "entity.routers",
         }
     ),
@@ -113,6 +117,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "channel.parameters",
             "channel.write_targets",
             "channel.subject_displays",
+            "channel.dashboard_signals",
             "channel.entity_refs",
             "channel.schedules",
             "channel.schedule_projection",

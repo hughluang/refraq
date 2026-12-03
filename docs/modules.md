@@ -77,6 +77,7 @@ Recommended modules:
 - `admin/deps.py`
 - `admin/security.py`
 - `admin/console_modules.py` (code-seeded Console Module catalog)
+- `admin/dashboard/` (Console home 12-column free-grid layout catalog, validator, store, and permission-filtered signal port)
 - `admin/branding/` (Site Branding language unit: singleton configuration, packaged seed files, operator overlays, resolution-independent presentation, validation, caching, and HTTP)
 - `admin/model_services/` (Model Service registry, shared embedding call, purpose vector state, connectivity test, and HTTP). Catalog and Entity consume the published call; this package does not own either index
 - `admin/system_parameters/` (System Parameter mechanism: registry, store, resolver, occupy, HTTP)

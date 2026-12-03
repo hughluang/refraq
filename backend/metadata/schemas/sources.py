@@ -145,3 +145,33 @@ class CaptureCheckResponse(BaseModel):
     credential: Literal["request", "stored", "access"] | None = None
     engine: str | None = None
     stages: list[CaptureCheckStage] | None = None
+
+
+class SourceCollectionSummaryOut(BaseModel):
+    visible_sources: int
+    enabled_sources: int
+    structure_healthy_sources: int
+    structure_failed_sources: int
+    join_healthy_sources: int
+    join_failed_sources: int
+    stale_sources: int
+    capture_configured_sources: int
+    present_objects_total: int
+    semantics_ready_objects_total: int
+    recent_structure_diffs_24h: int
+
+
+class SourceCollectionItemOut(BaseModel):
+    source_id: str
+    source_key: str
+    source_name: str
+    kind: Literal["structure", "join_detection", "structure_diff"]
+    status: Literal["failed", "changed"]
+    error_code: str | None = None
+    summary: str
+    occurred_at: str | None = None
+
+
+class SourceCollectionHealthResponse(BaseModel):
+    summary: SourceCollectionSummaryOut
+    items: list[SourceCollectionItemOut]

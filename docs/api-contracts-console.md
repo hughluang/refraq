@@ -243,6 +243,31 @@ Purpose: return the full seeded Console Module Identity catalog (Foundation, met
 
 `sources` navigation uses `actions.list` `sources:read`. `GET /console/navigation` omits Sources when the Role lacks that key. The console page gate for the Source list and show routes, including the structure-diff aliases of show, also admits `sources:access_manage`. Create, edit, and delete stay `sources:write`. The structure-diff HTTP API still requires `metadata:read` on that Source (`docs/api-contracts-metadata.md` §3.1).
 
-## 6. Non-Goals
+## 6. Console Home Dashboard (`GET / PUT / DELETE /console/dashboard` and `GET /console/dashboard/signals`)
+
+Purpose: persist and serve each authenticated User's 12-column free-grid home layout and cross-module attention signals, cropped by effective permissions.
+
+- Requires: authenticated User (Session or User PAT), `console:access`, and `dashboard:read`.
+- Supported window `kind` catalog (14 kinds):
+  - `entity_serving_health` (single instance; `entity:read | entity:access_manage | entity:data_read`; config `{ "window": "1h" | "24h" }`)
+  - `metadata_mcp_health` (single instance; `console:access`)
+  - `source_collection_health` (multi-instance; `sources:read | sources:access_manage | metadata:read`; config `{ "source_id"?: string }`)
+  - `attention_signals` (single instance; `dashboard:read`)
+  - `recent_records` (single instance; `dashboard:read`)
+  - `biz_entity_data` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "title"?: string, "mode"?: "stat" | "table" | "stat_and_table", "columns"?: string[], "where"?: object[], "order_by"?: object, "limit"?: number }`)
+  - `biz_entity_changes` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "change_kind"?: "insert" | "update" | "delete" }`)
+  - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string }`)
+  - `biz_channel_watch` (multi-instance; `channel:read`; config `{ "channel_id"?: string }`)
+  - `biz_domain_landscape` (single instance; `domain:read | entity:read`)
+  - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)
+  - `ops_mirror_replication` (multi-instance; `mirror:read`; config `{ "source_id"?: string, "window"?: "1h" | "6h" | "24h" }`)
+  - `ops_host_vitals` (single instance; `host:read`; config `{ "range"?: "hour" | "day" }`)
+  - `admin_governance_feed` (multi-instance; `users:read | audit:read`; config `{ "resource_type"?: string }`)
+- `GET /console/dashboard` returns `{ "is_customized": boolean, "schema_version": 1, "updated_at": Instant | null, "items": LayoutItem[], "catalog": WindowSpec[] }`. Each `LayoutItem` has `{ "id", "kind", "x", "y", "w", "h", "config" }`. Saved items whose `kind` is no longer permitted for the caller are filtered out of the response without mutating the stored record.
+- `PUT /console/dashboard` accepts `{ "schema_version": 1, "items": LayoutItem[] }`. Validates at most 24 items, permitted `kind`, single-instance uniqueness, `0 <= x < 12`, `min_w <= w <= 12 - x`, `0 <= y <= 100`, `min_h <= h <= max_h`, pairwise non-overlap, and per-kind `config`. Forbidden `kind` returns `403` `AUTH_FORBIDDEN`; invalid geometry or config returns `422` `DASHBOARD_LAYOUT_INVALID`. Persists and emits audit event `dashboard.update`.
+- `DELETE /console/dashboard` removes the caller's custom layout, emits audit event `dashboard.reset`, and returns the synthesized default layout (`is_customized: false`).
+- `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A domain reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED` and does not drop the other readers' items.
+
+## 7. Non-Goals
 
 - A navigation permission other than `actions.list`. Sources stays `sources:read` in the seed; the page-gate exception above is not a second seed key.

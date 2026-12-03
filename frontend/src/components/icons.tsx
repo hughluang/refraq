@@ -53,6 +53,7 @@ import {
   IconEyeOff,
   IconFilter,
   IconForms,
+  IconGripVertical,
   IconHandFinger,
   IconHistory,
   IconInbox,
@@ -77,6 +78,7 @@ import {
   IconPlug,
   IconPlugConnected,
   IconPlus,
+  IconRefresh,
   IconRepeat,
   IconRoute,
   IconSearch,
@@ -218,6 +220,8 @@ export const ArchiveIcon = withDefaults(IconArchive);
 export const SitemapIcon = withDefaults(IconSitemap);
 export const TopologyIcon = withDefaults(IconBinaryTree2);
 export const LayoutGridIcon = withDefaults(IconLayoutGrid);
+export const GripVerticalIcon = withDefaults(IconGripVertical);
+export const RefreshIcon = withDefaults(IconRefresh);
 export const ArrowRightIcon = withDefaults(IconArrowRight);
 export const SparklesIcon = withDefaults(IconSparkles);
 export const CompassIcon = withDefaults(IconCompass);

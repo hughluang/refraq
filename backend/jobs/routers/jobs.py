@@ -24,7 +24,15 @@ from backend.jobs.api import (
     stamp_predicate,
 )
 from backend.jobs.errors import JobNotCancellable, JobNotFound
-from backend.jobs.schemas.jobs import JobListResponse, JobLogsResponse, JobResponse
+from datetime import timedelta
+
+from backend.core.time import utc_now
+from backend.jobs.schemas.jobs import (
+    JobFacetsResponse,
+    JobListResponse,
+    JobLogsResponse,
+    JobResponse,
+)
 from backend.jobs.store import (
     TERMINAL,
     JobRecord,
@@ -57,6 +65,26 @@ def list_jobs(
         total=total,
         limit=page.limit,
         offset=page.offset,
+    )
+
+
+@router.get("/jobs/facets", response_model=JobFacetsResponse)
+def get_job_facets(
+    user: UserRecord = Depends(require_permission("jobs:run")),
+    kind: str | None = Query(default=None),
+) -> JobFacetsResponse:
+    since = utc_now() - timedelta(hours=24)
+    queued, running, succeeded_24h, failed_24h, by_kind = get_job_store().facets(
+        since=since,
+        kind=(kind or "").strip() or None,
+        access_stamps=stamp_predicate(user.id, "jobs:run"),
+    )
+    return JobFacetsResponse(
+        queued=queued,
+        running=running,
+        succeeded_24h=succeeded_24h,
+        failed_24h=failed_24h,
+        by_kind=by_kind,
     )
 
 

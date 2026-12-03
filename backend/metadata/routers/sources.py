@@ -31,6 +31,7 @@ from backend.metadata.sources.access import (
     decrypt_access_blob,
     validate_access,
 )
+from backend.metadata.collection_health import get_source_collection_health
 from backend.metadata.sources import service as source_service
 from backend.core.admission import await_admitted
 from backend.metadata.sources.probe import ProbeResult, run_source_probe
@@ -46,6 +47,7 @@ from backend.metadata.schemas.sources import (
     CaptureCheckDraftRequest,
     CaptureCheckRequest,
     CaptureCheckResponse,
+    SourceCollectionHealthResponse,
     SourceResponse,
     SourceTestResponse,
     TestSourceDraftRequest,
@@ -71,6 +73,29 @@ def _source_out(record: SourceRecord, user: UserRecord) -> SourceOut:
     return SourceOut(
         **source_service.public_view(record),
         can_write="sources:write" in effective_permissions(user.id, record.id),
+    )
+
+
+_SOURCE_COLLECTION_KEYS = ("sources:read", "sources:access_manage", "metadata:read")
+
+
+def require_source_collection_access(
+    user: UserRecord = Depends(get_current_user),
+    roles: RoleStore = Depends(get_role_store),
+) -> UserRecord:
+    perms = resolve_user_permissions(user, roles)
+    if any(permissions_include(perms, key) for key in _SOURCE_COLLECTION_KEYS):
+        return user
+    raise AuthForbidden()
+
+
+@router.get("/sources/collection-health", response_model=SourceCollectionHealthResponse)
+def get_collection_health(
+    source_id: str | None = Query(default=None),
+    user: UserRecord = Depends(require_source_collection_access),
+) -> SourceCollectionHealthResponse:
+    return SourceCollectionHealthResponse.model_validate(
+        get_source_collection_health(user, source_id=source_id)
     )
 
 

@@ -430,6 +430,14 @@ Duplicate, unknown subject, and unknown level write no audit event. A successful
 
 `GET /users/{user_id}/source-access` returns `{ "items": [ { "source_id", "key", "name", "level", "contributions" } ] }`. Each contribution is `{ "kind", "subject_name" }`. `kind` is `direct`, `group`, `role`, `every`, or `identity`. The read lists registered Sources the User reaches. `super_admin` is `maintainer` on each of those Sources with contribution `identity` and has no stored membership. A Source that is gone between the explanation and the name lookup is omitted.
 
+## 3a. Source Collection Health (`GET /sources/collection-health`)
+
+Purpose: return Source structure and join-detection collection schedule health, catalog readiness, and recent structure diffs scoped to Sources visible to the caller.
+
+- Requires: authenticated User and at least one of `sources:read`, `sources:access_manage`, `metadata:read`.
+- Query: optional `source_id` (`SourceNotFound` `404` when unknown or invisible).
+- Response `200`: `{ "summary": { "visible_sources", "enabled_sources", "structure_healthy_sources", "structure_failed_sources", "join_healthy_sources", "join_failed_sources", "stale_sources", "capture_configured_sources", "present_objects_total", "semantics_ready_objects_total", "recent_structure_diffs_24h" }, "items": [ { "source_id", "source_key", "source_name", "kind", "status", "error_code", "summary", "occurred_at" } ] }`.
+
 ## 4. Non-Goals
 
 - Import from external `dbmeta`

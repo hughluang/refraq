@@ -59,6 +59,7 @@ class UserStore(Protocol):
 
     def count_by_role_id(self, role_id: str) -> int: ...
     def count_local_active_with_role(self, role_id: str) -> int: ...
+    def facets(self) -> tuple[int, int, int]: ...
     def create_user(
         self,
         *,
@@ -201,6 +202,18 @@ class MemoryUserStore:
                 and record.status == "active"
                 and record.identity_source == "local"
             )
+
+    def facets(self) -> tuple[int, int, int]:
+        with self._lock:
+            non_system = [
+                record
+                for record in self._by_id.values()
+                if record.identity_source != "system"
+            ]
+            total = len(non_system)
+            active = sum(1 for record in non_system if record.status == "active")
+            disabled = sum(1 for record in non_system if record.status == "disabled")
+            return total, active, disabled
 
     def create_user(
         self,
@@ -390,6 +403,31 @@ class SqlUserStore:
                 )
                 or 0
             )
+
+    def facets(self) -> tuple[int, int, int]:
+        with session_scope() as session:
+            base = UserRow.identity_source != "system"
+            total = int(
+                session.scalar(select(func.count()).select_from(UserRow).where(base))
+                or 0
+            )
+            active = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(UserRow)
+                    .where(base, UserRow.status == "active")
+                )
+                or 0
+            )
+            disabled = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(UserRow)
+                    .where(base, UserRow.status == "disabled")
+                )
+                or 0
+            )
+            return total, active, disabled
 
     def create_user(
         self,
