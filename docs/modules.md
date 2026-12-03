@@ -172,7 +172,8 @@ Responsibilities:
 - Site `entity_embed` schedule and runner under `entity/embed_jobs/`. The kind is dispatched from `entity/tasks.py`
 - Entity MCP host under `entity/mcp/` (`docs/api-contracts-entity-mcp.md`): Streamable HTTP at `/mcp/entity`, tool catalog including `search_entities`, and process entry `python -m backend.entity.mcp.http`. `search_entities` is not an admission-pool tool and is not a Metadata MCP tool. The process entry may import `worker.parameters`. The package does not import `metadata`
 - `GET /mcp/entity/catalog` under `entity/routers/` (session or PAT, no extra permission)
-- Domain use-case HTTP under `entity/routers/` (definition plus `routers/data.py`) and shapes under `entity/schemas/` (including `schemas/data.py`)
+- Domain use-case HTTP under `entity/routers/` (definition, `routers/data.py`, `routers/monitoring.py`) and shapes under `entity/schemas/` (including `schemas/data.py`, `schemas/monitoring.py`)
+- Entity Monitoring (`entity/monitoring/`) and `entity/liveness.py` (`docs/business-entity-monitoring.md`), plus daily `entity_volume_daily` snapshot (`system:entity-volume-snapshot`)
 - Published API listed in `docs/backend-layout.md` §3
 
 Must not contain:
@@ -491,4 +492,5 @@ For the login/permission slice, each concern should land here:
 - Catalog Object Console logic: `frontend/src/features/sources/catalog-detail/` (`sampleFilters`, `columnDrafts`, `joinEdges`, `catalogStatus`)
 - MCP workspace: `frontend/src/features/mcp/` (overview `/console/mcp`, Metadata detail `/console/mcp/metadata`, Entity detail `/console/mcp/entity`). Console Module `mcp` is in the workbench group and is not an Account Center section. Same-origin streams: `frontend/src/app/mcp/route.ts` and `frontend/src/app/mcp/entity/route.ts`
 - Host screen (read-only occupancy beside Jobs and Scheduled Tasks): `frontend/src/features/host/` and `backend/admin/host/`. The screen reads `GET /host` from the series store. That read is not process `/metrics`, and it does not draw process-capacity gauges
-- Service Health screen (`/console/services`) and home window (`ops_service_health`): `frontend/src/features/service-health/` and `backend/admin/service_health/`. Reads `GET /console/service-health` and `GET /console/service-events` (`host:read`), aggregating `refraq_app` Prometheus metrics with persisted `service_events` and correlating `entity_access_logs` by `request_id` (`docs/business-service-health.md`)
+- Service Health screen (`/console/services`), Call Usage Ledger (`admin.service_health.usage`), and home window (`ops_service_health`): `frontend/src/features/service-health/` and `backend/admin/service_health/` (`docs/business-service-health.md`)
+- Entity Monitoring screen (`/console/entity-monitoring`, `/console/entity-monitoring/:id`) and home window (`entity_serving_health`): `frontend/src/features/entity-monitoring/` and `backend/entity/monitoring/` (`docs/business-entity-monitoring.md`)

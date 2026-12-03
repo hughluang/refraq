@@ -43,41 +43,6 @@ export type DashboardSignal = {
   occurred_at: string | null;
 };
 
-export type EntityServingHealth = {
-  window: "1h" | "24h";
-  readiness: {
-    visible_total: number;
-    serving_count: number;
-    not_serving_count: number;
-    publish_failed_count: number;
-    views_pending_count: number;
-    entity_db_ready: boolean;
-    entity_mcp_status: "ready" | "unreachable" | "in_process";
-    entity_index: {
-      ready: boolean;
-      written: number;
-      failed: number;
-      rebuild_owed: boolean;
-    };
-  };
-  traffic: {
-    api_read_count: number;
-    api_write_count: number;
-    mcp_call_count: number;
-    channel_io_count: number;
-    error_count: number;
-    access_pending_rejects: number;
-    p95_duration_ms: number | null;
-  };
-  issues: {
-    entity_id: string;
-    name: string;
-    table_name: string;
-    reason: "views_pending" | "publish_failed" | "high_error_rate";
-    detail_count: number;
-  }[];
-};
-
 export type MetadataMcpHealth = {
   endpoint_status: "ready" | "unreachable" | "in_process";
   tool_surface: {

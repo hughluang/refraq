@@ -362,6 +362,8 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 
 `validate_sql` writes nothing. A gate rejection, an unknown or invisible name, a statement that references no Entity, `PLATFORM_CAPACITY_EXCEEDED`, and an admission rejection write no `sql` record. `list_domains`, `list_entities`, and `search_entities` write no Entity Access Log record. Reads do not write a Management Audit Event.
 
+Every Entity MCP tool call (including `validate_sql`, gate rejections, and admission/capacity rejections) is still observed at the MCP boundary and recorded in the **Call Usage Ledger** (`call_usage_hourly`, `surface = "entity_mcp"`), without writing `entity_access_logs` rows.
+
 ## 12. Non-Goals
 
 1. Entity writes, Business Entity authoring, versions, access management, Dictionary management, and Business Domain writes on this host.

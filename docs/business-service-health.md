@@ -4,9 +4,14 @@
 
 Defines the in-process telemetry, **Service Event** capture, retention, and Console operational visibility for the HTTP processes (`api`, `mcp`, `entity_mcp`).
 
-## 2. Invariant
+## 2. Invariant & Call Observation Fan-out
 
 Every HTTP request and every MCP tool call is measured once at its process boundary (`ServiceTelemetryMiddleware` and `MCPServer.call_tool` wrapper). Business logic does not instrument individual handlers.
+
+`backend/core/telemetry.py` exposes `CallObservation` and `bind_call_observers(observers)`. Observers are called synchronously in O(1), must not block, and any observer exception is caught and counted without propagating to callers. Process entrypoints bind two observers from `backend/admin/service_health/`:
+
+1. `observe_service_event`: applies Service Event filtering rules (§4) and persists matching events off the event loop.
+2. `observe_call_usage`: accumulates hourly **Call Usage Ledger** buckets in memory (`backend/admin/service_health/usage.py`) and flushes them every 60 seconds to `call_usage_hourly` (90-day retention, pruned daily by `system:call-usage-purge`). All surfaces (`api`, `metadata_mcp`, `entity_mcp`) are recorded in the same ledger.
 
 ## 3. Metrics & Structured Log
 

@@ -26,7 +26,7 @@ from backend.entity.access.enforce import (
 from backend.entity.access.facts import Person
 from backend.entity.access.membership import readable_entity_ids
 from backend.entity.access.plan import Head, load_head, load_policy
-from backend.entity.access.records import AccessLogRecord
+from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
 from backend.entity.access.service import view_ready
 from backend.entity.access.store import get_access_store
 from backend.entity.data import sql as data_sql
@@ -293,7 +293,7 @@ def _execute_plans(
                 try:
                     resolved = _query_target(conn, plan)
                     elapsed = int((time.perf_counter() - started) * 1000)
-                    _log_resolve(access, plan, row_count=len(resolved), outcome_code="ok", duration_ms=elapsed)
+                    _log_resolve(access, plan, row_count=len(resolved), outcome_code=OUTCOME_OK, duration_ms=elapsed)
                     out[plan.entity.table_name] = {
                         "entity_id": plan.entity.id,
                         "name": plan.entity.name,

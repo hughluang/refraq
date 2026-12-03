@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
+from backend.channel.schedules import schedule_key_for
 from backend.channel.store import (
     ChannelCallRef,
     ChannelEntityRef,
@@ -21,6 +22,7 @@ from backend.entity.channel_links import (
     EntityChannelLinkSummary,
     EntityChannelLinkTarget,
 )
+from backend.worker.schedules import get_schedule_store
 
 __all__ = [
     "ChannelCallRef",
@@ -117,14 +119,30 @@ class ChannelEntityLinks:
             for item in channel_subject_displays(ordered):
                 names[item.id] = item.name
 
-        def targets(channel_ids: list[str]) -> tuple[EntityChannelLinkTarget, ...]:
+        write_cadence: dict[str, int | None] = {}
+        if entity_ids:
+            sched_store = get_schedule_store()
+            seen_writes: set[str] = set()
+            for entity_id in entity_ids:
+                for cid in raw.get(entity_id, ([], []))[0]:
+                    if cid in seen_writes:
+                        continue
+                    seen_writes.add(cid)
+                    rec = sched_store.get_by_key(schedule_key_for(cid))
+                    if rec is not None and rec.enabled:
+                        write_cadence[cid] = rec.interval_seconds
+
+        def targets(channel_ids: list[str], *, include_cadence: bool) -> tuple[EntityChannelLinkTarget, ...]:
             built: list[EntityChannelLinkTarget] = []
             for channel_id in channel_ids:
+                cadence = write_cadence.get(channel_id) if include_cadence else None
                 name = names.get(channel_id) if can_read else None
                 if name is None:
                     built.append(
                         EntityChannelLinkTarget(
-                            channel_id=channel_id, inaccessible=True
+                            channel_id=channel_id,
+                            inaccessible=True,
+                            schedule_interval_seconds=cadence,
                         )
                     )
                 else:
@@ -133,14 +151,15 @@ class ChannelEntityLinks:
                             channel_id=channel_id,
                             name=name,
                             inaccessible=False,
+                            schedule_interval_seconds=cadence,
                         )
                     )
             return tuple(built)
 
         return {
             entity_id: EntityChannelLinkSummary(
-                writes=targets(raw.get(entity_id, ([], []))[0]),
-                reads=targets(raw.get(entity_id, ([], []))[1]),
+                writes=targets(raw.get(entity_id, ([], []))[0], include_cadence=True),
+                reads=targets(raw.get(entity_id, ([], []))[1], include_cadence=False),
             )
             for entity_id in entity_ids
         }

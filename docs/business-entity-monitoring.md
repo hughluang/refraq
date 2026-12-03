@@ -1,0 +1,62 @@
+# refraq Business Rules: Entity Monitoring Center
+
+## 1. Purpose
+
+Defines Phase 1 of the **Entity Monitoring** domain (`backend/entity/monitoring/`): six observability pillars for Business Entities, **Entity MCP** operational health, **Call Usage Ledger** aggregation, consumer ranking, identity redaction, and **Entity Access Log** evidence inspection.
+
+## 2. Core Design: Entity Assessment
+
+All callers — Console HTTP (`/entities/monitoring*`), the home **Entity Serving Health** widget, attention signal providers, and Phase 2 monitor rules — read through a single deep module (`backend/entity/monitoring/`) with three entry points:
+
+- `assess_fleet(viewer, window, filters, page) -> FleetAssessment`
+- `assess_entity(viewer, entity_id, window) -> EntityAssessment`
+- `assess_entity_mcp(viewer, window) -> McpAssessment`
+
+Thresholds, pillar readers, visibility scoping, and identity redaction are internal to the module. Callers never recompute pillar statuses or thresholds.
+
+## 3. Six Pillars & Phase 1 Thresholds
+
+Each pillar produces a `PillarReading` with `status` (`healthy`, `attention`, `unhealthy`, `unknown`), `sli_value`, `reason_code`, and an evidence link (`target`: `access_logs` or `service_events`, plus query parameters).
+
+| Pillar | What it measures | Phase 1 Thresholds |
+| --- | --- | --- |
+| **Service** | Request count, error rate, and p95 latency across `data_api`, `entity_mcp`, and `channel` | `unhealthy` when error rate >= 5% with >= 20 samples (`HIGH_ERROR_RATE`), or `p95_ms >= 10000` (`HIGH_LATENCY_P95`); `unknown` when no traffic or not serving |
+| **Freshness** | Age since last successful `channel-write` compared to the writing **Data Channel** schedule interval | `unhealthy` when age > 2x schedule interval (`STALE_DATA`) or no successful write with an active schedule (`NO_RECENT_WRITE`); `unknown` when no write channel or no schedule interval (`NO_WRITE_EXPECTATION`) |
+| **Volume** | Daily row estimate (`entity_volume_daily`, populated by `system:entity-volume-snapshot` from `pg_class.reltuples`) compared to the 7-day median | `unhealthy` when an active table becomes empty (`EMPTY_TABLE`) or drops >= 50% vs 7-day median (`VOLUME_DROP`) |
+| **Structure** | Latest **Entity Version** publish state and Profile View alignment | `unhealthy` when latest publish failed (`PUBLISH_FAILED`); `attention` when views are pending (`VIEWS_PENDING`); `unknown` when never published (`NOT_PUBLISHED`) |
+| **Quality** | `channel-write` failure rate in `entity_access_logs` | `attention` when write failure rate >= 1% (`CHANNEL_WRITE_ERRORS`) |
+| **Lineage** | Upstream write channels, downstream read channels, inbound entity references, and top consumers | Display-only (`healthy` when edges exist, `unknown` otherwise); does not affect overall status |
+
+Overall Entity status is the worst non-unknown status among the five scored pillars (`unhealthy` > `attention` > `healthy`; `unknown` when all scored pillars are `unknown`).
+
+## 4. Entity MCP Health
+
+`assess_entity_mcp` evaluates the Entity MCP endpoint across:
+
+- **Liveness** (`ProcessLivenessPort`): compares the `/readyz` probe with Prometheus `up`. When they disagree, `inconsistent` is true and status is `attention` (`PROBE_INCONSISTENT`) with the probe URL surfaced.
+- **Tool Matrix**: per-tool call count, error rate, `avg_ms`, `p95_ms`, and top error codes from the **Call Usage Ledger** (`surface = "entity_mcp"`). Error rate >= 5% with >= 20 calls triggers `unhealthy` (`MCP_HIGH_ERROR_RATE`).
+- **Rejections & Capacity**: counts `PLATFORM_CAPACITY_EXCEEDED` and admission rejections; any rejection triggers `attention` (`MCP_CAPACITY_REJECTIONS`).
+- **SQL Profile**: share of `ENTITY_SQL_INVALID` over `run_sql` + `validate_sql` calls; >= 30% triggers `attention` (`MCP_HIGH_SQL_INVALID_RATE`).
+- **Clients & Entities**: top MCP clients (by PAT / User) and top Entities accessed via MCP (`sql`, `get`, `query`, `schema`).
+
+## 5. Call Usage Ledger & Retention
+
+- `CallObservation` fan-out (`backend/core/telemetry.py`) feeds both the Service Event observer and `observe_call_usage` (`backend/admin/service_health/usage.py`).
+- `observe_call_usage` accumulates hourly buckets in memory keyed by `(hour, surface, target, outcome, credential_kind, actor_token_id, user_id)` and flushes every 60 seconds to `call_usage_hourly`.
+- All surfaces (`api`, `metadata_mcp`, `entity_mcp`) are recorded in the same ledger.
+- Retention is **90 days** (`CALL_USAGE_RETENTION_DAYS = 90`), pruned daily by `system:call-usage-purge`.
+- `entity_volume_daily` retention is **400 days**, populated and pruned daily by `system:entity-volume-snapshot`.
+
+## 6. Visibility, Permissions & Identity Redaction
+
+- **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, or `entity:data_read`.
+- **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User (`entity:write` or `entity:access_manage` sees all Entities; otherwise only Entities with an effective `read` grant).
+- **Identity redaction**: consumer labels (`user_id`, `actor_token_id`, `display_name`) are visible only when the caller holds `entity:access_manage`. Otherwise consumers are redacted to `credential_kind` labels (`pat`, `session`, `system`) or `"redacted"`.
+- **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_manage`. Non-holders receive `403 AUTH_FORBIDDEN`.
+
+## 7. References
+
+- `docs/api-contracts-entity-monitoring.md`
+- `docs/business-entity-access.md`
+- `docs/business-service-health.md`
+- `docs/api-contracts-entity-mcp.md`

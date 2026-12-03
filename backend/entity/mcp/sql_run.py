@@ -19,6 +19,7 @@ from backend.core.errors import AppError, PlatformCapacityExceeded
 from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
 from backend.entity.access.enforce import _signing_ring, append_sql_log
 from backend.entity.access.membership import person_of
+from backend.entity.access.records import OUTCOME_OK
 from backend.entity.entity_db import get_entity_reader_engine
 from backend.entity.errors import EntitySqlFailed, EntitySqlTimeout
 from backend.entity.mcp.sql_encode import encode_sql_value
@@ -70,7 +71,7 @@ def run_entity_sql(
         if mapped.code not in _SKIP_AUDIT:
             _audit(prepared, user, pat_id, request_id, mapped.code, None, started)
         raise mapped from exc
-    _audit(prepared, user, pat_id, request_id, "ok", presented["row_count"], started)
+    _audit(prepared, user, pat_id, request_id, OUTCOME_OK, presented["row_count"], started)
     return presented
 
 

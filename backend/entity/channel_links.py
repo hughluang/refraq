@@ -24,6 +24,7 @@ class EntityChannelLinkTarget:
     channel_id: str
     name: str | None = None
     inaccessible: bool = False
+    schedule_interval_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

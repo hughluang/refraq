@@ -345,6 +345,23 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         module_order=20,
     ),
     ConsoleModuleSeed(
+        id="entity-monitoring",
+        group_id="entity",
+        group_label_key="layout.navGroup.entity",
+        label_key="entityMonitoring.title",
+        icon="activity",
+        routes=ModuleRoutes(
+            list="/console/entity-monitoring",
+            show="/console/entity-monitoring/:id",
+        ),
+        actions=ModuleActions(
+            list="entity:read",
+            show="entity:read",
+        ),
+        group_order=26,
+        module_order=30,
+    ),
+    ConsoleModuleSeed(
         id="tags",
         group_id="tags",
         group_label_key="layout.navGroup.tags",

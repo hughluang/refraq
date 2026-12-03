@@ -1,4 +1,4 @@
-"""Smoke tests for GET /users/facets, GET /jobs/facets, /entities/serving-health, /mcp/metadata/health, and /sources/collection-health."""
+"""Smoke tests for GET /users/facets, GET /jobs/facets, /entities/monitoring, /mcp/metadata/health, and /sources/collection-health."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
-from backend.entity.access.records import AccessLogRecord
+from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
 from backend.entity.access.store import get_access_store
 from backend.entity.records import AttributeRecord
 from backend.entity.service import create_entity
@@ -142,7 +142,7 @@ def test_entity_serving_health_aggregates_api_mcp_and_views() -> None:
             view_name=None,
             policy_revision=1,
             row_count=10,
-            outcome_code="OK",
+            outcome_code=OUTCOME_OK,
             preview_subject_user_id=None,
             duration_ms=12,
             sql_sha256=None,
@@ -171,16 +171,15 @@ def test_entity_serving_health_aggregates_api_mcp_and_views() -> None:
         )
     )
 
-    resp = client.get("/entities/serving-health?window=1h")
+    resp = client.get("/entities/monitoring?window=1h")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["readiness"]["visible_total"] == 1
-    assert data["readiness"]["entity_mcp_status"] == "in_process"
-    assert data["traffic"]["api_read_count"] == 1
-    assert data["traffic"]["mcp_call_count"] == 1
-    assert data["traffic"]["error_count"] == 1
-    assert data["traffic"]["access_pending_rejects"] == 1
-    assert data["traffic"]["p95_duration_ms"] == 25
+    assert data["visible_total"] == 1
+    assert data["entity_mcp_status"] == "in_process"
+    assert data["error_count"] == 1
+    assert len(data["items"]) == 1
+    assert data["items"][0]["request_count"] == 2
+    assert data["items"][0]["error_count"] == 1
 
 
 def test_metadata_mcp_and_source_collection_health() -> None:

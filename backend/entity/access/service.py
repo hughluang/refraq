@@ -69,6 +69,7 @@ from backend.entity.access.records import (
     AccessLogRecord,
     GrantRecord,
     LadderRecord,
+    OUTCOME_OK,
     ProfileRecord,
     RestrictionRecord,
 )
@@ -718,7 +719,7 @@ def preview(
             outcome,
             parsed_narrow,
             row_count=0 if outcome.shape is None else None,
-            outcome_code="ok" if outcome.shape is None else "ENTITY_NOT_SERVING",
+            outcome_code=OUTCOME_OK if outcome.shape is None else "ENTITY_NOT_SERVING",
         )
         if outcome.shape is None:
             body["rows"] = {"items": [], "total": 0, "limit": limit, "offset": offset}
@@ -766,7 +767,7 @@ def preview(
         outcome,
         parsed_narrow,
         row_count=len(rows),
-        outcome_code="ok",
+        outcome_code=OUTCOME_OK,
     )
     body["rows"] = {"items": rows, "total": total, "limit": limit, "offset": offset}
     return body

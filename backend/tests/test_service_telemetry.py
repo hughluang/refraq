@@ -15,12 +15,13 @@ from fastapi.testclient import TestClient
 
 from backend.admin.principal import Principal, ResourceSurface, principal_context
 from backend.admin.service_health import (
+    SLOW_REQUEST_THRESHOLD_MS,
     ServiceEventRecord,
     collect_service_health_signals,
     get_service_event_store,
+    observe_service_event,
     purge_expired_service_events,
     read_service_health,
-    record_service_event,
 )
 from backend.admin.user_store import UserRecord
 from backend.core.errors import AppError, problem_response
@@ -31,10 +32,9 @@ from backend.core.metrics import (
 )
 from backend.core.request_id import RequestIdMiddleware
 from backend.core.telemetry import (
-    SLOW_REQUEST_THRESHOLD_MS,
-    ServiceEventInput,
+    CallObservation,
     ServiceTelemetryMiddleware,
-    bind_service_event_sink,
+    bind_call_observers,
 )
 from backend.core.time import utc_now
 from backend.entity.access.records import AccessLogRecord
@@ -66,7 +66,7 @@ def _make_user(user_id: str = "usr_1", role_id: str = "role_super_admin") -> Use
 
 
 def test_http_middleware_route_template_and_problem_code() -> None:
-    bind_service_event_sink(record_service_event)
+    bind_call_observers([observe_service_event])
     try:
         sub = FastAPI()
         sub.add_middleware(ServiceTelemetryMiddleware, surface="api")
@@ -123,14 +123,14 @@ def test_http_middleware_route_template_and_problem_code() -> None:
         _, auth_total = get_service_event_store().list_events(code="AUTH_UNAUTHENTICATED")
         assert auth_total == 0
     finally:
-        bind_service_event_sink(None)
+        bind_call_observers(())
 
 
 def test_sink_failure_never_breaks_request() -> None:
-    def broken_sink(_ev: ServiceEventInput) -> None:
+    def broken_observer(_obs: CallObservation) -> None:
         raise RuntimeError("db down")
 
-    bind_service_event_sink(broken_sink)
+    bind_call_observers([broken_observer])
     try:
         sub = FastAPI()
         sub.add_middleware(ServiceTelemetryMiddleware, surface="api")
@@ -146,11 +146,11 @@ def test_sink_failure_never_breaks_request() -> None:
         after_err = SERVICE_EVENT_WRITE_ERRORS._value.get()
         assert after_err - before_err == 1
     finally:
-        bind_service_event_sink(None)
+        bind_call_observers(())
 
 
 def test_mcp_call_tool_records_envelope_error_and_ok() -> None:
-    bind_service_event_sink(record_service_event)
+    bind_call_observers([observe_service_event])
     try:
         principal_denied = Principal(
             user=_make_user(),
@@ -192,7 +192,7 @@ def test_mcp_call_tool_records_envelope_error_and_ok() -> None:
         assert len(events) == 1
         assert events[0].route_or_tool == "list_domains"
     finally:
-        bind_service_event_sink(None)
+        bind_call_observers(())
 
 
 def test_service_event_truncation_and_retention_purge() -> None:
@@ -215,20 +215,21 @@ def test_service_event_truncation_and_retention_purge() -> None:
             duration_ms=100,
         )
     )
-    record_service_event(
-        ServiceEventInput(
+    observe_service_event(
+        CallObservation(
+            created_at=now,
             request_id="req_new",
             process="entity_mcp",
             surface="entity_mcp",
-            route_or_tool="run_sql",
+            target="run_sql",
+            kind="mcp_tool",
             method=None,
             status_code=200,
-            user_id="usr_1",
-            actor_token_id="oat_1",
-            code="SLOW_CALL",
+            code="ok",
             message="x" * 1000,
             duration_ms=SLOW_REQUEST_THRESHOLD_MS + 10,
-            created_at=now,
+            user_id="usr_1",
+            actor_token_id="oat_1",
         )
     )
     deleted = purge_expired_service_events(now)

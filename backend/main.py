@@ -31,8 +31,8 @@ from backend.core.health import router as health_router
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.http_runtime import apply_http_runtime, loop_heartbeat
 from backend.core.load_shed import LoadSheddingMiddleware
-from backend.core.telemetry import ServiceTelemetryMiddleware, bind_service_event_sink
-from backend.admin.service_health import record_service_event, service_health_router
+from backend.core.telemetry import ServiceTelemetryMiddleware, bind_call_observers
+from backend.admin.service_health import observe_call_usage, observe_service_event, service_health_router
 from backend.core.request_id import (
     RequestIdMiddleware,
     SCOPE_KEY,
@@ -105,6 +105,7 @@ from backend.entity.routers.mcp import router as entity_mcp_router
 from backend.entity.dictionaries.active_codes import DictionaryActiveCodes
 from backend.entity.routers.dictionaries import router as dictionaries_router
 from backend.entity.routers.entities import router as entities_router
+from backend.entity.routers.monitoring import router as entity_monitoring_router
 from backend.domains.routers.domains import router as domains_router
 from backend.tags.routers.tags import router as tags_router
 from backend.channel.routers.channels import router as channels_router
@@ -160,7 +161,7 @@ bind_subject_display_port(_SubjectDisplays())
 bind_channel_link_port(ChannelEntityLinks())
 bind_domain_ports()
 bind_dashboard_ports()
-bind_service_event_sink(record_service_event)
+bind_call_observers([observe_service_event, observe_call_usage])
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -348,6 +349,7 @@ app.include_router(structure_diffs_router)
 app.include_router(metadata_query_router)
 app.include_router(metadata_mcp_router)
 app.include_router(entity_mcp_router)
+app.include_router(entity_monitoring_router)
 app.include_router(entities_router)
 app.include_router(entity_access_router)
 app.include_router(entity_data_router)

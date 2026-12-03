@@ -8,13 +8,21 @@ from typing import Any
 
 __all__ = [
     "AccessLogRecord",
+    "ActorUsageCount",
     "BindingRecord",
     "GrantRecord",
     "LadderRecord",
+    "LogAggregateFacts",
+    "LogHourlyBucket",
+    "LogVerbOutcomeCount",
     "MembershipFacts",
+    "OUTCOME_OK",
     "ProfileRecord",
     "RestrictionRecord",
+    "SqlDigestCount",
 ]
+
+OUTCOME_OK = "ok"
 
 
 @dataclass
@@ -110,3 +118,50 @@ class AccessLogRecord:
     duration_ms: int | None = None
     sql_sha256: str | None = None
     statement_summary: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LogVerbOutcomeCount:
+    entity_id: str
+    verb: str
+    outcome_code: str
+    count: int
+    row_sum: int
+    last_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class ActorUsageCount:
+    user_id: str
+    pat_id: str | None
+    calls: int
+    errors: int
+    rows_read: int
+
+
+@dataclass(frozen=True, slots=True)
+class SqlDigestCount:
+    sql_sha256: str
+    statement_summary: str | None
+    calls: int
+    errors: int
+    avg_duration_ms: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LogHourlyBucket:
+    hour: datetime
+    surface: str
+    calls: int
+    errors: int
+
+
+@dataclass(frozen=True, slots=True)
+class LogAggregateFacts:
+    counts: tuple[LogVerbOutcomeCount, ...]
+    p95_overall_ms: int | None
+    p95_by_entity_ms: dict[str, int]
+    last_write_ok_by_entity: dict[str, datetime]
+    actors: tuple[ActorUsageCount, ...]
+    sql_digests: tuple[SqlDigestCount, ...]
+    hourly: tuple[LogHourlyBucket, ...]

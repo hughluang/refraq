@@ -347,10 +347,9 @@ The first successful publish of an Entity that has no published version creates 
 ## 8. Non-Goals
 
 1. Entity MCP tool arguments, the SQL gate, and `run_sql` encodings. Those are `docs/api-contracts-entity-mcp.md`. The data-plane rules in §5 are what those tools read through.
-2. HTTP reads of the Entity Access Log.
-3. Bulk import or export of policy documents.
-4. Optimistic-concurrency tokens on policy writes; concurrent writes serialize per Entity and each bumps `policy_revision`.
-5. Previewing a Role or User Group as a subject.
+2. Bulk import or export of policy documents.
+3. Optimistic-concurrency tokens on policy writes; concurrent writes serialize per Entity and each bumps `policy_revision`.
+4. Previewing a Role or User Group as a subject.
 
 ## 9. References
 

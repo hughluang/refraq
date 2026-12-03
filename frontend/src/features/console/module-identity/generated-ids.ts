@@ -16,6 +16,7 @@ export const ModuleId = {
   domains: "domains",
   entities: "entities",
   dictionaries: "dictionaries",
+  entityMonitoring: "entity-monitoring",
   tags: "tags",
   channels: "channels",
   channelVariables: "channel-variables",

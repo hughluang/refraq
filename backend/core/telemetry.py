@@ -1,4 +1,4 @@
-"""Unified request and MCP tool telemetry: Prometheus metrics, Service Events, JSON log."""
+"""Unified request and MCP tool telemetry: Prometheus metrics, call observers, JSON log."""
 
 from __future__ import annotations
 
@@ -6,16 +6,14 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import cast
+from typing import Literal, cast
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from backend.core.config import get_settings
 from backend.core.metrics import (
     HTTP_REQUEST_SECONDS,
     HTTP_REQUESTS,
@@ -27,20 +25,7 @@ from backend.core.request_id import SCOPE_KEY, get_request_id
 from backend.core.runtime import current_process_role
 from backend.core.time import format_instant, utc_now
 
-SLOW_REQUEST_THRESHOLD_MS = 5_000
 _MESSAGE_MAX_CHARS = 500
-
-_AUTH_SKIP_CODES = frozenset(
-    {
-        "AUTH_UNAUTHENTICATED",
-        "AUTH_PAT_INVALID",
-        "AUTH_INVALID_CREDENTIALS",
-        "AUTH_FORBIDDEN",
-        "AUTH_CONSOLE_ACCESS_REQUIRED",
-        "AUTH_ACCOUNT_DISABLED",
-    }
-)
-
 _STATIC_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/mcp", "/mcp/entity"})
 
 _telemetry_logger = logging.getLogger("refraq.telemetry")
@@ -56,23 +41,27 @@ def _ensure_telemetry_handler() -> None:
     _telemetry_logger.propagate = False
 
 
-@dataclass(frozen=True)
-class ServiceEventInput:
+@dataclass(frozen=True, slots=True)
+class CallObservation:
+    """Normalized telemetry record emitted once per HTTP request or MCP tool call."""
+
+    created_at: datetime
     request_id: str
     process: str
     surface: str
-    route_or_tool: str
+    target: str
+    kind: Literal["http", "mcp_tool"]
     method: str | None
     status_code: int | None
-    user_id: str | None
-    actor_token_id: str | None
     code: str
     message: str | None
     duration_ms: int
-    created_at: datetime
+    user_id: str | None
+    actor_token_id: str | None
+    credential_kind: str | None = None
 
 
-ServiceEventSink = Callable[[ServiceEventInput], None]
+CallObserver = Callable[[CallObservation], None]
 
 
 @dataclass
@@ -83,19 +72,20 @@ class _TelemetryState:
     mcp_message: str | None = None
     user_id: str | None = None
     actor_token_id: str | None = None
+    credential_kind: str | None = None
 
 
 _telemetry_state: ContextVar[_TelemetryState | None] = ContextVar(
     "refraq_telemetry_state", default=None
 )
 
-_sink: ServiceEventSink | None = None
-_sink_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="refraq-svc-event")
+_observers: tuple[CallObserver, ...] = ()
 
 
-def bind_service_event_sink(sink: ServiceEventSink | None) -> None:
-    global _sink
-    _sink = sink
+def bind_call_observers(observers: Sequence[CallObserver]) -> None:
+    """Bind synchronous O(1) call observers for HTTP requests and MCP tool calls."""
+    global _observers
+    _observers = tuple(observers)
 
 
 def _sanitize_message(raw: str | None) -> str | None:
@@ -134,36 +124,38 @@ def current_mcp_outcome() -> tuple[str | None, str | None]:
     return state.mcp_code, state.mcp_message
 
 
-def set_telemetry_actor(user_id: str | None, actor_token_id: str | None) -> None:
+def set_telemetry_actor(
+    user_id: str | None,
+    actor_token_id: str | None,
+    credential_kind: str | None = None,
+) -> None:
     state = _telemetry_state.get()
     if state is not None:
         state.user_id = user_id
         state.actor_token_id = actor_token_id
+        state.credential_kind = credential_kind
 
 
 def current_telemetry_actor() -> tuple[str | None, str | None]:
-    state = cast(_TelemetryState, _telemetry_state.get())
+    state = _telemetry_state.get()
+    if state is None:
+        return None, None
     return state.user_id, state.actor_token_id
 
 
-def _run_sink(sink: ServiceEventSink, event: ServiceEventInput) -> None:
-    try:
-        sink(event)
-    except Exception:  # noqa: BLE001 — telemetry persistence must never break requests
-        SERVICE_EVENT_WRITE_ERRORS.inc()
+def _current_actor_full() -> tuple[str | None, str | None, str | None]:
+    state = _telemetry_state.get()
+    if state is None:
+        return None, None, None
+    return state.user_id, state.actor_token_id, state.credential_kind
 
 
-def emit_service_event(event: ServiceEventInput) -> None:
-    sink = _sink
-    if sink is None:
-        return
-    if get_settings().store_backend == "memory":
-        _run_sink(sink, event)
-        return
-    try:
-        _sink_executor.submit(_run_sink, sink, event)
-    except Exception:  # noqa: BLE001
-        SERVICE_EVENT_WRITE_ERRORS.inc()
+def _notify_observers(obs: CallObservation) -> None:
+    for observer in _observers:
+        try:
+            observer(obs)
+        except Exception:  # noqa: BLE001 — telemetry observers must never break requests
+            SERVICE_EVENT_WRITE_ERRORS.inc()
 
 
 def _route_label(scope: Scope) -> str:
@@ -175,16 +167,6 @@ def _route_label(scope: Scope) -> str:
     if raw_path in _STATIC_PATHS:
         return raw_path
     return "<unmatched>"
-
-
-def _should_record_http_event(status_code: int, code: str, duration_ms: int) -> bool:
-    if duration_ms >= SLOW_REQUEST_THRESHOLD_MS:
-        return True
-    if status_code >= 500:
-        return True
-    if code in _AUTH_SKIP_CODES:
-        return False
-    return status_code >= 400
 
 
 def _emit_structured_log(
@@ -229,29 +211,29 @@ def record_mcp_tool_result(
     MCP_TOOL_CALLS.labels(surface=surface, tool=tool, outcome=outcome).inc()
     MCP_TOOL_SECONDS.labels(surface=surface, tool=tool).observe(seconds)
     duration_ms = int(seconds * 1000)
-    if outcome == "ok" and duration_ms < SLOW_REQUEST_THRESHOLD_MS:
-        return
-    user_id, actor_token_id = current_telemetry_actor()
-    emit_service_event(
-        ServiceEventInput(
+    user_id, actor_token_id, credential_kind = _current_actor_full()
+    _notify_observers(
+        CallObservation(
+            created_at=utc_now(),
             request_id=get_request_id() or "",
             process=current_process_role(),
             surface=surface,
-            route_or_tool=tool,
+            target=tool,
+            kind="mcp_tool",
             method=None,
             status_code=200,
-            user_id=user_id,
-            actor_token_id=actor_token_id,
-            code=outcome if outcome != "ok" else "SLOW_CALL",
+            code=outcome,
             message=_sanitize_message(message),
             duration_ms=duration_ms,
-            created_at=utc_now(),
+            user_id=user_id,
+            actor_token_id=actor_token_id,
+            credential_kind=credential_kind,
         )
     )
 
 
 class ServiceTelemetryMiddleware:
-    """Measure every HTTP request once and emit Service Events on failure or slowness."""
+    """Measure every HTTP request once and fan out CallObservation to observers."""
 
     def __init__(self, app: ASGIApp, *, surface: str = "api") -> None:
         self.app = app
@@ -311,26 +293,22 @@ class ServiceTelemetryMiddleware:
                 actor_token_id=state.actor_token_id,
                 now=now,
             )
-            if _should_record_http_event(status_code, code, duration_ms):
-                event_code = (
-                    "SLOW_CALL"
-                    if status_code < 400 and code == "OK"
-                    else code
+            _notify_observers(
+                CallObservation(
+                    created_at=now,
+                    request_id=rid,
+                    process=process,
+                    surface=self.surface,
+                    target=route,
+                    kind="http",
+                    method=method,
+                    status_code=status_code,
+                    code=code,
+                    message=_sanitize_message(state.problem_detail),
+                    duration_ms=duration_ms,
+                    user_id=state.user_id,
+                    actor_token_id=state.actor_token_id,
+                    credential_kind=state.credential_kind,
                 )
-                emit_service_event(
-                    ServiceEventInput(
-                        request_id=rid,
-                        process=process,
-                        surface=self.surface,
-                        route_or_tool=route,
-                        method=method,
-                        status_code=status_code,
-                        user_id=state.user_id,
-                        actor_token_id=state.actor_token_id,
-                        code=event_code,
-                        message=_sanitize_message(state.problem_detail),
-                        duration_ms=duration_ms,
-                        created_at=now,
-                    )
-                )
+            )
             _telemetry_state.reset(token)

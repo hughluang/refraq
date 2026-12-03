@@ -12,6 +12,7 @@ __all__ = [
     "DictionaryInvalid",
     "DictionaryNameDup",
     "DictionaryNotFound",
+    "EntityAccessLogNotFound",
     "EntityAlreadyDeprecated",
     "EntityAlreadyPublished",
     "EntityAttributeInvalid",
@@ -125,6 +126,14 @@ class EntityChangeLogQueryUnsupported(AppError):
 
     def _default_message(self) -> str:
         return "This change-log query is not supported."
+
+
+class EntityAccessLogNotFound(AppError):
+    code = "ENTITY_ACCESS_LOG_NOT_FOUND"
+    http_status = 404
+
+    def _default_message(self) -> str:
+        return "Entity access log not found"
 
 
 class EntityNotFound(AppError):

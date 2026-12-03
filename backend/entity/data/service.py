@@ -20,6 +20,7 @@ from backend.entity.access.enforce import (
     write_locator_target,
 )
 from backend.entity.access.membership import readable_entity_ids
+from backend.entity.access.records import OUTCOME_OK
 from backend.entity.data.capabilities import ROW_WRITE_LIMIT, upsert_key_for
 from backend.entity.data.discovery import (
     list_readable_domains,
@@ -101,7 +102,7 @@ def schema_for(
         schema["inbound_references"] = readable_inbound_references(
             access.target.entity.id, user
         )
-        access.log(row_count=None, outcome_code="ok", verb="schema")
+        access.log(row_count=None, outcome_code=OUTCOME_OK, verb="schema")
         return schema
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="schema")
@@ -176,7 +177,7 @@ def dictionary_codes_for(
         page_items = codes[offset : offset + limit]
         access.log(
             row_count=len(page_items),
-            outcome_code="ok",
+            outcome_code=OUTCOME_OK,
             verb="dictionary-codes",
         )
         return {
@@ -205,7 +206,7 @@ def create_row(
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             row_id = data_sql.insert_row(conn, access.target, encoded)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code="ok", verb="create")
+        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="create")
         return row
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="create")
@@ -249,7 +250,7 @@ def create_many_rows(
                 data_sql.insert_row(conn, target, values) for values in encoded_items
             ]
         rows = _present(access, row_ids)
-        access.log(row_count=len(rows), outcome_code="ok", verb="create-many")
+        access.log(row_count=len(rows), outcome_code=OUTCOME_OK, verb="create-many")
         return rows
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="create-many")
@@ -279,7 +280,7 @@ def get_row_response(
                 value,
                 withheld_field=access.outcome.withheld_field,
             )
-        access.log(row_count=1, outcome_code="ok", verb="get")
+        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="get")
         response: dict[str, Any] = {"row": row}
         if resolve_refs:
             response["references"] = resolve_references_for_rows(access, [row])
@@ -320,7 +321,7 @@ def update_row(
             if _assignment_differs(target, driver, encoded):
                 data_sql.update_ids(conn, target, [row_id], encoded)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code="ok", verb="update")
+        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="update")
         return row
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="update")
@@ -340,7 +341,7 @@ def delete_row(table_name: str, body: dict[str, Any], user: UserRecord) -> None:
                 access, written=set(), before=[pre], after=[]
             )
             data_sql.delete_ids(conn, access.target, [int(pre["row_id"])])
-        access.log(row_count=1, outcome_code="ok", verb="delete")
+        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="delete")
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="delete")
         raise
@@ -395,7 +396,7 @@ def query_rows(
                     limit=limit,
                     after_row_id=after,
                 )
-            access.log(row_count=len(items), outcome_code="ok", verb="query")
+            access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="query")
             response: dict[str, Any] = {
                 "items": items,
                 "limit": limit,
@@ -419,7 +420,7 @@ def query_rows(
                 include_total=include_total,
                 sort=sort,
             )
-        access.log(row_count=len(items), outcome_code="ok", verb="query")
+        access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="query")
         offset_response: dict[str, Any] = {
             "items": items,
             "total": total,
@@ -475,7 +476,7 @@ def update_where_rows(
                 if changed_ids
                 else 0
             )
-        access.log(row_count=affected, outcome_code="ok", verb="update-where")
+        access.log(row_count=affected, outcome_code=OUTCOME_OK, verb="update-where")
         return {"affected": affected}
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="update-where")
@@ -503,7 +504,7 @@ def delete_where_rows(
             affected = data_sql.delete_ids(
                 conn, target, [int(row["row_id"]) for row in visible]
             )
-        access.log(row_count=affected, outcome_code="ok", verb="delete-where")
+        access.log(row_count=affected, outcome_code=OUTCOME_OK, verb="delete-where")
         return {"affected": affected}
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="delete-where")
@@ -518,7 +519,7 @@ def upsert_one(
     try:
         row_id, created = _upsert_body(access, target, body)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code="ok", verb="upsert")
+        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="upsert")
         return row, created
     except Exception as exc:
         access.log(row_count=None, outcome_code=_code(exc), verb="upsert")

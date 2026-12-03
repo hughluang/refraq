@@ -26,6 +26,7 @@ from backend.entity.access.enforce import (
     require_write_grant,
 )
 from backend.entity.access.errors import EntityAccessWriteDenied
+from backend.entity.access.records import OUTCOME_OK
 from backend.entity.attribute_type import resolve
 from backend.entity.data import sql as data_sql
 from backend.entity.data.filters import compile_filters
@@ -115,7 +116,7 @@ def read_rows(
         )
     if len(items) > limit:
         raise EntityRowLimitExceeded(f"Read returned more than {limit} rows")
-    access.log(row_count=len(items), outcome_code="ok", verb="channel-read")
+    access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="channel-read")
     return items, int(total or len(items))
 
 
@@ -164,7 +165,7 @@ def write_rows(
                 if channel_run_id is not None:
                     data_sql.set_change_log_actor(conn, SOURCE_CHANNEL_RUN, channel_run_id)
                 deleted = _clear_in_transaction(conn, budget, access, target, key_name)
-            access.log(row_count=0, outcome_code="ok", verb="channel-write")
+            access.log(row_count=0, outcome_code=OUTCOME_OK, verb="channel-write")
             return RowWriteResult(0, 0, 0, deleted, 0)
         except Exception as exc:
             access.log(
@@ -189,7 +190,7 @@ def write_rows(
                 _chain(first, chunks),
                 budget,
             )
-        access.log(row_count=row_count, outcome_code="ok", verb="channel-write")
+        access.log(row_count=row_count, outcome_code=OUTCOME_OK, verb="channel-write")
         return result
     except Exception as exc:
         access.log(

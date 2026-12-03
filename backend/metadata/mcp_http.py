@@ -14,7 +14,7 @@ from starlette.routing import Mount, Route
 
 from backend.admin.mcp_gate import McpResourceGate
 from backend.admin.principal import ResourceSurface
-from backend.admin.service_health import record_service_event
+from backend.admin.service_health import observe_call_usage, observe_service_event
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.config import get_settings
 from backend.core.health import readyz as core_readyz
@@ -23,7 +23,7 @@ from backend.core.load_shed import LoadSheddingMiddleware
 from backend.core.metrics import metrics_response
 from backend.core.request_id import RequestIdMiddleware
 from backend.core.runtime import get_runtime_capacity, set_process_role
-from backend.core.telemetry import ServiceTelemetryMiddleware, bind_service_event_sink
+from backend.core.telemetry import ServiceTelemetryMiddleware, bind_call_observers
 from backend.metadata.mcp_catalog import MCP_PUBLIC_PATH
 from backend.metadata.mcp_server import mcp
 from backend.worker.parameters import assemble_system_parameters
@@ -61,7 +61,7 @@ def create_mcp_http_app() -> Starlette:
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         apply_http_runtime()
-        bind_service_event_sink(record_service_event)
+        bind_call_observers([observe_service_event, observe_call_usage])
         async with loop_heartbeat():
             async with inner_lifespan(inner):
                 try:

@@ -4,7 +4,6 @@ import type {
   AuditEventRow,
   DashboardLayout,
   DashboardSignal,
-  EntityServingHealth,
   JobFacets,
   LayoutItem,
   MetadataMcpHealth,
@@ -31,16 +30,6 @@ export function resetDashboardLayout() {
 export function fetchDashboardSignals(signal?: AbortSignal) {
   return apiClient<{ total: number; items: DashboardSignal[] }>(
     "/console/dashboard/signals",
-    { signal },
-  );
-}
-
-export function fetchEntityServingHealth(
-  window: "1h" | "24h",
-  signal?: AbortSignal,
-) {
-  return apiClient<EntityServingHealth>(
-    `/entities/serving-health?window=${window}`,
     { signal },
   );
 }

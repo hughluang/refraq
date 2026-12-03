@@ -13,8 +13,11 @@ from backend.core.db import session_scope
 from backend.core.time import utc_now
 
 from backend.admin.service_health import (
+    CALL_USAGE_SCHEDULE_KEY,
+    CALL_USAGE_TASK_NAME,
     SERVICE_EVENT_SCHEDULE_KEY,
     SERVICE_EVENT_TASK_NAME,
+    purge_expired_call_usage,
     purge_expired_service_events,
 )
 from backend.channel.tasks import seal_dataset_expiry, settle_orphaned_subchannel_runs
@@ -22,8 +25,11 @@ from backend.entity.tasks import (
     ACCESS_LOG_SCHEDULE_KEY,
     CHANGE_LOG_SCHEDULE_KEY,
     CHANGE_LOG_TASK_NAME,
+    VOLUME_SNAPSHOT_SCHEDULE_KEY,
+    VOLUME_SNAPSHOT_TASK_NAME,
     purge_expired_access_logs,
     purge_expired_change_logs,
+    run_entity_volume_snapshot,
 )
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
 from backend.worker.due import consume_due_tick
@@ -94,3 +100,19 @@ def purge_service_events() -> dict[str, int]:
     if record is not None:
         consume_due_tick(record.id)
     return {"deleted": purge_expired_service_events()}
+
+
+@shared_task(name=CALL_USAGE_TASK_NAME)
+def purge_call_usage() -> dict[str, int]:
+    record = get_schedule_store().get_by_key(CALL_USAGE_SCHEDULE_KEY)
+    if record is not None:
+        consume_due_tick(record.id)
+    return {"deleted": purge_expired_call_usage()}
+
+
+@shared_task(name=VOLUME_SNAPSHOT_TASK_NAME)
+def snapshot_entity_volumes() -> dict[str, int]:
+    record = get_schedule_store().get_by_key(VOLUME_SNAPSHOT_SCHEDULE_KEY)
+    if record is not None:
+        consume_due_tick(record.id)
+    return run_entity_volume_snapshot()

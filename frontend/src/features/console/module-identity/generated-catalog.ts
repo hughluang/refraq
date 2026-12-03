@@ -326,6 +326,26 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     }
   },
   {
+    "id": "entity-monitoring",
+    "label_key": "entityMonitoring.title",
+    "icon": "activity",
+    "routes": {
+      "list": "/console/entity-monitoring",
+      "create": null,
+      "edit": null,
+      "show": "/console/entity-monitoring/:id",
+      "aliases": []
+    },
+    "actions": {
+      "list": "entity:read",
+      "create": null,
+      "edit": null,
+      "delete": null,
+      "show": "entity:read",
+      "sample": null
+    }
+  },
+  {
     "id": "tags",
     "label_key": "tags.title",
     "icon": "tag",
