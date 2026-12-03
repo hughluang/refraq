@@ -391,6 +391,69 @@ export type NodeTypeSpec = {
   output_view?: OutputView;
 };
 
+export type ChannelHealthWindow = "24h" | "7d" | "30d";
+
+export type ChannelHealth = {
+  window: ChannelHealthWindow;
+  since: string;
+  until: string;
+  bucket: "hour" | "day";
+  population: {
+    total: number;
+    active: number;
+    inactive: number;
+    never_published: number;
+    draft_ahead: number;
+  };
+  runs: {
+    total: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+    skipped: number;
+    success_rate: number | null;
+    p95_duration_ms: number | null;
+    rows_inserted: number;
+    rows_updated: number;
+    rows_deleted: number;
+    rows_unchanged: number;
+  };
+  by_trigger: Array<{
+    trigger_kind: string;
+    total: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+    skipped: number;
+    success_rate: number | null;
+  }>;
+  inbound: Array<{ outcome: string; count: number }>;
+  trend: Array<{ bucket_start: string; succeeded: number; failed: number }>;
+  errors: Array<{ code: string; count: number }>;
+  attention: Array<{
+    channel_id: string;
+    name: string;
+    reason: "persistent_failure" | "high_failure_rate" | "no_success";
+    failure_streak: number;
+    failed: number;
+    succeeded: number;
+    total: number;
+  }>;
+  channel: {
+    id: string;
+    name: string;
+    last_succeeded_at: string | null;
+    last_failed_at: string | null;
+    last_run_at: string | null;
+    next_run_at: string | null;
+    queued: number;
+    running: number;
+    failure_streak: number;
+    failed_nodes: Array<{ node_id: string; name: string; count: number }>;
+    checkpoint_advanced_at: string | null;
+  } | null;
+};
+
 export const EMPTY_GRAPH: Graph = {
   nodes: [],
   edges: [],

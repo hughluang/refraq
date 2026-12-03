@@ -33,6 +33,7 @@ from backend.channel.schemas.channels import (
     ChannelEntityTargetOut,
     ChannelEntityTargetsOut,
     ChannelFacetsResponse,
+    ChannelHealthResponse,
     ChannelListResponse,
     ChannelOut,
     ChannelPatchRequest,
@@ -89,7 +90,9 @@ from backend.channel.service import (
     save_draft,
     validate_draft,
 )
+from backend.channel.health import Fleet, One, read_health
 from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
+import backend.channel.stats  # noqa: F401  registers the channel_run terminal observer
 from backend.channel.run_store import get_run_store
 from backend.channel.store import ChannelRecord, ChannelVersionRecord, get_channel_store
 from backend.core.pagination import PageBounds, PageParams, page_params
@@ -471,6 +474,30 @@ def http_channel_facets(
 ) -> ChannelFacetsResponse:
     del user
     return ChannelFacetsResponse.model_validate(channel_facets())
+
+
+@router.get("/channels/health", response_model=ChannelHealthResponse)
+def http_channels_health(
+    window: Literal["24h", "7d", "30d"] = Query(default="24h"),
+    domain_id: str | None = Query(default=None, min_length=1, max_length=64),
+    user: UserRecord = Depends(require_permission("channel:read")),
+) -> ChannelHealthResponse:
+    del user
+    return ChannelHealthResponse.model_validate(
+        read_health(Fleet(domain_id=domain_id), window)
+    )
+
+
+@router.get("/channels/{channel_id}/health", response_model=ChannelHealthResponse)
+def http_channel_health(
+    channel_id: str,
+    window: Literal["24h", "7d", "30d"] = Query(default="24h"),
+    user: UserRecord = Depends(require_permission("channel:read")),
+) -> ChannelHealthResponse:
+    del user
+    return ChannelHealthResponse.model_validate(
+        read_health(One(channel_id=channel_id), window)
+    )
 
 
 @router.post("/channels/domain", response_model=ChannelBulkDomainResponse)

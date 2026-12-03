@@ -225,6 +225,7 @@ export const GripVerticalIcon = withDefaults(IconGripVertical);
 export const RefreshIcon = withDefaults(IconRefresh);
 export const ArrowRightIcon = withDefaults(IconArrowRight);
 export const SparklesIcon = withDefaults(IconSparkles);
+export const ChartBarIcon = withDefaults(IconChartBar);
 export const CompassIcon = withDefaults(IconCompass);
 export const LayersLinkedIcon = withDefaults(IconLayersLinked);
 export const TrendingUpIcon = withDefaults(IconTrendingUp);

@@ -2,29 +2,35 @@
 
 import { useTranslate } from "@refinedev/core";
 
-import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
-import { fetchChannelFacets, listChannels } from "@/features/channels/api";
+import { MeterList, SignalList, StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
+import { fetchChannelHealth } from "@/features/channels/api";
+import {
+  attentionSignals,
+  healthStats,
+  healthTrend,
+  triggerMix,
+} from "@/features/channels/health";
+import type { ChannelHealthWindow } from "@/features/channels/types";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 
+function windowOf(config: Record<string, unknown>): ChannelHealthWindow {
+  return textConfig(config, "window") === "7d" ? "7d" : "24h";
+}
+
 export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
   const t = useTranslate();
   const domainId = textConfig(item.config, "domain_id") || undefined;
-  const query = useWidgetQuery(["channels-overview", domainId ?? ""], async (signal) => {
-    const [facets, failing] = await Promise.all([
-      fetchChannelFacets({ signal }),
-      listChannels({
-        domain_id: domainId,
-        health: "failing",
-        limit: 8,
-        signal,
-      }),
-    ]);
-    return { facets, failing };
-  });
+  const healthWindow = windowOf(item.config);
+  const query = useWidgetQuery(
+    ["channels-health", domainId ?? "", healthWindow],
+    (signal) =>
+      fetchChannelHealth({ domainId, window: healthWindow, signal }),
+  );
   const data = query.data;
-  const failingCount = data?.failing.total ?? 0;
+  const failed = data?.runs.failed ?? 0;
+  const attention = data ? attentionSignals(data, t) : [];
 
   return (
     <WidgetFrame
@@ -32,7 +38,7 @@ export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
       scope={domainId ?? null}
       state={frameState(query)}
       badge={
-        failingCount > 0
+        failed > 0 || attention.length > 0
           ? { tone: "danger", labelKey: "dashboard.signals.badge.degraded" }
           : null
       }
@@ -42,31 +48,18 @@ export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
     >
       {data ? (
         <>
-          <StatStrip
-            items={[
-              { id: "total", label: t("dashboard.signals.metric.channels"), value: data.facets.total },
-              {
-                id: "failing",
-                label: t("dashboard.signals.metric.failing"),
-                value: failingCount,
-                tone: failingCount > 0 ? "danger" : "neutral",
-              },
-            ]}
-          />
-          <SignalList
-            dividedTop
-            maxRows={maxSignalRowsForHeight(item.h, true)}
-            footerHref="/console/channels"
-            footerLabel={t("dashboard.edit.openModule")}
-            items={data.failing.items.map((channel) => ({
-              id: channel.id,
-              label: channel.name,
-              href: `/console/channels/${channel.id}`,
-              tone: "danger" as const,
-              reason: t("dashboard.signals.metric.failing"),
-              meta: String(channel.failure_streak),
-            }))}
-          />
+          <StatStrip items={healthStats(data, t)} />
+          {item.h >= 3 ? <TrendChart series={healthTrend(data, t)} dividedTop /> : null}
+          {item.h >= 4 ? <MeterList items={triggerMix(data, t)} dividedTop /> : null}
+          {item.h >= 5 ? (
+            <SignalList
+              dividedTop
+              maxRows={maxSignalRowsForHeight(item.h, true)}
+              footerHref="/console/channels"
+              footerLabel={t("dashboard.edit.openModule")}
+              items={attention}
+            />
+          ) : null}
         </>
       ) : null}
     </WidgetFrame>

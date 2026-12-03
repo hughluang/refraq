@@ -59,6 +59,7 @@ from backend.channel.inbound_dedup import reset_inbound_dedup_store
 from backend.channel.inbound_paths import reset_inbound_path_store
 from backend.channel.inbound_rejections import reset_inbound_rejection_store
 from backend.channel.inbound_response import reset_inbound_response_store
+from backend.channel.stats_store import reset_stats_store
 from backend.channel.store import reset_channel_store
 from backend.channel import variables as channel_variables
 from backend.entity.table_port import reset_entity_table_port
@@ -117,6 +118,7 @@ def _reset_foundation_singletons() -> None:
     reset_entity_store()
     reset_entity_projection_store()
     reset_channel_store()
+    reset_stats_store()
     reset_checkpoint_store()
     reset_inbound_path_store()
     reset_inbound_rejection_store()
@@ -165,6 +167,7 @@ def _reset_foundation_singletons() -> None:
     reset_entity_store()
     reset_entity_projection_store()
     reset_channel_store()
+    reset_stats_store()
     reset_checkpoint_store()
     reset_inbound_path_store()
     reset_inbound_rejection_store()

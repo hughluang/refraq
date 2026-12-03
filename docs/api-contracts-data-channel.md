@@ -1177,6 +1177,91 @@ Query: `limit` (default 50, max 200), `offset` (default 0). No status query, no 
 
 The read does not create, drop, or change a dataset, and it does not raise `CHANNEL_DATASET_QUOTA_EXCEEDED`. Store failure follows the other channel registry reads and does not add a problem code.
 
+### 5.26 `GET /channels/health`
+
+Requires `channel:read`. Query `window` is `24h` (default), `7d`, or `30d`. Any other value is `422` `REQUEST_INVALID`. Query `domain_id`, when present, limits the fleet to that Business Domain and its subdomains. An unknown domain is `200` with an empty population, not `404`. Missing `channel:read` is `403` `AUTH_FORBIDDEN`. No session is `401` `AUTH_UNAUTHENTICATED`.
+
+`200` is one `ChannelHealth` document. `channel` is null on this route. `since` and `until` are the aligned bucket edges in §6.10 of `docs/business-data-channel.md`, not a raw `now` minus the window. `bucket` is `hour` for `24h` and `day` for `7d` and `30d`. `trend` has one point per bucket from `since` through `until`, with zeros where nothing ran.
+
+```json
+{
+  "window": "24h",
+  "since": "2026-12-02T22:00:00Z",
+  "until": "2026-12-03T21:00:00Z",
+  "bucket": "hour",
+  "population": {
+    "total": 4,
+    "active": 3,
+    "inactive": 1,
+    "never_published": 1,
+    "draft_ahead": 1
+  },
+  "runs": {
+    "total": 10,
+    "succeeded": 6,
+    "failed": 2,
+    "cancelled": 1,
+    "skipped": 1,
+    "success_rate": 0.75,
+    "p95_duration_ms": 2500,
+    "rows_inserted": 4,
+    "rows_updated": 1,
+    "rows_deleted": 0,
+    "rows_unchanged": 3
+  },
+  "by_trigger": [
+    {
+      "trigger_kind": "schedule",
+      "total": 8,
+      "succeeded": 6,
+      "failed": 1,
+      "cancelled": 0,
+      "skipped": 1,
+      "success_rate": 0.8571
+    }
+  ],
+  "inbound": [{ "outcome": "accepted", "count": 3 }],
+  "trend": [{ "bucket_start": "2026-12-03T21:00:00Z", "succeeded": 1, "failed": 0 }],
+  "errors": [{ "code": "CHANNEL_NODE_FAILED", "count": 2 }],
+  "attention": [
+    {
+      "channel_id": "chn_01HZX",
+      "name": "Order sync",
+      "reason": "persistent_failure",
+      "failure_streak": 3,
+      "failed": 2,
+      "succeeded": 0,
+      "total": 2
+    }
+  ],
+  "channel": null
+}
+```
+
+`success_rate` is succeeded divided by succeeded plus failed, rounded to 4 decimal places, or null when that denominator is 0. Skipped and cancelled runs are inside `total` and outside the rate. `p95_duration_ms` is estimated from duration buckets, or null when the window has no runs. `errors` is at most 8 codes and counts only facts still inside `channel_run_facts_retention_days`, so a `30d` window can show counts the error list does not cover. `attention` is at most 8 channels, one reason each: `persistent_failure` (`failure_streak` at least 3), then `high_failure_rate` (at least 3 succeeded-or-failed runs and a failed share of at least 0.5), then `no_success` (active, at least one run, and no success). The read does not write.
+
+### 5.27 `GET /channels/{id}/health`
+
+Same permission, `window` query, and document as §5.26. There is no `domain_id` query. An unknown channel is `404` `CHANNEL_NOT_FOUND`. `population.total` is 1. `channel` is present:
+
+```json
+{
+  "id": "chn_01HZX",
+  "name": "Order sync",
+  "last_succeeded_at": "2026-12-03T20:15:00Z",
+  "last_failed_at": null,
+  "last_run_at": "2026-12-03T20:15:00Z",
+  "next_run_at": "2026-12-03T21:00:00Z",
+  "queued": 0,
+  "running": 1,
+  "failure_streak": 0,
+  "failed_nodes": [{ "node_id": "n_write", "name": "Write orders", "count": 2 }],
+  "checkpoint_advanced_at": "2026-12-03T20:15:04Z"
+}
+```
+
+`last_succeeded_at` ignores a skipped success. A timestamp taken from a fact is the finish time. After that fact has been purged, the value is the start of the latest hour row that still has that outcome, which is coarser. `next_run_at` is the synced Scheduled Task's next time when that task is enabled, otherwise null. `failed_nodes` is at most 8 and uses the latest published graph's node name, or the draft name when nothing is published. `checkpoint_advanced_at` is the latest time a stored cursor for this channel moved forward.
+
 ## 6. Errors
 
 ### 6.1 HTTP Problem Codes

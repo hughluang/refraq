@@ -14,7 +14,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 
 from backend.channel.models import ChannelCheckpointRow
 from backend.channel.run_store import get_run_store
@@ -62,6 +62,7 @@ def _ahead(left: CheckpointPosition, right: CheckpointPosition) -> bool:
 class MemoryCheckpointStore:
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str, str], CheckpointPosition] = {}
+        self._updated: dict[tuple[str, str, str], datetime] = {}
         self._lock = threading.Lock()
 
     def read(
@@ -82,12 +83,25 @@ class MemoryCheckpointStore:
             current = self._rows.get(key)
             if current is None or _ahead(position, current):
                 self._rows[key] = position
+                self._updated[key] = utc_now()
+
+    def latest_advanced_at(self, channel_id: str) -> datetime | None:
+        with self._lock:
+            stamps = [
+                stamp
+                for (stored_channel, _node, _stream), stamp in self._updated.items()
+                if stored_channel == channel_id
+            ]
+        if not stamps:
+            return None
+        return max(stamps)
 
     def delete_for_channel(self, channel_id: str) -> None:
         with self._lock:
             doomed = [key for key in self._rows if key[0] == channel_id]
             for key in doomed:
                 del self._rows[key]
+                self._updated.pop(key, None)
 
 
 class SqlCheckpointStore:
@@ -128,6 +142,14 @@ class SqlCheckpointStore:
                     "position_seq": position.seq,
                     "updated_at": utc_now(),
                 },
+            )
+
+    def latest_advanced_at(self, channel_id: str) -> datetime | None:
+        with session_scope() as session:
+            return session.scalar(
+                select(func.max(ChannelCheckpointRow.updated_at)).where(
+                    ChannelCheckpointRow.channel_id == channel_id
+                )
             )
 
     def delete_for_channel(self, channel_id: str) -> None:

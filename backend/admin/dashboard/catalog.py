@@ -135,11 +135,11 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
         any_permissions=("channel:read",),
         allow_multiple=True,
         default_w=6,
-        default_h=3,
+        default_h=5,
         min_w=4,
         min_h=2,
         max_w=12,
-        max_h=5,
+        max_h=8,
     ),
     WindowSpec(
         kind="biz_channel_watch",
@@ -153,7 +153,7 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
         min_w=4,
         min_h=3,
         max_w=12,
-        max_h=6,
+        max_h=8,
     ),
     WindowSpec(
         kind="biz_domain_landscape",
@@ -311,7 +311,7 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
         entries.append(("metadata_mcp_health", 6, 4, {"window": "1h"}))
 
     if "channel:read" in perm_set:
-        entries.append(("biz_channels_overview", 6, 3, {}))
+        entries.append(("biz_channels_overview", 6, 5, {"window": "24h"}))
     elif "entity:data_read" in perm_set:
         entries.append(("biz_entity_data", 6, 4, {"mode": "stat_and_table", "limit": 5}))
 

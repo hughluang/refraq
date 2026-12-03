@@ -12,7 +12,7 @@ export type TrendPoint = {
 export type TrendSeries = {
   id: string;
   label: string;
-  tone?: "primary" | "info";
+  tone?: "primary" | "info" | "danger";
   points: TrendPoint[];
   unit?: string;
 };
@@ -32,6 +32,7 @@ const PAD_B = 16;
 
 function strokeColor(tone: TrendSeries["tone"]): string {
   if (tone === "info") return "var(--refraq-tone-info)";
+  if (tone === "danger") return "var(--refraq-tone-danger)";
   return "var(--mantine-primary-color-filled)";
 }
 

@@ -141,7 +141,10 @@ export function WidgetConfigModal({
         config.change_kind = draft.change_kind;
       }
     }
-    if (kind === "biz_channels_overview") put("domain_id", draft.domain_id);
+    if (kind === "biz_channels_overview") {
+      put("domain_id", draft.domain_id);
+      config.window = draft.window === "7d" ? "7d" : "24h";
+    }
     if (kind === "biz_channel_watch") put("channel_id", draft.channel_id);
     if (kind === "ops_jobs_schedules") put("kind", draft.kind);
     if (kind === "admin_governance_feed") put("resource_type", draft.resource_type);
@@ -277,11 +280,22 @@ export function WidgetConfigModal({
           />
         ) : null}
         {kind === "biz_channels_overview" ? (
-          <TextInput
-            label={t("dashboard.edit.field.domain")}
-            value={draft.domain_id}
-            onChange={(event) => setField("domain_id", event.currentTarget.value)}
-          />
+          <>
+            <Select
+              label={t("dashboard.edit.field.window")}
+              value={draft.window === "7d" ? "7d" : "24h"}
+              onChange={(value) => setField("window", value ?? "24h")}
+              data={[
+                { value: "24h", label: t("dashboard.edit.option.window24h") },
+                { value: "7d", label: t("dashboard.edit.option.window7d") },
+              ]}
+            />
+            <TextInput
+              label={t("dashboard.edit.field.domain")}
+              value={draft.domain_id}
+              onChange={(event) => setField("domain_id", event.currentTarget.value)}
+            />
+          </>
         ) : null}
         {kind === "biz_channel_watch" ? (
           <Select

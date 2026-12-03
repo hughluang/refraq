@@ -19,7 +19,9 @@ __all__ = [
     "channel_dataset_retention_days",
     "channel_dataset_success_retention_hours",
     "channel_http_response_max_bytes",
+    "channel_run_facts_retention_days",
     "channel_run_record_retention_days",
+    "channel_run_stats_retention_days",
     "inbound_rejection_retention_days",
 ]
 
@@ -96,6 +98,28 @@ CHANNEL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         help_key="settings.parameter.inbound_rejection_retention_days.help",
     ),
     ParameterSpec(
+        key="channel_run_facts_retention_days",
+        constraint=IntConstraint(minimum=1, maximum=3650),
+        seed=7,
+        owner="channel",
+        group="data_channel",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.channel_run_facts_retention_days.apply",
+        label_key="settings.parameter.channel_run_facts_retention_days.label",
+        help_key="settings.parameter.channel_run_facts_retention_days.help",
+    ),
+    ParameterSpec(
+        key="channel_run_stats_retention_days",
+        constraint=IntConstraint(minimum=1, maximum=3650),
+        seed=90,
+        owner="channel",
+        group="data_channel",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.channel_run_stats_retention_days.apply",
+        label_key="settings.parameter.channel_run_stats_retention_days.label",
+        help_key="settings.parameter.channel_run_stats_retention_days.help",
+    ),
+    ParameterSpec(
         key="channel_dataset_max_total_gb",
         constraint=IntConstraint(minimum=1, maximum=100000),
         seed=100,
@@ -131,3 +155,11 @@ def channel_dataset_max_total_gb() -> int:
 
 def inbound_rejection_retention_days() -> int:
     return resolve_int("inbound_rejection_retention_days").value
+
+
+def channel_run_facts_retention_days() -> int:
+    return resolve_int("channel_run_facts_retention_days").value
+
+
+def channel_run_stats_retention_days() -> int:
+    return resolve_int("channel_run_stats_retention_days").value

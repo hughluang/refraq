@@ -169,6 +169,41 @@ def _summaries_from_groups(
     ]
 
 
+_WRITE_KEYS = ("inserted", "updated", "deleted", "unchanged")
+
+
+def _write_entity_ids(graph: Any) -> set[str]:
+    if not isinstance(graph, dict):
+        return set()
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list):
+        return set()
+    found: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "write.entity":
+            continue
+        node_id = node.get("id")
+        if isinstance(node_id, str) and node_id:
+            found.add(node_id)
+    return found
+
+
+def _sum_write_totals(graph: Any, executions: list[NodeExecutionRecord]) -> dict[str, int]:
+    """Sum succeeded write.entity outputs. A bool is not a count."""
+    ids = _write_entity_ids(graph)
+    totals = {key: 0 for key in _WRITE_KEYS}
+    for execution in executions:
+        if execution.node_id not in ids or execution.status != "succeeded":
+            continue
+        output = execution.output if isinstance(execution.output, dict) else {}
+        for key in _WRITE_KEYS:
+            value = output.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue
+            totals[key] += value
+    return totals
+
+
 def _run_is_due(record: ChannelRunRecord, cutoff: datetime, jobs: Any) -> bool:
     """A memory run created before ``cutoff`` whose Job is terminal."""
     job = jobs.get(record.job_id)
@@ -291,6 +326,13 @@ class MemoryRunStore:
             items = [item for item in self._execs.values() if item.job_id == job_id]
         items.sort(key=lambda item: item.seq)
         return items
+
+    def write_totals(self, job_id: str) -> dict[str, int]:
+        with self._lock:
+            run = self._runs.get(job_id)
+            executions = [item for item in self._execs.values() if item.job_id == job_id]
+        graph = run.graph if run is not None else None
+        return _sum_write_totals(graph, executions)
 
     def execution_summaries(self, job_id: str) -> list[NodeExecutionSummary]:
         with self._lock:
@@ -587,6 +629,11 @@ class SqlRunStore:
                 .order_by(ChannelNodeExecutionRow.seq)
             ).all()
             return [_exec_record(row) for row in rows]
+
+    def write_totals(self, job_id: str) -> dict[str, int]:
+        run = self.get_run(job_id)
+        graph = run.graph if run is not None else None
+        return _sum_write_totals(graph, self.list_executions(job_id))
 
     def execution_summaries(self, job_id: str) -> list[NodeExecutionSummary]:
         with session_scope() as session:
