@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.admin.federation.pending_store import get_pending_store
@@ -258,3 +259,32 @@ def test_dashboard_vertical_capacity_bounds() -> None:
         },
     )
     assert bad_edge.status_code == 422
+
+
+def test_place_flow_packs_side_by_side_and_rejects_unplaceable() -> None:
+    from backend.admin.dashboard.catalog import GRID_COLUMNS, MAX_GRID_ROWS, _place_flow
+
+    placed = _place_flow(
+        [
+            ("attention_signals", 6, 3, {}),
+            ("recent_records", 6, 3, {"limit": 5}),
+        ]
+    )
+    assert [(item["x"], item["y"], item["w"], item["h"]) for item in placed] == [
+        (0, 0, 6, 3),
+        (6, 0, 6, 3),
+    ]
+    assert placed[0]["id"] == "default_attention_signals_1"
+    assert placed[1]["kind"] == "recent_records"
+    assert placed[1]["config"] == {"limit": 5}
+
+    with pytest.raises(ValueError, match=r"attention_signals \(13x3\)"):
+        _place_flow([("attention_signals", GRID_COLUMNS + 1, 3, {})])
+
+    with pytest.raises(ValueError, match=r"recent_records \(6x3\)"):
+        _place_flow(
+            [
+                ("attention_signals", GRID_COLUMNS, MAX_GRID_ROWS, {}),
+                ("recent_records", 6, 3, {}),
+            ]
+        )
