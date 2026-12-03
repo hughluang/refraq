@@ -285,6 +285,22 @@ describe("matchPath", () => {
     });
   });
 
+  it("admits Metadata service health for metadata or host readers", () => {
+    expect(matchPath("/console/services/metadata", CATALOG)).toEqual({
+      resource: "services",
+      action: "show",
+    });
+    expect(
+      evaluateCan(CATALOG, ["metadata:read"], "services", "show").can,
+    ).toBe(true);
+    expect(evaluateCan(CATALOG, ["host:read"], "services", "show").can).toBe(
+      true,
+    );
+    expect(evaluateCan(CATALOG, ["console:access"], "services", "show").can).toBe(
+      false,
+    );
+  });
+
   it("returns null for unregistered paths", () => {
     expect(matchPath("/console/unknown", CATALOG)).toBeNull();
     expect(matchPath("/console/sources/src_1/not-a-page", CATALOG)).toBeNull();

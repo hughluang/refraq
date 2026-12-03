@@ -439,7 +439,7 @@ EXPECTED_IDENTITIES = {
             "list": "/console/services",
             "create": None,
             "edit": None,
-            "show": None,
+            "show": "/console/services/metadata",
             "aliases": [],
         },
         "actions": {
@@ -447,7 +447,7 @@ EXPECTED_IDENTITIES = {
             "create": None,
             "edit": None,
             "delete": None,
-            "show": None,
+            "show": "metadata:read",
             "sample": None,
         },
     },

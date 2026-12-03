@@ -268,6 +268,8 @@ def test_metadata_signals_no_duplicate_with_service_health() -> None:
     )
     codes = {s["code"] for s in meta_sigs}
     assert "METADATA_SERVICE_HIGH_ERROR_RATE" in codes
+    titled = next(s for s in meta_sigs if s["code"] == "METADATA_SERVICE_HIGH_ERROR_RATE")
+    assert titled["title"] == "Metadata service error rate is high"
 
     ops_sigs = collect_service_health_signals(u, perms, prom=_FakeProm())  # type: ignore[arg-type]
     assert not any(s["id"].startswith("mcp_error_rate:metadata_mcp") for s in ops_sigs)

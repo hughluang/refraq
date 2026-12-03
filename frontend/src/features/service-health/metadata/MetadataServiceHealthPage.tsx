@@ -37,7 +37,7 @@ import { isSessionExpiredError } from "@/lib/api";
 function statusBadgeColor(status: MetadataServiceStatus): string {
   if (status === "unhealthy") return toneMantineColor("danger");
   if (status === "attention") return toneMantineColor("warning");
-  return toneMantineColor("info");
+  return "gray";
 }
 
 function formatP95(p95Ms: number | null): string {
@@ -201,6 +201,10 @@ export function MetadataServiceHealthPage() {
                     ? "warning"
                     : "neutral",
               },
+            ]}
+          />
+          <StatStrip
+            items={[
               {
                 id: "sloAtt",
                 label: t("services.metadata.metric.sloAttainment"),
@@ -346,7 +350,7 @@ export function MetadataServiceHealthPage() {
                   },
                   {
                     id: "up",
-                    label: "Prometheus up",
+                    label: t("services.metadata.dep.promUp"),
                     value: deps?.mcp_prom_up == null ? "—" : deps.mcp_prom_up ? "1" : "0",
                     tone: deps?.mcp_prom_up === false ? "danger" : "neutral",
                   },
