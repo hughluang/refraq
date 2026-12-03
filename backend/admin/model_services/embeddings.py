@@ -77,6 +77,8 @@ def embed_texts(
         raise ModelServiceClosed()
     if not runtime.url:
         raise ModelServiceEndpointMissing()
+    if runtime.processing_contract != CURRENT_PROCESSING_CONTRACT:
+        raise ModelServiceGenerationMismatch()
     if runtime.generation != expected_generation:
         raise ModelServiceGenerationMismatch()
     if (

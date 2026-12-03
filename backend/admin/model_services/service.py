@@ -149,30 +149,6 @@ def _begin_rebuild(
     return next_state
 
 
-def _ensure_processing_contract(
-    store: ModelServiceStore, state: PurposeState
-) -> PurposeState:
-    """Advance generation when the stored projection contract is not current.
-
-    Shipping the current contract does not call this path. A mismatch commits
-    the new generation before the Catalog enqueue, so a failed enqueue leaves
-    the rebuild owed to the existing schedule.
-    """
-    if state.processing_contract == CURRENT_PROCESSING_CONTRACT:
-        return state
-    next_state = replace(
-        state,
-        processing_contract=CURRENT_PROCESSING_CONTRACT,
-        ready=False,
-        generation=state.generation + 1,
-        control_revision=state.control_revision + 1,
-    )
-    store.save_purpose(next_state)
-    _owe_consumer_rebuilds()
-    _enqueue_consumer_rebuilds(actor_user_id="system", actor_token_id=None)
-    return next_state
-
-
 def _owe_consumer_rebuilds() -> None:
     """Commit both consumers' rebuild intent before either enqueue."""
 
@@ -209,9 +185,33 @@ def _enqueue_consumer_rebuilds(
     )
 
 
+def reconcile_embedding_processing_contract() -> PurposeState:
+    """Advance generation on API startup when the stored contract is stale.
+
+    Shipping the current contract does not call this path. A mismatch commits
+    the new generation before the Catalog enqueue, so a failed enqueue leaves
+    the rebuild owed to the existing schedule.
+    """
+    store = get_model_service_store()
+    state = store.get_purpose("embedding")
+    if state.processing_contract == CURRENT_PROCESSING_CONTRACT:
+        return state
+    next_state = replace(
+        state,
+        processing_contract=CURRENT_PROCESSING_CONTRACT,
+        ready=False,
+        generation=state.generation + 1,
+        control_revision=state.control_revision + 1,
+    )
+    store.save_purpose(next_state)
+    _owe_consumer_rebuilds()
+    _enqueue_consumer_rebuilds(actor_user_id="system", actor_token_id=None)
+    return next_state
+
+
 def get_embedding_runtime() -> EmbeddingRuntime | None:
     store = get_model_service_store()
-    state = _ensure_processing_contract(store, store.get_purpose("embedding"))
+    state = store.get_purpose("embedding")
     if not state.in_use_id:
         return None
     record = store.get(state.in_use_id)
@@ -228,6 +228,7 @@ def get_embedding_runtime() -> EmbeddingRuntime | None:
         ready=state.ready,
         generation=state.generation,
         control_revision=state.control_revision,
+        processing_contract=state.processing_contract,
     )
 
 

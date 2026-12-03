@@ -171,14 +171,19 @@ def test_current_processing_contract_does_not_advance_generation(monkeypatch) ->
 
 
 def test_processing_contract_change_advances_generation(monkeypatch) -> None:
-    from backend.admin.model_services import bind_catalog_embed_jobs, embed_texts, openai_compat
+    from backend.admin.model_services import (
+        bind_catalog_embed_jobs,
+        bind_entity_embed_jobs,
+        embed_texts,
+        openai_compat,
+        reconcile_embedding_processing_contract,
+    )
     from backend.admin.model_services.errors import ModelServiceGenerationMismatch
+    from backend.entity.embed_jobs import EntityEmbedJobs
     from backend.metadata.catalog_embed_jobs import CatalogEmbedJobs
-    from backend.tests.test_model_services import RecordingJobs
+    from backend.tests.test_model_services import RecordingEntityJobs, RecordingJobs
 
     _seed(generation=3, ready=True, processing_contract="legacy-pass-through")
-    jobs = RecordingJobs()
-    bind_catalog_embed_jobs(jobs)
     calls = {"n": 0}
 
     def _urlopen(_req: object, timeout: int = 0) -> _Body:
@@ -186,17 +191,35 @@ def test_processing_contract_change_advances_generation(monkeypatch) -> None:
         return _json_body([{"index": 0, "embedding": [0.1, 0.2]}])
 
     monkeypatch.setattr(openai_compat.urllib.request, "urlopen", _urlopen)
+
+    # Non-API processes (unbound ports) reject stale contract on read/embed without mutating state.
+    bind_catalog_embed_jobs(None)
+    bind_entity_embed_jobs(None)
     try:
         with pytest.raises(ModelServiceGenerationMismatch):
             embed_texts(["q"], expected_generation=3)
         assert calls["n"] == 0
+        unchanged = get_model_service_store().get_purpose("embedding")
+        assert unchanged.generation == 3
+        assert unchanged.ready is True
+        assert unchanged.processing_contract == "legacy-pass-through"
+
+        # API startup reconciles the contract, advances generation, and enqueues rebuilds.
+        jobs = RecordingJobs()
+        entity_jobs = RecordingEntityJobs()
+        bind_catalog_embed_jobs(jobs)
+        bind_entity_embed_jobs(entity_jobs)
+        reconcile_embedding_processing_contract()
+
         purpose = get_model_service_store().get_purpose("embedding")
         assert purpose.generation == 4
         assert purpose.ready is False
         assert purpose.processing_contract == "prefix-1024-l2-v1"
         assert len(jobs.triggered) == 1
+        assert len(entity_jobs.triggered) == 1
     finally:
         bind_catalog_embed_jobs(CatalogEmbedJobs())
+        bind_entity_embed_jobs(EntityEmbedJobs())
 
 
 def test_control_revision_change_during_call_returns_no_vectors(monkeypatch) -> None:

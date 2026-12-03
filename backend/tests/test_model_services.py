@@ -123,6 +123,7 @@ class RecordingEntityJobs(EntityEmbedJobsPort):
 
     def __init__(self) -> None:
         self._index = EntityIndexView()
+        self.triggered: list[dict[str, object]] = []
 
     def owns_schedule(self, key: str) -> bool:
         return False
@@ -130,6 +131,12 @@ class RecordingEntityJobs(EntityEmbedJobsPort):
     def trigger_run(
         self, *, actor_user_id: str, actor_token_id: str | None
     ) -> str:
+        self.triggered.append(
+            {
+                "actor_user_id": actor_user_id,
+                "actor_token_id": actor_token_id,
+            }
+        )
         return "job_entity_recorded"
 
     def has_active(self) -> bool:
@@ -232,6 +239,44 @@ def test_unbound_catalog_embed_port_fails() -> None:
             catalog_embed_jobs()
     finally:
         bind_catalog_embed_jobs(CatalogEmbedJobs())
+
+
+def test_embedding_configured_works_without_bound_ports_and_checks_generation(
+    client: TestClient,
+) -> None:
+    _login(client)
+    created = _create(client)
+    client.post(f"/model-services/{created['id']}/activate")
+    publish_catalog_readiness(
+        service_id=created["id"],
+        generation=1,
+        control_revision=1,
+        counts=EmbeddingRefreshCounts(),
+    )
+    set_embed_fn_for_tests(None)
+    bind_catalog_embed_jobs(None)
+    bind_entity_embed_jobs(None)
+    try:
+        assert embedding_configured() is True
+
+        # Generation mismatch in catalog_index_state falls back to lexical.
+        idx_store = get_catalog_index_store()
+        current_idx = idx_store.get()
+        idx_store.save(replace(current_idx, generation_last_swept=0))
+        assert embedding_configured() is False
+
+        idx_store.save(replace(current_idx, ready=False))
+        assert embedding_configured() is False
+
+        # Stale processing_contract falls back to lexical without mutating state or touching ports.
+        idx_store.save(current_idx)
+        purpose_store = get_model_service_store()
+        purpose = purpose_store.get_purpose("embedding")
+        purpose_store.save_purpose(replace(purpose, processing_contract="legacy-contract"))
+        assert embedding_configured() is False
+    finally:
+        bind_catalog_embed_jobs(CatalogEmbedJobs())
+        bind_entity_embed_jobs(EntityEmbedJobs())
 
 
 def test_publish_failure_does_not_mark_the_sweep_ready(

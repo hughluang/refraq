@@ -88,3 +88,4 @@ class EmbeddingRuntime:
     ready: bool
     generation: int
     control_revision: int = 0
+    processing_contract: str = CURRENT_PROCESSING_CONTRACT

@@ -49,6 +49,7 @@ from backend.admin.host.router import router as host_router
 from backend.admin.model_services import (
     bind_catalog_embed_jobs,
     bind_entity_embed_jobs,
+    reconcile_embedding_processing_contract,
 )
 from backend.admin.model_services.router import router as model_services_router
 from backend.admin.notifications.configuration import EgressPolicy
@@ -169,6 +170,7 @@ def _bootstrap_site(target_settings: Settings) -> None:
     ensure_system_schedules()
     ensure_catalog_embed_schedule()
     ensure_entity_embed_schedule()
+    reconcile_embedding_processing_contract()
     if os.getenv("REFRAQ_SKIP_SEED") == "1":
         return
     roles = get_role_store()
