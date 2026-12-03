@@ -6,7 +6,6 @@ import type {
   DashboardSignal,
   JobFacets,
   LayoutItem,
-  MetadataMcpHealth,
   SourceCollectionHealth,
   UserFacets,
 } from "./types";
@@ -32,10 +31,6 @@ export function fetchDashboardSignals(signal?: AbortSignal) {
     "/console/dashboard/signals",
     { signal },
   );
-}
-
-export function fetchMetadataMcpHealth(signal?: AbortSignal) {
-  return apiClient<MetadataMcpHealth>("/mcp/metadata/health", { signal });
 }
 
 export function fetchSourceCollectionHealth(

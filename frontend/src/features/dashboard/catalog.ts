@@ -4,6 +4,7 @@ import type { LayoutItem, WindowSpec } from "./types";
 
 export const CONFIGURABLE_KINDS = new Set([
   "entity_serving_health",
+  "metadata_mcp_health",
   "source_collection_health",
   "biz_entity_data",
   "biz_entity_changes",

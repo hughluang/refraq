@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 import threading
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from sqlalchemy import BigInteger, DateTime, Index, Integer, String, delete, select
 from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
@@ -340,9 +341,346 @@ def flush_call_usage() -> int:
         return 0
 
 
-def read_call_usage(*, surface: str, since: datetime) -> list[CallUsageRecord]:
-    """Read hourly call usage rows for a surface since the given instant."""
-    return get_call_usage_store().read(surface=surface, since=since)
+OutcomeClass = Literal["service", "caller"]
+
+
+@dataclass(frozen=True, slots=True)
+class HourlyUsagePoint:
+    hour: datetime
+    calls: int
+    errors: int
+    service_errors: int
+    caller_rejects: int
+
+
+@dataclass(frozen=True, slots=True)
+class TargetUsageSummary:
+    surface: str
+    target: str
+    calls: int
+    errors: int
+    service_errors: int
+    caller_rejects: int
+    error_rate: float
+    service_error_rate: float
+    caller_reject_rate: float
+    p95_ms: int | None
+    top_codes: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ActorUsage:
+    actor_key: str
+    user_id: str | None
+    pat_id: str | None
+    credential_kind: str | None
+    calls: int
+    errors: int
+    service_errors: int
+    caller_rejects: int
+
+
+@dataclass(frozen=True, slots=True)
+class RedactedActorUsage:
+    actor_key: str
+    user_id: str | None
+    user_label: str | None
+    pat_id: str | None
+    credential_kind: str | None
+    calls: int
+    errors: int
+    service_errors: int
+    caller_rejects: int
+    anonymized: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CallUsageSummary:
+    total: int
+    errors: int
+    service_errors: int
+    caller_rejects: int
+    p95_ms: int | None
+    hourly: tuple[HourlyUsagePoint, ...]
+    by_target: tuple[TargetUsageSummary, ...]
+    codes: tuple[tuple[str, int], ...]
+    actors: tuple[ActorUsage, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SloReading:
+    availability_target: float
+    latency_target_ms: int
+    attainment: float | None
+    error_budget_remaining: float
+    budget_exhausted: bool
+    latency_compliant: bool | None
+
+
+def summarize_call_usage(
+    surface: str | Mapping[str, Collection[str] | None],
+    since: datetime,
+    *,
+    targets: Collection[str] | None = None,
+    classify: Callable[[str], OutcomeClass] | None = None,
+    until: datetime | None = None,
+) -> CallUsageSummary:
+    """Aggregate call_usage_hourly rows into totals, P95, zero-filled hourly series, targets, codes, and actors."""
+    surface_filters: dict[str, set[str] | None]
+    if isinstance(surface, str):
+        surface_filters = {surface: set(targets) if targets is not None else None}
+    else:
+        surface_filters = {
+            surf: set(tgt) if tgt is not None else None
+            for surf, tgt in surface.items()
+        }
+
+    end_ts = until or utc_now()
+    start_hour = _truncate_hour(since)
+    end_hour = _truncate_hour(end_ts)
+
+    rows: list[CallUsageRecord] = []
+    for surf in surface_filters:
+        rows.extend(get_call_usage_store().read(surface=surf, since=since))
+
+    total = 0
+    errors = 0
+    service_errors = 0
+    caller_rejects = 0
+    overall_buckets = [0] * _NUM_BUCKETS
+
+    hourly_map: dict[datetime, list[int]] = {}
+    target_acc: dict[tuple[str, str], dict[str, Any]] = {}
+    code_map: dict[str, int] = {}
+    actor_map: dict[tuple[str | None, str | None, str | None], list[int]] = {}
+
+    for row in rows:
+        allowed_targets = surface_filters.get(row.surface)
+        if allowed_targets is not None and row.target not in allowed_targets:
+            continue
+
+        c_cnt = row.call_count
+        e_cnt = row.error_count
+        if e_cnt > 0:
+            outcome_cls: OutcomeClass = classify(row.outcome) if classify is not None else "service"
+            svc_e = e_cnt if outcome_cls == "service" else 0
+            cal_e = e_cnt if outcome_cls == "caller" else 0
+        else:
+            svc_e = 0
+            cal_e = 0
+
+        total += c_cnt
+        errors += e_cnt
+        service_errors += svc_e
+        caller_rejects += cal_e
+        for i in range(min(_NUM_BUCKETS, len(row.duration_buckets))):
+            overall_buckets[i] += row.duration_buckets[i]
+
+        row_hour = _truncate_hour(row.hour)
+        h_entry = hourly_map.setdefault(row_hour, [0, 0, 0, 0])
+        h_entry[0] += c_cnt
+        h_entry[1] += e_cnt
+        h_entry[2] += svc_e
+        h_entry[3] += cal_e
+
+        t_key = (row.surface, row.target)
+        t_entry = target_acc.setdefault(
+            t_key,
+            {
+                "calls": 0,
+                "errors": 0,
+                "service_errors": 0,
+                "caller_rejects": 0,
+                "buckets": [0] * _NUM_BUCKETS,
+                "codes": {},
+            },
+        )
+        t_entry["calls"] += c_cnt
+        t_entry["errors"] += e_cnt
+        t_entry["service_errors"] += svc_e
+        t_entry["caller_rejects"] += cal_e
+        for i in range(min(_NUM_BUCKETS, len(row.duration_buckets))):
+            t_entry["buckets"][i] += row.duration_buckets[i]
+
+        if e_cnt > 0:
+            code_map[row.outcome] = code_map.get(row.outcome, 0) + e_cnt
+            t_entry["codes"][row.outcome] = t_entry["codes"].get(row.outcome, 0) + e_cnt
+
+        a_key = (row.credential_kind, row.actor_token_id, row.user_id)
+        a_entry = actor_map.setdefault(a_key, [0, 0, 0, 0])
+        a_entry[0] += c_cnt
+        a_entry[1] += e_cnt
+        a_entry[2] += svc_e
+        a_entry[3] += cal_e
+
+    hourly: list[HourlyUsagePoint] = []
+    cur = start_hour
+    while cur <= end_hour:
+        vals = hourly_map.get(cur, [0, 0, 0, 0])
+        hourly.append(
+            HourlyUsagePoint(
+                hour=cur,
+                calls=vals[0],
+                errors=vals[1],
+                service_errors=vals[2],
+                caller_rejects=vals[3],
+            )
+        )
+        cur += timedelta(hours=1)
+
+    by_target: list[TargetUsageSummary] = []
+    for (surf, tgt), td in sorted(
+        target_acc.items(), key=lambda kv: kv[1]["calls"], reverse=True
+    ):
+        tc = td["calls"]
+        te = td["errors"]
+        tse = td["service_errors"]
+        tcr = td["caller_rejects"]
+        top_c = tuple(
+            sorted(td["codes"].items(), key=lambda kv: kv[1], reverse=True)[:5]
+        )
+        by_target.append(
+            TargetUsageSummary(
+                surface=surf,
+                target=tgt,
+                calls=tc,
+                errors=te,
+                service_errors=tse,
+                caller_rejects=tcr,
+                error_rate=round(te / tc, 4) if tc > 0 else 0.0,
+                service_error_rate=round(tse / tc, 4) if tc > 0 else 0.0,
+                caller_reject_rate=round(tcr / tc, 4) if tc > 0 else 0.0,
+                p95_ms=estimate_p95_from_buckets(td["buckets"]),
+                top_codes=top_c,
+            )
+        )
+
+    codes = tuple(sorted(code_map.items(), key=lambda kv: kv[1], reverse=True))
+    actors = tuple(
+        ActorUsage(
+            actor_key=f"{cred or ''}:{tok or ''}:{uid or ''}",
+            user_id=uid,
+            pat_id=tok,
+            credential_kind=cred,
+            calls=vals[0],
+            errors=vals[1],
+            service_errors=vals[2],
+            caller_rejects=vals[3],
+        )
+        for (cred, tok, uid), vals in sorted(
+            actor_map.items(), key=lambda kv: kv[1][0], reverse=True
+        )
+    )
+
+    return CallUsageSummary(
+        total=total,
+        errors=errors,
+        service_errors=service_errors,
+        caller_rejects=caller_rejects,
+        p95_ms=estimate_p95_from_buckets(overall_buckets),
+        hourly=tuple(hourly),
+        by_target=tuple(by_target),
+        codes=codes,
+        actors=actors,
+    )
+
+
+def slo_attainment(
+    summary: CallUsageSummary,
+    *,
+    availability_target: float,
+    latency_target_ms: int,
+) -> SloReading:
+    """Compute SLO availability attainment, remaining error budget, and latency compliance."""
+    latency_compliant: bool | None = (
+        summary.p95_ms <= latency_target_ms if summary.p95_ms is not None else None
+    )
+    if summary.total <= 0:
+        return SloReading(
+            availability_target=availability_target,
+            latency_target_ms=latency_target_ms,
+            attainment=None,
+            error_budget_remaining=1.0,
+            budget_exhausted=False,
+            latency_compliant=latency_compliant,
+        )
+
+    actual_error_rate = summary.service_errors / summary.total
+    attainment = round(max(0.0, 1.0 - actual_error_rate), 6)
+    allowed_error_rate = max(0.0, 1.0 - availability_target)
+    if allowed_error_rate <= 0.0:
+        remaining = 0.0 if summary.service_errors > 0 else 1.0
+        exhausted = summary.service_errors > 0
+    else:
+        remaining = round(max(0.0, 1.0 - (actual_error_rate / allowed_error_rate)), 4)
+        exhausted = actual_error_rate > allowed_error_rate
+
+    return SloReading(
+        availability_target=availability_target,
+        latency_target_ms=latency_target_ms,
+        attainment=attainment,
+        error_budget_remaining=remaining,
+        budget_exhausted=exhausted,
+        latency_compliant=latency_compliant,
+    )
+
+
+def _extract_label(lbl: object, fallback: str | None) -> str | None:
+    if lbl is None:
+        return fallback
+    if isinstance(lbl, str):
+        return lbl
+    val = getattr(lbl, "display_name", None) or getattr(lbl, "account", None) or fallback
+    return str(val) if val is not None else None
+
+
+def redact_actors(
+    actors: Sequence[ActorUsage],
+    *,
+    reveal: bool,
+    label_lookup: Callable[[list[str]], Mapping[str, object]] | None = None,
+) -> tuple[RedactedActorUsage, ...]:
+    """Redact actor identities unless ``reveal`` is True."""
+    if not reveal:
+        return tuple(
+            RedactedActorUsage(
+                actor_key=f"actor_{idx + 1}",
+                user_id=None,
+                user_label=f"Consumer #{idx + 1}",
+                pat_id=None,
+                credential_kind=actor.credential_kind,
+                calls=actor.calls,
+                errors=actor.errors,
+                service_errors=actor.service_errors,
+                caller_rejects=actor.caller_rejects,
+                anonymized=True,
+            )
+            for idx, actor in enumerate(actors)
+        )
+
+    labels: Mapping[str, object] = {}
+    if label_lookup is not None and actors:
+        uids = [a.user_id for a in actors if a.user_id]
+        if uids:
+            labels = label_lookup(uids)
+
+    return tuple(
+        RedactedActorUsage(
+            actor_key=actor.actor_key,
+            user_id=actor.user_id,
+            user_label=_extract_label(labels.get(actor.user_id), actor.user_id)
+            if actor.user_id
+            else None,
+            pat_id=actor.pat_id,
+            credential_kind=actor.credential_kind,
+            calls=actor.calls,
+            errors=actor.errors,
+            service_errors=actor.service_errors,
+            caller_rejects=actor.caller_rejects,
+            anonymized=False,
+        )
+        for actor in actors
+    )
 
 
 def purge_expired_call_usage(now: datetime | None = None) -> int:

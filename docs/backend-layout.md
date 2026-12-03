@@ -102,7 +102,7 @@ Each **platform kernel / platform primitive / product domain** package has an ex
 | `backend.admin.model_services` | Shared embedding call and Model Service snapshot for Catalog Search and Entity semantic search (`embed_texts`, `get_embedding_runtime`, `mark_embedding_ready`, bind of the catalog-embed and entity-embed job ports). `embed_texts(texts, *, expected_generation, expected_control_revision=None)` does not return credentials. Processing contract `prefix-1024-l2-v1` |
 | `backend.admin.subjects` | Subject resolution for Entity access: a User's group ids and effective Subject Attribute values, the Subject Attribute definition catalog, User Group and User existence for subject pickers; bind of the dictionary-code validation port (composition injects the adapter so `admin` never imports `entity`). HTTP router mounted by `main` |
 | `backend.admin.host` | Host occupancy read (`GET /host`): Prometheus query and series mapping for the Operations host screen. Mounted by `main`. This read is the series store. It is not the unpublished process `/metrics` endpoint and does not return process-capacity gauges |
-| `backend.admin.service_health` | Service Health telemetry (`service_events` store, 7-day purge, `usage.py` Call Usage Ledger, `liveness.py` process liveness helper, Prometheus + event aggregation, attention signal provider, and `/console/service-*` HTTP routes). Mounted by `main`; composition binds the `entity_access_logs` correlation port |
+| `backend.admin.service_health` | Service Health telemetry (`service_events` store, 7-day purge, `usage.py` Call Usage Ledger with `summarize_call_usage` / `slo_attainment` / `redact_actors`, `liveness.py` `AdminProcessLiveness.probe`, Prometheus + event aggregation, attention signal provider, and `/console/service-*` HTTP routes). Mounted by `main`; composition binds the `entity_access_logs` correlation port |
 | `backend.admin.dashboard` | Console home 12-column free-grid layout catalog, RBAC filter, geometry/config validator, `user_dashboard_layouts` store, and cross-package signal port (`dashboard_composition.py` binds domain signal readers at startup) |
 | `backend.admin.system_parameters` | System Parameter mechanism (registry, occupy, `read_stored_parameter` / `resolve_int`, store reset). Does not name domain knobs |
 | `backend.admin.parameters` | Admin-owned parameter specs and typed accessors |
@@ -138,7 +138,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.metadata.mcp_catalog` | MCP tool catalog (name / Permission / description) shared by HTTP and `tools/list` |
 | `backend.metadata.mcp_server` | MCP tool host (stdio / in-process handlers). The stdio process entry assembles System Parameters |
 | `backend.metadata.mcp_http` | Product Streamable HTTP process entry; assembles System Parameters |
-| `backend.metadata.mcp_health` | Read-only Metadata MCP health summary (`GET /mcp/metadata/health`) and dashboard signal adapter |
+| `backend.metadata.service_health` | Read-only Metadata external service health summary (`GET /metadata/service-health`) and dashboard signal adapter |
 | `backend.metadata.collection_health` | Read-only Source collection health summary (`GET /sources/collection-health`) and dashboard signal adapter |
 | `backend.metadata.tasks` | Job kind handler dispatch (`run_job`); discovered by `worker` |
 | `backend.metadata.routers.*` | Domain use-case HTTP; mounted by `main` |

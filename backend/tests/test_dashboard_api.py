@@ -51,7 +51,7 @@ def test_default_layout_validation_rbac_crop_and_reset() -> None:
     assert "entity_serving_health" in kinds
     assert "source_collection_health" in kinds
     assert "metadata_mcp_health" in kinds
-    assert len(body["catalog"]) == 14
+    assert len(body["catalog"]) == 15
 
     # Overlapping items -> 422
     bad_overlap = client.put(

@@ -112,7 +112,7 @@ export function WidgetConfigModal({
     const put = (key: string, value: string) => {
       if (value.trim()) config[key] = value.trim();
     };
-    if (kind === "entity_serving_health" || kind === "ops_service_health") config.window = draft.window === "24h" ? "24h" : "1h";
+    if (kind === "entity_serving_health" || kind === "ops_service_health" || kind === "metadata_mcp_health") config.window = draft.window === "24h" ? "24h" : "1h";
     if (kind === "ops_mirror_replication") {
       config.window = draft.window === "24h" || draft.window === "6h" ? draft.window : "1h";
       put("source_id", draft.source_id);
@@ -172,7 +172,7 @@ export function WidgetConfigModal({
       onSubmit={apply}
     >
       <Stack gap="sm">
-        {kind === "entity_serving_health" || kind === "ops_service_health" || kind === "ops_mirror_replication" ? (
+        {kind === "entity_serving_health" || kind === "ops_service_health" || kind === "metadata_mcp_health" || kind === "ops_mirror_replication" ? (
           <Select
             label={t("dashboard.edit.field.window")}
             value={draft.window}

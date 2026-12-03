@@ -43,33 +43,6 @@ export type DashboardSignal = {
   occurred_at: string | null;
 };
 
-export type MetadataMcpHealth = {
-  endpoint_status: "ready" | "unreachable" | "in_process";
-  tool_surface: {
-    total: number;
-    read_tools: number;
-    write_tools: number;
-    query_tools: number;
-    active_pat_count: number;
-  };
-  search: {
-    mode: "vector" | "lexical";
-    index_ready: boolean;
-    objects_written: number;
-    objects_failed: number;
-    rebuild_owed: boolean;
-    failure_summary: string | null;
-  };
-  activity: {
-    catalog_scoped: boolean;
-    semantics_changes_24h: number;
-    semantics_changes_7d: number;
-    join_changes_7d: number;
-    mcp_join_changes_7d: number;
-    open_questions_objects: number;
-  };
-};
-
 export type SourceCollectionHealth = {
   summary: {
     visible_sources: number;

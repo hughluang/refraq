@@ -1,4 +1,4 @@
-"""Smoke tests for GET /users/facets, GET /jobs/facets, /entities/monitoring, /mcp/metadata/health, and /sources/collection-health."""
+"""Smoke tests for GET /users/facets, GET /jobs/facets, /entities/monitoring, /metadata/service-health, and /sources/collection-health."""
 
 from __future__ import annotations
 
@@ -221,12 +221,12 @@ def test_metadata_mcp_and_source_collection_health() -> None:
         error_summary="missing secret",
     )
 
-    mcp_resp = client.get("/mcp/metadata/health")
+    mcp_resp = client.get("/metadata/service-health?window=1h")
     assert mcp_resp.status_code == 200
     mcp_body = mcp_resp.json()
-    assert mcp_body["endpoint_status"] == "in_process"
-    assert mcp_body["search"]["mode"] == "lexical"
-    assert mcp_body["tool_surface"]["total"] > 0
+    assert mcp_body["dependencies"]["mcp_probe_status"] == "in_process"
+    assert mcp_body["dependencies"]["index"]["search_mode"] == "lexical"
+    assert len(mcp_body["capabilities"]) == 5
 
     col_resp = client.get("/sources/collection-health")
     assert col_resp.status_code == 200

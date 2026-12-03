@@ -250,7 +250,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
 - Requires: authenticated User (Session or User PAT), `console:access`, and `dashboard:read`.
 - Supported window `kind` catalog (15 kinds):
   - `entity_serving_health` (single instance; `entity:read | entity:access_manage | entity:data_read`; config `{ "window": "1h" | "24h" }`)
-  - `metadata_mcp_health` (single instance; `console:access`)
+  - `metadata_mcp_health` (single instance; `metadata:read | host:read`; config `{ "window"?: "1h" | "24h" }`; links to `/console/services/metadata`)
   - `source_collection_health` (multi-instance; `sources:read | sources:access_manage | metadata:read`; config `{ "source_id"?: string }`)
   - `attention_signals` (single instance; `dashboard:read`)
   - `recent_records` (single instance; `dashboard:read`)

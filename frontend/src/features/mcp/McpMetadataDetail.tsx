@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Stack, Text } from "@mantine/core";
+import { Button, Group, Stack, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 
 import { FormSection } from "@/components/form/FormSection";
@@ -17,7 +17,20 @@ export function McpMetadataDetail() {
   return (
     <PageChrome title={t("mcp.metadata.title")} breadcrumbLabel={t("mcp.metadata.title")}
       description={t("mcp.metadata.description")}
-      actions={<HeaderActions navigation={<Button component={ConsoleLink} href="/console/mcp" size="sm" variant="default">{t("mcp.back")}</Button>} />}>
+      actions={
+        <HeaderActions
+          navigation={
+            <Group gap="xs">
+              <Button component={ConsoleLink} href="/console/services/metadata" size="sm" variant="default">
+                {t("services.metadata.title")}
+              </Button>
+              <Button component={ConsoleLink} href="/console/mcp" size="sm" variant="default">
+                {t("mcp.back")}
+              </Button>
+            </Group>
+          }
+        />
+      }>
       <Stack gap="xl" miw={0}>
         <McpClientConfiguration publicPath={METADATA_MCP_PUBLIC_PATH} />
         <FormSection title={t("mcp.pat.title")} columns={1}>

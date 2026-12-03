@@ -22,6 +22,7 @@ import { presentProblemNotification } from "@/components/feedback/presentProblem
 import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { SectionHeader } from "@/components/layout/SectionHeader";
+import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { StatStrip, TrendChart } from "@/components/observation";
 import {
   listServiceEvents,
@@ -146,6 +147,11 @@ export function ServiceHealthPage() {
       description={t("services.subtitle")}
       actions={
         <HeaderActions
+          navigation={
+            <Button component={ConsoleLink} href="/console/services/metadata" size="sm" variant="default">
+              {t("services.metadata.title")}
+            </Button>
+          }
           standard={
             <Group gap="xs">
               <NativeSelect

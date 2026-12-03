@@ -22,6 +22,14 @@ class ProcessLivenessSnapshot:
     prom_up: bool | None = None
     loop_lag_seconds: float | None = None
 
+    @property
+    def inconsistent(self) -> bool:
+        if self.probe_status == "unreachable" and self.prom_up is True:
+            return True
+        if self.probe_status == "ready" and self.prom_up is False:
+            return True
+        return False
+
 
 def _probe_readyz(host: str, port: int) -> Literal["ready", "unreachable"]:
     url = f"http://{host}:{port}/readyz"
@@ -36,7 +44,7 @@ def _probe_readyz(host: str, port: int) -> Literal["ready", "unreachable"]:
     return "unreachable"
 
 
-def _read_prom_entity_mcp() -> tuple[bool | None, float | None]:
+def _read_prom_process(process: Literal["mcp", "entity_mcp"]) -> tuple[bool | None, float | None]:
     base_url = get_settings().refraq_prometheus_url
     if not base_url:
         return None, None
@@ -48,10 +56,10 @@ def _read_prom_entity_mcp() -> tuple[bool | None, float | None]:
         ) as client:
             prom = PrometheusRead(client, base_url)
             up_res = prom.query_instant(
-                'up{job="refraq_app",process="entity_mcp"}', time=end_unix
+                f'up{{job="refraq_app",process="{process}"}}', time=end_unix
             )
             lag_res = prom.query_instant(
-                'refraq_event_loop_lag_seconds{job="refraq_app",process="entity_mcp"}',
+                f'refraq_event_loop_lag_seconds{{job="refraq_app",process="{process}"}}',
                 time=end_unix,
             )
     except (HostSeriesUnavailable, httpx.HTTPError):
@@ -81,16 +89,20 @@ def _read_prom_entity_mcp() -> tuple[bool | None, float | None]:
 
 
 class AdminProcessLiveness:
-    """Checks Entity MCP /readyz and Prometheus up{process='entity_mcp'}."""
+    """Checks MCP /readyz and Prometheus up{process=...}."""
 
-    def entity_mcp(self) -> ProcessLivenessSnapshot:
+    def probe(self, process: Literal["mcp", "entity_mcp"]) -> ProcessLivenessSnapshot:
         settings = get_settings()
         if settings.store_backend == "memory":
             return ProcessLivenessSnapshot(probe_status="in_process")
-        host = settings.refraq_entity_mcp_host
-        port = settings.refraq_entity_mcp_port
+        if process == "mcp":
+            host = settings.refraq_mcp_host
+            port = settings.refraq_mcp_port
+        else:
+            host = settings.refraq_entity_mcp_host
+            port = settings.refraq_entity_mcp_port
         probe_status = _probe_readyz(host, port)
-        prom_up, loop_lag = _read_prom_entity_mcp()
+        prom_up, loop_lag = _read_prom_process(process)
         return ProcessLivenessSnapshot(
             probe_status=probe_status,
             probe_target=f"{host}:{port}",
