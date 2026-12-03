@@ -307,8 +307,8 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
     if any(p in perm_set for p in ("sources:read", "sources:access_manage", "metadata:read")):
         entries.append(("source_collection_health", 6, 4, {}))
 
-    if "console:access" in perm_set:
-        entries.append(("metadata_mcp_health", 6, 4, {}))
+    if any(p in perm_set for p in ("metadata:read", "host:read")):
+        entries.append(("metadata_mcp_health", 6, 4, {"window": "1h"}))
 
     if "channel:read" in perm_set:
         entries.append(("biz_channels_overview", 6, 3, {}))
