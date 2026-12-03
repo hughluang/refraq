@@ -97,6 +97,7 @@ export function ConsoleDashboardPage() {
     if (!spec.allow_multiple && draft.some((item) => item.kind === kind)) return;
     if (draft.length >= 24) return;
     const slot = findFirstFreeSlot(draft, spec.default_w, spec.default_h);
+    if (!slot) return;
     const created: LayoutItem = {
       id: newWidgetId(),
       kind,

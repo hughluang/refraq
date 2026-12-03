@@ -1,4 +1,5 @@
 export const GRID_COLS = 12;
+export const GRID_MAX_ROWS = 192;
 
 export type GridBounds = {
   minW: number;
@@ -43,7 +44,7 @@ export function clampRect<T extends GridRect>(
   );
   const h = Math.max(bounds.minH, Math.min(bounds.maxH, Math.round(item.h)));
   const x = Math.max(0, Math.min(GRID_COLS - w, Math.round(item.x)));
-  const y = Math.max(0, Math.round(item.y));
+  const y = Math.max(0, Math.min(GRID_MAX_ROWS - h, Math.round(item.y)));
   return { ...item, x, y, w, h };
 }
 
@@ -104,11 +105,11 @@ export function findFirstFreeSlot(
   items: readonly GridRect[],
   w: number,
   h: number,
-): { x: number; y: number } {
+): { x: number; y: number } | null {
   const clampedW = Math.max(1, Math.min(GRID_COLS, w));
-  const maxY = items.reduce((acc, item) => Math.max(acc, item.y + item.h), 0);
+  const maxStartY = GRID_MAX_ROWS - h;
 
-  for (let y = 0; y <= maxY + 1; y += 1) {
+  for (let y = 0; y <= maxStartY; y += 1) {
     for (let x = 0; x <= GRID_COLS - clampedW; x += 1) {
       const probe: GridRect = { id: "__probe__", x, y, w: clampedW, h };
       if (!items.some((item) => overlaps(probe, item))) {
@@ -116,7 +117,7 @@ export function findFirstFreeSlot(
       }
     }
   }
-  return { x: 0, y: maxY };
+  return null;
 }
 
 export type KeyboardMode = "move" | "resize";

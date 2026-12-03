@@ -2,10 +2,11 @@
 
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GRID_MAX_ROWS } from "@/features/dashboard/grid/gridMath";
 import { clearRecents, rememberRecent } from "@/lib/recents";
 import {
   resetSessionStoreForTests,
@@ -233,5 +234,56 @@ describe("console dashboard home", () => {
     expect(screen.getByRole("button", { name: "Customize" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save layout" })).toBeNull();
     expect(await screen.findByText("Nothing needs attention")).toBeTruthy();
+  });
+
+  it("disables adding a window when the canvas has no free slot", async () => {
+    const multi = {
+      kind: "biz_entity_data",
+      category: "business",
+      title_key: "dashboard.widgets.biz_entity_data.title",
+      description_key: "dashboard.widgets.biz_entity_data.desc",
+      allow_multiple: true,
+      default_w: 6,
+      default_h: 4,
+      min_w: 3,
+      min_h: 2,
+      max_w: 12,
+      max_h: 8,
+    };
+
+    fetchDashboardLayout.mockResolvedValue({
+      ...LAYOUT,
+      items: [
+        {
+          id: "full",
+          kind: "attention_signals",
+          x: 0,
+          y: 0,
+          w: 12,
+          h: GRID_MAX_ROWS,
+          config: {},
+        },
+      ],
+      catalog: [multi],
+    });
+    await renderHome();
+    fireEvent.click(await screen.findByRole("button", { name: "Customize" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add window" }));
+    const fullDialog = await screen.findByRole("dialog");
+    const blockedAdd = within(fullDialog).getByRole("button", { name: "Add window" });
+    expect((blockedAdd as HTMLButtonElement).disabled).toBe(true);
+
+    cleanup();
+    fetchDashboardLayout.mockResolvedValue({
+      ...LAYOUT,
+      items: [],
+      catalog: [multi],
+    });
+    await renderHome();
+    fireEvent.click(await screen.findByRole("button", { name: "Customize" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add window" }));
+    const openDialog = await screen.findByRole("dialog");
+    const freeAdd = within(openDialog).getByRole("button", { name: "Add window" });
+    expect((freeAdd as HTMLButtonElement).disabled).toBe(false);
   });
 });
