@@ -7,7 +7,7 @@ from typing import Any
 
 from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
-from backend.admin.service_health import estimate_p95_from_buckets, read_call_usage
+from backend.admin.service_health import redact_actors, summarize_call_usage
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import apply_offset_page
@@ -528,92 +528,49 @@ def assess_entity_mcp(
     now = utc_now()
     since = now - _window_delta(window)
     liveness = read_entity_mcp_liveness()
-    usage_rows = read_call_usage(surface="entity_mcp", since=since)
+    usage = summarize_call_usage("entity_mcp", since, until=now)
 
-    total_calls = 0
-    error_calls = 0
-    overall_buckets = [0] * 10
-    tool_acc: dict[str, dict[str, Any]] = {}
-    rej_map: dict[str, int] = {}
-    client_map: dict[tuple[str | None, str | None, str | None], list[int]] = {}
     sql_calls = 0
-    sql_invalid_calls = 0
     validate_calls = 0
-
-    for row in usage_rows:
-        total_calls += row.call_count
-        error_calls += row.error_count
-        for i in range(min(10, len(row.duration_buckets))):
-            overall_buckets[i] += row.duration_buckets[i]
-
-        t_entry = tool_acc.setdefault(
-            row.target,
-            {"calls": 0, "errors": 0, "buckets": [0] * 10, "codes": {}},
-        )
-        t_entry["calls"] += row.call_count
-        t_entry["errors"] += row.error_count
-        for i in range(min(10, len(row.duration_buckets))):
-            t_entry["buckets"][i] += row.duration_buckets[i]
-        if row.outcome not in ("ok", "OK"):
-            t_entry["codes"][row.outcome] = t_entry["codes"].get(row.outcome, 0) + row.call_count
-            rej_map[row.outcome] = rej_map.get(row.outcome, 0) + row.call_count
-
-        if row.target == "run_sql":
-            sql_calls += row.call_count
-        elif row.target == "validate_sql":
-            validate_calls += row.call_count
-        if row.outcome == "ENTITY_SQL_INVALID":
-            sql_invalid_calls += row.call_count
-
-        ck = (row.credential_kind, row.actor_token_id, row.user_id)
-        ce = client_map.setdefault(ck, [0, 0])
-        ce[0] += row.call_count
-        ce[1] += row.error_count
-
     tools: list[McpToolMetric] = []
-    for tool_name, td in sorted(tool_acc.items(), key=lambda kv: kv[1]["calls"], reverse=True):
-        c_cnt = td["calls"]
-        e_cnt = td["errors"]
-        top_c = tuple(
-            CodeBreakdown(code=k, count=v)
-            for k, v in sorted(td["codes"].items(), key=lambda kv: kv[1], reverse=True)[:5]
-        )
+    for t in usage.by_target:
+        if t.target == "run_sql":
+            sql_calls += t.calls
+        elif t.target == "validate_sql":
+            validate_calls += t.calls
         tools.append(
             McpToolMetric(
-                tool=tool_name,
-                calls=c_cnt,
-                errors=e_cnt,
-                error_rate=round(e_cnt / c_cnt, 4) if c_cnt > 0 else 0.0,
-                p95_ms=estimate_p95_from_buckets(td["buckets"]),
-                top_codes=top_c,
+                tool=t.target,
+                calls=t.calls,
+                errors=t.errors,
+                error_rate=t.error_rate,
+                p95_ms=t.p95_ms,
+                top_codes=tuple(CodeBreakdown(code=k, count=v) for k, v in t.top_codes),
             )
         )
 
-    rejections = tuple(
-        CodeBreakdown(code=k, count=v)
-        for k, v in sorted(rej_map.items(), key=lambda kv: kv[1], reverse=True)[:12]
-    )
+    code_map = dict(usage.codes)
+    sql_invalid_calls = code_map.get("ENTITY_SQL_INVALID", 0)
+    rejections = tuple(CodeBreakdown(code=k, count=v) for k, v in usage.codes[:12])
 
-    sorted_clients = sorted(client_map.items(), key=lambda kv: kv[1][0], reverse=True)[:20]
-    labels: dict[str, object] = {}
-    if viewer.can_see_identities and sorted_clients:
-        uids = [k[2] for k, _ in sorted_clients if k[2]]
-        if uids:
-            labels = user_labels(uids)
-    clients: list[ConsumerUsageRow] = []
-    for idx, ((cred, tok, uid), vals) in enumerate(sorted_clients):
-        raw = ConsumerUsageRow(
-            actor_key=f"{cred or ''}:{tok or ''}:{uid or ''}",
-            user_id=uid,
-            user_label=_label_text(labels.get(uid), uid) if uid else None,
-            pat_id=tok,
-            credential_kind=cred,
-            calls=vals[0],
-            errors=vals[1],
+    clients = tuple(
+        ConsumerUsageRow(
+            actor_key=a.actor_key,
+            user_id=a.user_id,
+            user_label=a.user_label,
+            pat_id=a.pat_id,
+            credential_kind=a.credential_kind,
+            calls=a.calls,
+            errors=a.errors,
             rows_read=0,
-            anonymized=False,
+            anonymized=a.anonymized,
         )
-        clients.append(redact_consumer(raw, can_see_identities=viewer.can_see_identities, index=idx))
+        for a in redact_actors(
+            usage.actors[:20],
+            reveal=viewer.can_see_identities,
+            label_lookup=user_labels,
+        )
+    )
 
     # Entity-level MCP usage & SQL digests from entity_access_logs (scoped to visible entities)
     entity_ids = sorted(viewer.visible_entity_ids)
@@ -671,7 +628,7 @@ def assess_entity_mcp(
         if status != "unhealthy":
             status = "attention"
         reasons.append("MCP_SQL_INVALID_HIGH")
-    if any(code in MCP_ADMISSION_CODES for code in rej_map):
+    if any(code in MCP_ADMISSION_CODES for code, _ in usage.codes):
         if status != "unhealthy":
             status = "attention"
         reasons.append("MCP_ADMISSION_REJECTS")
@@ -686,12 +643,12 @@ def assess_entity_mcp(
         inconsistent=liveness.inconsistent,
         loop_lag_seconds=liveness.loop_lag_seconds,
         tools_list_ttl_ms=TOOLS_LIST_TTL_MS,
-        total_calls=total_calls,
-        error_calls=error_calls,
-        p95_ms=estimate_p95_from_buckets(overall_buckets),
+        total_calls=usage.total,
+        error_calls=usage.errors,
+        p95_ms=usage.p95_ms,
         tools=tuple(tools),
         rejections=rejections,
-        clients=tuple(clients),
+        clients=clients,
         sql_run_count=sql_calls,
         sql_digests=sql_digests,
         entities=entities,

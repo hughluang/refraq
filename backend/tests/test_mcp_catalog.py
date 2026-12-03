@@ -342,3 +342,35 @@ def _jsonrpc_result(response: object) -> dict:
     if "error" in body:
         raise AssertionError(body)
     return body["result"]
+
+
+def test_mcp_catalog_capabilities_and_http_routes_no_drift() -> None:
+    from backend.metadata.mcp_catalog import (
+        CAPABILITY_ORDER,
+        HTTP_CAPABILITIES,
+        classify_outcome,
+    )
+
+    valid_caps = set(CAPABILITY_ORDER)
+    assert len(MCP_TOOLS) > 0
+    for spec in MCP_TOOLS:
+        assert spec.capability in valid_caps
+
+    from backend.metadata.routers.catalog import router as catalog_router
+    from backend.metadata.routers.query import router as query_router
+
+    router_paths = {
+        getattr(route, "path", None)
+        for route in (*catalog_router.routes, *query_router.routes)
+    }
+    for template, cap in HTTP_CAPABILITIES.items():
+        assert cap in valid_caps
+        assert template in router_paths, f"Missing route template in metadata routers: {template}"
+
+    assert classify_outcome("AUTH_FORBIDDEN") == "caller"
+    assert classify_outcome("CATALOG_OBJECT_NOT_FOUND") == "caller"
+    assert classify_outcome("QUERY_NOT_READONLY") == "caller"
+    assert classify_outcome("SEMANTIC_COLUMN_UNKNOWN") == "caller"
+    assert classify_outcome("PLATFORM_TIMEOUT") == "service"
+    assert classify_outcome("INTERNAL_ERROR") == "service"
+    assert classify_outcome("UNKNOWN_FUTURE_CODE") == "service"

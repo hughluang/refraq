@@ -84,7 +84,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "metadata.mcp_catalog",
             "metadata.mcp_server",
             "metadata.mcp_http",
-            "metadata.mcp_health",
+            "metadata.service_health",
             "metadata.collection_health",
             "metadata.tasks",
             "metadata.routers",

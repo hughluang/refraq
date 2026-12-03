@@ -48,3 +48,12 @@ The `ops_service_health` signal provider (`host:read`) emits Console home signal
 - `refraq_event_loop_lag_seconds >= 5.0` (`EVENT_LOOP_LAG`, danger);
 - 5-minute 5xx or MCP tool error rate `>= 5%` with `>= 20` calls (`HIGH_ERROR_RATE` / `MCP_HIGH_ERROR_RATE`, danger);
 - `p95 >= 10.0` seconds (`HIGH_LATENCY_P95`, warning).
+
+## 6. Metadata External Service Health
+
+`backend/metadata/service_health.py` (`assess_metadata_service`) evaluates the Metadata external surface (`metadata_mcp` plus Metadata external HTTP routes under `api`) from `call_usage_hourly`, `AdminProcessLiveness.probe("mcp")`, `catalog_index_state`, and optional `PrometheusRead`.
+
+- **Capabilities**: `search`, `catalog_read`, `join_path`, `query`, `semantics_write` (owned by `backend/metadata/mcp_catalog.py`).
+- **Outcome classification**: `classify_outcome(code)` splits outcomes into `caller` (`AUTH_*`, `*_INVALID`, `*_NOT_FOUND`, `*_REQUIRED`, `*_UNKNOWN`, `*_UNSUPPORTED`, SQL/join validation codes) vs `service` (platform/admission/timeout/embedding/internal/unknown).
+- **SLO**: 7-day rolling window with `SLO_AVAILABILITY_TARGET = 0.995` and `SLO_LATENCY_TARGET_MS = 2000`. Only `service` errors burn the error budget.
+- **Signals**: `collect_metadata_service_signals` derives home signals directly from `assess_metadata_service` reason codes; `collect_service_health_signals` omits `metadata_mcp` to avoid duplicate alerts.

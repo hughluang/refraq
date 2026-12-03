@@ -392,6 +392,13 @@ Audit: every attempt writes `action=catalog.sample` on `resource_type=catalog_ob
 
 **Not this endpoint:** caller-submitted SQL remains `POST /sources/{id}/query` (`query:run`).
 
+## 8a. Metadata External Service Health (`GET /metadata/service-health`)
+
+Purpose: return Metadata external service health (Metadata MCP + Metadata external HTTP routes) over `window` (`1h` | `24h` | `7d`), 7-day SLO attainment and error budget, capability/target breakdown, top error codes, caller usage, and dependency health (MCP liveness, vector index, embedding service, admission concurrency).
+
+- Requires: authenticated User and `metadata:read` or `host:read`. Caller identities (`user_id`, `user_label`, `pat_id`) are revealed only when the caller holds `host:read`; otherwise redacted.
+- Response `200`: `{ "window": "1h" | "24h" | "7d", "status": "healthy" | "attention" | "unhealthy", "reasons": string[], "total_calls", "service_errors", "caller_rejects", "service_error_rate", "caller_reject_rate", "p95_ms": number | null, "slo": { "availability_target", "latency_target_ms", "attainment", "error_budget_remaining", "budget_exhausted", "latency_compliant" }, "series": [{ "ts", "calls", "service_errors", "caller_rejects" }], "capabilities": [{ "capability", "calls", "service_errors", "caller_rejects", "service_error_rate", "caller_reject_rate", "p95_ms", "targets": [...] }], "top_codes": [{ "code", "count", "classification" }], "clients": [...], "dependencies": { "mcp_probe_status", "mcp_probe_target", "mcp_prom_up", "mcp_inconsistent", "mcp_loop_lag_seconds", "prom_available", "index", "embedding_service", "admission" } }`.
+
 ## 9. Non-Goals
 
 - Access below one Catalog Object, column, or row

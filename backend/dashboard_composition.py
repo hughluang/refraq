@@ -22,7 +22,7 @@ from backend.entity.monitoring import (
     entity_access_logs_for_request,
 )
 from backend.metadata.collection_health import collect_source_collection_signals
-from backend.metadata.mcp_health import collect_metadata_mcp_signals
+from backend.metadata.service_health import collect_metadata_service_signals
 
 __all__ = ["bind_dashboard_ports"]
 
@@ -38,12 +38,25 @@ def _service_health_signals(user: UserRecord, perms: frozenset[str]) -> list[dic
         )
 
 
+def _metadata_service_signals(user: UserRecord, perms: frozenset[str]) -> list[dict[str, Any]]:
+    base_url = get_settings().refraq_prometheus_url
+    if not base_url:
+        return collect_metadata_service_signals(user, perms, prom=None)
+    with httpx.Client(
+        timeout=1.5,
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=1),
+    ) as client:
+        return collect_metadata_service_signals(
+            user, perms, prom=PrometheusRead(client, base_url)
+        )
+
+
 class _ProcessLivenessAdapter:
     def __init__(self) -> None:
         self._inner = AdminProcessLiveness()
 
     def entity_mcp(self) -> EntityMcpLiveness:
-        snap = self._inner.entity_mcp()
+        snap = self._inner.probe("entity_mcp")
         return EntityMcpLiveness(
             probe_status=snap.probe_status,
             probe_target=snap.probe_target,
@@ -55,7 +68,7 @@ class _ProcessLivenessAdapter:
 def bind_dashboard_ports() -> None:
     register_dashboard_signal_provider(collect_source_collection_signals)
     register_dashboard_signal_provider(collect_entity_health_signals)
-    register_dashboard_signal_provider(collect_metadata_mcp_signals)
+    register_dashboard_signal_provider(_metadata_service_signals)
     register_dashboard_signal_provider(collect_channel_signals)
     register_dashboard_signal_provider(_service_health_signals)
     bind_access_log_reader(entity_access_logs_for_request)

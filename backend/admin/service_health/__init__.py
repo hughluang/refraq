@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from backend.admin.service_health.liveness import AdminProcessLiveness
+from backend.admin.service_health.liveness import AdminProcessLiveness, ProcessLivenessSnapshot
 from backend.admin.service_health.router import router as service_health_router
 from backend.admin.service_health.service import (
     bind_access_log_reader,
@@ -29,17 +29,27 @@ from backend.admin.service_health.usage import (
     CALL_USAGE_RETENTION_DAYS,
     CALL_USAGE_SCHEDULE_KEY,
     CALL_USAGE_TASK_NAME,
+    ActorUsage,
     CallUsageRecord,
+    CallUsageSummary,
+    HourlyUsagePoint,
+    OutcomeClass,
+    RedactedActorUsage,
+    SloReading,
+    TargetUsageSummary,
     estimate_p95_from_buckets,
     flush_call_usage,
     observe_call_usage,
     purge_expired_call_usage,
-    read_call_usage,
+    redact_actors,
     reset_call_usage_store,
+    slo_attainment,
+    summarize_call_usage,
 )
 
 __all__ = [
     "AdminProcessLiveness",
+    "ProcessLivenessSnapshot",
     "CALL_USAGE_RETENTION_DAYS",
     "CALL_USAGE_SCHEDULE_KEY",
     "CALL_USAGE_TASK_NAME",
@@ -47,12 +57,19 @@ __all__ = [
     "SERVICE_EVENT_SCHEDULE_KEY",
     "SERVICE_EVENT_TASK_NAME",
     "SLOW_REQUEST_THRESHOLD_MS",
+    "ActorUsage",
     "CallUsageRecord",
+    "CallUsageSummary",
+    "HourlyUsagePoint",
     "MemoryServiceEventStore",
+    "OutcomeClass",
+    "RedactedActorUsage",
     "ServiceEventRecord",
     "ServiceEventRow",
     "ServiceEventStore",
+    "SloReading",
     "SqlServiceEventStore",
+    "TargetUsageSummary",
     "bind_access_log_reader",
     "collect_service_health_signals",
     "estimate_p95_from_buckets",
@@ -62,9 +79,11 @@ __all__ = [
     "observe_service_event",
     "purge_expired_call_usage",
     "purge_expired_service_events",
-    "read_call_usage",
     "read_service_health",
+    "redact_actors",
     "reset_call_usage_store",
     "reset_service_event_store",
     "service_health_router",
+    "slo_attainment",
+    "summarize_call_usage",
 ]

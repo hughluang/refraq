@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
-from backend.admin.service_health.usage import observe_call_usage, read_call_usage
+from backend.admin.service_health.usage import observe_call_usage, summarize_call_usage
 from backend.admin.user_store import get_user_store
 from backend.core.telemetry import (
     CallObservation,
@@ -231,11 +231,11 @@ def test_call_observation_fanout_and_usage_ledger_and_mcp_liveness() -> None:
             outcome="PLATFORM_CAPACITY_EXCEEDED",
             message="capacity",
         )
-        usage = read_call_usage(
-            surface="entity_mcp", since=utc_now() - timedelta(hours=1)
+        usage = summarize_call_usage(
+            "entity_mcp", since=utc_now() - timedelta(hours=1)
         )
-        assert sum(r.call_count for r in usage) == 2
-        assert sum(r.error_count for r in usage) == 2
+        assert usage.total == 2
+        assert usage.errors == 2
     finally:
         set_telemetry_actor(user_id=None, actor_token_id=None, credential_kind=None)
         bind_call_observers([])

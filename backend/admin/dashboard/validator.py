@@ -82,7 +82,7 @@ class _AdminGovernanceFeedConfig(BaseModel):
 
 _CONFIG_MODELS: dict[str, type[BaseModel]] = {
     "entity_serving_health": _EntityServingHealthConfig,
-    "metadata_mcp_health": _EmptyConfig,
+    "metadata_mcp_health": _EntityServingHealthConfig,
     "source_collection_health": _SourceCollectionHealthConfig,
     "attention_signals": _EmptyConfig,
     "recent_records": _EmptyConfig,

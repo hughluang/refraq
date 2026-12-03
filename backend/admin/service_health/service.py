@@ -382,20 +382,19 @@ def _evaluate_signals(prom: PrometheusRead, end_unix: int) -> list[dict[str, Any
                 }
             )
 
-    for surface in ("entity_mcp", "metadata_mcp"):
-        tot = mcp_calls_5m.get(surface, 0.0)
-        err = mcp_err_5m.get(surface, 0.0)
-        if tot >= SIGNAL_MIN_CALLS_5M and (err / tot) >= SIGNAL_ERROR_RATE_THRESHOLD:
-            signals.append(
-                {
-                    "id": f"mcp_error_rate:{surface}",
-                    "domain": "host",
-                    "severity": "danger",
-                    "code": "MCP_HIGH_ERROR_RATE",
-                    "title": f"{surface} tool error rate",
-                    "meta": f"{(err / tot) * 100:.1f}%",
-                    "href": "/console/services",
-                    "occurred_at": None,
-                }
-            )
+    tot = mcp_calls_5m.get("entity_mcp", 0.0)
+    err = mcp_err_5m.get("entity_mcp", 0.0)
+    if tot >= SIGNAL_MIN_CALLS_5M and (err / tot) >= SIGNAL_ERROR_RATE_THRESHOLD:
+        signals.append(
+            {
+                "id": "mcp_error_rate:entity_mcp",
+                "domain": "host",
+                "severity": "danger",
+                "code": "MCP_HIGH_ERROR_RATE",
+                "title": "entity_mcp tool error rate",
+                "meta": f"{(err / tot) * 100:.1f}%",
+                "href": "/console/services",
+                "occurred_at": None,
+            }
+        )
     return signals
