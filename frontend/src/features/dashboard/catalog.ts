@@ -12,6 +12,7 @@ export const CONFIGURABLE_KINDS = new Set([
   "ops_jobs_schedules",
   "ops_mirror_replication",
   "ops_host_vitals",
+  "ops_service_health",
   "admin_governance_feed",
 ]);
 

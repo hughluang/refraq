@@ -248,7 +248,7 @@ Purpose: return the full seeded Console Module Identity catalog (Foundation, met
 Purpose: persist and serve each authenticated User's 12-column free-grid home layout and cross-module attention signals, cropped by effective permissions.
 
 - Requires: authenticated User (Session or User PAT), `console:access`, and `dashboard:read`.
-- Supported window `kind` catalog (14 kinds):
+- Supported window `kind` catalog (15 kinds):
   - `entity_serving_health` (single instance; `entity:read | entity:access_manage | entity:data_read`; config `{ "window": "1h" | "24h" }`)
   - `metadata_mcp_health` (single instance; `console:access`)
   - `source_collection_health` (multi-instance; `sources:read | sources:access_manage | metadata:read`; config `{ "source_id"?: string }`)
@@ -262,12 +262,21 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
   - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)
   - `ops_mirror_replication` (multi-instance; `mirror:read`; config `{ "source_id"?: string, "window"?: "1h" | "6h" | "24h" }`)
   - `ops_host_vitals` (single instance; `host:read`; config `{ "range"?: "hour" | "day" }`)
+  - `ops_service_health` (single instance; `host:read`; config `{ "window"?: "1h" | "24h" }`)
   - `admin_governance_feed` (multi-instance; `users:read | audit:read`; config `{ "resource_type"?: string }`)
 - `GET /console/dashboard` returns `{ "is_customized": boolean, "schema_version": 1, "updated_at": Instant | null, "items": LayoutItem[], "catalog": WindowSpec[] }`. Each `LayoutItem` has `{ "id", "kind", "x", "y", "w", "h", "config" }`. Saved items whose `kind` is no longer permitted for the caller are filtered out of the response without mutating the stored record.
 - `PUT /console/dashboard` accepts `{ "schema_version": 1, "items": LayoutItem[] }`. Validates at most 24 items, permitted `kind`, single-instance uniqueness, `0 <= x < 12`, `min_w <= w <= 12 - x`, `0 <= y` and `y + h <= 192` (`24 * 8` max rows), `min_h <= h <= max_h`, pairwise non-overlap, and per-kind `config`. Forbidden `kind` returns `403` `AUTH_FORBIDDEN`; invalid geometry or config returns `422` `DASHBOARD_LAYOUT_INVALID`. Persists and emits audit event `dashboard.update`.
 - `DELETE /console/dashboard` removes the caller's custom layout, emits audit event `dashboard.reset`, and returns the synthesized default layout (`is_customized: false`).
 - `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A domain reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED` and does not drop the other readers' items.
 
-## 7. Non-Goals
+## 7. Service Health (`GET /console/service-health`, `GET /console/service-events`, `GET /console/service-events/{request_id}`)
+
+Requires `host:read`.
+
+- `GET /console/service-health?window=1h|24h`: returns `prometheus_available`, per-process (`api`, `mcp`, `entity_mcp`) `up`, `loop_lag_seconds`, `request_rate_rps`, `error_rate`, `p95_seconds`, `event_count`, per-process trend series, `top_codes`, and `top_targets`.
+- `GET /console/service-events`: Offset Page (`limit`, `offset`) filtered by `process`, `surface`, `target`, `code`, `request_id`, `since`, `until`.
+- `GET /console/service-events/{request_id}`: returns matching **Service Event** rows plus correlated `entity_access_logs` rows for that `request_id`.
+
+## 8. Non-Goals
 
 - A navigation permission other than `actions.list`. Sources stays `sources:read` in the seed; the page-gate exception above is not a second seed key.

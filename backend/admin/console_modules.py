@@ -462,6 +462,17 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         module_order=30,
     ),
     ConsoleModuleSeed(
+        id="services",
+        group_id="operations",
+        group_label_key="layout.navGroup.operations",
+        label_key="services.title",
+        icon="activity",
+        routes=ModuleRoutes(list="/console/services"),
+        actions=ModuleActions(list="host:read"),
+        group_order=27,
+        module_order=35,
+    ),
+    ConsoleModuleSeed(
         id="settings",
         group_id="settings",
         group_label_key="layout.navGroup.settings",

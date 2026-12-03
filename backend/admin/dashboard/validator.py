@@ -94,6 +94,7 @@ _CONFIG_MODELS: dict[str, type[BaseModel]] = {
     "ops_jobs_schedules": _OpsJobsSchedulesConfig,
     "ops_mirror_replication": _OpsMirrorReplicationConfig,
     "ops_host_vitals": _OpsHostVitalsConfig,
+    "ops_service_health": _EntityServingHealthConfig,
     "admin_governance_feed": _AdminGovernanceFeedConfig,
 }
 

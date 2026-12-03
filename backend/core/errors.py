@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.request_id import HEADER_NAME, get_request_id
+from backend.core.telemetry import record_problem_outcome
 
 PROBLEM_TYPE_PREFIX = "urn:refraq:problem:"
 
@@ -130,6 +131,7 @@ def problem_body(
     request_id: str | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    record_problem_outcome(code, detail)
     payload = ProblemDetails(
         type=problem_type(code),
         status=status,

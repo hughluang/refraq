@@ -108,6 +108,8 @@ class AccessStore(Protocol):
 
     def logs_for_entity(self, entity_id: str) -> list[AccessLogRecord]: ...
 
+    def logs_for_request(self, request_id: str) -> list[AccessLogRecord]: ...
+
     def delete_logs_before(self, instant: datetime) -> int: ...
 
     def serving_health_facts(
@@ -273,6 +275,10 @@ class MemoryAccessStore:
     def logs_for_entity(self, entity_id: str) -> list[AccessLogRecord]:
         with self._lock:
             return [item for item in self._logs if item.entity_id == entity_id]
+
+    def logs_for_request(self, request_id: str) -> list[AccessLogRecord]:
+        with self._lock:
+            return [item for item in self._logs if item.request_id == request_id]
 
     def delete_logs_before(self, instant: datetime) -> int:
         with self._lock:
@@ -616,6 +622,17 @@ class SqlAccessStore:
             rows = session.scalars(
                 select(EntityAccessLogRow)
                 .where(EntityAccessLogRow.entity_id == entity_id)
+                .order_by(EntityAccessLogRow.created_at)
+            ).all()
+            return [_log(row) for row in rows]
+
+        return self._run(read)
+
+    def logs_for_request(self, request_id: str) -> list[AccessLogRecord]:
+        def read(session: Session) -> list[AccessLogRecord]:
+            rows = session.scalars(
+                select(EntityAccessLogRow)
+                .where(EntityAccessLogRow.request_id == request_id)
                 .order_by(EntityAccessLogRow.created_at)
             ).all()
             return [_log(row) for row in rows]

@@ -28,6 +28,7 @@ from backend.core.admission import await_admitted
 from backend.core.browser_host import canonical_browser_host
 from backend.core.config import get_settings
 from backend.core.request_id import bind_request_id, get_request_id
+from backend.core.telemetry import set_telemetry_actor
 from backend.core.time import utc_now
 
 T = TypeVar("T")
@@ -213,6 +214,8 @@ def current_actor_token_id() -> str | None:
 @contextmanager
 def principal_context(principal: Principal | None) -> Iterator[None]:
     token = _current_principal.set(principal)
+    if principal is not None:
+        set_telemetry_actor(principal.user_id, principal.actor_token_id)
     try:
         yield
     finally:

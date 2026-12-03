@@ -25,6 +25,7 @@ from backend.admin.roles import effective_permissions
 from backend.admin.session_store import SessionStore, get_session_store
 from backend.admin.token_store import TokenStore, get_token_store
 from backend.admin.user_store import UserRecord, UserStore, get_user_store
+from backend.core.telemetry import set_telemetry_actor
 
 SESSION_COOKIE_NAME = "refraq_sid"
 
@@ -131,6 +132,7 @@ def get_current_principal(
         roles=roles,
     )
     if session_principal is not None:
+        set_telemetry_actor(session_principal.user_id, session_principal.actor_token_id)
         return session_principal
 
     authorization = request.headers.get("Authorization")
@@ -148,6 +150,7 @@ def get_current_principal(
         request.state.actor_token_id = principal.actor_token_id
         request.state.current_user = principal.user
         request.state.principal = principal
+        set_telemetry_actor(principal.user_id, principal.actor_token_id)
         return principal
     raise AuthUnauthenticated()
 

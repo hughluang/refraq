@@ -212,6 +212,20 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
         max_h=6,
     ),
     WindowSpec(
+        kind="ops_service_health",
+        category="operations",
+        title_key="dashboard.widgets.ops_service_health.title",
+        description_key="dashboard.widgets.ops_service_health.desc",
+        any_permissions=("host:read",),
+        allow_multiple=False,
+        default_w=6,
+        default_h=4,
+        min_w=4,
+        min_h=3,
+        max_w=12,
+        max_h=6,
+    ),
+    WindowSpec(
         kind="admin_governance_feed",
         category="operations",
         title_key="dashboard.widgets.admin_governance_feed.title",
@@ -294,6 +308,9 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
         entries.append(("biz_channels_overview", 6, 3, {}))
     elif "entity:data_read" in perm_set:
         entries.append(("biz_entity_data", 6, 4, {"mode": "stat_and_table", "limit": 5}))
+
+    if "host:read" in perm_set:
+        entries.append(("ops_service_health", 6, 4, {"window": "1h"}))
 
     if "host:read" in perm_set and "channel:read" not in perm_set:
         entries.append(("ops_host_vitals", 6, 4, {"range": "hour"}))

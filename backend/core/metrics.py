@@ -112,6 +112,42 @@ HYBRID = Counter(
     ["outcome"],
     registry=REGISTRY,
 )
+HTTP_REQUESTS = Counter(
+    "refraq_http_requests_total",
+    "HTTP requests by process, route, method, status_class, and Problem Code",
+    ["process", "route", "method", "status_class", "code"],
+    registry=REGISTRY,
+)
+HTTP_REQUEST_SECONDS = Histogram(
+    "refraq_http_request_seconds",
+    "HTTP request duration in seconds",
+    ["process", "route"],
+    registry=REGISTRY,
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+MCP_TOOL_CALLS = Counter(
+    "refraq_mcp_tool_calls_total",
+    "MCP tool calls by surface, tool, and outcome",
+    ["surface", "tool", "outcome"],
+    registry=REGISTRY,
+)
+MCP_TOOL_SECONDS = Histogram(
+    "refraq_mcp_tool_seconds",
+    "MCP tool call duration in seconds",
+    ["surface", "tool"],
+    registry=REGISTRY,
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+EVENT_LOOP_LAG = Gauge(
+    "refraq_event_loop_lag_seconds",
+    "Measured event loop scheduling lag in seconds",
+    registry=REGISTRY,
+)
+SERVICE_EVENT_WRITE_ERRORS = Counter(
+    "refraq_service_event_write_errors_total",
+    "Failed attempts to persist a Service Event",
+    registry=REGISTRY,
+)
 
 
 def observe_pool_checkout_wait(seconds: float) -> None:

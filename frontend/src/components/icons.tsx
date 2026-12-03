@@ -2,6 +2,7 @@
 
 import type { ComponentType } from "react";
 import {
+  IconActivity,
   IconAdjustments,
   IconAlertTriangle,
   IconApps,
@@ -247,6 +248,7 @@ const MODULE_ICONS: Record<string, ReturnType<typeof withDefaults>> = {
   route: withDefaults(IconRoute),
   variable: withDefaults(IconVariable),
   "chart-bar": withDefaults(IconChartBar),
+  activity: withDefaults(IconActivity),
   "list-check": withDefaults(IconListCheck),
   clock: withDefaults(IconClock),
   settings: withDefaults(IconSettings),

@@ -29,8 +29,10 @@ from backend.core.errors import (
 )
 from backend.core.health import router as health_router
 from backend.core.bulkhead import reset_peek_bulkhead
-from backend.core.http_runtime import apply_http_runtime
+from backend.core.http_runtime import apply_http_runtime, loop_heartbeat
 from backend.core.load_shed import LoadSheddingMiddleware
+from backend.core.telemetry import ServiceTelemetryMiddleware, bind_service_event_sink
+from backend.admin.service_health import record_service_event, service_health_router
 from backend.core.request_id import (
     RequestIdMiddleware,
     SCOPE_KEY,
@@ -158,6 +160,7 @@ bind_subject_display_port(_SubjectDisplays())
 bind_channel_link_port(ChannelEntityLinks())
 bind_domain_ports()
 bind_dashboard_ports()
+bind_service_event_sink(record_service_event)
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -237,7 +240,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             enqueue_stale_view_jobs()
         except Exception:
             logger.exception("entity access view reconciliation failed")
-        yield
+        async with loop_heartbeat():
+            yield
     finally:
         bind_history(None)
         bind_recovery(None)
@@ -324,6 +328,7 @@ app.include_router(users_router)
 app.include_router(subjects_router)
 app.include_router(roles_router)
 app.include_router(console_router)
+app.include_router(service_health_router)
 app.include_router(settings_router)
 app.include_router(
     create_notification_router(policy=EgressPolicy(settings.notification_reviewed_origins))
@@ -361,4 +366,5 @@ app.include_router(jobs_mechanism_router)
 app.include_router(schedules_mechanism_router)
 
 app.add_middleware(LoadSheddingMiddleware)
+app.add_middleware(ServiceTelemetryMiddleware, surface="api")
 app.add_middleware(RequestIdMiddleware)

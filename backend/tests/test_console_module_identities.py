@@ -414,6 +414,24 @@ EXPECTED_IDENTITIES = {
             "sample": None,
         },
     },
+    "services": {
+        "label_key": "services.title",
+        "routes": {
+            "list": "/console/services",
+            "create": None,
+            "edit": None,
+            "show": None,
+            "aliases": [],
+        },
+        "actions": {
+            "list": "host:read",
+            "create": None,
+            "edit": None,
+            "delete": None,
+            "show": None,
+            "sample": None,
+        },
+    },
     "settings": {
         "label_key": "settings.title",
         "routes": {
