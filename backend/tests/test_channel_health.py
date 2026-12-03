@@ -312,6 +312,58 @@ def test_compact_hours_is_idempotent_and_leaves_the_open_hour() -> None:
     assert all(key[0] < _WHEN.replace(minute=0, second=0, microsecond=0) for key in hourly)
 
 
+def test_maintain_seals_a_terminal_job_the_observer_missed() -> None:
+    missed = _job()
+    record = get_job_store().get(missed.id)
+    assert record is not None
+    finished = utc_now() - timedelta(days=20)
+    record.status = "succeeded"
+    record.started_at = finished - timedelta(seconds=3)
+    record.finished_at = finished
+    get_job_store().save(record)
+    recent = _job(trigger_kind="user")
+    recent_row = get_job_store().get(recent.id)
+    assert recent_row is not None
+    recent_row.status = "failed"
+    recent_row.finished_at = utc_now() - timedelta(hours=1)
+    recent_row.started_at = recent_row.finished_at - timedelta(seconds=1)
+    get_job_store().save(recent_row)
+    blank = create_queued_job(
+        kind="channel_run",
+        input={},
+        summary="channel",
+        trigger_kind="user",
+    )
+    blank_row = get_job_store().get(blank.id)
+    assert blank_row is not None
+    blank_row.status = "cancelled"
+    blank_row.finished_at = utc_now() - timedelta(hours=2)
+    get_job_store().save(blank_row)
+
+    from backend.channel.stats import maintain_channel_stats
+
+    maintain_channel_stats()
+    store = get_stats_store()
+    assert missed.id not in store.fact_ids([missed.id])
+    assert recent.id in store.fact_ids([recent.id])
+    assert blank.id not in store.fact_ids([blank.id])
+    slices = store.read_slices(
+        channel_ids=frozenset({"chn_stats"}),
+        since=utc_now() - timedelta(days=29),
+        bucket="day",
+    )
+    assert sum(row.succeeded for row in slices.runs) == 1
+    assert sum(row.failed for row in slices.runs) == 1
+    maintain_channel_stats()
+    again = store.read_slices(
+        channel_ids=frozenset({"chn_stats"}),
+        since=utc_now() - timedelta(days=29),
+        bucket="day",
+    )
+    assert sum(row.succeeded for row in again.runs) == 1
+    assert sum(row.failed for row in again.runs) == 1
+
+
 def test_unknown_status_is_not_a_success() -> None:
     assert run_outcome_key("mystery", None) == "cancelled"
     assert run_outcome_key("succeeded", "skipped") == "skipped"

@@ -143,7 +143,10 @@ export function WidgetConfigModal({
     }
     if (kind === "biz_channels_overview") {
       put("domain_id", draft.domain_id);
-      config.window = draft.window === "7d" ? "7d" : "24h";
+      config.window =
+        draft.window === "24h" || draft.window === "7d" || draft.window === "30d"
+          ? draft.window
+          : "30d";
     }
     if (kind === "biz_channel_watch") put("channel_id", draft.channel_id);
     if (kind === "ops_jobs_schedules") put("kind", draft.kind);
@@ -283,11 +286,16 @@ export function WidgetConfigModal({
           <>
             <Select
               label={t("dashboard.edit.field.window")}
-              value={draft.window === "7d" ? "7d" : "24h"}
-              onChange={(value) => setField("window", value ?? "24h")}
+              value={
+                draft.window === "24h" || draft.window === "7d" || draft.window === "30d"
+                  ? draft.window
+                  : "30d"
+              }
+              onChange={(value) => setField("window", value ?? "30d")}
               data={[
                 { value: "24h", label: t("dashboard.edit.option.window24h") },
                 { value: "7d", label: t("dashboard.edit.option.window7d") },
+                { value: "30d", label: t("dashboard.edit.option.window30d") },
               ]}
             />
             <TextInput

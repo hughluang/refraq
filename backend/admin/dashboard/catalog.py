@@ -311,7 +311,7 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
         entries.append(("metadata_mcp_health", 6, 4, {"window": "1h"}))
 
     if "channel:read" in perm_set:
-        entries.append(("biz_channels_overview", 6, 5, {"window": "24h"}))
+        entries.append(("biz_channels_overview", 6, 5, {"window": "30d"}))
     elif "entity:data_read" in perm_set:
         entries.append(("biz_entity_data", 6, 4, {"mode": "stat_and_table", "limit": 5}))
 

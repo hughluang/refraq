@@ -202,6 +202,18 @@ class MemoryJobStore:
                 return items[start:], total
             return items[start : start + max(0, limit)], total
 
+    def list_terminal_since(self, *, kind: str, since: datetime) -> list[JobRecord]:
+        """Terminal Jobs of ``kind`` whose ``finished_at`` is at or after ``since``."""
+        with self._lock:
+            return [
+                record
+                for record in self._by_id.values()
+                if record.kind == kind
+                and record.status in TERMINAL
+                and record.finished_at is not None
+                and record.finished_at >= since
+            ]
+
     def facets(
         self,
         *,
@@ -484,6 +496,58 @@ class SqlJobStore:
                 stmt = stmt.limit(limit)
             rows = session.scalars(stmt).all()
             return [_row_to_job(row) for row in rows], total
+
+    def list_terminal_since(self, *, kind: str, since: datetime) -> list[JobRecord]:
+        """Terminal Jobs of ``kind`` finished at or after ``since``.
+
+        The rows omit log and result columns. Callers that need those load the Job.
+        """
+        with session_scope() as session:
+            rows = session.execute(
+                select(
+                    JobRow.id,
+                    JobRow.kind,
+                    JobRow.status,
+                    JobRow.input,
+                    JobRow.trigger_kind,
+                    JobRow.error_code,
+                    JobRow.created_at,
+                    JobRow.started_at,
+                    JobRow.finished_at,
+                ).where(
+                    JobRow.kind == kind,
+                    JobRow.status.in_(tuple(TERMINAL)),
+                    JobRow.finished_at.is_not(None),
+                    JobRow.finished_at >= since,
+                )
+            ).all()
+        jobs: list[JobRecord] = []
+        for row in rows:
+            jobs.append(
+                JobRecord(
+                    id=row.id,
+                    kind=row.kind,
+                    status=row.status,  # type: ignore[arg-type]
+                    input=row.input if isinstance(row.input, dict) else {},
+                    result=None,
+                    created_by=None,
+                    celery_task_id=None,
+                    error_code=row.error_code,
+                    error_summary=None,
+                    summary="",
+                    trigger_kind=row.trigger_kind,
+                    trigger_ref=None,
+                    log_body="",
+                    log_updated_at=None,
+                    scheduled_for=None,
+                    claimed_by=None,
+                    locked_at=None,
+                    created_at=row.created_at,
+                    started_at=row.started_at,
+                    finished_at=row.finished_at,
+                )
+            )
+        return jobs
 
     def facets(
         self,
