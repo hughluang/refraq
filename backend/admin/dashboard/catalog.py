@@ -228,6 +228,7 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
 )
 
 CATALOG_BY_KIND: dict[str, WindowSpec] = {spec.kind: spec for spec in WINDOW_CATALOG}
+MAX_GRID_ROWS = MAX_DASHBOARD_ITEMS * max(spec.max_h for spec in WINDOW_CATALOG)
 
 
 def is_window_permitted(spec: WindowSpec, permissions: Iterable[str]) -> bool:
@@ -252,17 +253,12 @@ def _place_flow(entries: list[tuple[str, int, int, dict[str, Any]]]) -> list[dic
         )
 
     for idx, (kind, w, h, config) in enumerate(entries, start=1):
-        placed_xy: tuple[int, int] | None = None
-        for y in range(0, 80):
-            for x in range(0, GRID_COLUMNS - w + 1):
-                if not _overlaps(x, y, w, h):
-                    placed_xy = (x, y)
-                    break
-            if placed_xy is not None:
-                break
-        if placed_xy is None:
-            continue
-        x, y = placed_xy
+        x, y = next(
+            (x, y)
+            for y in range(0, MAX_GRID_ROWS - h + 1)
+            for x in range(0, GRID_COLUMNS - w + 1)
+            if not _overlaps(x, y, w, h)
+        )
         occupied.append((x, y, w, h))
         placed.append(
             {

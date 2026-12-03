@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  GRID_MAX_ROWS,
   applyKeyboardStep,
   clampRect,
   compactVertically,
@@ -28,6 +29,13 @@ describe("dashboard gridMath", () => {
       { minW: 3, minH: 2, maxW: 6, maxH: 6 },
     );
     expect(clamped).toEqual({ id: "w1", x: 7, y: 0, w: 5, h: 2 });
+
+    const bottomClamped = clampRect(
+      { id: "w2", x: 0, y: GRID_MAX_ROWS, w: 4, h: 5 },
+      { minW: 3, minH: 2, maxW: 6, maxH: 6 },
+    );
+    expect(bottomClamped.y).toBe(GRID_MAX_ROWS - 5);
+    expect(bottomClamped.y + bottomClamped.h).toBe(GRID_MAX_ROWS);
   });
 
   it("pushes colliding items downward while keeping active item locked", () => {
@@ -56,12 +64,17 @@ describe("dashboard gridMath", () => {
     expect(compacted.find((it) => it.id === "b")?.y).toBe(2);
   });
 
-  it("finds first free slot across rows", () => {
+  it("finds first free slot across rows and returns null when full", () => {
     const items: GridRect[] = [
       { id: "a", x: 0, y: 0, w: 8, h: 2 },
     ];
     expect(findFirstFreeSlot(items, 4, 2)).toEqual({ x: 8, y: 0 });
     expect(findFirstFreeSlot(items, 6, 2)).toEqual({ x: 0, y: 2 });
+
+    const fullGrid: GridRect[] = [
+      { id: "full", x: 0, y: 0, w: 12, h: GRID_MAX_ROWS },
+    ];
+    expect(findFirstFreeSlot(fullGrid, 4, 2)).toBeNull();
   });
 
   it("steps a focused window by one cell and clamps the resize", () => {

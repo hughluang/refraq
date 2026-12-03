@@ -11,11 +11,10 @@ from backend.admin.dashboard.catalog import (
     CATALOG_BY_KIND,
     GRID_COLUMNS,
     MAX_DASHBOARD_ITEMS,
+    MAX_GRID_ROWS,
     is_window_permitted,
 )
 from backend.admin.errors import AuthForbidden, DashboardLayoutInvalid
-
-MAX_Y = 100
 
 
 class _EmptyConfig(BaseModel):
@@ -142,7 +141,7 @@ def validate_dashboard_items(
         except (KeyError, TypeError, ValueError) as exc:
             raise DashboardLayoutInvalid("Widget coordinates must be integers") from exc
 
-        if x < 0 or x >= GRID_COLUMNS or y < 0 or y > MAX_Y:
+        if x < 0 or x >= GRID_COLUMNS or y < 0:
             raise DashboardLayoutInvalid("Widget coordinates out of bounds")
         if w < spec.min_w or w > min(spec.max_w, GRID_COLUMNS - x):
             raise DashboardLayoutInvalid(
@@ -151,6 +150,10 @@ def validate_dashboard_items(
         if h < spec.min_h or h > spec.max_h:
             raise DashboardLayoutInvalid(
                 f"Widget '{kind}' height must be within [{spec.min_h}, {spec.max_h}]"
+            )
+        if y + h > MAX_GRID_ROWS:
+            raise DashboardLayoutInvalid(
+                f"Widget bottom edge (y + h) must not exceed {MAX_GRID_ROWS}"
             )
 
         for ox, oy, ow, oh in boxes:

@@ -196,3 +196,65 @@ def test_dashboard_signal_provider_fault_is_visible(monkeypatch) -> None:
     assert len(failed) == 1
     assert failed[0]["id"] == "signal_provider_failed:boom"
     assert failed[0]["severity"] == "warning"
+
+
+def test_dashboard_vertical_capacity_bounds() -> None:
+    from backend.admin.dashboard.catalog import MAX_DASHBOARD_ITEMS, MAX_GRID_ROWS
+
+    client, _user_id = _login_as("bound_admin", SUPER_ADMIN_KEY)
+
+    # 24 full-width h=5 widgets stack up to y=115 (bottom=120 <= 192) -> valid
+    stacked = [
+        {
+            "id": f"w{i}",
+            "kind": "biz_entity_data",
+            "x": 0,
+            "y": i * 5,
+            "w": 12,
+            "h": 5,
+            "config": {},
+        }
+        for i in range(MAX_DASHBOARD_ITEMS)
+    ]
+    ok_stack = client.put("/console/dashboard", json={"schema_version": 1, "items": stacked})
+    assert ok_stack.status_code == 200
+
+    # Bottom edge == MAX_GRID_ROWS is valid
+    ok_edge = client.put(
+        "/console/dashboard",
+        json={
+            "schema_version": 1,
+            "items": [
+                {
+                    "id": "edge_ok",
+                    "kind": "attention_signals",
+                    "x": 0,
+                    "y": MAX_GRID_ROWS - 3,
+                    "w": 6,
+                    "h": 3,
+                    "config": {},
+                }
+            ],
+        },
+    )
+    assert ok_edge.status_code == 200
+
+    # Bottom edge > MAX_GRID_ROWS -> 422
+    bad_edge = client.put(
+        "/console/dashboard",
+        json={
+            "schema_version": 1,
+            "items": [
+                {
+                    "id": "edge_bad",
+                    "kind": "attention_signals",
+                    "x": 0,
+                    "y": MAX_GRID_ROWS - 2,
+                    "w": 6,
+                    "h": 3,
+                    "config": {},
+                }
+            ],
+        },
+    )
+    assert bad_edge.status_code == 422
