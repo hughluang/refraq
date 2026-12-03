@@ -401,3 +401,75 @@ class ChannelDatasetRow(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class ChannelRunFactRow(Base):
+    """One terminal channel_run Job. Kept after the run record and the Job are deleted."""
+
+    __tablename__ = "channel_run_facts"
+    __table_args__ = (
+        Index("ix_channel_run_facts_channel_finished", "channel_id", "finished_at"),
+        Index("ix_channel_run_facts_finished", "finished_at"),
+    )
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    finished_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    trigger_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    duration_ms: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    failed_node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rows_inserted: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_updated: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_deleted: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_unchanged: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ChannelRunStatsHourlyRow(Base):
+    """Hour rollup rebuilt from channel_run_facts. Outlives the facts."""
+
+    __tablename__ = "channel_run_stats_hourly"
+    __table_args__ = (
+        Index("ix_channel_run_stats_hourly_hour", "hour"),
+    )
+
+    hour: Mapped[datetime] = mapped_column(UtcDateTime, primary_key=True)
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    trigger_kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    succeeded_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    failed_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cancelled_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    skipped_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    duration_buckets: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
+    rows_inserted: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_updated: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_deleted: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rows_unchanged: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class ChannelInboundStatsHourlyRow(Base):
+    """Hourly inbound admission counts. One row per outcome."""
+
+    __tablename__ = "channel_inbound_stats_hourly"
+    __table_args__ = (
+        Index("ix_channel_inbound_stats_hourly_hour", "hour"),
+    )
+
+    hour: Mapped[datetime] = mapped_column(UtcDateTime, primary_key=True)
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    outcome: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(BigInteger, nullable=False)

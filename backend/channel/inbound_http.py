@@ -35,6 +35,7 @@ from backend.channel.inbound_rejections import (
     get_inbound_rejection_store,
     new_inbound_rejection_id,
 )
+from backend.channel.stats import count_inbound
 from backend.channel.store import get_channel_store
 from backend.core.errors import (
     CODE_HTTP_ERROR,
@@ -70,6 +71,18 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
     channel = get_channel_store().get(path_row.channel_id)
     if channel is None:
         return _not_found()
+    outcome, result = await _admit(request, path_row, channel)
+    if outcome is not None:
+        count_inbound(channel.id, outcome)
+    if isinstance(result, BaseException):
+        raise result
+    return result
+
+
+async def _admit(
+    request: Request, path_row: InboundPathRecord, channel: Any
+) -> tuple[str | None, Response | BaseException]:
+    """Decide one admission. The caller counts ``outcome`` exactly once."""
     node = _published_node(channel.id, path_row.node_id)
     config = _config(node)
     credential = _load_credential(config)
@@ -79,9 +92,9 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
     if not channel.active:
         raw = await _read_prefix(request, _KEEP_BODY)
         _record(path_row, method, headers, query, credential, "inactive", _kept(raw))
-        raise ChannelInboundInactive()
+        return "inactive", ChannelInboundInactive()
     if node is None:
-        return _not_found()
+        return None, _not_found()
     if not _method_allowed(method, config):
         raw = await _read_prefix(request, _KEEP_BODY)
         _record(
@@ -93,11 +106,11 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
             "method_not_allowed",
             _kept(raw),
         )
-        return _method_not_allowed()
+        return "method_not_allowed", _method_not_allowed()
     body = await _read_admitted(request)
     if body.too_large:
         _record(path_row, method, headers, query, credential, "body_too_large", None)
-        return _too_large()
+        return "body_too_large", _too_large()
     now = utc_now()
     if not _credential_ok(credential, headers, query, body.raw, now):
         _record(
@@ -109,7 +122,7 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
             "unauthenticated",
             _kept(body.raw),
         )
-        raise ChannelInboundUnauthenticated()
+        return "unauthenticated", ChannelInboundUnauthenticated()
     parsed, raw_text, errors = _interpret(headers.get("content-type"), body.raw, config)
     if errors:
         _record(
@@ -121,7 +134,7 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
             "input_invalid",
             _kept(body.raw),
         )
-        raise ChannelInboundInputInvalid(errors)
+        return "input_invalid", ChannelInboundInputInvalid(errors)
     response_config = config["response"]
     received_at = format_instant(now)
     event_id = _event_id(config, headers, query, parsed)
@@ -134,7 +147,7 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
             expires_at=now + timedelta(seconds=config.get("dedup_window_sec", 86400)),
         )
         if isinstance(decision, DedupReplay):
-            return _http_from_respond(
+            return "deduplicated", _http_from_respond(
                 {
                     "status": decision.status,
                     "headers": decision.headers,
@@ -151,14 +164,14 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
                 "duplicate_in_flight",
                 _kept(body.raw),
             )
-            return _retry_unavailable()
+            return "duplicate_in_flight", _retry_unavailable()
     if _unfinished_inbound(path_row.path) >= config.get("max_in_flight", 10):
         if event_id is not None:
             get_inbound_dedup_store().abandon(
                 channel_id=channel.id, path=path_row.path, event_id=event_id
             )
         _record(path_row, method, headers, query, credential, "busy", _kept(body.raw))
-        raise ChannelInboundBusy()
+        return "busy", ChannelInboundBusy()
     try:
         job, _run = mint_inbound_run(
             channel_id=channel.id,
@@ -201,8 +214,8 @@ async def receive_inbound(request: Request, hook_path: str) -> Response:
                 body=payload["body"],
             )
         dispatch(job.id)
-        return _http_from_respond(payload)
-    return _respond_node_response(job.id, response_config)
+        return "accepted", _http_from_respond(payload)
+    return "accepted", _respond_node_response(job.id, response_config)
 
 
 def _not_found() -> Response:

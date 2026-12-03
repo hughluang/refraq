@@ -52,6 +52,7 @@ class _BizEntityChangesConfig(BaseModel):
 class _BizChannelsOverviewConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     domain_id: str | None = Field(default=None, min_length=1, max_length=64)
+    window: Literal["24h", "7d"] = "24h"
 
 
 class _BizChannelWatchConfig(BaseModel):

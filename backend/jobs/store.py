@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from backend.core.time import format_instant, utc_now
+import logging
 import os
 import threading
 import uuid
-from collections.abc import Set as AbstractSet
+from collections.abc import Callable, Set as AbstractSet
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -23,6 +24,63 @@ from backend.jobs.parameters import reaper_lost_detection_sec
 
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 TERMINAL: frozenset[str] = frozenset({"succeeded", "failed", "cancelled"})
+
+logger = logging.getLogger(__name__)
+
+# A terminal observer runs only after a compare-and-swap actually changes status.
+# The optional session is the caller's transaction when one was passed in.
+TerminalObserver = Callable[["JobRecord", Session | None], None]
+_terminal_observers: dict[str, list[TerminalObserver]] = {}
+_terminal_observer_lock = threading.Lock()
+
+
+def register_terminal_observer(kind: str, observer: TerminalObserver) -> None:
+    """Register ``observer`` for Jobs of ``kind``. Idempotent for the same function."""
+    with _terminal_observer_lock:
+        bucket = _terminal_observers.setdefault(kind, [])
+        if observer not in bucket:
+            bucket.append(observer)
+
+
+def _observers_for(kind: str) -> list[TerminalObserver]:
+    with _terminal_observer_lock:
+        return list(_terminal_observers.get(kind, ()))
+
+
+def _dispatch_terminal_observers(
+    record: JobRecord,
+    session: Session | None,
+    *,
+    isolate_errors: bool,
+) -> None:
+    """Notify kind observers. A caller-owned session sees observer errors.
+
+    When this store owns the session, an observer runs inside a savepoint and
+    a failure is logged. The terminal status still commits. With no session,
+    each observer is isolated the same way.
+    """
+    observers = _observers_for(record.kind)
+    if not observers:
+        return
+    if isolate_errors and session is not None:
+        try:
+            with session.begin_nested():
+                for observer in observers:
+                    observer(record, session)
+        except Exception:
+            logger.exception(
+                "terminal observer failed for %s job %s", record.kind, record.id
+            )
+        return
+    for observer in observers:
+        try:
+            observer(record, session)
+        except Exception:
+            if not isolate_errors:
+                raise
+            logger.exception(
+                "terminal observer failed for %s job %s", record.kind, record.id
+            )
 
 ERROR_WORKER_LOST = "JOB_WORKER_LOST"
 ERROR_RUNNING_TIMEOUT = "JOB_RUNNING_TIMEOUT"
@@ -254,8 +312,12 @@ class MemoryJobStore:
         result: dict[str, Any] | None = None,
         session: Session | None = None,
     ) -> JobRecord | None:
-        """Atomically terminalize if status is in from_statuses. 0 rows → return current."""
-        del session
+        """Atomically terminalize if status is in from_statuses. 0 rows → return current.
+
+        Observers run only when this call changes the status. A passed session is
+        forwarded; there is no SQL transaction to join on the memory adapter.
+        """
+        transitioned: JobRecord | None = None
         with self._lock:
             record = self._by_id.get(job_id)
             if record is None:
@@ -270,7 +332,11 @@ class MemoryJobStore:
             if to_status == "succeeded":
                 record.result = dict(result) if result is not None else None
             self._by_id[job_id] = record
-            return record
+            transitioned = record
+        _dispatch_terminal_observers(
+            transitioned, session, isolate_errors=session is None
+        )
+        return transitioned
 
 
 class SqlJobStore:
@@ -585,6 +651,7 @@ class SqlJobStore:
                 error_code=error_code,
                 error_summary=error_summary,
                 result=result,
+                isolate_errors=False,
             )
         with session_scope() as owned:
             return self._cas_terminal_on(
@@ -595,6 +662,7 @@ class SqlJobStore:
                 error_code=error_code,
                 error_summary=error_summary,
                 result=result,
+                isolate_errors=True,
             )
 
     def _cas_terminal_on(
@@ -607,6 +675,7 @@ class SqlJobStore:
         error_code: str | None,
         error_summary: str | None,
         result: dict[str, Any] | None,
+        isolate_errors: bool,
     ) -> JobRecord | None:
         now = utc_now()
         values: dict[str, Any] = {
@@ -618,14 +687,24 @@ class SqlJobStore:
             values["error_summary"] = error_summary
         if to_status == "succeeded":
             values["result"] = dict(result) if result is not None else None
-        session.execute(
+        result_proxy = session.execute(
             update(JobRow)
             .where(JobRow.id == job_id, JobRow.status.in_(list(from_statuses)))
             .values(**values)
         )
         session.flush()
+        changed = int(result_proxy.rowcount or 0) > 0
         row = session.get(JobRow, job_id)
-        return _row_to_job(row) if row else None
+        if row is None:
+            return None
+        if changed:
+            session.refresh(row)
+        record = _row_to_job(row)
+        if changed and record.status == to_status:
+            _dispatch_terminal_observers(
+                record, session, isolate_errors=isolate_errors
+            )
+        return record
 
 
 def _row_to_job(row: object) -> JobRecord:

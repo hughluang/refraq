@@ -27,6 +27,7 @@ from backend.channel.parameters import (
     inbound_rejection_retention_days,
 )
 from backend.channel.run_store import get_run_store, note_killed_run as _store_note_killed_run
+from backend.channel.stats import maintain_channel_stats
 from backend.core.time import utc_now
 from backend.jobs.store import TERMINAL, get_job_store, mark_cancelled, mark_failed
 from backend.jobs.supervise import supervise
@@ -110,6 +111,7 @@ def purge_expired_run_records() -> int:
     Node executions go with the run. Jobs stay. ``ds_*`` tables with no
     loading or ready registry row are dropped after the run records.
     """
+    maintain_channel_stats()
     runs = get_run_store()
     seal_unsealed_terminal_datasets()
     now = utc_now()
