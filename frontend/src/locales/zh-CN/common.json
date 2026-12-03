@@ -1625,8 +1625,9 @@
   "sources.precheck.remediation.mysql.grant_replication.steps": "直接向捕获账号授予 REPLICATION SLAVE、REPLICATION CLIENT 以及目标库 SELECT 权限。",
   "sources.precheck.remediation.mssql.edition_unsupported.steps": "SQL Server Express 与 Web 版本不支持 CDC，请迁移或升级至 Standard、Enterprise、Developer 或 Evaluation 版本。",
   "sources.precheck.remediation.mssql.enable_database_cdc.steps": "使用 db_owner 或 sysadmin 在目标库执行 sys.sp_cdc_enable_db 启用数据库级 CDC。",
-  "sources.precheck.remediation.mssql.start_sql_agent.steps": "启动 SQL Server Agent 服务，确保 CDC 捕获与清理作业正常运行。",
+  "sources.precheck.remediation.mssql.start_sql_agent.steps": "启动 SQL Server Agent 服务，确保 CDC 捕获与清理作业正常运行。默认实例执行 net start SQLSERVERAGENT；命名实例执行 net start SQLAgent$<INSTANCE>。",
   "sources.precheck.remediation.mssql.start_sql_agent.note": "Linux 环境请启用 mssql-server-agent；托管实例请确认内置作业服务处于运行状态。",
+  "sources.precheck.remediation.mssql.agent_unreadable.steps": "捕获登录没有读到 sys.dm_server_services 中 SQL Server Agent 的 status_desc。检测按可执行文件名 SQLAGENT 匹配，不依赖英文服务名前缀。若语句报权限错误，在 master 授予 VIEW SERVER STATE 后重新检测；若语句成功但没有服务行，请安装并启动 SQL Server Agent。",
   "sources.precheck.remediation.mssql.retention.steps": "确认已启用数据库 CDC 并配置清理作业保留时长，同时授予对 msdb.dbo.cdc_jobs 的 SELECT 权限。",
   "sources.precheck.remediation.mssql.grant_view_server_state.steps": "在 master 库向捕获登录授予 VIEW SERVER STATE 权限以观测 SQL Server Agent 状态。",
   "sources.precheck.remediation.mssql.grant_cdc_jobs.steps": "在 msdb 库中为捕获登录创建用户映射并授予 dbo.cdc_jobs 的 SELECT 权限。",
@@ -3711,7 +3712,7 @@
   "entities.actions.notPublished": "请先发布当前版本，再打开下一版本。",
   "entities.actions.neverPublished": "只有已发布的实体可以弃用。",
   "entities.actions.alreadyPublished": "已发布的实体不能删除。",
-  "channels.delete.consequence": "数据通道及其草稿会被删除。",
+  "channels.delete.consequence": "此操作将永久删除该通道及其草稿。",
   "channels.delete.outcome": "已删除",
   "identityProviders.enable.outcome": "已启用",
   "entities.fields.tags": "标签",
@@ -4632,6 +4633,5 @@
   "channels.activated": "通道已启用",
   "channels.deactivated": "通道已停用",
   "channels.delete.confirmTitle": "删除通道？",
-  "channels.delete.consequence": "此操作将永久删除该通道及其草稿。",
   "channels.delete.success": "通道已删除"
 }

@@ -131,6 +131,30 @@ export function getPrecheckRemediation(
         return {
           stepsKey: "sources.precheck.remediation.mssql.start_sql_agent.steps",
           noteKey: "sources.precheck.remediation.mssql.start_sql_agent.note",
+          snippet: [
+            "SELECT servicename, status_desc, filename",
+            "FROM sys.dm_server_services",
+            "WHERE UPPER(filename) LIKE '%SQLAGENT%';",
+            "",
+            "-- Windows default instance. Named instance: net start SQLAgent$<INSTANCE>",
+            "net start SQLSERVERAGENT",
+            "",
+            "-- Linux",
+            "sudo systemctl enable --now mssql-server-agent",
+          ].join("\n"),
+        };
+      case "catalog_unreadable":
+        if (item.key !== "agent_running") break;
+        return {
+          stepsKey: "sources.precheck.remediation.mssql.agent_unreadable.steps",
+          snippet: [
+            "USE [master];",
+            "GRANT VIEW SERVER STATE TO [<CAPTURE_LOGIN>];",
+            "",
+            "SELECT servicename, status_desc, filename",
+            "FROM sys.dm_server_services",
+            "WHERE UPPER(filename) LIKE '%SQLAGENT%';",
+          ].join("\n"),
         };
       case "retention_missing":
       case "retention_unreadable":

@@ -236,6 +236,32 @@ def test_mssql_cdc_off_blocks_shape_but_reports_select():
     assert orders["note"] == "access_credential"
 
 
+def test_mssql_agent_query_matches_executable_not_english_service_name():
+    from backend.metadata.capture.observations import MSSQL_AGENT_SQL
+
+    assert "SQLAGENT" in MSSQL_AGENT_SQL
+    assert "SQL Server Agent%" not in MSSQL_AGENT_SQL
+
+
+def test_mssql_missing_agent_row_asks_to_start_agent():
+    stages = inspect_capture("mssql", Conn([
+        ("sys.schemas", [("dbo",)]),
+        ("ProductVersion", [("15.0.2000.5",)]),
+        ("Edition", [("Enterprise Edition (64-bit)",)]),
+        ("is_cdc_enabled", [(1,)]),
+        ("dm_server_services", []),
+        ("cdc_jobs", [(4320,)]),
+        ("VIEW SERVER STATE", [(1,)]),
+        ("INFORMATION_SCHEMA.TABLES", []),
+    ]), {"schema": "dbo"}, "stored")
+    found = _by_key(stages)
+    assert found["view_server_state"]["result"] == "pass"
+    assert found["agent_running"]["result"] == "fail"
+    assert found["agent_running"]["action"] == "start_sql_agent"
+    assert found["agent_running"]["expected"] == "Running"
+    assert found["agent_running"]["observed"] == "missing"
+
+
 def test_mssql_missing_view_server_state_blocks_an_unread_agent():
     stages = inspect_capture("mssql", Conn([
         ("sys.schemas", [("dbo",)]),

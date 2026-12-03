@@ -730,7 +730,7 @@ def _inspect_mssql(connection, access, budget, progress, *, probe_tables):
     version, _version_ok = read_outcome(connection, MSSQL_VERSION_SQL)
     edition = read_outcome(connection, MSSQL_EDITION_SQL)[0]
     enabled, _enabled_ok = read_outcome(connection, MSSQL_CDC_SQL)
-    agent, _agent_ok = read_outcome(connection, MSSQL_AGENT_SQL)
+    agent, agent_ok = read_outcome(connection, MSSQL_AGENT_SQL)
     minutes, retention_ok = read_outcome(connection, MSSQL_RETENTION_SQL)
     view_state, _view_ok = read_outcome(connection, MSSQL_VIEW_SERVER_SQL)
     edition_state = mssql_edition_result(edition)
@@ -742,7 +742,7 @@ def _inspect_mssql(connection, access, budget, progress, *, probe_tables):
             observed=edition,
             action="edition_unsupported" if edition_state == "fail" else None,
         ),
-        _status("agent_running", agent, "Running", "start_sql_agent"),
+        _agent_running(agent, agent_ok),
         _bit_item("cdc_enabled", enabled, "enabled", "enable_database_cdc"),
         _retention(minutes, retention_ok, "retention_missing"),
         _bit_item("view_server_state", view_state, "1", "grant_view_server_state"),
@@ -819,6 +819,19 @@ def _inspect_postgresql(connection, access, budget, progress, *, probe_tables):
     return items, _postgresql_tables(
         connection, schema, budget, progress, publication["result"] == "fail",
     )
+
+
+def _agent_running(agent, readable):
+    expected = "Running"
+    if not readable:
+        return item("agent_running", "fail", action="catalog_unreadable")
+    if agent is None:
+        return item(
+            "agent_running", "fail", expected=expected, observed="missing", action="start_sql_agent",
+        )
+    if agent == expected:
+        return item("agent_running", "pass", expected=expected, observed=agent)
+    return item("agent_running", "fail", expected=expected, observed=agent, action="start_sql_agent")
 
 
 def _replication(replication, superuser):
