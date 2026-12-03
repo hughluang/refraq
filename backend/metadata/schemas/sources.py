@@ -103,6 +103,12 @@ class CaptureCheckRequest(BaseModel):
     capture_credential: CaptureCredential | None = None
 
 
+class CaptureCheckSnippet(BaseModel):
+    kind: Literal["sql", "shell", "config"]
+    platform: Literal["windows", "linux"] | None = None
+    text: str
+
+
 class CaptureCheckItem(BaseModel):
     key: str
     result: Literal["pass", "fail", "blocked", "not_applicable"]
@@ -111,6 +117,7 @@ class CaptureCheckItem(BaseModel):
     action: str | None = None
     note: Literal["access_credential"] | None = None
     blocked_by: str | None = None
+    snippets: list[CaptureCheckSnippet] = []
 
 
 class CaptureCheckTable(BaseModel):
@@ -122,11 +129,17 @@ class CaptureCheckTable(BaseModel):
     blocked_by: str | None = None
 
 
+class CaptureCheckCauseSnippets(BaseModel):
+    permission: list[CaptureCheckSnippet] = []
+    schema: list[CaptureCheckSnippet] = []
+
+
 class CaptureCheckTables(BaseModel):
     total: int
     truncated: bool
     limit: int
     items: list[CaptureCheckTable]
+    cause_snippets: CaptureCheckCauseSnippets = CaptureCheckCauseSnippets()
 
 
 class CaptureCheckStage(BaseModel):

@@ -21,36 +21,155 @@ from backend.metadata.capture.precheck.facts import (
     _mark_unfinished,
     _observed,
     _retention,
+    _safe_table_names,
     _sort_tables,
     _status,
     _table,
     item,
+    snippet,
 )
+
+
+def _grant_perf_schema(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "GRANT SELECT ON performance_schema.* TO '<CAPTURE_USER>'@'<CLIENT_HOST>';",
+        )
+    ]
+
+
+def _enable_binlog(_scope, _hint):
+    return [
+        snippet(
+            "config",
+            "# Persist in my.cnf (or enable automated backups / binlog in managed MySQL parameter group) and restart.\n"
+            "[mysqld]\n"
+            "server-id = 1\n"
+            "log_bin = mysql-bin\n"
+            "binlog_format = ROW\n"
+            "binlog_row_image = FULL\n"
+            "binlog_expire_logs_seconds = 259200",
+        )
+    ]
+
+
+def _set_row_format(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Also persist binlog_format = ROW in my.cnf or parameter group.\n"
+            "SET GLOBAL binlog_format = 'ROW';",
+        )
+    ]
+
+
+def _set_full_row_image(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Also persist binlog_row_image = FULL in my.cnf or parameter group.\n"
+            "SET GLOBAL binlog_row_image = 'FULL';",
+        )
+    ]
+
+
+def _mysql_retention(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Persist in my.cnf (259200 = 72h). Ensure performance_schema is readable.\n"
+            "SET GLOBAL binlog_expire_logs_seconds = 259200;",
+        )
+    ]
+
+
+def _grant_mysql_privileges(scope, _hint):
+    database = scope["database"]
+    return [
+        snippet(
+            "sql",
+            "-- Precheck recognizes direct account grants only, not role-inherited privileges.\n"
+            "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO '<CAPTURE_USER>'@'<CLIENT_HOST>';\n"
+            f"GRANT SELECT ON {database}.* TO '<CAPTURE_USER>'@'<CLIENT_HOST>';",
+        )
+    ]
+
+
+def _table_permission(scope, names):
+    database = scope["database"]
+    safe_names, extra = _safe_table_names(names, _MYSQL_IDENT)
+    lines = []
+    for name in safe_names:
+        target = f"`{database}`.{name}" if name == "<TABLE>" else f"`{database}`.`{name}`"
+        lines.append(f"GRANT SELECT ON {target} TO '<CAPTURE_USER>'@'<CLIENT_HOST>';")
+    if extra:
+        lines.append(f"-- ... and {extra} more tables")
+    return [snippet("sql", "\n".join(lines))]
+
 
 SPEC = EnginePrecheckSpec(
     facts=(
         *_COMMON_CONNECTIVITY,
-        FactSpec("engine_version", "changelog", _conn_dep()),
-        FactSpec("binlog_enabled", "changelog", _conn_dep()),
+        FactSpec(
+            "engine_version",
+            "changelog",
+            _conn_dep(),
+            remedies={"grant_performance_schema_read": _grant_perf_schema},
+        ),
+        FactSpec(
+            "binlog_enabled",
+            "changelog",
+            _conn_dep(),
+            remedies={
+                "enable_binlog": _enable_binlog,
+                "grant_performance_schema_read": _grant_perf_schema,
+            },
+        ),
         FactSpec(
             "row_format",
             "changelog",
             _conn_dep(FactDep("binlog_enabled", "self_not_pass")),
+            remedies={
+                "set_row_format": _set_row_format,
+                "grant_performance_schema_read": _grant_perf_schema,
+            },
         ),
         FactSpec(
             "full_row_image",
             "changelog",
             _conn_dep(FactDep("binlog_enabled", "self_not_pass")),
+            remedies={
+                "set_full_row_image": _set_full_row_image,
+                "grant_performance_schema_read": _grant_perf_schema,
+            },
         ),
-        FactSpec("lineage_mode", "changelog", _conn_dep()),
+        FactSpec(
+            "lineage_mode",
+            "changelog",
+            _conn_dep(),
+            remedies={"grant_performance_schema_read": _grant_perf_schema},
+        ),
         FactSpec(
             "retention",
             "changelog",
             _conn_dep(FactDep("binlog_enabled", "self_fail")),
+            remedies={
+                "retention_missing": _mysql_retention,
+                "retention_unreadable": _mysql_retention,
+                "grant_performance_schema_read": _grant_perf_schema,
+            },
         ),
-        FactSpec("privileges", "privileges", _conn_dep(), is_permission=True),
+        FactSpec(
+            "privileges",
+            "privileges",
+            _conn_dep(),
+            is_permission=True,
+            remedies={"grant_replication_privileges": _grant_mysql_privileges},
+        ),
     ),
     table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    table_remedies={"permission": _table_permission},
 )
 
 _MYSQL_TABLES_SQL = (

@@ -4,7 +4,6 @@ import en from "@/locales/en-US/common.json";
 import {
   buildPrecheckReadinessBrief,
   hasPrecheckFailures,
-  precheckConstraintKey,
 } from "@/features/sources/precheckReadinessBrief";
 import type { CaptureCheckResult } from "@/features/sources/types";
 
@@ -32,16 +31,6 @@ describe("precheckReadinessBrief", () => {
     ])).toBe(true);
   });
 
-  it("maps engine-specific constraints only for applicable items", () => {
-    expect(precheckConstraintKey("postgresql", { key: "publications", action: "configure_publication" })).toBe(
-      "pg_publication_contract",
-    );
-    expect(precheckConstraintKey("mssql", { key: "cdc_jobs_readable", action: "grant_cdc_jobs" })).toBe(
-      "mssql_cdc_jobs",
-    );
-    expect(precheckConstraintKey("mssql", { key: "edition", action: "edition_unsupported" })).toBeNull();
-  });
-
   it("builds a secret-free readiness specification with root failures, tables, and blocked summary", () => {
     const result: CaptureCheckResult = {
       ok: true,
@@ -63,7 +52,14 @@ describe("precheckReadinessBrief", () => {
           items: [
             { key: "engine_version", result: "not_applicable", observed: "16.0.1000.6" },
             { key: "edition", result: "pass", observed: "Enterprise Edition" },
-            { key: "cdc_enabled", result: "fail", expected: "enabled", observed: "0", action: "enable_database_cdc" },
+            {
+              key: "cdc_enabled",
+              result: "fail",
+              expected: "enabled",
+              observed: "0",
+              action: "enable_database_cdc",
+              snippets: [{ kind: "sql", platform: null, text: "USE [erp];\nEXEC sys.sp_cdc_enable_db;" }],
+            },
             { key: "retention", result: "blocked", blocked_by: "cdc_enabled" },
           ],
         },
@@ -88,6 +84,10 @@ describe("precheckReadinessBrief", () => {
               { name: "dbo.secret", result: "fail", cause: "permission", observed: "select=0" },
               { name: "dbo.orders", result: "blocked", cause: "schema", blocked_by: "cdc_enabled" },
             ],
+            cause_snippets: {
+              permission: [{ kind: "sql", platform: null, text: "GRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];" }],
+              schema: [],
+            },
           },
         },
       ],
@@ -114,7 +114,9 @@ describe("precheckReadinessBrief", () => {
     expect(brief).not.toContain("secret-password-must-not-appear");
     expect(brief).toContain("Server version: 16.0.1000.6");
     expect(brief).toContain("Database CDC: Enable CDC for the database | Expected: enabled | Observed: 0");
+    expect(brief).toContain("EXEC sys.sp_cdc_enable_db;");
     expect(brief).toContain("Read permission (1): dbo.secret");
+    expect(brief).toContain("GRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];");
     expect(brief).toContain("CDC job catalog (Blocked by Database CDC)");
     expect(brief).toContain("1 tables blocked by upstream prerequisite failures");
   });

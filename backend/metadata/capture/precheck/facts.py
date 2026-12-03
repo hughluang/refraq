@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 import time
 from collections import deque
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -18,7 +19,63 @@ _STATUS_RANK = {"fail": 0, "blocked": 1, "pass": 2}
 _MSSQL_IDENT = re.compile(r"[A-Za-z0-9_$#@]{1,128}")
 _MYSQL_IDENT = re.compile(r"[A-Za-z0-9_$]{1,64}")
 _ORACLE_IDENT = re.compile(r"[A-Z][A-Z0-9_$#]{0,127}")
+_PG_IDENT = re.compile(r"[A-Za-z0-9_$]{1,63}")
+_SAFE_SCOPE_IDENT = re.compile(r"[A-Za-z0-9_$#@-]{1,128}")
 _FAILED = "Capture precheck could not read the source"
+
+SnippetKind = Literal["sql", "shell", "config"]
+SnippetPlatform = Literal["windows", "linux"]
+RemedyBuilder = Callable[[dict[str, str], Any], list[dict[str, Any]]]
+TableRemedyBuilder = Callable[[dict[str, str], list[str]], list[dict[str, Any]]]
+
+
+def snippet(
+    kind: SnippetKind,
+    text_value: str,
+    *,
+    platform: SnippetPlatform | None = None,
+) -> dict[str, Any]:
+    return {"kind": kind, "platform": platform, "text": text_value}
+
+
+def _safe_ident(raw: Any, fallback: str) -> str:
+    if not isinstance(raw, str):
+        return fallback
+    trimmed = raw.strip()
+    if not trimmed or _SAFE_SCOPE_IDENT.fullmatch(trimmed) is None:
+        return fallback
+    return trimmed
+
+
+def _safe_scope(access: dict[str, Any] | None) -> dict[str, str]:
+    acc = access or {}
+    raw_owner = _safe_ident(acc.get("owner"), "<OWNER>")
+    return {
+        "database": _safe_ident(acc.get("database"), "<DATABASE>"),
+        "schema": _safe_ident(acc.get("schema"), "<SCHEMA>"),
+        "owner": raw_owner if raw_owner == "<OWNER>" else raw_owner.upper(),
+    }
+
+
+def _safe_table_names(
+    names: list[str],
+    ident_re: re.Pattern[str],
+    *,
+    limit: int = 20,
+) -> tuple[list[str], int]:
+    """Extract safe unqualified table names up to ``limit``; unsafe names fall back to ``<TABLE>``."""
+    out: list[str] = []
+    for qualified in names[:limit]:
+        part = qualified.split(".", 1)[1] if "." in qualified else qualified
+        out.append(part if ident_re.fullmatch(part) is not None else "<TABLE>")
+    return out, max(0, len(names) - limit)
+
+
+COMMON_REMEDIES: dict[str, RemedyBuilder | None] = {
+    "check_timed_out": None,
+    "catalog_unreadable": None,
+}
+TABLE_LIST_ACTIONS = frozenset({"check_timed_out", "table_list_unreadable"})
 
 StageKey = Literal["connectivity", "changelog", "privileges"]
 DepPredicate = Literal[
@@ -42,12 +99,14 @@ class FactSpec:
     stage: StageKey
     deps: tuple[FactDep, ...] = ()
     is_permission: bool = False
+    remedies: Mapping[str, RemedyBuilder | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class EnginePrecheckSpec:
     facts: tuple[FactSpec, ...]
     table_stage_deps: tuple[FactDep, ...] = ()
+    table_remedies: Mapping[str, TableRemedyBuilder] = field(default_factory=dict)
 
     @property
     def fact_map(self) -> dict[str, FactSpec]:
@@ -92,8 +151,17 @@ def topological_fact_order(spec: EnginePrecheckSpec) -> tuple[str, ...]:
 
 
 _COMMON_CONNECTIVITY = (
-    FactSpec("endpoint_connection", "connectivity"),
-    FactSpec("catalog_scope", "connectivity", (FactDep("endpoint_connection"),)),
+    FactSpec(
+        "endpoint_connection",
+        "connectivity",
+        remedies={"connect_failed": None, "connect_timed_out": None},
+    ),
+    FactSpec(
+        "catalog_scope",
+        "connectivity",
+        (FactDep("endpoint_connection"),),
+        remedies={"scope_missing": None, "catalog_unreadable": None},
+    ),
 )
 
 
@@ -141,12 +209,12 @@ class PrecheckResult:
         return body
 
 
-def item(key, result, *, expected=None, observed=None, action=None, blocked_by=None):
+def item(key, result, *, expected=None, observed=None, action=None, blocked_by=None, hint=None):
     if result in {"pass", "not_applicable", "blocked"}:
         action = None
     elif result == "fail" and action is None:
         action = "catalog_unreadable"
-    return {
+    entry: dict[str, Any] = {
         "key": key,
         "result": result,
         "expected": expected,
@@ -154,7 +222,11 @@ def item(key, result, *, expected=None, observed=None, action=None, blocked_by=N
         "action": action,
         "note": None,
         "blocked_by": blocked_by,
+        "snippets": [],
     }
+    if hint is not None:
+        entry["_hint"] = hint
+    return entry
 
 
 def _table(name, result, cause=None, observed=None, blocked_by=None):
@@ -169,7 +241,13 @@ def _table(name, result, cause=None, observed=None, blocked_by=None):
 
 
 def _empty_tables():
-    return {"total": 0, "truncated": False, "limit": TABLE_LIMIT, "items": []}
+    return {
+        "total": 0,
+        "truncated": False,
+        "limit": TABLE_LIMIT,
+        "items": [],
+        "cause_snippets": {"permission": [], "schema": []},
+    }
 
 
 def _bind_tables(progress, items, total):
@@ -179,6 +257,7 @@ def _bind_tables(progress, items, total):
         "truncated": total > TABLE_LIMIT,
         "limit": TABLE_LIMIT,
         "items": items,
+        "cause_snippets": {"permission": [], "schema": []},
     }
     if progress is not None:
         progress["tables"] = tables
