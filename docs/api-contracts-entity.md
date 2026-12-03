@@ -787,6 +787,15 @@ Job-terminal codes (successful GET of a failed Job; not Problem Details on the e
 
 Persist a **Management Audit Event** for: Business Entity create, definition save, version open, publish enqueue, deprecate, definition delete, and table-drop enqueue; and for Dictionary create, update, and delete. Tag replacement is §4.4a. Bulk add and remove are §4.4b. Opening a version, publishing, deprecating, and dropping a table do not change Tags or `tag_revision`. Each event records actor, Instant, resource, action, and result.
 
+## 8a. Serving Health Summary (`GET /entities/serving-health`)
+
+Purpose: return aggregated Entity serving health across Data API, Entity MCP, Profile View alignment, and `entity_index` readiness for Entities visible to the caller.
+
+- Requires: authenticated User and at least one of `entity:read`, `entity:access_manage`, `entity:data_read`.
+- Query: `window` (`"1h"` default, or `"24h"`).
+- Response `200`: `{ "window": "1h" | "24h", "readiness": { "visible_total", "serving_count", "not_serving_count", "publish_failed_count", "views_pending_count", "entity_db_ready", "entity_mcp_status", "entity_index": { "ready", "written", "failed", "rebuild_owed" } }, "traffic": { "api_read_count", "api_write_count", "mcp_call_count", "channel_io_count", "error_count", "access_pending_rejects", "p95_duration_ms" }, "issues": [ { "entity_id", "name", "table_name", "reason", "detail_count" } ] }`.
+- Does not expose individual `EntityAccessLog` rows, SQL summaries, or caller identities.
+
 ## 9. Non-Goals
 
 1. Any **Data Channel** contract: mapping, transform, lineage, channel load cadence, or channel write admission.

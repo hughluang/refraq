@@ -168,6 +168,13 @@ After claim, a structure or join-detection Job tries a Metadata **Kind execution
 - Later slices/domains may add kinds; unknown kind → `400` with stable code.
 - Console: module id `jobs` is the global observe surface under the **Operations** nav group. Permission `jobs:run`. Job lists omit a `result` column. Job detail may show **Job result** as uninterpreted JSON and does not unpack `class` or link to **Structure Diff**. Triggered-by is one column. Global and schedule-related Job lists show Delayed recovery only for true, independently of status, and one Time column with labeled Created and Started lines; null start is "Not started". Details separately display Scheduled, Created, Started, and Finished, with a placeholder for null scheduled time. Use Display Timezone, keyboard/hover badge explanation, and shared `jobs.*` copy; no extra planned-time column, created-time fallback for start, recovery filter, or sort (`docs/business-jobs.md` §3).
 
+## 5a. Job Facets (`GET /jobs/facets`)
+
+Purpose: return status and 24-hour counts of platform **Jobs** cropped by the caller's Source Access Stamp (`jobs:run`).
+
+- Query: optional `kind` filter.
+- Response `200`: `{ "queued": number, "running": number, "succeeded_24h": number, "failed_24h": number, "by_kind": { "<kind>": number } }`.
+
 ## 6. Non-Goals
 
 - Global `POST /jobs` create

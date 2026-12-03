@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime
 from functools import lru_cache
@@ -172,6 +173,18 @@ class CatalogSemanticsStore(Protocol):
     ) -> list[str]: ...
 
     def delete_embeddings(self) -> None: ...
+
+    def mcp_activity_summary(
+        self,
+        source_ids: Sequence[str],
+        *,
+        since_24h: datetime,
+        since_7d: datetime,
+    ) -> tuple[int, int, int, int, int]: ...
+
+    def object_readiness_counts(
+        self, source_ids: Sequence[str]
+    ) -> tuple[int, int]: ...
 
 
 class CatalogJoinStore(Protocol):

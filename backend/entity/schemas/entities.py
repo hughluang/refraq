@@ -443,3 +443,46 @@ class ShapeWriteRequest(BaseModel):
 class EntityJobEnqueueResponse(BaseModel):
     job: JobOut | None = None
     version: EntityVersionOut | None = None
+
+
+class EntityIndexHealthOut(BaseModel):
+    ready: bool
+    written: int
+    failed: int
+    rebuild_owed: bool
+
+
+class EntityServingReadinessOut(BaseModel):
+    visible_total: int
+    serving_count: int
+    not_serving_count: int
+    publish_failed_count: int
+    views_pending_count: int
+    entity_db_ready: bool
+    entity_mcp_status: Literal["ready", "unreachable", "in_process"]
+    entity_index: EntityIndexHealthOut
+
+
+class EntityServingTrafficOut(BaseModel):
+    api_read_count: int
+    api_write_count: int
+    mcp_call_count: int
+    channel_io_count: int
+    error_count: int
+    access_pending_rejects: int
+    p95_duration_ms: int | None
+
+
+class EntityServingIssueOut(BaseModel):
+    entity_id: str
+    name: str
+    table_name: str
+    reason: Literal["views_pending", "publish_failed", "high_error_rate"]
+    detail_count: int
+
+
+class EntityServingHealthResponse(BaseModel):
+    window: Literal["1h", "24h"]
+    readiness: EntityServingReadinessOut
+    traffic: EntityServingTrafficOut
+    issues: list[EntityServingIssueOut]

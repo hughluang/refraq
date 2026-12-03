@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import threading
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -781,3 +782,70 @@ class MemoryCatalogStore:
     def delete_embeddings(self) -> None:
         with self._lock:
             self._embeddings.clear()
+
+    def mcp_activity_summary(
+        self,
+        source_ids: Sequence[str],
+        *,
+        since_24h: datetime,
+        since_7d: datetime,
+    ) -> tuple[int, int, int, int, int]:
+        wanted = set(source_ids)
+        if not wanted:
+            return 0, 0, 0, 0, 0
+        with self._lock:
+            visible_obj_ids = {
+                obj.id
+                for obj in self._objects.values()
+                if obj.source_id in wanted
+            }
+            visible_col_ids = {
+                col.id
+                for obj in self._objects.values()
+                if obj.source_id in wanted
+                for col in obj.columns
+            }
+            sem_24h = sum(
+                1
+                for ch in self._semantics_changes
+                if ch.object_id in visible_obj_ids and ch.created_at >= since_24h
+            )
+            sem_7d = sum(
+                1
+                for ch in self._semantics_changes
+                if ch.object_id in visible_obj_ids and ch.created_at >= since_7d
+            )
+            join_7d = 0
+            mcp_join_7d = 0
+            for jch in self._join_changes:
+                if (
+                    jch.from_column_id in visible_col_ids
+                    or jch.to_column_id in visible_col_ids
+                ) and jch.created_at >= since_7d:
+                    join_7d += 1
+                    if jch.attester == "mcp":
+                        mcp_join_7d += 1
+            open_q_objs = sum(
+                1
+                for obj in self._objects.values()
+                if obj.source_id in wanted
+                and obj.is_present
+                and bool(obj.open_questions)
+            )
+            return sem_24h, sem_7d, join_7d, mcp_join_7d, open_q_objs
+
+    def object_readiness_counts(
+        self, source_ids: Sequence[str]
+    ) -> tuple[int, int]:
+        wanted = set(source_ids)
+        if not wanted:
+            return 0, 0
+        with self._lock:
+            present = [
+                obj
+                for obj in self._objects.values()
+                if obj.source_id in wanted and obj.is_present
+            ]
+            return len(present), sum(
+                1 for obj in present if obj.business_semantics_ready
+            )

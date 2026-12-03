@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from backend.core.time import utc_now
 import json
+from collections.abc import Sequence
 from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Iterator
@@ -1070,6 +1071,109 @@ class SqlCatalogStore:
             session.delete(row)
             session.flush()
             return True
+
+    def mcp_activity_summary(
+        self,
+        source_ids: Sequence[str],
+        *,
+        since_24h: datetime,
+        since_7d: datetime,
+    ) -> tuple[int, int, int, int, int]:
+        wanted = list(dict.fromkeys(source_ids))
+        if not wanted:
+            return 0, 0, 0, 0, 0
+        with session_scope() as session:
+            obj_ids_subq = select(CatalogObjectRow.id).where(
+                CatalogObjectRow.source_id.in_(wanted)
+            )
+            sem_24h = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CatalogSemanticsChangeRow)
+                    .where(
+                        CatalogSemanticsChangeRow.object_id.in_(obj_ids_subq),
+                        CatalogSemanticsChangeRow.created_at >= since_24h,
+                    )
+                )
+                or 0
+            )
+            sem_7d = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CatalogSemanticsChangeRow)
+                    .where(
+                        CatalogSemanticsChangeRow.object_id.in_(obj_ids_subq),
+                        CatalogSemanticsChangeRow.created_at >= since_7d,
+                    )
+                )
+                or 0
+            )
+            col_ids_subq = (
+                select(CatalogColumnRow.id)
+                .join(
+                    CatalogObjectRow,
+                    CatalogColumnRow.object_id == CatalogObjectRow.id,
+                )
+                .where(CatalogObjectRow.source_id.in_(wanted))
+            )
+            join_7d_rows = session.execute(
+                select(CatalogJoinChangeRow.attester).where(
+                    CatalogJoinChangeRow.created_at >= since_7d,
+                    (
+                        CatalogJoinChangeRow.from_column_id.in_(col_ids_subq)
+                        | CatalogJoinChangeRow.to_column_id.in_(col_ids_subq)
+                    ),
+                )
+            ).all()
+            join_7d = len(join_7d_rows)
+            mcp_join_7d = sum(1 for (att,) in join_7d_rows if att == "mcp")
+            open_q_objs = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CatalogObjectRow)
+                    .where(
+                        CatalogObjectRow.source_id.in_(wanted),
+                        CatalogObjectRow.is_present.is_(True),
+                        CatalogObjectRow.open_questions_json.is_not(None),
+                        CatalogObjectRow.open_questions_json != "[]",
+                        CatalogObjectRow.open_questions_json != "null",
+                    )
+                )
+                or 0
+            )
+            return sem_24h, sem_7d, join_7d, mcp_join_7d, open_q_objs
+
+    def object_readiness_counts(
+        self, source_ids: Sequence[str]
+    ) -> tuple[int, int]:
+        wanted = list(dict.fromkeys(source_ids))
+        if not wanted:
+            return 0, 0
+        with session_scope() as session:
+            present = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CatalogObjectRow)
+                    .where(
+                        CatalogObjectRow.source_id.in_(wanted),
+                        CatalogObjectRow.is_present.is_(True),
+                    )
+                )
+                or 0
+            )
+            ready = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CatalogObjectRow)
+                    .where(
+                        CatalogObjectRow.source_id.in_(wanted),
+                        CatalogObjectRow.is_present.is_(True),
+                        CatalogObjectRow.business_semantics_ready.is_(True),
+                    )
+                )
+                or 0
+            )
+            return present, ready
 
 
 _STAMP_CHUNK = 1000

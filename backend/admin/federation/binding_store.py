@@ -6,7 +6,7 @@ import threading
 from functools import lru_cache
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -30,6 +30,8 @@ class BindingStore(Protocol):
     ) -> BindingRecord: ...
 
     def delete_for_user(self, user_id: str, *, session: Session | None = None) -> None: ...
+
+    def count_bound_users(self) -> int: ...
 
 
 class MemoryBindingStore:
@@ -68,6 +70,10 @@ class MemoryBindingStore:
             self._items = {
                 key: item for key, item in self._items.items() if item.user_id != user_id
             }
+
+    def count_bound_users(self) -> int:
+        with self._lock:
+            return len({item.user_id for item in self._items.values()})
 
 
 class SqlBindingStore:
@@ -138,6 +144,15 @@ class SqlBindingStore:
         ).all()
         for row in rows:
             session.delete(row)
+
+    def count_bound_users(self) -> int:
+        with session_scope() as session:
+            return int(
+                session.scalar(
+                    select(func.count(func.distinct(FederatedIdentityRow.user_id)))
+                )
+                or 0
+            )
 
 
 def _row_to_binding(row: FederatedIdentityRow | None) -> BindingRecord | None:

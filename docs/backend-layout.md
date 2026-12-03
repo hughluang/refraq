@@ -102,6 +102,7 @@ Each **platform kernel / platform primitive / product domain** package has an ex
 | `backend.admin.model_services` | Shared embedding call and Model Service snapshot for Catalog Search and Entity semantic search (`embed_texts`, `get_embedding_runtime`, `mark_embedding_ready`, bind of the catalog-embed and entity-embed job ports). `embed_texts(texts, *, expected_generation, expected_control_revision=None)` does not return credentials. Processing contract `prefix-1024-l2-v1` |
 | `backend.admin.subjects` | Subject resolution for Entity access: a User's group ids and effective Subject Attribute values, the Subject Attribute definition catalog, User Group and User existence for subject pickers; bind of the dictionary-code validation port (composition injects the adapter so `admin` never imports `entity`). HTTP router mounted by `main` |
 | `backend.admin.host` | Host occupancy read (`GET /host`): Prometheus query and series mapping for the Operations host screen. Mounted by `main`. This read is the series store. It is not the unpublished process `/metrics` endpoint and does not return process-capacity gauges |
+| `backend.admin.dashboard` | Console home 12-column free-grid layout catalog, RBAC filter, geometry/config validator, `user_dashboard_layouts` store, and cross-package signal port (`dashboard_composition.py` binds domain signal readers at startup) |
 | `backend.admin.system_parameters` | System Parameter mechanism (registry, occupy, `read_stored_parameter` / `resolve_int`, store reset). Does not name domain knobs |
 | `backend.admin.parameters` | Admin-owned parameter specs and typed accessors |
 | `backend.admin.routers.*` | Foundation HTTP adapters (mounted by `main` only) |
@@ -136,6 +137,8 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.metadata.mcp_catalog` | MCP tool catalog (name / Permission / description) shared by HTTP and `tools/list` |
 | `backend.metadata.mcp_server` | MCP tool host (stdio / in-process handlers). The stdio process entry assembles System Parameters |
 | `backend.metadata.mcp_http` | Product Streamable HTTP process entry; assembles System Parameters |
+| `backend.metadata.mcp_health` | Read-only Metadata MCP health summary (`GET /mcp/metadata/health`) and dashboard signal adapter |
+| `backend.metadata.collection_health` | Read-only Source collection health summary (`GET /sources/collection-health`) and dashboard signal adapter |
 | `backend.metadata.tasks` | Job kind handler dispatch (`run_job`); discovered by `worker` |
 | `backend.metadata.routers.*` | Domain use-case HTTP; mounted by `main` |
 
@@ -164,6 +167,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.entity.publish_confirmation` | Port a Data Channel adapter fills with write nodes a candidate head would make incompatible; bound by composition. Entity HTTP calls it and does not import `channel` |
 | `backend.entity.channel_links` | Port a Data Channel adapter fills with effective write and read channels for Entity list and detail. Entity HTTP calls it and does not import `channel` |
 | `backend.entity.subject_displays` | Short Entity rows (`id`, `name`, `table_name`, `deprecated_at`, `ever_published`) for ids the caller can open. Missing and hidden ids are omitted. Bound by composition into the Tag subject page. Does not import `channel` or `tags` |
+| `backend.entity.serving_health` | Read-only aggregated Entity serving health (`GET /entities/serving-health`) across Data API, Entity MCP, Profile Views, and `entity_index`, plus dashboard signal adapter |
 | `backend.entity.routers.*` | Domain use-case HTTP (definition, access management, Entity Data API, and `GET /mcp/entity/catalog`); mounted by `main` |
 | `backend.entity.mcp.http` | Entity MCP Streamable HTTP process entry (`python -m backend.entity.mcp.http`). May import `worker.parameters` to assemble System Parameters. Must not import `metadata` |
 
@@ -181,6 +185,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.channel.write_targets` | Write-node consumers of a Business Entity, bound by composition into the Entity publish confirmation |
 | `backend.channel.entity_refs` | Effective channel-entity and channel-call reference reads, and `ChannelEntityLinks`, the adapter composition binds to `entity.channel_links`. `channel:read` is decided here before a Channel is named |
 | `backend.channel.subject_displays` | Short Channel rows (`id`, `name`, `active`) for ids that still exist. Missing ids are omitted. Bound by composition into the Tag subject page. Does not import `entity` or `tags` |
+| `backend.channel.dashboard_signals` | Read-only persistent failure summary adapter bound by composition into `backend.admin.dashboard` |
 | `backend.channel.routers.*` | Domain use-case HTTP; mounted by `main` |
 
 No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`, `channel.parameters`, `channel.write_targets`, `channel.entity_refs`, `channel.subject_displays`, `channel.schedules`, and `channel.schedule_projection` are published.

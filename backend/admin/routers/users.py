@@ -28,6 +28,8 @@ from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.roles import is_last_local_active_super_admin
 from backend.admin.session_store import SessionStore, get_session_store
 from backend.admin.user_store import IdentitySource, UserRecord, UserStore, get_user_store
+from backend.admin.federation.binding_store import get_binding_store
+from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.schemas.user import (
     CreateUserRequest,
     CreateUserResponse,
@@ -36,6 +38,7 @@ from backend.admin.schemas.user import (
     UpdateRoleResponse,
     UpdateStatusRequest,
     UpdateStatusResponse,
+    UserFacetsResponse,
     UserListResponse,
 )
 
@@ -102,6 +105,23 @@ def create_user(
         locale=locale,
     )
     return CreateUserResponse(user=build_user_summary(record, roles))
+
+
+@router.get("/facets", response_model=UserFacetsResponse)
+def get_user_facets(
+    _user: UserRecord = Depends(require_permission("users:read")),
+    users: UserStore = Depends(get_user_store),
+) -> UserFacetsResponse:
+    total, active, disabled = users.facets()
+    bound_users = get_binding_store().count_bound_users()
+    _, pending_active = get_pending_store().list_pending(limit=1, offset=0)
+    return UserFacetsResponse(
+        total=total,
+        active=active,
+        disabled=disabled,
+        federated_bound_users=bound_users,
+        pending_identities_active=pending_active,
+    )
 
 
 @router.get("/{user_id}", response_model=GetUserResponse)

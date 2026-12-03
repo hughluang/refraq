@@ -251,3 +251,11 @@ class AccountPasswordSessionRequired(AuthError):
     def _default_message(self) -> str:
         return "Password change requires a console session"
 
+
+class DashboardLayoutInvalid(AuthError):
+    code = "DASHBOARD_LAYOUT_INVALID"
+    http_status = 422
+
+    def _default_message(self) -> str:
+        return "Dashboard layout or window configuration is invalid"
+

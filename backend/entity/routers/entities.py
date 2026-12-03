@@ -7,7 +7,15 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import JSONResponse
 
-from backend.admin.deps import get_actor_token_id, require_permission
+from backend.admin.deps import (
+    get_actor_token_id,
+    get_current_user,
+    require_permission,
+    resolve_user_permissions,
+)
+from backend.admin.errors import AuthForbidden
+from backend.admin.permissions import permissions_include
+from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.user_store import UserRecord, get_user_store
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.entity.attribute_type import resolve
@@ -44,6 +52,7 @@ from backend.entity.schemas.entities import (
     EntityFacetsResponse,
     EntityJobEnqueueResponse,
     EntityPatchRequest,
+    EntityServingHealthResponse,
     EntityTagsReplaceRequest,
     EntityTagsReplaceResponse,
     EntityTitleAttributeRequest,
@@ -73,6 +82,7 @@ from backend.entity.service import (
     set_entity_domain,
     set_entity_title_attribute,
 )
+from backend.entity.serving_health import get_entity_serving_health
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord
 
@@ -151,6 +161,29 @@ def http_list_entities(
         total=total,
         limit=page.limit,
         offset=page.offset,
+    )
+
+
+_ENTITY_SERVING_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
+
+
+def _require_entity_serving_health_access(
+    user: UserRecord = Depends(get_current_user),
+    roles: RoleStore = Depends(get_role_store),
+) -> UserRecord:
+    perms = resolve_user_permissions(user, roles)
+    if any(permissions_include(perms, key) for key in _ENTITY_SERVING_HEALTH_PERMS):
+        return user
+    raise AuthForbidden()
+
+
+@router.get("/entities/serving-health", response_model=EntityServingHealthResponse)
+def http_entity_serving_health(
+    window: Literal["1h", "24h"] = Query(default="1h"),
+    user: UserRecord = Depends(_require_entity_serving_health_access),
+) -> EntityServingHealthResponse:
+    return EntityServingHealthResponse.model_validate(
+        get_entity_serving_health(user, window=window)
     )
 
 

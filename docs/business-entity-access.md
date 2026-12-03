@@ -320,7 +320,7 @@ Every Entity that has been published also has one grant for the **System Identit
 3. A Grant × scope control plane for platform Permissions; `users.role_id` remains the single functional Role.
 4. Synchronizing User Groups or Subject Attributes from an Identity Provider.
 5. PAT scopes that narrow Entity access.
-6. An HTTP read surface for the Entity Access Log.
+6. A row-level HTTP browse surface for the Entity Access Log (only aggregated visible-scope serving health metrics are exposed via `GET /entities/serving-health`).
 7. Profiles shared across Entities by reference, and hiding column names from direct database catalog reads. The Entity MCP SQL gate rejects catalog relations for tool callers; the reader role itself can still see them.
 
 ## 21. References

@@ -44,3 +44,11 @@ class JobLogsResponse(BaseModel):
     job_id: str
     body: str
     updated_at: Instant | None
+
+
+class JobFacetsResponse(BaseModel):
+    queued: int
+    running: int
+    succeeded_24h: int
+    failed_24h: int
+    by_kind: dict[str, int]

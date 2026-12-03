@@ -336,6 +336,12 @@ Values are addressed per subject as a map from key to a value list.
 
 Codes: `SUBJECT_ATTRIBUTE_NOT_FOUND` (404), `SUBJECT_ATTRIBUTE_KEY_DUPLICATE` (409), `SUBJECT_ATTRIBUTE_INVALID` (422; unknown key in a values map, wrong value type, too many values, inactive code, unknown User, or a change to an immutable field).
 
+## 10a. User Facets (`GET /users/facets`)
+
+Purpose: return summary counts for active, disabled, federated-bound, and pending external identity counts (`users:read`).
+
+- Response `200`: `{ "total": number, "active": number, "disabled": number, "federated_bound_users": number, "pending_identities_active": number }`.
+
 ## 11. Non-Goals
 
 - Hard delete of User records is intentionally not exposed.

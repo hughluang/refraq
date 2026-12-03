@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 from datetime import datetime
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -109,6 +109,10 @@ class AccessStore(Protocol):
     def logs_for_entity(self, entity_id: str) -> list[AccessLogRecord]: ...
 
     def delete_logs_before(self, instant: datetime) -> int: ...
+
+    def serving_health_facts(
+        self, entity_ids: Sequence[str], since: datetime
+    ) -> tuple[set[str], list[AccessLogRecord]]: ...
 
 
 class MemoryAccessStore:
@@ -276,6 +280,27 @@ class MemoryAccessStore:
             removed = len(self._logs) - len(kept)
             self._logs = kept
             return removed
+
+    def serving_health_facts(
+        self, entity_ids: Sequence[str], since: datetime
+    ) -> tuple[set[str], list[AccessLogRecord]]:
+        wanted = set(entity_ids)
+        if not wanted:
+            return set(), []
+        with self._lock:
+            pending: set[str] = set()
+            for eid in wanted:
+                if self._revision.get(eid, 0) > self._views_revision.get(eid, 0):
+                    pending.add(eid)
+            for (eid, _shape), binding in self._bindings.items():
+                if eid in wanted and binding.status != "ready":
+                    pending.add(eid)
+            logs = [
+                item
+                for item in self._logs
+                if item.entity_id in wanted and item.created_at >= since
+            ]
+            return pending, logs
 
 
 class SqlAccessStore:
@@ -605,6 +630,41 @@ class SqlAccessStore:
             return int(result.rowcount or 0)
 
         return self._run(write)
+
+    def serving_health_facts(
+        self, entity_ids: Sequence[str], since: datetime
+    ) -> tuple[set[str], list[AccessLogRecord]]:
+        wanted = list(dict.fromkeys(entity_ids))
+        if not wanted:
+            return set(), []
+
+        def read(session: Session) -> tuple[set[str], list[AccessLogRecord]]:
+            pending: set[str] = set()
+            rev_rows = session.scalars(
+                select(PolicyRevisionRow).where(
+                    PolicyRevisionRow.entity_id.in_(wanted),
+                    PolicyRevisionRow.revision > PolicyRevisionRow.views_revision,
+                )
+            ).all()
+            pending.update(row.entity_id for row in rev_rows)
+
+            bind_rows = session.scalars(
+                select(ProfileViewBindingRow.entity_id).where(
+                    ProfileViewBindingRow.entity_id.in_(wanted),
+                    ProfileViewBindingRow.status != "ready",
+                )
+            ).all()
+            pending.update(bind_rows)
+
+            log_rows = session.scalars(
+                select(EntityAccessLogRow).where(
+                    EntityAccessLogRow.entity_id.in_(wanted),
+                    EntityAccessLogRow.created_at >= since,
+                )
+            ).all()
+            return pending, [_log(row) for row in log_rows]
+
+        return self._run(read)
 
 
 def _bundle_facts(

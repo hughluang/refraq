@@ -128,6 +128,13 @@ Success `200`:
 
 `public_path` is the Console-origin path the operator copies. The browser builds `{origin}{public_path}`. An empty `tools` array is valid.
 
+## 8a. Metadata MCP Service Health (`GET /mcp/metadata/health`)
+
+Purpose: return Metadata MCP endpoint readiness, current-user tool surface counts, Catalog hybrid-vs-lexical search mode, and recent catalog enrichment activity within visible Sources.
+
+- Requires: authenticated User and `console:access`. Catalog search/index and ledger counts are populated when the caller holds `metadata:read` and scoped to visible Sources.
+- Response `200`: `{ "endpoint_status": "ready" | "unreachable" | "in_process", "tool_surface": { "total", "read_tools", "write_tools", "query_tools", "active_pat_count" }, "search": { "mode": "vector" | "lexical", "index_ready", "objects_written", "objects_failed", "rebuild_owed", "failure_summary" }, "activity": { "catalog_scoped", "semantics_changes_24h", "semantics_changes_7d", "join_changes_7d", "mcp_join_changes_7d", "open_questions_objects" } }`.
+
 ## 9. Non-Goals
 
 - Identity rows on `search_sources` for `sources:access_manage` (HTTP `GET /sources` is the surface that adds them)

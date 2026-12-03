@@ -116,6 +116,7 @@ from backend.channel.entity_refs import ChannelEntityLinks
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
 from backend.domain_composition import bind_domain_ports
+from backend.dashboard_composition import bind_dashboard_ports
 from backend.entity.channel_links import bind_channel_link_port
 from backend.entity.publish_confirmation import bind_write_target_port
 from backend.entity.subject_displays import entity_subject_displays
@@ -155,6 +156,7 @@ class _SubjectDisplays:
 bind_subject_display_port(_SubjectDisplays())
 bind_channel_link_port(ChannelEntityLinks())
 bind_domain_ports()
+bind_dashboard_ports()
 
 settings = get_settings()
 logger = logging.getLogger(__name__)

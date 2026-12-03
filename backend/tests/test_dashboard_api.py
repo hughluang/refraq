@@ -1,0 +1,198 @@
+"""Tests for /console/dashboard layout CRUD, validation, RBAC crop, and /console/dashboard/signals."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from fastapi.testclient import TestClient
+
+from backend.admin.federation.pending_store import get_pending_store
+from backend.admin.federation.spec import PendingRecord
+from backend.admin.role_store import get_role_store
+from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
+from backend.admin.security import hash_password
+from backend.admin.user_store import get_user_store
+from backend.core.time import utc_now
+from backend.jobs.store import claim_queued, create_queued_job, mark_failed
+from backend.main import app
+from backend.metadata.source_schedules import seed_default_source_schedules
+from backend.metadata.sources.store import SourceRecord, get_source_store
+
+
+def _login_as(account: str, role_key: str) -> tuple[TestClient, str]:
+    client = TestClient(app)
+    roles = get_role_store()
+    seed_roles(roles)
+    role = roles.get_by_key(role_key)
+    assert role is not None
+    user = get_user_store().create_user(
+        account=account,
+        display_name=account,
+        password_hash=hash_password("pw"),
+        role_id=role.id,
+        status="active",
+        identity_source="local",
+    )
+    resp = client.post("/auth/login", json={"account": account, "password": "pw"})
+    assert resp.status_code == 200
+    return client, user.id
+
+
+def test_default_layout_validation_rbac_crop_and_reset() -> None:
+    client, user_id = _login_as("dash_admin", SUPER_ADMIN_KEY)
+
+    res = client.get("/console/dashboard")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["is_customized"] is False
+    kinds = [item["kind"] for item in body["items"]]
+    assert "attention_signals" in kinds
+    assert "entity_serving_health" in kinds
+    assert "source_collection_health" in kinds
+    assert "metadata_mcp_health" in kinds
+    assert len(body["catalog"]) == 14
+
+    # Overlapping items -> 422
+    bad_overlap = client.put(
+        "/console/dashboard",
+        json={
+            "schema_version": 1,
+            "items": [
+                {"id": "w1", "kind": "attention_signals", "x": 0, "y": 0, "w": 6, "h": 3, "config": {}},
+                {"id": "w2", "kind": "recent_records", "x": 4, "y": 1, "w": 6, "h": 3, "config": {}},
+            ],
+        },
+    )
+    assert bad_overlap.status_code == 422
+
+    # Valid save
+    save = client.put(
+        "/console/dashboard",
+        json={
+            "schema_version": 1,
+            "items": [
+                {"id": "w1", "kind": "entity_serving_health", "x": 0, "y": 0, "w": 6, "h": 4, "config": {"window": "24h"}},
+                {"id": "w2", "kind": "recent_records", "x": 6, "y": 0, "w": 6, "h": 3, "config": {}},
+            ],
+        },
+    )
+    assert save.status_code == 200
+    assert save.json()["is_customized"] is True
+    assert len(save.json()["items"]) == 2
+
+    # Downgrade user role to minimal custom role lacking entity:read -> entity_serving_health filtered out on GET
+    r_resp = client.post(
+        "/roles",
+        json={
+            "key": "minimal_home",
+            "name": "Minimal Home",
+            "description": "minimal",
+            "permissions": ["console:access", "dashboard:read"],
+        },
+    )
+    assert r_resp.status_code == 201
+    minimal_id = r_resp.json()["role"]["id"]
+    get_user_store().update_role(user_id, minimal_id)
+
+    cropped = client.get("/console/dashboard")
+    assert cropped.status_code == 200
+    assert [it["kind"] for it in cropped.json()["items"]] == ["recent_records"]
+
+    # Forbidden widget on PUT -> 403
+    forbidden_put = client.put(
+        "/console/dashboard",
+        json={
+            "schema_version": 1,
+            "items": [
+                {"id": "w1", "kind": "entity_serving_health", "x": 0, "y": 0, "w": 6, "h": 3, "config": {}},
+            ],
+        },
+    )
+    assert forbidden_put.status_code == 403
+
+    # Reset -> is_customized False
+    reset = client.delete("/console/dashboard")
+    assert reset.status_code == 200
+    assert reset.json()["is_customized"] is False
+
+
+def test_dashboard_signals_aggregation() -> None:
+    client, user_id = _login_as("sig_admin", SUPER_ADMIN_KEY)
+    now = utc_now()
+    get_pending_store().save(
+        PendingRecord(
+            id="pend_1",
+            provider_id="idp_1",
+            issuer="https://idp.example.com",
+            subject="sub_1",
+            email="u1@example.com",
+            display_name="User One",
+            account_hint=None,
+            admission_reason="unmatched",
+            attempt_count=1,
+            first_seen_at=now,
+            last_attempt_at=now,
+            expires_at=now + timedelta(days=2),
+        )
+    )
+    src = get_source_store().create_source(
+        SourceRecord(
+            id="src_sig_1",
+            key="sig_pg",
+            locator_key="sig_pg",
+            name="Sig PG",
+            kind="database",
+            engine="postgresql",
+            status="enabled",
+            description=None,
+            access_ciphertext="enc",
+            access_updated_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    schedules = seed_default_source_schedules(
+        src, actor_user_id=user_id, actor_token_id=None
+    )
+    struct_sched = next(s for s in schedules if s.work_kind == "structure")
+    job = create_queued_job(
+        kind="structure",
+        input={"source_id": src.id},
+        created_by=user_id,
+        summary="structure sig_pg",
+        trigger_kind="schedule",
+        trigger_ref=struct_sched.id,
+        access_stamp=src.id,
+    )
+    claim_queued(job.id, claimed_by="w1")
+    mark_failed(job.id, error_code="JOB_SECRET_MISSING", error_summary="missing")
+
+    resp = client.get("/console/dashboard/signals")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total"] >= 2
+    codes = {it["code"] for it in data["items"]}
+    assert "PENDING_FEDERATED_IDENTITIES" in codes
+    assert "JOB_SECRET_MISSING" in codes
+
+
+def test_dashboard_signal_provider_fault_is_visible(monkeypatch) -> None:
+    def boom(user, perms):
+        del user, perms
+        raise RuntimeError("boom")
+
+    def empty(user, perms):
+        del user, perms
+        return []
+
+    monkeypatch.setattr(
+        "backend.admin.dashboard.signals.get_dashboard_signal_providers",
+        lambda: (boom, empty),
+    )
+    client, _user_id = _login_as("sig_fault", SUPER_ADMIN_KEY)
+    resp = client.get("/console/dashboard/signals")
+    assert resp.status_code == 200
+    failed = [it for it in resp.json()["items"] if it["code"] == "SIGNAL_PROVIDER_FAILED"]
+    assert len(failed) == 1
+    assert failed[0]["id"] == "signal_provider_failed:boom"
+    assert failed[0]["severity"] == "warning"
