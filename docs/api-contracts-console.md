@@ -258,7 +258,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
   - `recent_records` (single instance; `dashboard:read`)
   - `biz_entity_data` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "title"?: string, "mode"?: "stat" | "table" | "stat_and_table", "columns"?: string[], "where"?: object[], "order_by"?: object, "limit"?: number }`)
   - `biz_entity_changes` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "change_kind"?: "insert" | "update" | "delete" }`)
-  - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string, "window"?: "24h" | "7d" }`; omitted `window` is `24h`)
+  - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string, "window"?: "24h" | "7d" | "30d" }`; omitted `window` is `30d`)
   - `biz_channel_watch` (multi-instance; `channel:read`; config `{ "channel_id"?: string }`; the window reads the last 24 hours)
   - `biz_domain_landscape` (single instance; `domain:read | entity:read`)
   - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)

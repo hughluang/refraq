@@ -341,6 +341,34 @@ class MemoryStatsStore:
                 ] = row
             return len(built)
 
+    def fact_ids(self, job_ids: Iterable[str]) -> set[str]:
+        wanted = set(job_ids)
+        with self._lock:
+            return wanted & set(self._facts)
+
+    def hourly_keys_before(self, before: datetime) -> set[tuple[datetime, str, str]]:
+        cutoff = truncate_hour(before)
+        with self._lock:
+            return {key for key in self._hourly if key[0] < cutoff}
+
+    def seal_hours_before(self, before: datetime) -> int:
+        """Write hour rows for facts older than ``before`` without touching sealed hours.
+
+        Hours that still have facts are replaced from those facts. Hours that
+        no longer have facts keep the row written by an earlier pass.
+        """
+        limit = min(truncate_hour(before), truncate_hour(utc_now()))
+        with self._lock:
+            facts = [
+                fact for fact in self._facts.values() if fact.finished_at < limit
+            ]
+            built = compact_run_facts(facts)
+            for row in built:
+                self._hourly[
+                    (row.bucket_start, row.channel_id, row.trigger_kind)
+                ] = row
+            return len(built)
+
     def purge(self, *, facts_before: datetime, hourly_before: datetime) -> None:
         with self._lock:
             for job_id, fact in list(self._facts.items()):
@@ -510,6 +538,23 @@ def _bucket_from_hourly(row: ChannelRunStatsHourlyRow) -> RunBucket:
     )
 
 
+def _hourly_row(row: RunBucket) -> ChannelRunStatsHourlyRow:
+    return ChannelRunStatsHourlyRow(
+        hour=row.bucket_start,
+        channel_id=row.channel_id,
+        trigger_kind=row.trigger_kind,
+        succeeded_count=row.succeeded,
+        failed_count=row.failed,
+        cancelled_count=row.cancelled,
+        skipped_count=row.skipped,
+        duration_buckets=list(row.duration_buckets),
+        rows_inserted=row.rows_inserted,
+        rows_updated=row.rows_updated,
+        rows_deleted=row.rows_deleted,
+        rows_unchanged=row.rows_unchanged,
+    )
+
+
 class SqlStatsStore:
     def add_fact(self, fact: RunFact, session: Session | None = None) -> bool:
         if session is not None:
@@ -549,20 +594,69 @@ class SqlStatsStore:
                 )
             )
             for row in built:
-                session.add(
-                    ChannelRunStatsHourlyRow(
-                        hour=row.bucket_start,
-                        channel_id=row.channel_id,
-                        trigger_kind=row.trigger_kind,
-                        succeeded_count=row.succeeded,
-                        failed_count=row.failed,
-                        cancelled_count=row.cancelled,
-                        skipped_count=row.skipped,
-                        duration_buckets=list(row.duration_buckets),
-                        rows_inserted=row.rows_inserted,
-                        rows_updated=row.rows_updated,
-                        rows_deleted=row.rows_deleted,
-                        rows_unchanged=row.rows_unchanged,
+                session.add(_hourly_row(row))
+            return len(built)
+
+    def fact_ids(self, job_ids: Iterable[str]) -> set[str]:
+        ids = list(job_ids)
+        if not ids:
+            return set()
+        with session_scope() as session:
+            found = session.scalars(
+                select(ChannelRunFactRow.job_id).where(ChannelRunFactRow.job_id.in_(ids))
+            ).all()
+            return set(found)
+
+    def hourly_keys_before(self, before: datetime) -> set[tuple[datetime, str, str]]:
+        cutoff = truncate_hour(before)
+        with session_scope() as session:
+            rows = session.execute(
+                select(
+                    ChannelRunStatsHourlyRow.hour,
+                    ChannelRunStatsHourlyRow.channel_id,
+                    ChannelRunStatsHourlyRow.trigger_kind,
+                ).where(ChannelRunStatsHourlyRow.hour < cutoff)
+            ).all()
+            return {(row.hour, row.channel_id, row.trigger_kind) for row in rows}
+
+    def seal_hours_before(self, before: datetime) -> int:
+        """Write hour rows for facts older than ``before`` without touching sealed hours."""
+        limit = min(truncate_hour(before), truncate_hour(utc_now()))
+        with session_scope() as session:
+            rows = session.scalars(
+                select(ChannelRunFactRow).where(ChannelRunFactRow.finished_at < limit)
+            ).all()
+            built = compact_run_facts(_fact_from_row(row) for row in rows)
+            for row in built:
+                stmt = pg_insert(ChannelRunStatsHourlyRow).values(
+                    hour=row.bucket_start,
+                    channel_id=row.channel_id,
+                    trigger_kind=row.trigger_kind,
+                    succeeded_count=row.succeeded,
+                    failed_count=row.failed,
+                    cancelled_count=row.cancelled,
+                    skipped_count=row.skipped,
+                    duration_buckets=list(row.duration_buckets),
+                    rows_inserted=row.rows_inserted,
+                    rows_updated=row.rows_updated,
+                    rows_deleted=row.rows_deleted,
+                    rows_unchanged=row.rows_unchanged,
+                )
+                excluded = stmt.excluded
+                session.execute(
+                    stmt.on_conflict_do_update(
+                        index_elements=["hour", "channel_id", "trigger_kind"],
+                        set_={
+                            "succeeded_count": excluded.succeeded_count,
+                            "failed_count": excluded.failed_count,
+                            "cancelled_count": excluded.cancelled_count,
+                            "skipped_count": excluded.skipped_count,
+                            "duration_buckets": excluded.duration_buckets,
+                            "rows_inserted": excluded.rows_inserted,
+                            "rows_updated": excluded.rows_updated,
+                            "rows_deleted": excluded.rows_deleted,
+                            "rows_unchanged": excluded.rows_unchanged,
+                        },
                     )
                 )
             return len(built)
@@ -626,14 +720,22 @@ class SqlStatsStore:
                 CountSlice(channel_id=row.channel_id, key=row.outcome, count=int(row.count))
                 for row in session.scalars(inbound_stmt).all()
             )
-            all_facts = session.scalars(select(ChannelRunFactRow)).all() if channel_ids is None else session.scalars(
-                select(ChannelRunFactRow).where(ChannelRunFactRow.channel_id.in_(channel_ids))
-            ).all()
-            all_hourly = session.scalars(select(ChannelRunStatsHourlyRow)).all() if channel_ids is None else session.scalars(
-                select(ChannelRunStatsHourlyRow).where(
-                    ChannelRunStatsHourlyRow.channel_id.in_(channel_ids)
-                )
-            ).all()
+            if channel_ids is None:
+                fact_source = session.scalars(select(ChannelRunFactRow)).all()
+                hourly_source = session.scalars(select(ChannelRunStatsHourlyRow)).all()
+            else:
+                fact_source = session.scalars(
+                    select(ChannelRunFactRow).where(
+                        ChannelRunFactRow.channel_id.in_(channel_ids)
+                    )
+                ).all()
+                hourly_source = session.scalars(
+                    select(ChannelRunStatsHourlyRow).where(
+                        ChannelRunStatsHourlyRow.channel_id.in_(channel_ids)
+                    )
+                ).all()
+            fresh_facts = [_fact_from_row(row) for row in fact_source]
+            fresh_hourly = [_bucket_from_hourly(row) for row in hourly_source]
         errors, nodes = _rank_facts(fact_rows)
         return HealthSlices(
             runs=_stitch_runs(hourly_rows, fact_rows, since=since, bucket=bucket, now=now),
@@ -641,12 +743,8 @@ class SqlStatsStore:
             failed_nodes=nodes,
             inbound=inbound,
             freshness=_merge_freshness(
-                _freshness_from_facts(
-                    (_fact_from_row(row) for row in all_facts), channel_ids
-                ),
-                _freshness_from_hourly(
-                    (_bucket_from_hourly(row) for row in all_hourly), channel_ids
-                ),
+                _freshness_from_facts(fresh_facts, channel_ids),
+                _freshness_from_hourly(fresh_hourly, channel_ids),
             ),
         )
 

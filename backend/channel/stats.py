@@ -2,6 +2,8 @@
 
 The fact is written from the Job terminal observer, before keeping settings
 delete the run. The hour table is rebuilt from facts by the retention task.
+The same task records a terminal Job that finished before the observer existed,
+then seals hours that are about to lose their facts.
 """
 
 from __future__ import annotations
@@ -9,16 +11,20 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.channel.models import ChannelRow
 from backend.channel.parameters import (
     channel_run_facts_retention_days,
     channel_run_stats_retention_days,
 )
 from backend.channel.run_store import get_run_store
-from backend.channel.stats_store import RunFact, get_stats_store
+from backend.channel.stats_store import RunFact, get_stats_store, truncate_hour
+from backend.core.config import get_settings
+from backend.core.db import session_scope
 from backend.core.time import utc_now
-from backend.jobs.store import JobRecord, register_terminal_observer
+from backend.jobs.store import JobRecord, get_job_store, register_terminal_observer
 
 __all__ = ["count_inbound", "maintain_channel_stats"]
 
@@ -55,14 +61,12 @@ def _channel_id(record: JobRecord, run: object) -> str | None:
     return None
 
 
-def _observe_channel_run_terminal(record: JobRecord, session: Session | None) -> None:
-    """Insert one fact for a channel_run Job that just became terminal."""
+def _fact_from_job(record: JobRecord) -> RunFact | None:
     runs = get_run_store()
     run = runs.get_run(record.id)
     channel_id = _channel_id(record, run)
     if channel_id is None:
-        logger.warning("channel run %s has no channel id; fact skipped", record.id)
-        return
+        return None
     totals = runs.write_totals(record.id) if run is not None else dict(_ZERO)
     finished = record.finished_at or utc_now()
     anchor = record.started_at or record.created_at
@@ -74,24 +78,86 @@ def _observe_channel_run_terminal(record: JobRecord, session: Session | None) ->
     failed_node = getattr(run, "failed_node_id", None) if run is not None else None
     if not isinstance(failed_node, str) or not failed_node:
         failed_node = None
-    get_stats_store().add_fact(
-        RunFact(
-            job_id=record.id,
-            channel_id=channel_id[:64],
-            finished_at=finished,
-            trigger_kind=_clip(record.trigger_kind, 32, "unknown"),
-            status=_clip(record.status, 16, "failed"),
-            outcome=outcome,
-            duration_ms=_millis(anchor, finished),
-            error_code=record.error_code[:64] if record.error_code else None,
-            failed_node_id=failed_node[:64] if failed_node else None,
-            rows_inserted=int(totals.get("inserted", 0)),
-            rows_updated=int(totals.get("updated", 0)),
-            rows_deleted=int(totals.get("deleted", 0)),
-            rows_unchanged=int(totals.get("unchanged", 0)),
-        ),
-        session,
+    return RunFact(
+        job_id=record.id,
+        channel_id=channel_id[:64],
+        finished_at=finished,
+        trigger_kind=_clip(record.trigger_kind, 32, "unknown"),
+        status=_clip(record.status, 16, "failed"),
+        outcome=outcome,
+        duration_ms=_millis(anchor, finished),
+        error_code=record.error_code[:64] if record.error_code else None,
+        failed_node_id=failed_node[:64] if failed_node else None,
+        rows_inserted=int(totals.get("inserted", 0)),
+        rows_updated=int(totals.get("updated", 0)),
+        rows_deleted=int(totals.get("deleted", 0)),
+        rows_unchanged=int(totals.get("unchanged", 0)),
     )
+
+
+def _observe_channel_run_terminal(record: JobRecord, session: Session | None) -> None:
+    """Insert one fact for a channel_run Job that just became terminal."""
+    fact = _fact_from_job(record)
+    if fact is None:
+        logger.warning("channel run %s has no channel id; fact skipped", record.id)
+        return
+    get_stats_store().add_fact(fact, session)
+
+
+def _input_channel(record: JobRecord) -> str | None:
+    raw = (record.input or {}).get("channel_id")
+    if isinstance(raw, str) and raw:
+        return raw[:64]
+    return None
+
+
+def _live_channel_ids() -> set[str] | None:
+    """Channel ids the fact foreign key will accept. Memory does not enforce it."""
+    if get_settings().store_backend == "memory":
+        return None
+    with session_scope() as session:
+        return set(session.scalars(select(ChannelRow.id)).all())
+
+
+def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None:
+    """Insert facts for terminal Jobs the observer never saw.
+
+    A Job older than the facts window is skipped once its hour is already
+    sealed, so deleting the fact does not make the next pass insert it again.
+    """
+    jobs = get_job_store().list_terminal_since(kind="channel_run", since=hourly_start)
+    if not jobs:
+        return
+    store = get_stats_store()
+    known = store.fact_ids(job.id for job in jobs)
+    sealed = store.hourly_keys_before(facts_start)
+    channels = _live_channel_ids()
+    for job in jobs:
+        if job.id in known or job.finished_at is None:
+            continue
+        hinted = _input_channel(job)
+        trigger = _clip(job.trigger_kind, 32, "unknown")
+        if (
+            job.finished_at < facts_start
+            and hinted is not None
+            and (truncate_hour(job.finished_at), hinted, trigger) in sealed
+        ):
+            continue
+        if channels is not None and hinted is not None and hinted not in channels:
+            continue
+        fact = _fact_from_job(job)
+        if fact is None:
+            logger.warning("channel run %s has no channel id; fact skipped", job.id)
+            continue
+        if channels is not None and fact.channel_id not in channels:
+            continue
+        if (
+            fact.finished_at < facts_start
+            and (truncate_hour(fact.finished_at), fact.channel_id, fact.trigger_kind)
+            in sealed
+        ):
+            continue
+        store.add_fact(fact)
 
 
 def count_inbound(channel_id: str, outcome: str) -> None:
@@ -103,15 +169,21 @@ def count_inbound(channel_id: str, outcome: str) -> None:
 
 
 def maintain_channel_stats() -> None:
-    """Rebuild complete hours still covered by facts, then drop expired rows.
+    """Record missing facts, seal old hours, rebuild recent hours, then purge.
 
-    Compaction runs before the fact purge. Passing a start older than the
-    retained facts would erase hour rows that no longer have facts behind them.
+    The facts cutoff is the start of the UTC hour that contains ``now`` minus
+    the facts retention. Compaction rebuilds only complete hours inside that
+    window. Older hours are sealed from the facts that are about to be deleted
+    and are not rebuilt once those facts are gone.
     """
     now = utc_now()
-    facts_start = now - timedelta(days=channel_run_facts_retention_days())
-    hourly_start = now - timedelta(days=channel_run_stats_retention_days())
+    facts_start = truncate_hour(now - timedelta(days=channel_run_facts_retention_days()))
+    hourly_start = truncate_hour(
+        now - timedelta(days=channel_run_stats_retention_days())
+    )
     store = get_stats_store()
+    _record_missing_facts(facts_start, hourly_start)
+    store.seal_hours_before(facts_start)
     store.compact_hours(facts_start)
     store.purge(facts_before=facts_start, hourly_before=hourly_start)
 

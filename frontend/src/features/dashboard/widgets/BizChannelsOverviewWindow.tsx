@@ -16,13 +16,22 @@ import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 
 function windowOf(config: Record<string, unknown>): ChannelHealthWindow {
-  return textConfig(config, "window") === "7d" ? "7d" : "24h";
+  const value = textConfig(config, "window");
+  if (value === "24h" || value === "7d" || value === "30d") return value;
+  return "30d";
+}
+
+function windowLabelKey(healthWindow: ChannelHealthWindow): string {
+  if (healthWindow === "7d") return "dashboard.edit.option.window7d";
+  if (healthWindow === "30d") return "dashboard.edit.option.window30d";
+  return "dashboard.edit.option.window24h";
 }
 
 export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
   const t = useTranslate();
   const domainId = textConfig(item.config, "domain_id") || undefined;
   const healthWindow = windowOf(item.config);
+  const windowLabel = t(windowLabelKey(healthWindow));
   const query = useWidgetQuery(
     ["channels-health", domainId ?? "", healthWindow],
     (signal) =>
@@ -35,7 +44,7 @@ export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
   return (
     <WidgetFrame
       {...chrome}
-      scope={domainId ?? null}
+      scope={domainId ? `${windowLabel} · ${domainId}` : windowLabel}
       state={frameState(query)}
       badge={
         failed > 0 || attention.length > 0
