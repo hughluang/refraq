@@ -14,13 +14,16 @@ from backend.metadata.capture.precheck.facts import (
     _FAILED,
     _STAGES,
     _STATUS_RANK,
+    COMMON_REMEDIES,
     PRECHECK_TIMEOUT_SECONDS,
+    TABLE_LIST_ACTIONS,
     EnginePrecheckSpec,
     FactDep,
     PrecheckResult,
     _Budget,
     _catalog_scope,
     _empty_tables,
+    _safe_scope,
     item,
     topological_fact_order,
 )
@@ -108,14 +111,14 @@ def run_capture_precheck(
         if not progress["connected"]:
             return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_TIMEOUT", action="connect_timed_out")
         stages = progress["stages"] if progress["done"] else _finalize(
-            engine, credential, list(progress["items"]), progress["tables"], timed_out=True,
+            engine, credential, list(progress["items"]), progress["tables"], timed_out=True, access=access,
         )
     except Exception:
         if progress["done"] and progress["stages"] is not None:
             stages = progress["stages"]
         elif progress["connected"]:
             stages = _finalize(
-                engine, credential, list(progress["items"]), progress["tables"], timed_out=False,
+                engine, credential, list(progress["items"]), progress["tables"], timed_out=False, access=access,
             )
         else:
             return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_FAILED", action="connect_failed")
@@ -136,10 +139,10 @@ def inspect_capture(engine, connection, access, credential, *, deadline=None, pr
 
     add(item("endpoint_connection", "pass"))
     if budget.expired():
-        return _finalize(engine, credential, items, None, timed_out=True)
+        return _finalize(engine, credential, items, None, timed_out=True, access=access)
     add(_catalog_scope(connection, engine, access))
     if budget.expired():
-        return _finalize(engine, credential, items, None, timed_out=True)
+        return _finalize(engine, credential, items, None, timed_out=True, access=access)
     probe_tables = items[-1]["result"] != "fail"
     raw, tables = _INSPECTORS[engine](
         connection, access, budget, progress, probe_tables=probe_tables,
@@ -149,6 +152,7 @@ def inspect_capture(engine, connection, access, credential, *, deadline=None, pr
     return _finalize(
         engine, credential, items, tables,
         timed_out=budget.timed_out,
+        access=access,
     )
 
 
@@ -283,7 +287,45 @@ def _stages(engine, items, tables):
     return stages
 
 
-def _finalize(engine, credential, items, tables, *, timed_out):
+def _apply_remedies(engine: str, items: list[dict[str, Any]], tables: dict[str, Any], access: dict[str, Any] | None) -> None:
+    spec = ENGINE_PRECHECK_SPECS[engine]
+    fact_map = spec.fact_map
+    scope = _safe_scope(access)
+
+    for entry in items:
+        hint = entry.pop("_hint", None)
+        entry["snippets"] = []
+        if entry["result"] != "fail":
+            continue
+        action = entry.get("action")
+        key = entry["key"]
+        if key == "table_list":
+            if action not in TABLE_LIST_ACTIONS:
+                raise ValueError(f"undeclared action {action!r} for {engine}.{key}")
+            continue
+        fact = fact_map[key]
+        if action in fact.remedies:
+            builder = fact.remedies[action]
+        elif action in COMMON_REMEDIES:
+            builder = COMMON_REMEDIES[action]
+        else:
+            raise ValueError(f"undeclared action {action!r} for {engine}.{key}")
+        if builder is not None:
+            entry["snippets"] = builder(scope, hint)
+
+    cause_snippets: dict[str, list[dict[str, Any]]] = {"permission": [], "schema": []}
+    for cause in ("permission", "schema"):
+        failing_names = [
+            row["name"]
+            for row in tables["items"]
+            if row["result"] == "fail" and row.get("cause") == cause
+        ]
+        if failing_names and cause in spec.table_remedies:
+            cause_snippets[cause] = spec.table_remedies[cause](scope, failing_names)
+    tables["cause_snippets"] = cause_snippets
+
+
+def _finalize(engine, credential, items, tables, *, timed_out, access=None):
     items = [dict(entry) for entry in items]
     if tables is not None:
         tables = {**tables, "items": [dict(row) for row in tables["items"]]}
@@ -301,6 +343,7 @@ def _finalize(engine, credential, items, tables, *, timed_out):
         ))
     if credential == "access":
         _annotate(engine, items, tables)
+    _apply_remedies(engine, items, tables, access)
     return _stages(engine, items, tables)
 
 

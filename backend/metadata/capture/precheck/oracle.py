@@ -27,26 +27,120 @@ from backend.metadata.capture.precheck.facts import (
     _mark_unfinished,
     _observed,
     _retention,
+    _safe_table_names,
     _sort_tables,
     _status,
     _table,
     item,
+    snippet,
 )
+
+
+def _grant_select_catalog_role(_scope, _hint):
+    return [snippet("sql", "GRANT SELECT_CATALOG_ROLE TO <CAPTURE_USER>;")]
+
+
+def _enable_archivelog(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Requires brief restart to MOUNT state.\n"
+            "SHUTDOWN IMMEDIATE;\n"
+            "STARTUP MOUNT;\n"
+            "ALTER DATABASE ARCHIVELOG;\n"
+            "ALTER DATABASE OPEN;",
+        )
+    ]
+
+
+def _enable_supplemental_logging(_scope, _hint):
+    return [snippet("sql", "ALTER DATABASE ADD SUPPLEMENTAL LOG DATA;")]
+
+
+def _oracle_retention(_scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Configure archived-log retention in RMAN, or on Oracle RDS:\n"
+            "-- EXEC rdsadmin.rdsadmin_util.set_configuration('archivelog retention hours', 72);",
+        )
+    ]
+
+
+def _grant_mining(scope, _hint):
+    owner = scope["owner"]
+    return [
+        snippet(
+            "sql",
+            "-- In CDB environments, use a C## common user with CONTAINER=ALL.\n"
+            "GRANT CREATE SESSION, LOGMINING, SELECT ANY TRANSACTION TO <CAPTURE_USER>;\n"
+            f"GRANT SELECT ON {owner}.<TABLE> TO <CAPTURE_USER>;",
+        )
+    ]
+
+
+def _table_permission(scope, names):
+    owner = scope["owner"]
+    safe_names, extra = _safe_table_names(names, _ORACLE_IDENT)
+    lines = [f"GRANT SELECT ON {owner}.{name} TO <CAPTURE_USER>;" for name in safe_names]
+    if extra:
+        lines.append(f"-- ... and {extra} more tables")
+    return [snippet("sql", "\n".join(lines))]
+
+
+def _table_schema(scope, names):
+    owner = scope["owner"]
+    safe_names, extra = _safe_table_names(names, _ORACLE_IDENT)
+    lines = [
+        f"ALTER TABLE {owner}.{name} ADD SUPPLEMENTAL LOG DATA (ALL) COLUMNS;"
+        for name in safe_names
+    ]
+    if extra:
+        lines.append(f"-- ... and {extra} more tables")
+    return [snippet("sql", "\n".join(lines))]
+
 
 SPEC = EnginePrecheckSpec(
     facts=(
         *_COMMON_CONNECTIVITY,
         FactSpec("engine_version", "changelog", _conn_dep()),
-        FactSpec("archivelog", "changelog", _conn_dep()),
-        FactSpec("supplemental_logging", "changelog", _conn_dep()),
+        FactSpec(
+            "archivelog",
+            "changelog",
+            _conn_dep(),
+            remedies={
+                "enable_archivelog": _enable_archivelog,
+                "grant_select_catalog_role": _grant_select_catalog_role,
+            },
+        ),
+        FactSpec(
+            "supplemental_logging",
+            "changelog",
+            _conn_dep(),
+            remedies={
+                "enable_supplemental_logging": _enable_supplemental_logging,
+                "grant_select_catalog_role": _grant_select_catalog_role,
+            },
+        ),
         FactSpec(
             "retention",
             "changelog",
             _conn_dep(FactDep("archivelog", "self_fail")),
+            remedies={
+                "retention_missing": _oracle_retention,
+                "grant_select_catalog_role": _grant_select_catalog_role,
+            },
         ),
-        FactSpec("privileges", "privileges", _conn_dep(), is_permission=True),
+        FactSpec(
+            "privileges",
+            "privileges",
+            _conn_dep(),
+            is_permission=True,
+            remedies={"grant_mining": _grant_mining},
+        ),
     ),
     table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    table_remedies={"permission": _table_permission, "schema": _table_schema},
 )
 
 _ORACLE_TABLES_SQL = "SELECT table_name FROM all_tables WHERE owner = :owner ORDER BY table_name"

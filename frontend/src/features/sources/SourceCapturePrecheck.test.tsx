@@ -73,30 +73,47 @@ it("renders inline report and copies readiness brief", async () => {
         key: "changelog",
         status: "fail",
         items: [
-          { key: "wal_level", result: "fail", expected: "logical", observed: "replica", action: "set_wal_level" },
+          {
+            key: "agent_running",
+            result: "fail",
+            expected: "Running",
+            observed: "Stopped",
+            action: "start_sql_agent",
+            snippets: [
+              { kind: "sql", platform: null, text: "SELECT status_desc FROM sys.dm_server_services;" },
+              { kind: "shell", platform: "windows", text: "net start SQLAgent$APSALL" },
+              { kind: "shell", platform: "linux", text: "sudo systemctl enable --now mssql-server-agent" },
+            ],
+          },
         ],
       },
-      { key: "tables", status: "blocked", blocked_by: "wal_level", items: [] },
+      { key: "tables", status: "blocked", blocked_by: "agent_running", items: [] },
     ],
   });
 
-  renderPrecheck();
+  renderPrecheck({ engine: "mssql" });
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.check"] }));
 
   await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("src_1", {}));
   expect(await screen.findByText(/3\. Server and change log/)).toBeTruthy();
   expect(screen.getByText(en["sources.precheck.remediation.title"])).toBeTruthy();
-  expect(screen.getByText(en["sources.precheck.remediation.pg.set_wal_level.steps"])).toBeTruthy();
+  expect(screen.getByText(en["sources.precheck.action.start_sql_agent"])).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.remediation.showSnippet"] }));
-  expect(screen.getByText(/ALTER SYSTEM SET wal_level = 'logical';/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.remediation.copySnippet"] }));
-  await waitFor(() => expect(state.copyText).toHaveBeenCalledWith(expect.stringContaining("wal_level = 'logical'")));
+  expect(screen.getByText("Shell · Windows")).toBeTruthy();
+  expect(screen.getByText("Shell · Linux")).toBeTruthy();
+  expect(screen.getByText(/net start SQLAgent\$APSALL/)).toBeTruthy();
+
+  const copyButtons = screen.getAllByRole("button", { name: en["sources.precheck.remediation.copySnippet"] });
+  expect(copyButtons).toHaveLength(3);
+  fireEvent.click(copyButtons[1]!);
+  await waitFor(() => expect(state.copyText).toHaveBeenCalledWith("net start SQLAgent$APSALL"));
 
   state.copyText.mockClear();
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.brief.copy"] }));
   await waitFor(() => expect(state.copyText).toHaveBeenCalledTimes(1));
   expect(state.copyText.mock.calls[0]?.[0]).toContain("src_1");
+  expect(state.copyText.mock.calls[0]?.[0]).toContain("net start SQLAgent$APSALL");
 });
 
 it("supports table cause grouping and pagination", async () => {

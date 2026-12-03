@@ -311,7 +311,14 @@ Inspection returns HTTP 200. A connected inspection uses `ok: true`. A failure t
           "observed": "0",
           "action": "enable_database_cdc",
           "note": null,
-          "blocked_by": null
+          "blocked_by": null,
+          "snippets": [
+            {
+              "kind": "sql",
+              "platform": null,
+              "text": "USE [APP];\nEXEC sys.sp_cdc_enable_db;"
+            }
+          ]
         },
         {
           "key": "retention",
@@ -320,7 +327,8 @@ Inspection returns HTTP 200. A connected inspection uses `ok: true`. A failure t
           "observed": null,
           "action": null,
           "note": null,
-          "blocked_by": "cdc_enabled"
+          "blocked_by": "cdc_enabled",
+          "snippets": []
         }
       ]
     },
@@ -350,7 +358,17 @@ Inspection returns HTTP 200. A connected inspection uses `ok: true`. A failure t
             "note": null,
             "blocked_by": "cdc_enabled"
           }
-        ]
+        ],
+        "cause_snippets": {
+          "permission": [
+            {
+              "kind": "sql",
+              "platform": null,
+              "text": "USE [APP];\nGRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];"
+            }
+          ],
+          "schema": []
+        }
       }
     }
   ]
@@ -359,7 +377,9 @@ Inspection returns HTTP 200. A connected inspection uses `ok: true`. A failure t
 
 `stages` is ordered `connectivity`, `changelog`, `privileges`, `tables` for every engine. `advisory` is true whenever `stages` is present. `status` is the worst of `fail`, `blocked`, and `pass` among that stage's judged facts. `not_applicable` does not change `status`. `blocked_by` is set when `status` is `blocked` and every blocked fact in the stage names the same earlier key; otherwise it is null.
 
-Item `result` is `pass`, `fail`, `blocked`, or `not_applicable`. Table `result` is `pass`, `fail`, or `blocked`. `cause` is `schema`, `permission`, or null. `expected`, `observed`, `action`, and `blocked_by` are short secret-free strings or null. `observed` is null when nothing was read. `blocked` means the fact was not judged because the fact named by `blocked_by` failed. A blocked fact keeps an observed value when one was read, and its `action` is null.
+Item `result` is `pass`, `fail`, `blocked`, or `not_applicable`. Table `result` is `pass`, `fail`, or `blocked`. `cause` is `schema`, `permission`, or null. `expected`, `observed`, `action`, and `blocked_by` are short secret-free strings or null. Each fact declares its allowed `action` values (plus the shared `check_timed_out` when timed out). `observed` is null when nothing was read. `blocked` means the fact was not judged because the fact named by `blocked_by` failed. A blocked fact keeps an observed value when one was read, and its `action` is null.
+
+Each item carries `snippets` (default `[]`; non-empty only when `result` is `fail`). Each snippet is `{ "kind": "sql" | "shell" | "config", "platform": "windows" | "linux" | null, "text": string }`. `text` holds language-neutral reference SQL, shell, or config with English comments; it is never executed and grants no authority. `tables` carries `cause_snippets` (`{ "permission": [...], "schema": [...] }`) built from failing tables (up to the first 20 table names, quoted per engine; any unsafe name falls back to `<TABLE>`). Snippets fill validated scope identifiers (`database`, `schema`, `owner`) and fall back to placeholders when missing or invalid, but always use placeholders for the capture login (`<CAPTURE_LOGIN>`, `<CAPTURE_USER>`, `<CAPTURE_ROLE>`), even when `credential` is `request` or `stored`.
 
 `connectivity` is `endpoint_connection` and `catalog_scope`. The declared schema (PostgreSQL, SQL Server), database (MySQL), or owner (Oracle, matched in upper case) must exist. A missing scope is `fail` with action `scope_missing`. An unreadable scope is `fail` with action `catalog_unreadable`. `changelog` is the server and log facts, including the unjudged server version. `privileges` is the capture-account facts: PostgreSQL `replication_role`, MySQL `privileges`, SQL Server `view_server_state` and `cdc_jobs_readable`, Oracle `privileges`. `tables` is `table_list` when the list was not inspected, plus the table envelope.
 
@@ -371,7 +391,7 @@ Blocking rules, applied transitively along the engine dependency graph so `block
 - `catalog_scope` `fail` blocks PostgreSQL `publications` and the table stage.
 - SQL Server `edition` `fail` blocks `cdc_enabled`, `agent_running`, `cdc_jobs_readable`, `retention`, and the table stage (`blocked_by` `edition`).
 - SQL Server `view_server_state` `fail` blocks `agent_running` only when that fact was not read.
-- SQL Server `agent_running` reads `status_desc` from `sys.dm_server_services` for the service whose `filename` contains `SQLAGENT`. A failed read is `catalog_unreadable`. A completed read with no such row is `fail` with action `start_sql_agent` and observed `missing`. Any other status is `fail` with action `start_sql_agent`.
+- SQL Server `agent_running` reads `status_desc` from `sys.dm_server_services` for the service whose `filename` contains `SQLAGENT`. A failed read is `catalog_unreadable`. A completed read with no such row is `fail` with action `start_sql_agent` and observed `missing`. Any other status is `fail` with action `start_sql_agent`. SQL Server also reads `SERVERPROPERTY('InstanceName')` (read-only, no separate fact item) so `start_sql_agent` snippets can name `SQLSERVERAGENT` for a default instance or `SQLAgent$<name>` for a named instance.
 - SQL Server `cdc_enabled` `fail` blocks `cdc_jobs_readable`, `retention`, and table capture shape (`blocked_by` `cdc_enabled`). A table the login cannot `SELECT` stays `fail` with `cause` `permission`.
 - SQL Server `cdc_jobs_readable` other than `pass` blocks `retention` only when the retention action is `retention_unreadable`.
 - Oracle `archivelog` `fail` blocks `retention` when retention is `fail`.
@@ -384,7 +404,7 @@ A connection or authentication failure before the connection opens is HTTP 200 `
 
 Validation and missing-Source errors use the same status codes as the reachability probe. The check does not block save and stores nothing.
 
-Audit action is `source.capture_check`. Detail is `engine`, `host`, `port`, `credential` (`request`, `stored`, or `access`), `ok`, `code`, and, when stages are present, `stages` (stage key to `status`) plus counts of item and table results, including `blocked`. Detail never includes a username, password, ciphertext, observed row, or connection string.
+Audit action is `source.capture_check`. Detail is `engine`, `host`, `port`, `credential` (`request`, `stored`, or `access`), `ok`, `code`, and, when stages are present, `stages` (stage key to `status`) plus counts of item and table results, including `blocked`. Detail never includes a username, password, ciphertext, observed row, connection string, `snippets`, or `cause_snippets`.
 
 ### 3.1 Source Membership
 

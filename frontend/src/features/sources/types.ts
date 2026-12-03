@@ -14,6 +14,12 @@ export type CaptureCheckStageKey = "connectivity" | "privileges" | "changelog" |
 
 export type CaptureCheckStageStatus = "pass" | "fail" | "blocked";
 
+export type CaptureCheckSnippet = {
+  kind: "sql" | "shell" | "config";
+  platform?: "windows" | "linux" | null;
+  text: string;
+};
+
 export type CaptureCheckItem = {
   key: string;
   result: CaptureCheckResultName;
@@ -22,6 +28,7 @@ export type CaptureCheckItem = {
   action?: string | null;
   note?: "access_credential" | null;
   blocked_by?: string | null;
+  snippets?: CaptureCheckSnippet[];
 };
 
 export type CaptureCheckTable = {
@@ -38,6 +45,10 @@ export type CaptureCheckTables = {
   truncated: boolean;
   limit: number;
   items: CaptureCheckTable[];
+  cause_snippets?: {
+    permission: CaptureCheckSnippet[];
+    schema: CaptureCheckSnippet[];
+  };
 };
 
 export type CaptureCheckStage = {

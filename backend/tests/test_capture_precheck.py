@@ -819,7 +819,7 @@ def test_mssql_cdc_jobs_readable_fails_only_when_cdc_is_enabled():
     assert found["retention"]["blocked_by"] == "cdc_jobs_readable"
 
 
-def test_precheck_never_echoes_remediation_or_principals(monkeypatch, client):
+def test_precheck_never_echoes_principals_or_snippets_in_audit(monkeypatch, client):
     from backend.admin.audit_store import get_audit_store
     from backend.metadata.schemas.sources import CaptureCheckResponse
 
@@ -851,10 +851,136 @@ def test_precheck_never_echoes_remediation_or_principals(monkeypatch, client):
         "connectivity", "changelog", "privileges", "tables",
     ]
     assert "cdc_reader" not in response.text
-    assert "remediation" not in response.text
+    assert "secret" not in response.text
     events, _total = get_audit_store().list_events(action="source.capture_check")
     matched = [event for event in events if event.resource_id == source["id"]]
     assert len(matched) == 1
     assert "cdc_reader" not in str(matched[0].detail)
-    assert "remediation" not in str(matched[0].detail)
+    assert "snippets" not in str(matched[0].detail)
+    assert "cause_snippets" not in str(matched[0].detail)
+
+
+def test_mssql_agent_snippets_include_sql_and_instance_name():
+    from backend.metadata.capture.observations import MSSQL_AGENT_SQL
+
+    base_rows = [
+        ("sys.schemas", [("dbo",)]),
+        ("ProductVersion", [("15.0.2000.5",)]),
+        ("Edition", [("Enterprise Edition",)]),
+        ("is_cdc_enabled", [(1,)]),
+        ("UPPER(filename) LIKE '%SQLAGENT%'", [("Stopped",)]),
+        ("cdc_jobs", [(4320,)]),
+        ("VIEW SERVER STATE", [(1,)]),
+        ("INFORMATION_SCHEMA.TABLES", []),
+    ]
+
+    named = inspect_capture(
+        "mssql",
+        Conn([*base_rows, ("InstanceName", [("APSALL",)])]),
+        {"database": "APP", "schema": "dbo"},
+        "stored",
+    )
+    agent_named = _by_key(named)["agent_running"]
+    assert "_hint" not in agent_named
+    assert [s["kind"] for s in agent_named["snippets"]] == ["sql", "shell", "shell"]
+    assert MSSQL_AGENT_SQL in agent_named["snippets"][0]["text"]
+    assert agent_named["snippets"][1]["platform"] == "windows"
+    assert "net start SQLAgent$APSALL" in agent_named["snippets"][1]["text"]
+    assert agent_named["snippets"][2]["platform"] == "linux"
+    assert "systemctl" in agent_named["snippets"][2]["text"]
+
+    default_inst = inspect_capture(
+        "mssql",
+        Conn([*base_rows, ("InstanceName", [(None,)])]),
+        {"database": "APP", "schema": "dbo"},
+        "stored",
+    )
+    assert "net start SQLSERVERAGENT" in _by_key(default_inst)["agent_running"]["snippets"][1]["text"]
+
+    unread_inst = inspect_capture(
+        "mssql",
+        Conn([*base_rows, ("InstanceName", RuntimeError("cannot read instance"))]),
+        {"database": "APP", "schema": "dbo"},
+        "stored",
+    )
+    assert "net start SQLAgent$<INSTANCE>" in _by_key(unread_inst)["agent_running"]["snippets"][1]["text"]
+
+
+def test_precheck_snippets_sanitize_unsafe_identifiers_and_table_names():
+    stages = inspect_capture(
+        "mssql",
+        Conn([
+            ("sys.schemas", [("dbo; DROP TABLE x;",)]),
+            ("ProductVersion", [("15.0.2000.5",)]),
+            ("Edition", [("Enterprise Edition",)]),
+            ("is_cdc_enabled", [(0,)]),
+            ("UPPER(filename) LIKE '%SQLAGENT%'", [("Running",)]),
+            ("cdc_jobs", [(4320,)]),
+            ("VIEW SERVER STATE", [(1,)]),
+            ("INFORMATION_SCHEMA.TABLES", [("good_tbl",), ("bad;tbl",)]),
+            ("HAS_PERMS_BY_NAME", [(0,)]),
+        ]),
+        {"database": "APP;DROP", "schema": "dbo; DROP TABLE x;", "username": "secret_user", "password": "pw"},
+        "access",
+    )
+    found = _by_key(stages)
+    cdc_snippets = found["cdc_enabled"]["snippets"]
+    assert len(cdc_snippets) == 1
+    assert "USE [<DATABASE>];" in cdc_snippets[0]["text"]
+    assert "secret_user" not in str(stages)
+
+    tables_stage = next(s for s in stages if s["key"] == "tables")
+    schema_snippets = tables_stage["tables"]["cause_snippets"]["schema"]
+    assert len(schema_snippets) == 1
+    assert "USE [<DATABASE>];" in schema_snippets[0]["text"]
+    assert "@source_schema = N'<SCHEMA>', @source_name = N'<TABLE>'" in schema_snippets[0]["text"]
+    assert "bad;tbl" not in schema_snippets[0]["text"]
+
+    pg_stages = inspect_capture(
+        "postgresql",
+        Conn([
+            ("n.nspname", [("public",)]),
+            ("pg_roles", [("orders", "logical", 160004, True, False)]),
+            ("FROM pg_catalog.pg_publication AS pub", [("pub_a", False, True, True, True, True)]),
+            ("FROM pg_catalog.pg_class AS relation", [
+                ("good_tbl", None, False, None, ["id"], False, False, None, None, None, None, None),
+                ("bad;tbl", None, False, None, ["id"], False, False, None, None, None, None, None),
+            ]),
+        ]),
+        {"schema": "public", "username": "secret_user", "password": "pw"},
+        "access",
+    )
+    pg_tables = next(s for s in pg_stages if s["key"] == "tables")
+    perm_snippets = pg_tables["tables"]["cause_snippets"]["permission"]
+    assert len(perm_snippets) == 1
+    assert "GRANT SELECT ON public.good_tbl TO <CAPTURE_ROLE>;" in perm_snippets[0]["text"]
+    assert "GRANT SELECT ON public.<TABLE> TO <CAPTURE_ROLE>;" in perm_snippets[0]["text"]
+    assert "bad;tbl" not in perm_snippets[0]["text"]
+
+
+def test_precheck_actions_and_snippet_labels_exist_in_both_locales():
+    import json
+    from pathlib import Path
+    from backend.metadata.capture.precheck import ENGINE_PRECHECK_SPECS
+    from backend.metadata.capture.precheck.facts import COMMON_REMEDIES, TABLE_LIST_ACTIONS
+
+    actions = set(COMMON_REMEDIES) | set(TABLE_LIST_ACTIONS)
+    for spec in ENGINE_PRECHECK_SPECS.values():
+        for fact in spec.facts:
+            actions.update(fact.remedies)
+
+    required_keys = {f"sources.precheck.action.{action}" for action in actions}
+    required_keys.update({
+        "sources.precheck.snippet.kind.sql",
+        "sources.precheck.snippet.kind.shell",
+        "sources.precheck.snippet.kind.config",
+        "sources.precheck.snippet.platform.windows",
+        "sources.precheck.snippet.platform.linux",
+    })
+    locales_dir = Path(__file__).resolve().parents[2] / "frontend/src/locales"
+    for locale in ("zh-CN", "en-US"):
+        data = json.loads((locales_dir / locale / "common.json").read_text(encoding="utf-8"))
+        missing = sorted(required_keys - set(data))
+        assert not missing, f"missing precheck keys in {locale}: {missing}"
+
 

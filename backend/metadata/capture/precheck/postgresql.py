@@ -10,6 +10,7 @@ from backend.metadata.capture.observations import (
     pg_publication_qualifies,
 )
 from backend.metadata.capture.precheck.facts import (
+    _PG_IDENT,
     TABLE_LIMIT,
     EnginePrecheckSpec,
     FactDep,
@@ -19,21 +20,115 @@ from backend.metadata.capture.precheck.facts import (
     _conn_dep,
     _mark_unfinished,
     _observed,
+    _safe_table_names,
     _sort_tables,
     _status,
     _table,
     item,
+    snippet,
 )
+
+
+def _set_wal_level(scope, _hint):
+    return [
+        snippet(
+            "sql",
+            "-- Restart PostgreSQL for wal_level to take effect.\n"
+            "-- Managed PostgreSQL (e.g. RDS / Aurora): set rds.logical_replication = 1 in the parameter group and reboot.\n"
+            "ALTER SYSTEM SET wal_level = 'logical';",
+        )
+    ]
+
+
+def _publication_remedy(scope, _hint):
+    schema = scope["schema"]
+    return [
+        snippet(
+            "sql",
+            "-- Publication must name explicit tables (FOR ALL TABLES is rejected) and publish insert, update, delete, truncate.\n"
+            f"CREATE PUBLICATION <PUBLICATION_NAME>\n"
+            f"  FOR TABLE {schema}.<TABLE_1>, {schema}.<TABLE_2>\n"
+            "  WITH (publish = 'insert, update, delete, truncate');",
+        )
+    ]
+
+
+def _grant_replication(scope, _hint):
+    schema = scope["schema"]
+    return [
+        snippet(
+            "sql",
+            "-- Managed PostgreSQL (e.g. RDS): grant the provider replication role (such as rds_replication) instead.\n"
+            "ALTER ROLE <CAPTURE_ROLE> WITH REPLICATION;\n"
+            f"GRANT USAGE ON SCHEMA {schema} TO <CAPTURE_ROLE>;\n"
+            f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO <CAPTURE_ROLE>;",
+        )
+    ]
+
+
+def _reject_superuser(scope, _hint):
+    schema = scope["schema"]
+    return [
+        snippet(
+            "sql",
+            "-- Capture role must be non-superuser with REPLICATION, schema USAGE, and table SELECT.\n"
+            "CREATE ROLE <CAPTURE_ROLE> WITH LOGIN REPLICATION PASSWORD '<STRONG_PASSWORD>';\n"
+            f"GRANT USAGE ON SCHEMA {schema} TO <CAPTURE_ROLE>;\n"
+            f"GRANT SELECT ON ALL TABLES IN SCHEMA {schema} TO <CAPTURE_ROLE>;",
+        )
+    ]
+
+
+def _table_permission(scope, names):
+    schema = scope["schema"]
+    safe_names, extra = _safe_table_names(names, _PG_IDENT)
+    lines = [f"GRANT USAGE ON SCHEMA {schema} TO <CAPTURE_ROLE>;"]
+    lines.extend(f"GRANT SELECT ON {schema}.{name} TO <CAPTURE_ROLE>;" for name in safe_names)
+    if extra:
+        lines.append(f"-- ... and {extra} more tables")
+    return [snippet("sql", "\n".join(lines))]
+
+
+def _table_schema(scope, names):
+    schema = scope["schema"]
+    safe_names, extra = _safe_table_names(names, _PG_IDENT)
+    targets = ", ".join(f"{schema}.{name}" for name in safe_names)
+    lines = [
+        "-- Add failing tables to an explicit-table publication covering all live columns (no row filter, no generated columns).",
+        f"ALTER PUBLICATION <PUBLICATION_NAME> ADD TABLE {targets};",
+    ]
+    if extra:
+        lines.append(f"-- ... and {extra} more tables")
+    return [snippet("sql", "\n".join(lines))]
+
 
 SPEC = EnginePrecheckSpec(
     facts=(
         *_COMMON_CONNECTIVITY,
         FactSpec("engine_version", "changelog", _conn_dep()),
-        FactSpec("wal_level", "changelog", _conn_dep()),
-        FactSpec("publications", "changelog", _conn_dep(FactDep("catalog_scope"))),
-        FactSpec("replication_role", "privileges", _conn_dep(), is_permission=True),
+        FactSpec("wal_level", "changelog", _conn_dep(), remedies={"set_wal_level": _set_wal_level}),
+        FactSpec(
+            "publications",
+            "changelog",
+            _conn_dep(FactDep("catalog_scope")),
+            remedies={
+                "create_publication": _publication_remedy,
+                "configure_publication": _publication_remedy,
+            },
+        ),
+        FactSpec(
+            "replication_role",
+            "privileges",
+            _conn_dep(),
+            is_permission=True,
+            remedies={
+                "grant_replication": _grant_replication,
+                "reject_superuser": _reject_superuser,
+            },
+        ),
     ),
     table_stage_deps=(FactDep("endpoint_connection"), FactDep("catalog_scope")),
+    table_remedies={"permission": _table_permission, "schema": _table_schema},
 )
 
 _PG_PUBLICATIONS_SQL = """

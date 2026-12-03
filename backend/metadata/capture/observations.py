@@ -15,6 +15,7 @@ PG_SERVER_SQL = (
 
 MSSQL_VERSION_SQL = "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(64))"
 MSSQL_EDITION_SQL = "SELECT CAST(SERVERPROPERTY('Edition') AS nvarchar(128))"
+MSSQL_INSTANCE_NAME_SQL = "SELECT CAST(SERVERPROPERTY('InstanceName') AS nvarchar(128))"
 MSSQL_CDC_SQL = "SELECT is_cdc_enabled FROM sys.databases WHERE name = DB_NAME()"
 MSSQL_AGENT_SQL = (
     "SELECT status_desc FROM sys.dm_server_services "

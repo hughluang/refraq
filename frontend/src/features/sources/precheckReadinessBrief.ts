@@ -1,8 +1,10 @@
 import type {
   CaptureCheckItem,
   CaptureCheckResult,
+  CaptureCheckSnippet,
   CaptureCheckStage,
   CaptureCheckTable,
+  CaptureCheckTables,
   SourceAccess,
 } from "@/features/sources/types";
 
@@ -18,30 +20,21 @@ export type PrecheckBriefInput = {
 
 const MAX_LISTED_TABLES = 20;
 
-export function precheckConstraintKey(
-  engine: string,
-  item: Pick<CaptureCheckItem, "key" | "action">,
-): string | null {
-  if (engine === "postgresql") {
-    if (item.key === "replication_role") {
-      if (item.action === "reject_superuser") return "pg_reject_superuser";
-      if (item.action === "grant_replication") return "pg_grant_replication";
-      if (item.action === "catalog_unreadable") return "pg_catalog_unreadable";
+function formatBriefSnippets(snippets: CaptureCheckSnippet[] | undefined, t: PrecheckTranslate): string[] {
+  if (!snippets?.length) return [];
+  const lines: string[] = [];
+  for (const item of snippets) {
+    const lang = item.kind === "shell" ? "bash" : item.kind === "config" ? "ini" : "sql";
+    const kindLabel = t(`sources.precheck.snippet.kind.${item.kind}`);
+    const platformLabel = item.platform ? ` (${t(`sources.precheck.snippet.platform.${item.platform}`)})` : "";
+    lines.push(`  - ${kindLabel}${platformLabel}:`);
+    lines.push(`    \`\`\`${lang}`);
+    for (const codeLine of item.text.split("\n")) {
+      lines.push(`    ${codeLine}`);
     }
-    if (item.key === "publications" && (item.action === "create_publication" || item.action === "configure_publication")) {
-      return "pg_publication_contract";
-    }
+    lines.push("    ```");
   }
-  if (engine === "mysql" && item.key === "privileges") {
-    return "mysql_direct_grants";
-  }
-  if (engine === "mssql" && item.key === "cdc_jobs_readable") {
-    return "mssql_cdc_jobs";
-  }
-  if (engine === "oracle" && item.key === "privileges") {
-    return "oracle_mining";
-  }
-  return null;
+  return lines;
 }
 
 export function hasPrecheckFailures(stages: CaptureCheckStage[]): boolean {
@@ -153,6 +146,7 @@ export function buildPrecheckReadinessBrief(
   const failingItems: Array<{ stageKey: string; item: CaptureCheckItem }> = [];
   const blockedItems: CaptureCheckItem[] = [];
   const allTables: CaptureCheckTable[] = [];
+  const tableSnippets: CaptureCheckSnippet[] = [];
 
   for (const stage of stages) {
     for (const entry of stage.items) {
@@ -161,6 +155,11 @@ export function buildPrecheckReadinessBrief(
     }
     if (stage.tables?.items.length) {
       allTables.push(...stage.tables.items);
+    }
+    const cs = (stage.tables as CaptureCheckTables | null | undefined)?.cause_snippets;
+    if (cs) {
+      if (cs.permission?.length) tableSnippets.push(...cs.permission);
+      if (cs.schema?.length) tableSnippets.push(...cs.schema);
     }
   }
 
@@ -181,10 +180,7 @@ export function buildPrecheckReadinessBrief(
         details.push(t("sources.precheck.observed", { value: item.observed }));
       }
       lines.push(`- [${stageLabel}] ${itemLabel}${details.length ? `: ${details.join(" | ")}` : ""}`);
-      const constraintKey = precheckConstraintKey(input.engine, item);
-      if (constraintKey) {
-        lines.push(`  - ${t(`sources.precheck.constraint.${constraintKey}`)}`);
-      }
+      lines.push(...formatBriefSnippets(item.snippets, t));
     }
   }
   lines.push("");
@@ -194,6 +190,7 @@ export function buildPrecheckReadinessBrief(
   if (tableLines.length > 0) {
     lines.push(`## 4. ${t("sources.precheck.brief.section_tables")}`);
     lines.push(...tableLines);
+    lines.push(...formatBriefSnippets(tableSnippets, t));
     lines.push("");
   }
 
