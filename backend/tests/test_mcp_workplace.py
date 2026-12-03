@@ -286,3 +286,108 @@ def test_cosine_similarity_rejects_incompatible_vectors() -> None:
     assert cosine_similarity([1.0, 0.0], [1.0, 0.0, 0.0]) is None
     assert cosine_similarity([], [1.0]) is None
     assert cosine_similarity([0.0, 0.0], [1.0, 0.0]) is None
+
+
+def test_mcp_catalog_search_with_unbound_embed_ports(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import json
+    from datetime import timedelta
+
+    from backend.admin.model_services import (
+        bind_catalog_embed_jobs,
+        bind_entity_embed_jobs,
+    )
+    from backend.admin.model_services.store import get_model_service_store
+    from backend.admin.principal import mcp_authorization
+    from backend.core.time import format_instant
+    from backend.entity.embed_jobs import EntityEmbedJobs
+    from backend.metadata.catalog.index_embeddings import EmbeddingRefreshCounts
+    from backend.metadata.catalog.index_state import publish_catalog_readiness
+    from backend.metadata.catalog_embed_jobs import CatalogEmbedJobs
+    from backend.metadata.mcp_server import (
+        find_join_path,
+        search_columns,
+        search_objects,
+    )
+
+    _source()
+    apply_structure_snapshot(
+        source=require_source("src_1"),
+        job_id="j1",
+        collected=[
+            _obj(object_id="obj_cust", name="cust_hdr", business_name="Customer"),
+        ],
+        schema_scope=None,
+    )
+
+    monkeypatch.setattr(
+        "backend.admin.model_services.service.probe_embeddings",
+        lambda **kwargs: (2, kwargs["model"]),
+    )
+    monkeypatch.setattr(
+        "backend.metadata.catalog.index_embeddings.embed_texts",
+        lambda texts, **_kw: [[1.0, 0.0] for _ in texts],
+    )
+    created = client.post(
+        "/model-services",
+        json={
+            "display_name": "MCP Embed",
+            "url": "http://embed.internal:8080/v1/embeddings",
+            "model": "qwen-embed",
+            "timeout_sec": 30,
+            "api_key": "sk-test",
+        },
+    )
+    assert created.status_code == 200, created.text
+    svc_id = created.json()["id"]
+    assert client.post(f"/model-services/{svc_id}/activate").status_code == 200
+
+    refresh_source_embeddings("src_1")
+    purpose = get_model_service_store().get_purpose("embedding")
+    assert publish_catalog_readiness(
+        service_id=svc_id,
+        generation=purpose.generation,
+        control_revision=purpose.control_revision,
+        counts=EmbeddingRefreshCounts(objects_written=1, columns_written=1),
+    )
+
+    token_resp = client.post(
+        "/tokens",
+        json={
+            "name": "mcp-unbound-test",
+            "expires_at": format_instant(utc_now() + timedelta(hours=1)),
+        },
+    )
+    assert token_resp.status_code == 201, token_resp.text
+    secret = token_resp.json()["secret"]
+
+    set_embed_fn_for_tests(None)
+    monkeypatch.setattr(
+        "backend.metadata.catalog.search_hybrid.embed_texts",
+        lambda texts: [[1.0, 0.0] for _ in texts],
+    )
+    bind_catalog_embed_jobs(None)
+    bind_entity_embed_jobs(None)
+    try:
+        with mcp_authorization(f"Bearer {secret}"):
+            obj_res = json.loads(asyncio.run(search_objects("Customer")))
+            col_res = json.loads(asyncio.run(search_columns("id")))
+            join_res = json.loads(
+                asyncio.run(
+                    find_join_path(
+                        "obj/postgresql/mes-prod/public/table/cust_hdr",
+                        query_text="Customer",
+                    )
+                )
+            )
+        assert "error" not in obj_res, obj_res
+        assert obj_res["rank_mode"] == "vector"
+        assert "error" not in col_res, col_res
+        assert col_res["rank_mode"] == "vector"
+        assert "error" not in join_res, join_res
+        assert join_res["rank_mode"] == "vector"
+    finally:
+        bind_catalog_embed_jobs(CatalogEmbedJobs())
+        bind_entity_embed_jobs(EntityEmbedJobs())

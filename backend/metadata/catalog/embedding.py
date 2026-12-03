@@ -13,7 +13,8 @@ from backend.admin.model_services import (
     embed_texts as request_embeddings,
     get_embedding_runtime,
 )
-from backend.admin.model_services.ports import catalog_embed_jobs
+from backend.admin.model_services.records import CURRENT_PROCESSING_CONTRACT
+from backend.metadata.catalog.index_state import get_catalog_index_store
 
 EmbedFn = Callable[[list[str]], list[list[float]]]
 
@@ -47,12 +48,15 @@ def embedding_configured() -> bool:
     if _override_embed is not None:
         return True
     runtime = get_embedding_runtime()
-    return (
-        runtime is not None
-        and not runtime.closed
-        and bool(runtime.url)
-        and catalog_embed_jobs().index_view().ready
-    )
+    if (
+        runtime is None
+        or runtime.closed
+        or not runtime.url
+        or runtime.processing_contract != CURRENT_PROCESSING_CONTRACT
+    ):
+        return False
+    index = get_catalog_index_store().get()
+    return index.ready and index.generation_last_swept == runtime.generation
 
 
 def embedding_write_enabled() -> bool:

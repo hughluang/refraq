@@ -229,6 +229,19 @@ def test_layout_imports(path: Path) -> None:
         target_pkg = _owner_package(imported)
         if target_pkg is None or importer_pkg is None:
             continue
+        if imported == "admin.model_services.ports" or imported.startswith(
+            "admin.model_services.ports."
+        ):
+            allowed = (
+                importer == "admin.model_services"
+                or importer.startswith("admin.model_services.")
+                or importer == "metadata.routers.schedules"
+            )
+            if not allowed and not _allowlisted(importer, imported):
+                raise AssertionError(
+                    f"{importer} must not import {imported} "
+                    "(API composition ports are restricted to admin.model_services, main, and metadata.routers.schedules)"
+                )
         if target_pkg == importer_pkg:
             continue
 
