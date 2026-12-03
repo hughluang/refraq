@@ -1625,8 +1625,9 @@
   "sources.precheck.remediation.mysql.grant_replication.steps": "Grant REPLICATION SLAVE, REPLICATION CLIENT, and database SELECT directly to the capture user.",
   "sources.precheck.remediation.mssql.edition_unsupported.steps": "SQL Server Express and Web editions do not support CDC. Migrate or upgrade to Standard, Enterprise, Developer, or Evaluation edition.",
   "sources.precheck.remediation.mssql.enable_database_cdc.steps": "Run sys.sp_cdc_enable_db in the target database as a db_owner or sysadmin.",
-  "sources.precheck.remediation.mssql.start_sql_agent.steps": "Start the SQL Server Agent service so CDC capture and cleanup jobs can run.",
+  "sources.precheck.remediation.mssql.start_sql_agent.steps": "Start the SQL Server Agent service so CDC capture and cleanup jobs can run. On a default instance run net start SQLSERVERAGENT; on a named instance run net start SQLAgent$<INSTANCE>.",
   "sources.precheck.remediation.mssql.start_sql_agent.note": "On Linux, ensure mssql-server-agent is enabled; on managed instances, verify the built-in agent job service is running.",
+  "sources.precheck.remediation.mssql.agent_unreadable.steps": "The capture login did not read SQL Server Agent status_desc from sys.dm_server_services. The check matches the SQLAGENT executable name, not an English service-name prefix. If the statement fails with a permission error, grant VIEW SERVER STATE in master and rerun the check. If it succeeds with no service row, install and start SQL Server Agent.",
   "sources.precheck.remediation.mssql.retention.steps": "Ensure database CDC is enabled and configure the CDC cleanup job retention window, then grant SELECT on msdb.dbo.cdc_jobs.",
   "sources.precheck.remediation.mssql.grant_view_server_state.steps": "Grant VIEW SERVER STATE in master to the capture login so SQL Server Agent status can be observed.",
   "sources.precheck.remediation.mssql.grant_cdc_jobs.steps": "Map the capture login to a user in msdb and grant SELECT on dbo.cdc_jobs.",
@@ -3711,7 +3712,7 @@
   "entities.actions.notPublished": "Publish the current version before opening another.",
   "entities.actions.neverPublished": "Only a published entity can be deprecated.",
   "entities.actions.alreadyPublished": "Published entities cannot be deleted.",
-  "channels.delete.consequence": "The Data Channel and its draft are removed.",
+  "channels.delete.consequence": "This permanently removes the channel and its draft.",
   "channels.delete.outcome": "Deleted",
   "identityProviders.enable.outcome": "Enabled",
   "entities.fields.tags": "Tags",
@@ -4632,6 +4633,5 @@
   "channels.activated": "Channel activated",
   "channels.deactivated": "Channel deactivated",
   "channels.delete.confirmTitle": "Delete channel?",
-  "channels.delete.consequence": "This permanently removes the channel and its draft.",
   "channels.delete.success": "Channel deleted"
 }

@@ -371,6 +371,7 @@ Blocking rules, applied transitively along the engine dependency graph so `block
 - `catalog_scope` `fail` blocks PostgreSQL `publications` and the table stage.
 - SQL Server `edition` `fail` blocks `cdc_enabled`, `agent_running`, `cdc_jobs_readable`, `retention`, and the table stage (`blocked_by` `edition`).
 - SQL Server `view_server_state` `fail` blocks `agent_running` only when that fact was not read.
+- SQL Server `agent_running` reads `status_desc` from `sys.dm_server_services` for the service whose `filename` contains `SQLAGENT`. A failed read is `catalog_unreadable`. A completed read with no such row is `fail` with action `start_sql_agent` and observed `missing`. Any other status is `fail` with action `start_sql_agent`.
 - SQL Server `cdc_enabled` `fail` blocks `cdc_jobs_readable`, `retention`, and table capture shape (`blocked_by` `cdc_enabled`). A table the login cannot `SELECT` stays `fail` with `cause` `permission`.
 - SQL Server `cdc_jobs_readable` other than `pass` blocks `retention` only when the retention action is `retention_unreadable`.
 - Oracle `archivelog` `fail` blocks `retention` when retention is `fail`.

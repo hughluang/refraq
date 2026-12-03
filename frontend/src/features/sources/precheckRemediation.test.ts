@@ -57,6 +57,24 @@ describe("precheckRemediation", () => {
       .toEqual({ stepsKey: "sources.precheck.remediation.mssql.edition_unsupported.steps" });
     expect(getPrecheckRemediation("postgresql", { key: "wal_level", action: null })).toBeNull();
 
+    const agentUnread = getPrecheckRemediation(
+      "mssql",
+      { key: "agent_running", action: "catalog_unreadable" },
+    );
+    expect(agentUnread?.stepsKey).toBe("sources.precheck.remediation.mssql.agent_unreadable.steps");
+    expect(agentUnread?.snippet).toContain("GRANT VIEW SERVER STATE TO [<CAPTURE_LOGIN>]");
+    expect(agentUnread?.snippet).toContain("UPPER(filename) LIKE '%SQLAGENT%'");
+
+    const agentStopped = getPrecheckRemediation(
+      "mssql",
+      { key: "agent_running", action: "start_sql_agent" },
+    );
+    expect(agentStopped?.snippet).toContain("net start SQLSERVERAGENT");
+    expect(agentStopped?.snippet).toContain("mssql-server-agent");
+
+    expect(getPrecheckRemediation("mssql", { key: "engine_version", action: "catalog_unreadable" }))
+      .toEqual({ stepsKey: "sources.precheck.remediation.common.catalog_unreadable.steps" });
+
     expect(getTableCauseRemediationKey("postgresql", "permission"))
       .toBe("sources.precheck.remediation.table.permission");
     expect(getTableCauseRemediationKey("postgresql", "schema"))
