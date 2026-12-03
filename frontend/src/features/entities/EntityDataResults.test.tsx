@@ -175,7 +175,9 @@ it("renders resolved reference labels and supports chained perspective drill-thr
   );
 
   expect(screen.getByText("Bin A1")).toBeTruthy();
-  expect(screen.getByText("LOC-01")).toBeTruthy();
+  expect(screen.queryByText("LOC-01")).toBeNull();
+  expect(screen.getByRole("button", { name: /Bin A1/ }).getAttribute("title")).toContain("LOC-01");
+  expect(screen.getByText("LOC-99")).toBeTruthy();
   expect(screen.getByText("entities.access.cell.inaccessibleRecord")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: /Bin A1/ }));
@@ -186,4 +188,92 @@ it("renders resolved reference labels and supports chained perspective drill-thr
     row_id: 10,
     resolve_references: true,
   });
+});
+
+it("keeps a resolved reference key in the drawer tooltip and copy without showing it inline", async () => {
+  const refSchema: DataSchema = {
+    entity: { id: "ent_orders", name: "Orders", table_name: "orders", writable: false },
+    business_key: "sku",
+    title_attribute: "sku",
+    attributes: [
+      { name: "sku", type: "string" },
+      {
+        name: "locator_id",
+        type: "reference",
+        target: {
+          entity_id: "ent_loc",
+          name: "Locators",
+          table_name: "locators",
+          business_key: "code",
+          title_attribute: "label",
+        },
+      },
+    ],
+    withheld_field: "__withheld",
+  };
+  const refRow = { row_id: 1, sku: "ORDER-1", locator_id: "LOC-01", __withheld: [] };
+  const references = {
+    locators: {
+      entity_id: "ent_loc",
+      name: "Locators",
+      table_name: "locators",
+      business_key: "code",
+      title_attribute: "label",
+      available: true,
+      resolved: [{ business_key: "LOC-01", row_id: 10, label: "Bin A1" }],
+    },
+  };
+  vi.mocked(getDataRow).mockResolvedValue({ row: refRow, references });
+
+  render(
+    <MantineProvider env="test">
+      <EntityDataResults {...props} schema={refSchema} rows={[refRow]} references={references} />
+    </MantineProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "ORDER-1" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  const link = await drawer.findByRole("button", { name: /Bin A1/ });
+  expect(link.textContent).toContain("Bin A1");
+  expect(link.textContent).not.toContain("LOC-01");
+  expect(link.getAttribute("title")).toBe("Bin A1 · LOC-01 (Locators)");
+  expect(drawer.queryByText("LOC-01")).toBeNull();
+  fireEvent.click(drawer.getByRole("button", { name: /copyValue locator_id/ }));
+  expect(copyText).toHaveBeenCalledWith("LOC-01");
+});
+
+it("shows a dictionary label without the stored code and keeps the code on hover and copy", async () => {
+  const dictSchema: DataSchema = {
+    entity: { name: "Orders", table_name: "orders", writable: false },
+    business_key: "sku",
+    attributes: [
+      { name: "sku", type: "string" },
+      {
+        name: "channel",
+        type: "dictionary",
+        codes: [{ code: "national_exam", label: "National exam", writable: true }],
+      },
+    ],
+    withheld_field: "__withheld",
+  };
+  const dictRow = { row_id: 3, sku: "ORDER-3", channel: "national_exam", __withheld: [] };
+  vi.mocked(getDataRow).mockResolvedValue({ row: dictRow });
+
+  render(
+    <MantineProvider env="test">
+      <EntityDataResults {...props} schema={dictSchema} rows={[dictRow]} />
+    </MantineProvider>,
+  );
+
+  const cell = screen.getByTitle("National exam (national_exam)");
+  expect(cell.textContent).toBe("National exam");
+  expect(screen.queryByText("national_exam")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "ORDER-3" }));
+  const drawer = within(await screen.findByRole("dialog"));
+  const drawerLabel = await drawer.findByTitle("National exam (national_exam)");
+  expect(drawerLabel.textContent).toBe("National exam");
+  expect(drawer.queryByText("national_exam")).toBeNull();
+  fireEvent.click(drawer.getByRole("button", { name: /copyValue channel/ }));
+  expect(copyText).toHaveBeenCalledWith("national_exam");
 });
