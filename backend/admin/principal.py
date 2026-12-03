@@ -215,7 +215,11 @@ def current_actor_token_id() -> str | None:
 def principal_context(principal: Principal | None) -> Iterator[None]:
     token = _current_principal.set(principal)
     if principal is not None:
-        set_telemetry_actor(principal.user_id, principal.actor_token_id)
+        set_telemetry_actor(
+            principal.user_id,
+            principal.actor_token_id,
+            principal.credential_kind,
+        )
     try:
         yield
     finally:

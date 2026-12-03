@@ -106,7 +106,8 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "entity.channel_links",
             "entity.statements",
             "entity.datasets",
-            "entity.serving_health",
+            "entity.liveness",
+            "entity.monitoring",
             "entity.routers",
         }
     ),

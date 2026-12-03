@@ -43,6 +43,8 @@ from backend.channel.parameters import (
     RUN_RECORD_TASK_NAME,
 )
 from backend.admin.service_health import (
+    CALL_USAGE_SCHEDULE_KEY,
+    CALL_USAGE_TASK_NAME,
     SERVICE_EVENT_SCHEDULE_KEY,
     SERVICE_EVENT_TASK_NAME,
 )
@@ -52,6 +54,8 @@ from backend.entity.tasks import (
     CHANGE_LOG_INTERVAL_SECONDS,
     CHANGE_LOG_SCHEDULE_KEY,
     CHANGE_LOG_TASK_NAME,
+    VOLUME_SNAPSHOT_SCHEDULE_KEY,
+    VOLUME_SNAPSHOT_TASK_NAME,
 )
 from backend.worker.models import REAPER_SCHEDULE_KEY, REAPER_TASK_NAME
 from backend.worker.parameters import NOTIFICATION_SCHEDULE_KEY, NOTIFICATION_TASK_NAME
@@ -121,6 +125,8 @@ def ensure_system_schedules() -> None:
         _ensure_inbound_rejection_schedule(store, now)
         _ensure_inbound_dedup_schedule(store, now)
         _ensure_service_event_schedule(store, now)
+        _ensure_call_usage_schedule(store, now)
+        _ensure_volume_snapshot_schedule(store, now)
         return
     if existing.interval_seconds != interval:
         store.upsert(
@@ -136,6 +142,8 @@ def ensure_system_schedules() -> None:
     _ensure_inbound_rejection_schedule(store, now)
     _ensure_inbound_dedup_schedule(store, now)
     _ensure_service_event_schedule(store, now)
+    _ensure_call_usage_schedule(store, now)
+    _ensure_volume_snapshot_schedule(store, now)
 
 
 def _ensure_notification_schedule(store: object, now: datetime) -> None:
@@ -185,6 +193,66 @@ def _ensure_service_event_schedule(store: object, now: datetime) -> None:
             cron=None,
             commitment_timezone=current_schedule_timezone(),
             task_name=SERVICE_EVENT_TASK_NAME,
+            args_json=[],
+            kwargs_json={},
+            hidden=True,
+            locked=True,
+            undeletable=True,
+            store_only=True,
+            owner_ref=None,
+            last_run_at=now,
+            next_run_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
+
+def _ensure_volume_snapshot_schedule(store: object, now: datetime) -> None:
+    schedule_store = store
+    existing = schedule_store.get_by_key(VOLUME_SNAPSHOT_SCHEDULE_KEY)
+    if existing is not None:
+        return
+    schedule_store.upsert(
+        ScheduledTaskRecord(
+            id=f"sched_{uuid.uuid4().hex[:12]}",
+            key=VOLUME_SNAPSHOT_SCHEDULE_KEY,
+            name="Snapshot entity volumes",
+            enabled=True,
+            interval_seconds=86400,
+            cron=None,
+            commitment_timezone=current_schedule_timezone(),
+            task_name=VOLUME_SNAPSHOT_TASK_NAME,
+            args_json=[],
+            kwargs_json={},
+            hidden=True,
+            locked=True,
+            undeletable=True,
+            store_only=True,
+            owner_ref=None,
+            last_run_at=now,
+            next_run_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
+
+def _ensure_call_usage_schedule(store: object, now: datetime) -> None:
+    schedule_store = store
+    existing = schedule_store.get_by_key(CALL_USAGE_SCHEDULE_KEY)
+    if existing is not None:
+        return
+    schedule_store.upsert(
+        ScheduledTaskRecord(
+            id=f"sched_{uuid.uuid4().hex[:12]}",
+            key=CALL_USAGE_SCHEDULE_KEY,
+            name="Purge call usage",
+            enabled=True,
+            interval_seconds=86400,
+            cron=None,
+            commitment_timezone=current_schedule_timezone(),
+            task_name=CALL_USAGE_TASK_NAME,
             args_json=[],
             kwargs_json={},
             hidden=True,

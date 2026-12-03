@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Protocol
@@ -13,10 +14,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.core.config import get_settings
 from backend.core.db import Base, session_scope
+from backend.core.metrics import SERVICE_EVENT_WRITE_ERRORS
 from backend.core.pagination import apply_offset_page, apply_sql_page
-from backend.core.telemetry import ServiceEventInput
+from backend.core.telemetry import CallObservation
 from backend.core.time import utc_now
 
+SLOW_REQUEST_THRESHOLD_MS = 5_000
+_AUTH_SKIP_CODES = frozenset(
+    {
+        "AUTH_UNAUTHENTICATED",
+        "AUTH_PAT_INVALID",
+        "AUTH_INVALID_CREDENTIALS",
+        "AUTH_FORBIDDEN",
+        "AUTH_CONSOLE_ACCESS_REQUIRED",
+        "AUTH_ACCOUNT_DISABLED",
+    }
+)
 SERVICE_EVENT_RETENTION_DAYS = 7
 SERVICE_EVENT_SCHEDULE_KEY = "system:service-event-purge"
 SERVICE_EVENT_TASK_NAME = "backend.worker.tasks.purge_service_events"
@@ -351,24 +364,60 @@ def reset_service_event_store() -> None:
         _store = None
 
 
-def record_service_event(event: ServiceEventInput) -> None:
-    get_service_event_store().append(
-        ServiceEventRecord(
-            id=f"sve_{uuid.uuid4().hex[:12]}",
-            created_at=event.created_at,
-            request_id=event.request_id,
-            process=event.process,
-            surface=event.surface,
-            route_or_tool=event.route_or_tool,
-            method=event.method,
-            status_code=event.status_code,
-            user_id=event.user_id,
-            actor_token_id=event.actor_token_id,
-            code=event.code,
-            message=event.message,
-            duration_ms=event.duration_ms,
-        )
+_event_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="refraq-svc-event")
+
+
+def _should_record_http_event(status_code: int, code: str, duration_ms: int) -> bool:
+    if duration_ms >= SLOW_REQUEST_THRESHOLD_MS:
+        return True
+    if status_code >= 500:
+        return True
+    if code in _AUTH_SKIP_CODES:
+        return False
+    return status_code >= 400
+
+
+def _persist_event(record: ServiceEventRecord) -> None:
+    try:
+        get_service_event_store().append(record)
+    except Exception:  # noqa: BLE001 — telemetry persistence must never break requests
+        SERVICE_EVENT_WRITE_ERRORS.inc()
+
+
+def observe_service_event(obs: CallObservation) -> None:
+    """Filter CallObservation and persist Service Events off the event loop."""
+    if obs.kind == "mcp_tool":
+        if obs.code == "ok" and obs.duration_ms < SLOW_REQUEST_THRESHOLD_MS:
+            return
+        event_code = obs.code if obs.code != "ok" else "SLOW_CALL"
+    else:
+        status = obs.status_code if obs.status_code is not None else 500
+        if not _should_record_http_event(status, obs.code, obs.duration_ms):
+            return
+        event_code = "SLOW_CALL" if status < 400 and obs.code == "OK" else obs.code
+
+    record = ServiceEventRecord(
+        id=f"sve_{uuid.uuid4().hex[:12]}",
+        created_at=obs.created_at,
+        request_id=obs.request_id,
+        process=obs.process,
+        surface=obs.surface,
+        route_or_tool=obs.target,
+        method=obs.method,
+        status_code=obs.status_code,
+        user_id=obs.user_id,
+        actor_token_id=obs.actor_token_id,
+        code=event_code,
+        message=obs.message,
+        duration_ms=obs.duration_ms,
     )
+    if get_settings().store_backend == "memory":
+        _persist_event(record)
+        return
+    try:
+        _event_executor.submit(_persist_event, record)
+    except Exception:  # noqa: BLE001
+        SERVICE_EVENT_WRITE_ERRORS.inc()
 
 
 def purge_expired_service_events(now: datetime | None = None) -> int:

@@ -132,7 +132,11 @@ def get_current_principal(
         roles=roles,
     )
     if session_principal is not None:
-        set_telemetry_actor(session_principal.user_id, session_principal.actor_token_id)
+        set_telemetry_actor(
+            session_principal.user_id,
+            session_principal.actor_token_id,
+            session_principal.credential_kind,
+        )
         return session_principal
 
     authorization = request.headers.get("Authorization")
@@ -150,7 +154,11 @@ def get_current_principal(
         request.state.actor_token_id = principal.actor_token_id
         request.state.current_user = principal.user
         request.state.principal = principal
-        set_telemetry_actor(principal.user_id, principal.actor_token_id)
+        set_telemetry_actor(
+            principal.user_id,
+            principal.actor_token_id,
+            principal.credential_kind,
+        )
         return principal
     raise AuthUnauthenticated()
 

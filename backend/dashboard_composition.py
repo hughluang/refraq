@@ -9,13 +9,15 @@ import httpx
 from backend.admin.dashboard import register_dashboard_signal_provider
 from backend.admin.host.prometheus import PrometheusRead
 from backend.admin.service_health import (
+    AdminProcessLiveness,
     bind_access_log_reader,
     collect_service_health_signals,
 )
+from backend.entity.liveness import EntityMcpLiveness, bind_process_liveness_port
 from backend.admin.user_store import UserRecord
 from backend.channel.dashboard_signals import collect_channel_signals
 from backend.core.config import get_settings
-from backend.entity.serving_health import (
+from backend.entity.monitoring import (
     collect_entity_health_signals,
     entity_access_logs_for_request,
 )
@@ -36,6 +38,20 @@ def _service_health_signals(user: UserRecord, perms: frozenset[str]) -> list[dic
         )
 
 
+class _ProcessLivenessAdapter:
+    def __init__(self) -> None:
+        self._inner = AdminProcessLiveness()
+
+    def entity_mcp(self) -> EntityMcpLiveness:
+        snap = self._inner.entity_mcp()
+        return EntityMcpLiveness(
+            probe_status=snap.probe_status,
+            probe_target=snap.probe_target,
+            prom_up=snap.prom_up,
+            loop_lag_seconds=snap.loop_lag_seconds,
+        )
+
+
 def bind_dashboard_ports() -> None:
     register_dashboard_signal_provider(collect_source_collection_signals)
     register_dashboard_signal_provider(collect_entity_health_signals)
@@ -43,3 +59,4 @@ def bind_dashboard_ports() -> None:
     register_dashboard_signal_provider(collect_channel_signals)
     register_dashboard_signal_provider(_service_health_signals)
     bind_access_log_reader(entity_access_logs_for_request)
+    bind_process_liveness_port(_ProcessLivenessAdapter())

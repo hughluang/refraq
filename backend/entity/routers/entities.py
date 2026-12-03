@@ -52,7 +52,6 @@ from backend.entity.schemas.entities import (
     EntityFacetsResponse,
     EntityJobEnqueueResponse,
     EntityPatchRequest,
-    EntityServingHealthResponse,
     EntityTagsReplaceRequest,
     EntityTagsReplaceResponse,
     EntityTitleAttributeRequest,
@@ -82,7 +81,6 @@ from backend.entity.service import (
     set_entity_domain,
     set_entity_title_attribute,
 )
-from backend.entity.serving_health import get_entity_serving_health
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord
 
@@ -161,29 +159,6 @@ def http_list_entities(
         total=total,
         limit=page.limit,
         offset=page.offset,
-    )
-
-
-_ENTITY_SERVING_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
-
-
-def _require_entity_serving_health_access(
-    user: UserRecord = Depends(get_current_user),
-    roles: RoleStore = Depends(get_role_store),
-) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
-    if any(permissions_include(perms, key) for key in _ENTITY_SERVING_HEALTH_PERMS):
-        return user
-    raise AuthForbidden()
-
-
-@router.get("/entities/serving-health", response_model=EntityServingHealthResponse)
-def http_entity_serving_health(
-    window: Literal["1h", "24h"] = Query(default="1h"),
-    user: UserRecord = Depends(_require_entity_serving_health_access),
-) -> EntityServingHealthResponse:
-    return EntityServingHealthResponse.model_validate(
-        get_entity_serving_health(user, window=window)
     )
 
 
