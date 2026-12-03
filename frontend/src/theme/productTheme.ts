@@ -5,6 +5,7 @@ import {
   EASING,
   FEEDBACK_DELAY_MS,
   MOTION_MS,
+  NAV_PENDING_DELAY_MS,
   overlayTransition,
   TABLE_DENSITY,
 } from "@/theme/tokens";
@@ -103,6 +104,7 @@ export const productCssVariablesResolver: CSSVariablesResolver = (theme) => ({
     "--refraq-ease-enter": EASING.enter,
     "--refraq-ease-exit": EASING.exit,
     "--refraq-feedback-delay": `${FEEDBACK_DELAY_MS}ms`,
+    "--refraq-nav-pending-delay": `${NAV_PENDING_DELAY_MS}ms`,
   },
   light: {
     ...toneVariables(theme, "light"),

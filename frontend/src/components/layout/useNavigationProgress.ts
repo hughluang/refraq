@@ -1,21 +1,13 @@
 "use client";
 
 import { nprogress } from "@mantine/nprogress";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 
-import {
-  getNavigationPending,
-  subscribeNavigationPending,
-} from "@/components/navigation/navigationPending";
-
-export const NAV_PROGRESS_DELAY_MS = 150;
+import { useNavigationPending } from "@/components/navigation/navigationPending";
+import { NAV_PENDING_DELAY_MS } from "@/theme/tokens";
 
 export function useNavigationProgress() {
-  const pending = useSyncExternalStore(
-    subscribeNavigationPending,
-    getNavigationPending,
-    () => false,
-  );
+  const pending = useNavigationPending();
 
   useEffect(() => {
     if (!pending) {
@@ -24,7 +16,7 @@ export function useNavigationProgress() {
     }
     const timer = window.setTimeout(() => {
       nprogress.start();
-    }, NAV_PROGRESS_DELAY_MS);
+    }, NAV_PENDING_DELAY_MS);
     return () => {
       window.clearTimeout(timer);
     };

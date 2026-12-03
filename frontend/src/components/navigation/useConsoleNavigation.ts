@@ -1,23 +1,19 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useId, useSyncExternalStore, useTransition } from "react";
+import { useCallback, useTransition } from "react";
 
 import {
   confirmLeave,
   navigationNeedsConfirm,
 } from "@/components/navigation/leaveGuard";
-import {
-  getNavigationPending,
-  setNavigationPending,
-  subscribeNavigationPending,
-} from "@/components/navigation/navigationPending";
+import { useReportNavigationPending } from "@/components/navigation/navigationPending";
 
 export type ConsoleNavigation = {
   push: (href: string) => void;
   replace: (href: string) => void;
   refresh: () => void;
-  /** True while a console hook transition or console link navigation is pending. */
+  /** True while a navigation this hook started is still pending. */
   pending: boolean;
 };
 
@@ -33,18 +29,8 @@ function runGuarded(href: string, run: () => void) {
 
 export function useConsoleNavigation(): ConsoleNavigation {
   const router = useRouter();
-  const id = useId();
   const [isPending, startTransition] = useTransition();
-  const pending = useSyncExternalStore(
-    subscribeNavigationPending,
-    getNavigationPending,
-    () => false,
-  );
-
-  useEffect(() => {
-    setNavigationPending(id, isPending);
-    return () => setNavigationPending(id, false);
-  }, [id, isPending]);
+  useReportNavigationPending(isPending);
 
   const push = useCallback(
     (href: string) => {
@@ -74,7 +60,7 @@ export function useConsoleNavigation(): ConsoleNavigation {
     });
   }, [router]);
 
-  return { push, replace, refresh, pending };
+  return { push, replace, refresh, pending: isPending };
 }
 
 /** Address used by record drill-down links and dialogs that survive browser navigation. */

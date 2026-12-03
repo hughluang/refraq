@@ -2,7 +2,7 @@
 
 import { MantineProvider } from "@mantine/core";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
+import { createElement, Suspense, useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const router = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ const router = vi.hoisted(() => ({
 }));
 
 const linkNav = vi.hoisted(() => ({ proceeded: false }));
+const linkStatus = vi.hoisted(() => ({ pending: false }));
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/console/entities/ent_1",
@@ -20,12 +21,13 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("next/link", () => ({
-  useLinkStatus: () => ({ pending: false }),
+  useLinkStatus: () => ({ pending: linkStatus.pending }),
   default: ({
     href,
     children,
     onNavigate,
     onClick,
+    ...rest
   }: {
     href: string;
     children: ReactNode;
@@ -36,6 +38,7 @@ vi.mock("next/link", () => ({
       "a",
       {
         href,
+        ...rest,
         onClick: (event: { preventDefault: () => void }) => {
           onClick?.(event);
           let prevented = false;
@@ -91,6 +94,7 @@ describe("console navigation leave guard", () => {
     router.push.mockReset();
     router.replace.mockReset();
     linkNav.proceeded = false;
+    linkStatus.pending = false;
     window.history.pushState(null, "", "/console/entities/ent_1?tab=attributes");
   });
 
@@ -257,5 +261,78 @@ describe("console navigation leave guard", () => {
       expect(event.defaultPrevented).toBe(false);
     });
     addSpy.mockRestore();
+  });
+
+  it("renders a console link without an extra pending node", async () => {
+    const { ConsoleLink } = await import("@/components/navigation/ConsoleLink");
+    await renderGuard(createElement(ConsoleLink, { href: "/console/users" }, "Users"));
+    const link = screen.getByRole("link", { name: "Users" });
+    expect(link.childElementCount).toBe(0);
+    expect(link.textContent).toBe("Users");
+    expect(link.hasAttribute("data-pending")).toBe(false);
+    expect(link.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("marks the link from useLinkStatus without aria-busy", async () => {
+    linkStatus.pending = true;
+    const { ConsoleLink } = await import("@/components/navigation/ConsoleLink");
+    await renderGuard(createElement(ConsoleLink, { href: "/console/users" }, "Users"));
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Users" }).getAttribute("data-pending")).toBe(
+        "true",
+      );
+    });
+    const link = screen.getByRole("link", { name: "Users" });
+    expect(link.hasAttribute("aria-busy")).toBe(false);
+    expect(link.childElementCount).toBe(0);
+  });
+
+  it("marks a guarded link pending after discard", async () => {
+    // A real router suspends the route inside the transition. The mock push
+    // does the same so isPending stays true after Discard.
+    let navigating = false;
+    let notify = () => {};
+    const suspended = new Promise<void>(() => {});
+    router.push.mockImplementation(() => {
+      navigating = true;
+      notify();
+    });
+
+    const { useLeaveGuardRegistration } = await import("@/components/navigation/leaveGuard");
+    const { ConsoleLink } = await import("@/components/navigation/ConsoleLink");
+
+    function SuspendOnPush() {
+      const [, setTick] = useState(0);
+      useEffect(() => {
+        notify = () => setTick((tick) => tick + 1);
+        return () => {
+          notify = () => {};
+        };
+      }, []);
+      if (navigating) throw suspended;
+      return null;
+    }
+
+    function Probe() {
+      useLeaveGuardRegistration(true);
+      return createElement(
+        "div",
+        null,
+        createElement(ConsoleLink, { href: "/console/users" }, "Users"),
+        createElement(Suspense, { fallback: null }, createElement(SuspendOnPush)),
+      );
+    }
+
+    await renderGuard(createElement(Probe));
+    const link = screen.getByRole("link", { name: "Users" });
+    expect(link.hasAttribute("data-pending")).toBe(false);
+    fireEvent.click(link);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    await waitFor(() => {
+      expect(link.getAttribute("data-pending")).toBe("true");
+    });
+    expect(link.hasAttribute("aria-busy")).toBe(false);
+    expect(link.childElementCount).toBe(0);
+    expect(router.push).toHaveBeenCalledWith("/console/users");
   });
 });

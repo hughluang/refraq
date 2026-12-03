@@ -359,7 +359,7 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
             show="entity:read",
         ),
         group_order=26,
-        module_order=30,
+        module_order=22,
     ),
     ConsoleModuleSeed(
         id="tags",
@@ -696,48 +696,55 @@ class ModuleIdentity:
 
 
 def build_navigation(permissions: list[str] | tuple[str, ...]) -> list[NavigationGroup]:
-    """Return grouped modules the caller may see (permission-filtered)."""
+    """Return grouped modules the caller may see (permission-filtered).
+
+    A group is one id. Its place is the earliest ``(group_order, module_order)``
+    among its visible modules, so a later sibling cannot split the group or
+    repeat its id when another group shares the same ``group_order``.
+    """
     visible = [
         module
         for module in CONSOLE_MODULE_CATALOG
         if module.routes.list is not None
         and permissions_include(permissions, module.actions.list)
     ]
-    visible.sort(key=lambda item: (item.group_order, item.module_order, item.id))
+    buckets: dict[str, list[ConsoleModuleSeed]] = {}
+    for module in visible:
+        buckets.setdefault(module.group_id, []).append(module)
+
+    def group_sort_key(group_id: str) -> tuple[int, int, str]:
+        modules = buckets[group_id]
+        return (
+            min(module.group_order for module in modules),
+            min(module.module_order for module in modules),
+            group_id,
+        )
 
     groups: list[NavigationGroup] = []
-    current_group_id: str | None = None
-    buffer: list[NavigationModule] = []
-    group_label_key = ""
-
-    def flush() -> None:
-        nonlocal buffer, current_group_id, group_label_key
-        if current_group_id is None or not buffer:
-            buffer = []
-            return
+    for group_id in sorted(buckets, key=group_sort_key):
+        modules = sorted(
+            buckets[group_id],
+            key=lambda module: (module.module_order, module.id),
+        )
+        nav_modules: list[NavigationModule] = []
+        for module in modules:
+            route = module.routes.list
+            if route is None:
+                continue
+            nav_modules.append(
+                NavigationModule(
+                    id=module.id,
+                    label_key=module.label_key,
+                    route=route,
+                )
+            )
         groups.append(
             NavigationGroup(
-                id=current_group_id,
-                label_key=group_label_key,
-                modules=tuple(buffer),
+                id=group_id,
+                label_key=modules[0].group_label_key,
+                modules=tuple(nav_modules),
             )
         )
-        buffer = []
-
-    for module in visible:
-        if module.group_id != current_group_id:
-            flush()
-            current_group_id = module.group_id
-            group_label_key = module.group_label_key
-        assert module.routes.list is not None
-        buffer.append(
-            NavigationModule(
-                id=module.id,
-                label_key=module.label_key,
-                route=module.routes.list,
-            )
-        )
-    flush()
     return groups
 
 

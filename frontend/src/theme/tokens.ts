@@ -13,6 +13,9 @@ export const EASING = {
 
 export const FEEDBACK_DELAY_MS = 200;
 
+/** Delay before a console navigation shows its pending hint and the top progress bar. */
+export const NAV_PENDING_DELAY_MS = 150;
+
 /** Density already used by collection tables. Table is not restyled globally. */
 export const TABLE_DENSITY = {
   verticalSpacing: "xs",

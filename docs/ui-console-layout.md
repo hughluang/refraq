@@ -25,7 +25,7 @@ The shell wraps every authenticated `/console/*` visit. Page content scrolls ins
 
 1. **Side navigation has two desktop widths.** Expanded shows the module icon, the translated label, and group labels. Rail shows the icon only, separates groups with dividers, and shows the module label in a tooltip. A toggle at the bottom of the navigation, and the `[` key when focus is not in an editable field, switch the width. The choice is stored in the browser.
 2. **The navigation list is its own scroll region.** The shell header and the width toggle stay fixed.
-3. **The active item is the module whose list route is the longest prefix of the current path.** That item carries `aria-current="page"`. A clicked item shows a pending state until the route commits.
+3. **The active item is the module whose list route is the longest prefix of the current path.** That item carries `aria-current="page"`. A clicked item shows a pending hint after 150 ms until the route commits; the hint does not change layout.
 4. **Below the `sm` breakpoint the navigation is an overlay.** It closes when the pathname changes and when the operator presses Escape. Escape returns focus to the menu button.
 5. **Header order is menu button (narrow only), brand mark, command palette trigger, color scheme, language, then the account menu.** The brand mark follows Site Branding and sits on the surface in both schemes. A skip-to-content link is the first focusable control and targets the main region.
 6. **A console navigation that stays pending for more than 150 ms shows a top progress bar** until that navigation commits.
