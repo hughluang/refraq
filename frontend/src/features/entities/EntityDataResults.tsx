@@ -308,16 +308,7 @@ export function EntityDataResults({
                         }
                       >
                         <span className={styles.refContent}>
-                          {refCell.titleText ? (
-                            <>
-                              <span className={styles.refTitle}>{refCell.titleText}</span>
-                              <span className={styles.refKey} data-secondary="true">
-                                {refCell.keyText}
-                              </span>
-                            </>
-                          ) : (
-                            <span className={styles.refTitle}>{refCell.keyText}</span>
-                          )}
+                          <span className={styles.refTitle}>{refCell.titleText ?? refCell.keyText}</span>
                           <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
                         </span>
                       </UnstyledButton>
@@ -358,11 +349,8 @@ export function EntityDataResults({
                       <span className={styles.cell}>{refCell.keyText}</span>
                     )
                   ) : dictLabel ? (
-                    <span className={styles.refContent} title={`${dictLabel.label} (${dictLabel.code})`}>
-                      <span className={styles.refTitle}>{dictLabel.label}</span>
-                      <span className={styles.refKey} data-secondary="true">
-                        {dictLabel.code}
-                      </span>
+                    <span className={styles.cell} title={`${dictLabel.label} (${dictLabel.code})`}>
+                      {dictLabel.label}
                     </span>
                   ) : (
                     <span className={styles.cell} data-muted={value.muted || undefined}

@@ -116,6 +116,7 @@
 }
 
 .refTitle {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -126,12 +127,9 @@
   font-family: var(--mantine-font-family-monospace);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.refKey[data-secondary] {
-  font-size: var(--mantine-font-size-xs);
-  color: var(--mantine-color-dimmed);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .refArrow {
@@ -149,6 +147,7 @@
 }
 
 .refMutedTag {
+  flex-shrink: 0;
   font-size: var(--mantine-font-size-xs);
   color: var(--mantine-color-dimmed);
   overflow: hidden;

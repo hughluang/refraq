@@ -531,6 +531,11 @@ export function RecordPerspectiveDrawer({
                           <UnstyledButton
                             type="button"
                             className={styles.drawerRefLink}
+                            title={
+                              refCell.titleText
+                                ? `${refCell.titleText} · ${refCell.keyText} (${refCell.targetName})`
+                                : `${refCell.keyText} (${refCell.targetName})`
+                            }
                             onClick={() =>
                               pushFrame({
                                 tableName: refCell.targetTable,
@@ -544,16 +549,7 @@ export function RecordPerspectiveDrawer({
                             }
                           >
                             <span className={styles.refContent}>
-                              {refCell.titleText ? (
-                                <>
-                                  <span className={styles.refTitle}>{refCell.titleText}</span>
-                                  <span className={styles.refKey} data-secondary="true">
-                                    {refCell.keyText}
-                                  </span>
-                                </>
-                              ) : (
-                                <span className={styles.refTitle}>{refCell.keyText}</span>
-                              )}
+                              <span className={styles.refTitle}>{refCell.titleText ?? refCell.keyText}</span>
                               <ArrowRightIcon size={13} className={styles.refArrow} aria-hidden />
                             </span>
                           </UnstyledButton>
@@ -590,12 +586,7 @@ export function RecordPerspectiveDrawer({
                           plain.text
                         )
                       ) : dictLabel ? (
-                        <span className={styles.refContent}>
-                          <span>{dictLabel.label}</span>
-                          <span className={styles.refKey} data-secondary="true">
-                            {dictLabel.code}
-                          </span>
-                        </span>
+                        <span title={`${dictLabel.label} (${dictLabel.code})`}>{dictLabel.label}</span>
                       ) : (
                         plain.text
                       )}
