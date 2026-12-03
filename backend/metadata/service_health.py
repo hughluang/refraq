@@ -548,6 +548,20 @@ def assess_metadata_service(
     )
 
 
+_SIGNAL_TITLES = {
+    "METADATA_MCP_UNREACHABLE": "Metadata MCP is unreachable",
+    "METADATA_SERVICE_HIGH_ERROR_RATE": "Metadata service error rate is high",
+    "METADATA_SLO_BUDGET_EXHAUSTED": "Metadata SLO error budget is exhausted",
+    "METADATA_MCP_PROBE_INCONSISTENT": "Metadata MCP probe disagrees with Prometheus",
+    "METADATA_SEARCH_LEXICAL_FALLBACK": "Metadata search fell back to lexical",
+    "CATALOG_INDEX_REBUILD_OWED": "Catalog vector index rebuild is owed",
+    "CATALOG_INDEX_PARTIAL": "Catalog vector index rebuild partially failed",
+    "METADATA_HIGH_LATENCY_P95": "Metadata P95 latency is above target",
+    "METADATA_ADMISSION_REJECTS": "Metadata admission rejected callers",
+    "METADATA_EMBEDDING_ERRORS": "Embedding service reported errors",
+}
+
+
 def collect_metadata_service_signals(
     user: UserRecord,
     perms: frozenset[str],
@@ -579,7 +593,7 @@ def collect_metadata_service_signals(
                 "domain": "metadata",
                 "severity": severity,
                 "code": reason,
-                "title": reason,
+                "title": _SIGNAL_TITLES[reason],
                 "meta": None,
                 "href": href,
                 "occurred_at": None,

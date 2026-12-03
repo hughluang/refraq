@@ -484,8 +484,14 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         group_label_key="layout.navGroup.operations",
         label_key="services.title",
         icon="activity",
-        routes=ModuleRoutes(list="/console/services"),
-        actions=ModuleActions(list="host:read"),
+        routes=ModuleRoutes(
+            list="/console/services",
+            show="/console/services/metadata",
+        ),
+        actions=ModuleActions(
+            list="host:read",
+            show="metadata:read",
+        ),
         group_order=27,
         module_order=35,
     ),

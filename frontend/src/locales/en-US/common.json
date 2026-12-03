@@ -1210,6 +1210,7 @@
   "services.metadata.col.callerRejects": "Caller rejects",
   "services.metadata.dep.mcpProcess": "Metadata MCP process",
   "services.metadata.dep.probeStatus": "Probe",
+  "services.metadata.dep.promUp": "Prometheus up",
   "services.metadata.dep.loopLag": "Event loop lag",
   "services.metadata.dep.embedding": "Embedding service",
   "services.metadata.dep.vectorRatio": "Vector ratio",

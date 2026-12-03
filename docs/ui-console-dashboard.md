@@ -13,6 +13,7 @@ Related boundaries:
 - `docs/ui-console-record-form.md`
 - `docs/business-management-console.md`
 - `docs/api-contracts-console.md`
+- `docs/business-service-health.md` (the `metadata_mcp_health` window and `/console/services/metadata` use the archetypes in §5)
 
 ## 2. Canvas Frame And Grid Geometry
 

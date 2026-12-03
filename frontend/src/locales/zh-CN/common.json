@@ -1210,6 +1210,7 @@
   "services.metadata.col.callerRejects": "调用方拒绝",
   "services.metadata.dep.mcpProcess": "Metadata MCP 进程",
   "services.metadata.dep.probeStatus": "探活",
+  "services.metadata.dep.promUp": "Prometheus 存活",
   "services.metadata.dep.loopLag": "事件循环延迟",
   "services.metadata.dep.embedding": "嵌入模型服务",
   "services.metadata.dep.vectorRatio": "向量检索占比",

@@ -273,6 +273,8 @@ it("renders MetadataServiceHealthPage with expandable capabilities, dependencies
 
   render(shell(createElement(MetadataServiceHealthPage)));
   expect(await screen.findByText("Alice")).toBeTruthy();
+  expect(screen.getByText("7d SLO attainment")).toBeTruthy();
+  expect(screen.getByText("SLO budget left")).toBeTruthy();
   expect(screen.getByText("100/100")).toBeTruthy();
   expect(screen.getByText("run_sql")).toBeTruthy();
 

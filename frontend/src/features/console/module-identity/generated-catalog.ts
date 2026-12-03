@@ -498,7 +498,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "list": "/console/services",
       "create": null,
       "edit": null,
-      "show": null,
+      "show": "/console/services/metadata",
       "aliases": []
     },
     "actions": {
@@ -506,7 +506,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "create": null,
       "edit": null,
       "delete": null,
-      "show": null,
+      "show": "metadata:read",
       "sample": null
     }
   },
