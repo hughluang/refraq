@@ -109,7 +109,11 @@ def _present(schema: dict[str, Any], user: UserRecord) -> dict[str, Any]:
 
 
 def _attribute(raw: dict[str, Any]) -> dict[str, Any]:
-    attr = {key: raw.get(key) for key in _ATTRIBUTE_KEYS}
+    attr = {
+        key: raw[key]
+        for key in _ATTRIBUTE_KEYS
+        if key in raw and raw[key] is not None
+    }
     presentation = raw.get("presentation")
     if isinstance(presentation, dict):
         levels = presentation.get("levels") or []
