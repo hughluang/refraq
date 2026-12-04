@@ -178,3 +178,4 @@ volumes:
   refraq_pg:
   refraq_redis:
   refraq_prometheus:
+  refraq_datasets:

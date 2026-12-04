@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -67,6 +67,7 @@ def execute_entity_statement(
     max_rows: int,
     params: Sequence[Any] | None = None,
     autocommit: bool = False,
+    prepare_conn: Callable[[Any], str] | None = None,
 ) -> EntityStatement:
     """Run ``sql`` as the entity owner with ``search_path`` set to ``entity_data``.
 
@@ -80,11 +81,14 @@ def execute_entity_statement(
     """
     if not _exactly_one_postgres_statement(sql):
         raise EntityStatementRejected()
-    if not autocommit:
+    if not autocommit or prepare_conn is not None:
         with get_entity_engine().begin() as conn:
+            effective_sql = prepare_conn(conn) if prepare_conn is not None else sql
+            if not _exactly_one_postgres_statement(effective_sql):
+                raise EntityStatementRejected()
             return _run_statement(
                 conn,
-                sql,
+                effective_sql,
                 timeout_sec=timeout_sec,
                 max_rows=max_rows,
                 params=params,

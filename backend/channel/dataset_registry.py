@@ -20,9 +20,16 @@ from typing import Any
 
 from sqlalchemy import func, select, update
 
+from backend.channel.dataset_storage import (
+    arrow_ipc_uri_for,
+    get_dataset_storage,
+    parquet_uri_for,
+)
+from backend.channel.dataset_storage.types import column_metadata_from_specs
 from backend.channel.errors import TemporalTargetIncompatible
 from backend.channel.models import ChannelDatasetRow
 from backend.channel.parameters import (
+    channel_dataset_max_active_count,
     channel_dataset_max_total_gb,
     channel_dataset_retention_days,
     channel_dataset_success_retention_hours,
@@ -41,8 +48,11 @@ from backend.entity.datasets import (
     create_empty_table,
     create_table_from_query,
     drop_relation,
+    iter_dataset_chunks,
     list_dataset_relations,
     physical_relation,
+    read_keyset_page,
+    stream_query_rows,
 )
 from backend.jobs.store import TERMINAL, get_job_store
 
@@ -55,6 +65,8 @@ __all__ = [
     "SqlDatasetStore",
     "dataset_belongs_to_run",
     "get_dataset_store",
+    "iter_dataset_record_chunks",
+    "read_dataset_page",
     "reset_dataset_store",
     "seal_dataset_expiry",
 ]
@@ -72,7 +84,7 @@ class DatasetRecord:
     job_id: str
     node_id: str
     seq: int
-    relation: str
+    relation: str | None
     columns: list[dict[str, Any]]
     row_count: int
     size_bytes: int
@@ -80,6 +92,8 @@ class DatasetRecord:
     created_at: datetime
     expires_at: datetime | None = None
     root_job_id: str | None = None
+    storage_kind: str = "pg_unlogged"
+    storage_uri: str | None = None
 
     def __post_init__(self) -> None:
         if self.root_job_id is None:
@@ -174,6 +188,12 @@ class MemoryDatasetStore:
                 row.size_bytes for row in self._rows.values() if row.status in _CAPACITY_STATUSES
             )
 
+    def active_count(self) -> int:
+        with self._lock:
+            return sum(
+                1 for row in self._rows.values() if row.status in _CAPACITY_STATUSES
+            )
+
     def seal_null_expiry(self, root_job_id: str, expires_at: datetime) -> None:
         with self._lock:
             for record in self._rows.values():
@@ -186,9 +206,17 @@ class MemoryDatasetStore:
                 {
                     record.root_job_id
                     for record in self._rows.values()
-                    if record.expires_at is None
+                    if record.expires_at is None and record.status in _CAPACITY_STATUSES
                 }
             )
+
+    def list_unsealed_active(self) -> list[DatasetRecord]:
+        with self._lock:
+            return [
+                copy.deepcopy(record)
+                for record in self._rows.values()
+                if record.expires_at is None and record.status in _CAPACITY_STATUSES
+            ]
 
     def list_for_jobs(self, job_ids: Sequence[str]) -> list[DatasetRecord]:
         wanted = set(job_ids)
@@ -230,7 +258,15 @@ class MemoryDatasetStore:
             return {
                 record.relation
                 for record in self._rows.values()
-                if record.status in _CAPACITY_STATUSES
+                if record.status in _CAPACITY_STATUSES and record.relation is not None
+            }
+
+    def active_uris(self) -> set[str]:
+        with self._lock:
+            return {
+                record.storage_uri
+                for record in self._rows.values()
+                if record.status in _CAPACITY_STATUSES and record.storage_uri is not None
             }
 
 
@@ -259,6 +295,15 @@ class SqlDatasetStore:
             )
             return int(value)
 
+    def active_count(self) -> int:
+        with session_scope() as session:
+            value = session.scalar(
+                select(func.count())
+                .select_from(ChannelDatasetRow)
+                .where(ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)))
+            )
+            return int(value or 0)
+
     def seal_null_expiry(self, root_job_id: str, expires_at: datetime) -> None:
         with session_scope() as session:
             session.execute(
@@ -274,10 +319,23 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow.root_job_id)
-                .where(ChannelDatasetRow.expires_at.is_(None))
+                .where(
+                    ChannelDatasetRow.expires_at.is_(None),
+                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                )
                 .distinct()
             ).all()
             return [str(job_id) for job_id in rows]
+
+    def list_unsealed_active(self) -> list[DatasetRecord]:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(ChannelDatasetRow).where(
+                    ChannelDatasetRow.expires_at.is_(None),
+                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                )
+            ).all()
+            return [_from_row(row) for row in rows]
 
     def list_for_jobs(self, job_ids: Sequence[str]) -> list[DatasetRecord]:
         if not job_ids:
@@ -327,10 +385,21 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow.relation).where(
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES))
+                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                    ChannelDatasetRow.relation.is_not(None),
                 )
             ).all()
-            return {str(relation) for relation in rows}
+            return {str(relation) for relation in rows if relation is not None}
+
+    def active_uris(self) -> set[str]:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(ChannelDatasetRow.storage_uri).where(
+                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                    ChannelDatasetRow.storage_uri.is_not(None),
+                )
+            ).all()
+            return {str(uri) for uri in rows if uri is not None}
 
 
 def _to_row(record: DatasetRecord) -> ChannelDatasetRow:
@@ -341,6 +410,8 @@ def _to_row(record: DatasetRecord) -> ChannelDatasetRow:
         node_id=record.node_id,
         seq=record.seq,
         relation=record.relation,
+        storage_kind=record.storage_kind,
+        storage_uri=record.storage_uri,
         columns=copy.deepcopy(record.columns),
         row_count=record.row_count,
         size_bytes=record.size_bytes,
@@ -356,6 +427,8 @@ def _apply(row: ChannelDatasetRow, record: DatasetRecord) -> None:
     row.node_id = record.node_id
     row.seq = record.seq
     row.relation = record.relation
+    row.storage_kind = record.storage_kind
+    row.storage_uri = record.storage_uri
     row.columns = copy.deepcopy(record.columns)
     row.row_count = record.row_count
     row.size_bytes = record.size_bytes
@@ -372,6 +445,8 @@ def _from_row(row: ChannelDatasetRow) -> DatasetRecord:
         node_id=row.node_id,
         seq=row.seq,
         relation=row.relation,
+        storage_kind=row.storage_kind,
+        storage_uri=row.storage_uri,
         columns=[dict(column) for column in row.columns],
         row_count=int(row.row_count),
         size_bytes=int(row.size_bytes),
@@ -392,17 +467,44 @@ class DatasetRegistry:
         self._store = store
 
     def create_from_query(
-        self, *, job_id: str, node_id: str, seq: int, query: str
+        self,
+        *,
+        job_id: str,
+        node_id: str,
+        seq: int,
+        query: str,
+        prepare_conn: Callable[[Any], str] | None = None,
     ) -> DatasetRecord:
-        record = self._begin(job_id=job_id, node_id=node_id, seq=seq)
+        record = self._begin(
+            job_id=job_id, node_id=node_id, seq=seq, storage_kind="parquet"
+        )
+        assert record.storage_uri is not None
+        storage = get_dataset_storage()
+
+        def on_chunk(size: int) -> None:
+            record.size_bytes = size
+            self._store.save(record)
+            if self._store.used_bytes() >= _limit_bytes():
+                raise DatasetQuotaExceeded()
+
+        close_fn: Callable[[], None] | None = None
         try:
-            row_count, size = create_table_from_query(record.relation, query)
-            columns = [
-                _declared_format_column(column) for column in column_types(record.relation)
-            ]
+            raw_columns, chunks, close_fn = stream_query_rows(
+                query, prepare_conn=prepare_conn
+            )
+            columns = [_declared_format_column(col) for col in raw_columns]
+            row_count, size = storage.write_parquet_chunks(
+                record.storage_uri,
+                columns,
+                chunks,
+                on_chunk_size=on_chunk,
+            )
         except Exception:
             self._drop_failed(record)
             raise
+        finally:
+            if close_fn is not None:
+                close_fn()
         return self._ready(record, columns=columns, row_count=row_count, size=size)
 
     def create_with_loader(
@@ -414,9 +516,13 @@ class DatasetRegistry:
         columns: Sequence[DatasetColumnSpec],
         load: Callable[[str, Callable[[int], None]], tuple[int, int]],
     ) -> DatasetRecord:
-        """Create a dataset table via ``load(relation, on_size)`` under registry quota."""
+        """Create a dataset via ``load(staging_relation, on_size)`` and persist to Parquet."""
         _reject_temporal_target(columns)
-        record = self._begin(job_id=job_id, node_id=node_id, seq=seq)
+        record = self._begin(
+            job_id=job_id, node_id=node_id, seq=seq, storage_kind="pg_unlogged"
+        )
+        assert record.relation is not None
+        staging_relation = record.relation
 
         def on_size(size: int) -> None:
             record.size_bytes = size
@@ -425,15 +531,43 @@ class DatasetRegistry:
                 raise DatasetQuotaExceeded()
 
         try:
-            row_count, size = load(record.relation, on_size)
+            row_count, _pg_size = load(staging_relation, on_size)
             stored_columns = _with_normalized_types(
-                column_types(record.relation), columns
+                column_types(staging_relation), columns
             )
+            parquet_uri = parquet_uri_for(
+                get_settings().channel_dataset_storage_uri,
+                created_at=record.created_at,
+                root_job_id=record.root_job_id or record.job_id,
+                dataset_id=record.id,
+            )
+            col_names = [col["name"] for col in stored_columns]
+
+            def _export_chunks() -> Iterator[list[tuple[Any, ...]]]:
+                if row_count <= 0:
+                    return
+                for page in iter_dataset_chunks(staging_relation, chunk_size=10_000):
+                    yield [
+                        tuple(row_dict.get(name) for name in col_names)
+                        for _ord, row_dict in page
+                    ]
+
+            exported_rows, size = get_dataset_storage().write_parquet_chunks(
+                parquet_uri,
+                stored_columns,
+                _export_chunks(),
+                on_chunk_size=on_size,
+            )
+            record.storage_kind = "parquet"
+            record.storage_uri = parquet_uri
+            record.relation = None
         except Exception:
             self._drop_failed(record)
             raise
+        finally:
+            drop_relation(staging_relation)
         return self._ready(
-            record, columns=stored_columns, row_count=row_count, size=size
+            record, columns=stored_columns, row_count=exported_rows, size=size
         )
 
     def create_from_chunks(
@@ -446,7 +580,11 @@ class DatasetRegistry:
         chunks: Iterable[Sequence[Sequence[Any]]],
     ) -> DatasetRecord:
         _reject_temporal_target(columns)
-        record = self._begin(job_id=job_id, node_id=node_id, seq=seq)
+        record = self._begin(
+            job_id=job_id, node_id=node_id, seq=seq, storage_kind="parquet"
+        )
+        assert record.storage_uri is not None
+        stored_columns = column_metadata_from_specs(columns)
 
         def on_chunk(size: int) -> None:
             record.size_bytes = size
@@ -455,13 +593,12 @@ class DatasetRegistry:
                 raise DatasetQuotaExceeded()
 
         try:
-            row_count, size = copy_chunks(
-                record.relation,
-                [_pg_column(column) for column in columns],
+            row_count, size = get_dataset_storage().write_parquet_chunks(
+                record.storage_uri,
+                stored_columns,
                 _reject_temporal_values(columns, chunks),
                 on_chunk_size=on_chunk,
             )
-            stored_columns = _with_normalized_types(column_types(record.relation), columns)
         except Exception:
             self._drop_failed(record)
             raise
@@ -471,7 +608,15 @@ class DatasetRegistry:
         record = self._require(dataset_id)
         if record.row_count <= 0:
             return False
-        return not any_row_exists(record.relation)
+        if record.storage_kind == "pg_unlogged":
+            if not record.relation:
+                return True
+            return not any_row_exists(record.relation)
+        if not record.storage_uri:
+            return True
+        return not get_dataset_storage().any_row_exists(
+            record.storage_uri, record.storage_kind
+        )
 
     def get_or_create_empty_buffer(
         self,
@@ -486,13 +631,10 @@ class DatasetRegistry:
             record = self._store.get(existing_id)
             if record is not None and record.status == "ready":
                 return record
-        record = self._begin(job_id=job_id, node_id=node_id, seq=seq)
-        try:
-            row_count, size = create_empty_table(record.relation)
-        except Exception:
-            self._drop_failed(record)
-            raise
-        ready = self._ready(record, columns=[], row_count=row_count, size=size)
+        record = self._begin(
+            job_id=job_id, node_id=node_id, seq=seq, storage_kind="arrow_ipc"
+        )
+        ready = self._ready(record, columns=[], row_count=0, size=0)
         _set_buffer_id(job_id, buffer_name, ready.id)
         return ready
 
@@ -519,7 +661,7 @@ class DatasetRegistry:
             node_id=node_id,
             seq=seq,
         )
-        self._ensure_capacity()
+        self._ensure_capacity(creating=False)
         prior_size = target.size_bytes
 
         def on_size(size: int) -> None:
@@ -528,17 +670,49 @@ class DatasetRegistry:
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
 
+        if target.storage_kind == "pg_unlogged" and target.relation and source.relation:
+            try:
+                row_count, size = append_from_dataset(
+                    target.relation,
+                    source.relation,
+                    on_size=on_size,
+                )
+            except Exception:
+                target.size_bytes = prior_size
+                self._store.save(target)
+                raise
+            columns = target.columns if target.columns else list(source.columns)
+            return self._ready(target, columns=columns, row_count=row_count, size=size)
+
+        if target.columns and [
+            (col["name"], col.get("normalized_type")) for col in target.columns
+        ] != [
+            (col["name"], col.get("normalized_type")) for col in source.columns
+        ]:
+            raise ValueError("Buffer column schema does not match appended dataset")
+        columns = target.columns if target.columns else list(source.columns)
+        col_names = [col["name"] for col in columns]
+        assert target.storage_uri is not None
+
+        def _source_chunks() -> Iterator[list[tuple[Any, ...]]]:
+            for page in iter_dataset_record_chunks(source, chunk_size=5000):
+                yield [
+                    tuple(row_dict.get(name) for name in col_names)
+                    for _ord, row_dict in page
+                ]
+
         try:
-            row_count, size = append_from_dataset(
-                target.relation,
-                source.relation,
-                on_size=on_size,
+            row_count, size = get_dataset_storage().append_arrow_ipc_chunks(
+                target.storage_uri,
+                columns,
+                _source_chunks(),
+                start_ord=target.row_count + 1,
+                on_chunk_size=on_size,
             )
         except Exception:
             target.size_bytes = prior_size
             self._store.save(target)
             raise
-        columns = target.columns if target.columns else list(source.columns)
         return self._ready(target, columns=columns, row_count=row_count, size=size)
 
     def append_buffer_chunks(
@@ -558,7 +732,7 @@ class DatasetRegistry:
             node_id=node_id,
             seq=seq,
         )
-        self._ensure_capacity()
+        self._ensure_capacity(creating=False)
         prior_size = target.size_bytes
 
         def on_chunk(size: int) -> None:
@@ -567,17 +741,41 @@ class DatasetRegistry:
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
 
+        if target.storage_kind == "pg_unlogged" and target.relation:
+            try:
+                row_count, size = append_chunks(
+                    target.relation,
+                    [_pg_column(column) for column in columns],
+                    _reject_temporal_values(columns, chunks),
+                    on_chunk_size=on_chunk,
+                )
+                stored_columns = (
+                    target.columns
+                    if target.columns
+                    else _with_normalized_types(column_types(target.relation), columns)
+                )
+            except Exception:
+                target.size_bytes = prior_size
+                self._store.save(target)
+                raise
+            return self._ready(target, columns=stored_columns, row_count=row_count, size=size)
+
+        incoming_meta = column_metadata_from_specs(columns)
+        if target.columns and [
+            (col["name"], col.get("normalized_type")) for col in target.columns
+        ] != [
+            (col["name"], col.get("normalized_type")) for col in incoming_meta
+        ]:
+            raise ValueError("Buffer column schema does not match appended rows")
+        stored_columns = target.columns if target.columns else incoming_meta
+        assert target.storage_uri is not None
         try:
-            row_count, size = append_chunks(
-                target.relation,
-                [_pg_column(column) for column in columns],
+            row_count, size = get_dataset_storage().append_arrow_ipc_chunks(
+                target.storage_uri,
+                stored_columns,
                 _reject_temporal_values(columns, chunks),
+                start_ord=target.row_count + 1,
                 on_chunk_size=on_chunk,
-            )
-            stored_columns = (
-                target.columns
-                if target.columns
-                else _with_normalized_types(column_types(target.relation), columns)
             )
         except Exception:
             target.size_bytes = prior_size
@@ -585,30 +783,62 @@ class DatasetRegistry:
             raise
         return self._ready(target, columns=stored_columns, row_count=row_count, size=size)
 
-    def _begin(self, *, job_id: str, node_id: str, seq: int) -> DatasetRecord:
-        self._ensure_capacity()
+    def _begin(
+        self,
+        *,
+        job_id: str,
+        node_id: str,
+        seq: int,
+        storage_kind: str = "parquet",
+    ) -> DatasetRecord:
+        self._ensure_capacity(creating=True)
         dataset_id = "d" + uuid.uuid4().hex
         run = get_run_store().get_run(job_id)
         root_job_id = run.root_job_id if run is not None else job_id
+        now = utc_now()
+        relation: str | None = None
+        storage_uri: str | None = None
+        if storage_kind == "pg_unlogged":
+            relation = physical_relation(dataset_id)
+        elif storage_kind == "arrow_ipc":
+            storage_uri = arrow_ipc_uri_for(
+                get_settings().channel_dataset_storage_uri,
+                created_at=now,
+                root_job_id=root_job_id,
+                dataset_id=dataset_id,
+            )
+        else:
+            storage_uri = parquet_uri_for(
+                get_settings().channel_dataset_storage_uri,
+                created_at=now,
+                root_job_id=root_job_id,
+                dataset_id=dataset_id,
+            )
         record = DatasetRecord(
             id=dataset_id,
             job_id=job_id,
             root_job_id=root_job_id,
             node_id=node_id,
             seq=seq,
-            relation=physical_relation(dataset_id),
+            relation=relation,
+            storage_kind=storage_kind,
+            storage_uri=storage_uri,
             columns=[],
             row_count=0,
             size_bytes=0,
             status="loading",
-            created_at=utc_now(),
+            created_at=now,
             expires_at=None,
         )
         self._store.save(record)
         return record
 
     def _drop_failed(self, record: DatasetRecord) -> None:
-        drop_relation(record.relation)
+        if record.storage_kind == "pg_unlogged":
+            if record.relation:
+                drop_relation(record.relation)
+        elif record.storage_uri:
+            get_dataset_storage().delete(record.storage_uri)
         record.status = "dropped"
         self._store.save(record)
 
@@ -627,8 +857,10 @@ class DatasetRegistry:
         self._store.save(record)
         return record
 
-    def _ensure_capacity(self) -> None:
+    def _ensure_capacity(self, *, creating: bool = True) -> None:
         if self._store.used_bytes() >= _limit_bytes():
+            raise DatasetQuotaExceeded()
+        if creating and self._store.active_count() >= channel_dataset_max_active_count():
             raise DatasetQuotaExceeded()
 
     def _require(self, dataset_id: str) -> DatasetRecord:
@@ -707,6 +939,12 @@ def dataset_belongs_to_run(record: DatasetRecord, run_id: str) -> bool:
     return record.root_job_id == run.root_job_id
 
 
+def _expiry_for_job(status: str, target: str | None, finished_at: datetime) -> datetime:
+    if status == "succeeded" and target != "draft":
+        return finished_at + timedelta(hours=channel_dataset_success_retention_hours())
+    return finished_at + timedelta(days=channel_dataset_retention_days())
+
+
 def seal_dataset_expiry(job_id: str) -> None:
     """Write ``expires_at`` once, anchored on the root job's ``finished_at``.
 
@@ -722,45 +960,143 @@ def seal_dataset_expiry(job_id: str) -> None:
     if job is None or job.status not in TERMINAL or job.finished_at is None:
         return
     target = run.target if run is not None else None
-    if job.status == "succeeded" and target != "draft":
-        expires_at = job.finished_at + timedelta(
-            hours=channel_dataset_success_retention_hours()
+    expires_at = _expiry_for_job(job.status, target, job.finished_at)
+    store = get_dataset_store()
+    store.seal_null_expiry(job_id, expires_at)
+    _compact_arrow_ipc_for_root(store, job_id)
+
+
+def _compact_arrow_ipc_for_root(
+    store: MemoryDatasetStore | SqlDatasetStore, root_job_id: str
+) -> None:
+    """Compact any finished Arrow IPC buffer under ``root_job_id`` into Zstd Parquet."""
+    storage = get_dataset_storage()
+    base_uri = get_settings().channel_dataset_storage_uri
+    for record in store.list_for_jobs([root_job_id]):
+        if record.status != "ready" or record.storage_kind != "arrow_ipc":
+            continue
+        if record.row_count <= 0 or not record.storage_uri:
+            continue
+        parquet_uri = parquet_uri_for(
+            base_uri,
+            created_at=record.created_at,
+            root_job_id=record.root_job_id or record.job_id,
+            dataset_id=record.id,
         )
-    else:
-        expires_at = job.finished_at + timedelta(days=channel_dataset_retention_days())
-    get_dataset_store().seal_null_expiry(job_id, expires_at)
+        try:
+            new_size = storage.seal_arrow_ipc_to_parquet(record.storage_uri, parquet_uri)
+        except Exception:
+            logger.exception("arrow_ipc compaction failed id=%s", record.id)
+            continue
+        record.storage_kind = "parquet"
+        record.storage_uri = parquet_uri
+        record.size_bytes = new_size
+        store.save(record)
 
 
 def seal_unsealed_terminal_datasets() -> None:
-    """Safety net: seal any still-null row whose job is already terminal."""
-    for job_id in get_dataset_store().unsealed_job_ids():
+    """Safety net: seal any still-null active row whose job is terminal or deleted."""
+    store = get_dataset_store()
+    for job_id in store.unsealed_job_ids():
         seal_dataset_expiry(job_id)
+    jobs = get_job_store()
+    runs = get_run_store()
+    for record in store.list_unsealed_active():
+        if record.root_job_id and jobs.get(record.root_job_id) is not None:
+            continue
+        child_job = jobs.get(record.job_id)
+        if child_job is not None:
+            if child_job.status in TERMINAL and child_job.finished_at is not None:
+                child_run = runs.get_run(record.job_id)
+                target = child_run.target if child_run is not None else None
+                record.expires_at = _expiry_for_job(
+                    child_job.status, target, child_job.finished_at
+                )
+                store.save(record)
+            continue
+        record.expires_at = record.created_at + timedelta(
+            days=channel_dataset_retention_days()
+        )
+        store.save(record)
 
 
 def drop_expired_datasets(now: datetime) -> None:
     """Drop tables whose ``expires_at`` is due.
 
-    A ``loading`` row stays while its job is not terminal.
+    A ``loading`` row stays while its job exists and is not terminal.
     """
     jobs = get_job_store()
     for record in get_dataset_store().list_expired(now):
         if record.status == "loading":
             job = jobs.get(record.job_id)
-            if job is None or job.status not in TERMINAL:
+            if job is not None and job.status not in TERMINAL:
                 continue
         _drop_and_mark(record)
 
 
+def read_dataset_page(
+    record: DatasetRecord, *, after_ord: int, limit: int
+) -> list[dict[str, Any]]:
+    """Read a keyset page from either legacy PG UNLOGGED or external storage."""
+    if record.storage_kind == "pg_unlogged":
+        if not record.relation:
+            return []
+        return read_keyset_page(record.relation, after_ord=after_ord, limit=limit)
+    if not record.storage_uri:
+        return []
+    return get_dataset_storage().read_keyset_page(
+        record.storage_uri,
+        record.storage_kind,
+        record.columns,
+        after_ord=after_ord,
+        limit=limit,
+    )
+
+
+def iter_dataset_record_chunks(
+    record: DatasetRecord,
+    *,
+    chunk_size: int,
+    timeout_ms: int | None = None,
+) -> Iterator[list[tuple[int, dict[str, Any]]]]:
+    """Stream chunks in ``_ord`` order from either legacy PG or external storage."""
+    if record.storage_kind == "pg_unlogged":
+        if not record.relation:
+            return
+        yield from iter_dataset_chunks(
+            record.relation, chunk_size=chunk_size, timeout_ms=timeout_ms
+        )
+        return
+    if not record.storage_uri:
+        return
+    yield from get_dataset_storage().iter_chunks(
+        record.storage_uri,
+        record.storage_kind,
+        record.columns,
+        chunk_size=chunk_size,
+    )
+
+
 def drop_orphan_dataset_tables() -> None:
-    """Drop ``ds_*`` tables that have no loading or ready registry row."""
-    protected = get_dataset_store().active_relations()
+    """Drop ``ds_*`` tables and external files that have no loading or ready registry row."""
+    store = get_dataset_store()
+    protected_relations = store.active_relations()
     for relation in list_dataset_relations():
-        if relation in protected:
+        if relation in protected_relations:
             continue
         try:
             drop_relation(relation)
         except Exception:
             logger.exception("orphan dataset drop failed relation=%s", relation)
+
+    storage = get_dataset_storage()
+    protected_uris = store.active_uris()
+    grace_before = utc_now() - timedelta(hours=1)
+    for uri in storage.list_orphan_uris(protected_uris, grace_before=grace_before):
+        try:
+            storage.delete(uri)
+        except Exception:
+            logger.exception("orphan dataset file delete failed uri=%s", uri)
 
 
 def drop_datasets_for_due_runs(cutoff: datetime) -> None:
@@ -801,9 +1137,13 @@ def drop_datasets_for_jobs(job_ids: Sequence[str]) -> None:
 
 def _drop_and_mark(record: DatasetRecord) -> None:
     try:
-        drop_relation(record.relation)
+        if record.storage_kind == "pg_unlogged":
+            if record.relation:
+                drop_relation(record.relation)
+        elif record.storage_uri:
+            get_dataset_storage().delete(record.storage_uri)
     except Exception:
-        logger.exception("dataset table drop failed id=%s", record.id)
+        logger.exception("dataset drop failed id=%s", record.id)
         return
     record.status = "dropped"
     get_dataset_store().save(record)

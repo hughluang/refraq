@@ -359,6 +359,8 @@ export type ContainerDeclaration = {
 export type DatasetCapacity = {
   used_bytes: number;
   ceiling_bytes: number;
+  active_count?: number;
+  ceiling_count?: number;
 };
 
 export type ChannelDatasetListItem = {

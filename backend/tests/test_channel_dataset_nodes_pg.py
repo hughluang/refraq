@@ -199,11 +199,11 @@ def entity_db(monkeypatch: pytest.MonkeyPatch):
 
 
 def _page(dataset_id: str, *, after_ord: int, limit: int) -> list[dict]:
-    from backend.entity.datasets import read_keyset_page
+    from backend.channel.dataset_registry import read_dataset_page
 
     record = _record(dataset_id)
     assert record is not None
-    return read_keyset_page(record.relation, after_ord=after_ord, limit=limit)
+    return read_dataset_page(record, after_ord=after_ord, limit=limit)
 
 
 def _record(dataset_id: str):
@@ -223,13 +223,13 @@ def test_dataset_query_loads_entity_data_and_pages_arrival_order(
 
     monkeypatch.setattr("backend.entity.statements.execute_entity_statement", forbid)
     queries: list[str] = []
-    real = registry_mod.create_table_from_query
+    real = registry_mod.stream_query_rows
 
-    def wrapped(relation: str, query: str) -> tuple[int, int]:
+    def wrapped(query: str, **kwargs):
         queries.append(query)
-        return real(relation, query)
+        return real(query, **kwargs)
 
-    monkeypatch.setattr(registry_mod, "create_table_from_query", wrapped)
+    monkeypatch.setattr(registry_mod, "stream_query_rows", wrapped)
     hooks = FakeHooks(run_id="job_dataset_query")
     loaded = _execute("volume.dataset_query")(
         _query(
@@ -401,15 +401,17 @@ def test_materialize_infers_types_and_copies_chunks(
 ) -> None:
     import backend.channel.dataset_registry as registry_mod
 
-    seen: list[list[int]] = []
-    real = registry_mod.copy_chunks
+    from backend.channel.dataset_storage.local import LocalFileDatasetStorage
 
-    def spy(relation, columns, chunks, on_chunk_size=None):
+    seen: list[list[int]] = []
+    real = LocalFileDatasetStorage.write_parquet_chunks
+
+    def spy(self, uri, columns, chunks, *, on_chunk_size=None):
         listed = [list(chunk) for chunk in chunks]
         seen.append([len(chunk) for chunk in listed])
-        return real(relation, columns, listed, on_chunk_size=on_chunk_size)
+        return real(self, uri, columns, listed, on_chunk_size=on_chunk_size)
 
-    monkeypatch.setattr(registry_mod, "copy_chunks", spy)
+    monkeypatch.setattr(LocalFileDatasetStorage, "write_parquet_chunks", spy)
     monkeypatch.setattr("backend.channel.nodes.volume.materialize._CHUNK_ROWS", 1)
     big = 2**63
     rows = [

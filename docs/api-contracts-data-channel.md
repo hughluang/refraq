@@ -1132,13 +1132,15 @@ Requires `channel:read`. `settings:read` is not required.
 ```json
 {
   "used_bytes": 0,
-  "ceiling_bytes": 107374182400
+  "ceiling_bytes": 107374182400,
+  "active_count": 0,
+  "ceiling_count": 5000
 }
 ```
 
 `used_bytes` is the sum of `size_bytes` on registry rows whose `status` is `loading` or `ready`. A `loading` row contributes its current `size_bytes`. Any other status contributes nothing. A `ready` row whose table is empty still counts.
 
-`ceiling_bytes` is the current `channel_dataset_max_total_gb` times `1024**3`. A later edit of that parameter is visible on the next read. The body does not include the parameter catalog.
+`ceiling_bytes` is the current `channel_dataset_max_total_gb` times `1024**3`. `active_count` is the count of registry rows whose `status` is `loading` or `ready`, and `ceiling_count` is the current `channel_dataset_max_active_count`. A later edit of either parameter is visible on the next read. The body does not include the parameter catalog.
 
 `used_bytes` may be greater than `ceiling_bytes`. Both integers are returned unclamped. The read does not create, drop, or evict a dataset, and it does not change `CHANNEL_DATASET_QUOTA_EXCEEDED`.
 

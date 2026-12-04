@@ -327,9 +327,14 @@ def http_get_dataset_capacity(
     user: UserRecord = Depends(require_permission("channel:read")),
 ) -> DatasetCapacityResponse:
     del user
+    from backend.channel.parameters import channel_dataset_max_active_count
+
+    store = get_dataset_store()
     return DatasetCapacityResponse(
-        used_bytes=get_dataset_store().used_bytes(),
+        used_bytes=store.used_bytes(),
         ceiling_bytes=_limit_bytes(),
+        active_count=store.active_count(),
+        ceiling_count=channel_dataset_max_active_count(),
     )
 
 

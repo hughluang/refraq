@@ -6,8 +6,8 @@ from typing import Any, Mapping
 
 from backend.channel.dataset_bindings import (
     DATASETS_CONFIG_SCHEMA,
-    bind_dataset_sql,
-    resolve_dataset_bindings,
+    prepare_entity_dataset_sql,
+    resolve_dataset_records,
     validate_dataset_bindings,
 )
 from backend.channel.node_support import render_field
@@ -88,6 +88,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             error_message="autocommit must be a boolean",
         )
     statement_text = str(statement)
+    prepare_conn = None
     if config.get("datasets"):
         if config["source"].get("kind") != "entity":
             return NodeResult(
@@ -95,11 +96,13 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 error_code="CHANNEL_NODE_CONFIG_INVALID",
                 error_message="datasets is supported only when source is entity",
             )
-        bindings, error = resolve_dataset_bindings(config.get("datasets"), hooks)
+        records, error = resolve_dataset_records(config.get("datasets"), hooks)
         if error is not None:
             return error
         try:
-            statement_text = bind_dataset_sql(statement_text, bindings)
+            statement_text, prepare_conn = prepare_entity_dataset_sql(
+                statement_text, records
+            )
         except ValueError as exc:
             return NodeResult(
                 status="failed",
@@ -112,6 +115,8 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             extra["params"] = params
         if autocommit:
             extra["autocommit"] = True
+        if prepare_conn is not None:
+            extra["prepare_conn"] = prepare_conn
         output = run_channel_sql(
             statement_text,
             source=config["source"],

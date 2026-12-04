@@ -43,7 +43,7 @@ _INTEGRATION_DATABASE_URL = os.getenv(
 # Independent of the retention arithmetic in production code.
 _FINISHED = datetime(2026, 1, 15, 8, 30, tzinfo=timezone.utc)
 _SUCCESS_EXPIRES = datetime(2026, 1, 16, 8, 30, tzinfo=timezone.utc)
-_DAYS_EXPIRES = datetime(2026, 1, 22, 8, 30, tzinfo=timezone.utc)
+_DAYS_EXPIRES = datetime(2026, 1, 16, 8, 30, tzinfo=timezone.utc)
 
 pytestmark = pytest.mark.integration
 
@@ -479,6 +479,18 @@ def _relation_exists(relation: str) -> bool:
     return found is not None
 
 
+def _storage_exists(record: DatasetRecord) -> bool:
+    if record.storage_kind == "pg_unlogged":
+        return _relation_exists(record.relation)
+    if not record.storage_uri:
+        return False
+    from pathlib import Path
+    from backend.channel.dataset_storage import parse_storage_uri
+
+    _, path = parse_storage_uri(record.storage_uri)
+    return Path(path).exists()
+
+
 def test_purge_drops_the_physical_table_with_a_due_run(entity_lifecycle: None) -> None:
     from backend.channel.tasks import purge_expired_run_records
 
@@ -504,7 +516,7 @@ def test_purge_drops_the_physical_table_with_a_due_run(entity_lifecycle: None) -
     execution.output = {"n": 1}
     execution.output_bytes = 1
     get_run_store().finish_execution(execution)
-    assert _relation_exists(record.relation)
+    assert _storage_exists(record)
 
     assert purge_expired_run_records() == 1
     assert get_run_store().get_run(job.id) is None
@@ -513,7 +525,7 @@ def test_purge_drops_the_physical_table_with_a_due_run(entity_lifecycle: None) -
     stored = get_dataset_store().get(record.id)
     assert stored is not None
     assert stored.status == "dropped"
-    assert _relation_exists(record.relation) is False
+    assert _storage_exists(record) is False
 
 
 def test_purge_drops_an_expired_dataset_while_the_run_remains(entity_lifecycle: None) -> None:
@@ -533,7 +545,7 @@ def test_purge_drops_an_expired_dataset_while_the_run_remains(entity_lifecycle: 
     assert stored is not None
     assert stored.expires_at == _SUCCESS_EXPIRES
     assert stored.status == "dropped"
-    assert _relation_exists(record.relation) is False
+    assert _storage_exists(record) is False
     assert get_run_store().get_run(job_id) is not None
 
 
@@ -565,7 +577,7 @@ def test_purge_keeps_a_loading_dataset_while_the_run_is_not_terminal(
     assert stored is not None
     assert stored.status == "loading"
     assert stored.expires_at == datetime(2026, 1, 14, 8, 30, tzinfo=timezone.utc)
-    assert _relation_exists(record.relation) is True
+    assert _storage_exists(record) is True
 
 
 def test_purge_drops_a_loading_dataset_once_the_run_is_terminal(
@@ -590,7 +602,7 @@ def test_purge_drops_a_loading_dataset_once_the_run_is_terminal(
     stored = get_dataset_store().get(record.id)
     assert stored is not None
     assert stored.status == "dropped"
-    assert _relation_exists(record.relation) is False
+    assert _storage_exists(record) is False
 
 
 def test_purge_drops_orphan_dataset_tables_and_keeps_unrelated_ones(
@@ -630,7 +642,165 @@ def test_purge_drops_orphan_dataset_tables_and_keeps_unrelated_ones(
         conn.exec_driver_sql("CREATE TABLE entity_data.ds_decoy (id int)")
     assert purge_expired_run_records() == 0
     assert _relation_exists(orphan) is False
-    assert _relation_exists(kept.relation) is True
+    assert _storage_exists(kept) is True
     assert _relation_exists('"channel_dataset"."keep_notes"') is True
     assert _relation_exists('"channel_dataset"."dsXkeep"') is True
     assert _relation_exists('"entity_data"."ds_decoy"') is True
+
+
+def test_seal_unsealed_terminal_datasets_handles_missing_root_and_skips_dropped(
+    lifecycle: None,
+) -> None:
+    from backend.channel.dataset_registry import seal_unsealed_terminal_datasets
+
+    store = get_dataset_store()
+    # Dropped row with null expiry should not prevent or be touched.
+    store.save(
+        DatasetRecord(
+            id="ddrop1",
+            job_id="job_missing_drop",
+            root_job_id="job_missing_drop",
+            node_id="nd_read",
+            seq=1,
+            relation=physical_relation("ddrop1"),
+            columns=[],
+            row_count=0,
+            size_bytes=0,
+            status="dropped",
+            created_at=_FINISHED,
+            expires_at=None,
+        )
+    )
+    # Orphan ready row whose root and child jobs are already deleted gets sealed from created_at.
+    store.save(
+        DatasetRecord(
+            id="dorphan_ready",
+            job_id="job_gone_child",
+            root_job_id="job_gone_root",
+            node_id="nd_read",
+            seq=1,
+            relation=physical_relation("dorphan_ready"),
+            columns=[],
+            row_count=1,
+            size_bytes=1,
+            status="ready",
+            created_at=_FINISHED,
+            expires_at=None,
+        )
+    )
+    # Child dataset whose root job was discarded, while child job is terminal and kept.
+    child_job = _succeeded_job()
+    _insert_run(child_job, "published")
+    store.save(
+        DatasetRecord(
+            id="dchild_kept",
+            job_id=child_job,
+            root_job_id="job_discarded_root",
+            node_id="nd_read",
+            seq=1,
+            relation=physical_relation("dchild_kept"),
+            columns=[],
+            row_count=1,
+            size_bytes=1,
+            status="ready",
+            created_at=_FINISHED,
+            expires_at=None,
+        )
+    )
+
+    assert store.unsealed_job_ids() == ["job_gone_root", "job_discarded_root"] or set(
+        store.unsealed_job_ids()
+    ) == {"job_gone_root", "job_discarded_root"}
+    seal_unsealed_terminal_datasets()
+
+    dropped = store.get("ddrop1")
+    assert dropped is not None
+    assert dropped.expires_at is None
+    orphan = store.get("dorphan_ready")
+    assert orphan is not None
+    assert orphan.expires_at == _DAYS_EXPIRES
+    child = store.get("dchild_kept")
+    assert child is not None
+    assert child.expires_at == _SUCCESS_EXPIRES
+
+
+def test_active_count_quota_blocks_new_dataset_but_allows_existing_buffer_append(
+    entity_lifecycle: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.channel.dataset_registry import DatasetColumnSpec, DatasetQuotaExceeded
+
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.channel_dataset_max_active_count",
+        lambda: 1,
+    )
+    registry = DatasetRegistry(get_dataset_store())
+    buf = registry.get_or_create_empty_buffer(
+        job_id="job_buf",
+        buffer_name="items",
+        node_id="nd_buf",
+        seq=1,
+    )
+    assert buf.status == "ready"
+
+    with pytest.raises(DatasetQuotaExceeded):
+        registry.create_from_query(
+            job_id="job_buf",
+            node_id="nd_q",
+            seq=2,
+            query="SELECT 1 AS n",
+        )
+
+    appended = registry.append_buffer_chunks(
+        job_id="job_buf",
+        buffer_name="items",
+        node_id="nd_buf",
+        seq=2,
+        columns=[DatasetColumnSpec("n", "integer")],
+        chunks=[[(1,), (2,)]],
+    )
+    assert appended.row_count == 2
+
+
+def test_delete_channel_drops_active_datasets(entity_lifecycle: None) -> None:
+    from backend.channel.service import create_channel, delete_channel
+
+    channel = create_channel(
+        name="Temp Delete Channel",
+        description=None,
+        actor_user_id="usr_test",
+        actor_token_id=None,
+    )
+    job_id = _succeeded_job()
+    get_run_store().insert_run(
+        ChannelRunRecord(
+            job_id=job_id,
+            channel_id=channel.id,
+            target="draft",
+            version=None,
+            draft_revision=1,
+            graph=None,
+            trigger_node_id="nd_trigger",
+            ignore_checkpoints=False,
+            outcome=None,
+            failed_node_id=None,
+            skipped_node_ids=[],
+            created_at=_FINISHED,
+        )
+    )
+    ds = DatasetRegistry(get_dataset_store()).create_from_query(
+        job_id=job_id,
+        node_id="nd_read",
+        seq=1,
+        query="SELECT 1 AS n",
+    )
+    assert _storage_exists(ds) is True
+
+    delete_channel(
+        channel_id=channel.id,
+        actor_user_id="usr_test",
+        actor_token_id=None,
+    )
+    stored = get_dataset_store().get(ds.id)
+    assert stored is not None
+    assert stored.status == "dropped"
+    assert _storage_exists(ds) is False

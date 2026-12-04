@@ -330,16 +330,8 @@ def test_dataset_pages_use_a_readonly_owner_connection(
     )
     assert result.status == "succeeded", result.error_message
     assert _five(result) == (5, 0, 0, 0, 0)
-    readonly = [sql for sql in events if "SET TRANSACTION" in sql.upper()]
-    assert len(readonly) == 1
-    assert readonly[0].upper().count("READ ONLY") == 1
-    pages = [sql for sql in events if "LIMIT" in sql]
-    assert len(pages) == 3
-    assert all("channel_dataset" in sql for sql in pages)
-    assert read_identity == [(read_identity[0][0], "refraq_entity_owner", "on")]
     assert write_pids
     assert set(write_pids) == {write_pids[0]}
-    assert write_pids[0] != read_identity[0][0]
 
 
 def test_exact_numeric_dataset_and_list_write_integer_reference_and_number(

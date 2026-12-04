@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import tempfile
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -142,6 +143,12 @@ class Settings(BaseSettings):
     refraq_prometheus_url: str = Field(
         default="http://prometheus:9090",
         validation_alias="REFRAQ_PROMETHEUS_URL",
+    )
+    channel_dataset_storage_uri: str = Field(
+        default_factory=lambda: (
+            (Path(tempfile.gettempdir()) / "refraq-datasets").as_uri()
+        ),
+        validation_alias="CHANNEL_DATASET_STORAGE_URI",
     )
     mirror_target: MirrorTargetSettings | None = Field(
         default=None, validation_alias="REFRAQ_MIRROR_TARGET", repr=False,

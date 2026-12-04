@@ -2452,7 +2452,14 @@ def test_capacity_sums_loading_and_ready_including_an_empty_table(
     assert response.status_code == 200, response.text
     assert response.json()["used_bytes"] == 15
     assert response.json()["ceiling_bytes"] == 107374182400
-    assert set(response.json()) == {"used_bytes", "ceiling_bytes"}
+    assert response.json()["active_count"] == 2
+    assert response.json()["ceiling_count"] == 5000
+    assert set(response.json()) == {
+        "used_bytes",
+        "ceiling_bytes",
+        "active_count",
+        "ceiling_count",
+    }
 
 
 def test_capacity_ceiling_follows_a_later_parameter_edit(client: TestClient) -> None:
@@ -2469,7 +2476,12 @@ def test_capacity_ceiling_follows_a_later_parameter_edit(client: TestClient) -> 
     assert patched.status_code == 200, patched.text
     after = client.get("/channel-dataset-capacity")
     assert after.status_code == 200, after.text
-    assert after.json() == {"used_bytes": 0, "ceiling_bytes": 2147483648}
+    assert after.json() == {
+        "used_bytes": 0,
+        "ceiling_bytes": 2147483648,
+        "active_count": 0,
+        "ceiling_count": 5000,
+    }
 
 
 def test_capacity_returns_unclamped_overshoot_and_leaves_rows(
@@ -2494,6 +2506,8 @@ def test_capacity_returns_unclamped_overshoot_and_leaves_rows(
     assert response.json() == {
         "used_bytes": 107374182410,
         "ceiling_bytes": 107374182400,
+        "active_count": 1,
+        "ceiling_count": 5000,
     }
     over = store.get("dst_over")
     dropped = store.get("dst_dropped")
