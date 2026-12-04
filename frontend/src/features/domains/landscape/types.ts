@@ -28,18 +28,26 @@ export type LandscapeData = {
 
 export type LandscapeCopy = {
   graphTitle: string;
-  nodeKeys: string;
-  denseKeys: string;
-  edgeKeys: string;
   zoomIn: string;
   zoomOut: string;
+  fitView: string;
   controls: string;
-  handle: string;
   kind: Record<Asset["kind"], string>;
   verb: Record<Edge["kind"], string>;
   uncategorized: string;
-  reset: string;
   loading: string;
   loadError: string;
   retry: string;
+  crossDomainOnly: string;
+  crossDomainRelation: string;
+  crossDomainBridgeUnit: string;
+  mapHint: string;
+  layerLabel: string;
+  openDomain: string;
+  openAsset: string;
+  previousNode: string;
+  closeInspector: string;
+  relationSummary: string;
+  crossRelationSummary: string;
+  referenceFields: string;
 };
