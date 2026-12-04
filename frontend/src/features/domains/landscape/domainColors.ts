@@ -19,34 +19,42 @@ function inGamut(lightness: number, chroma: number, hue: number) {
   return Math.min(red, green, blue) >= 0 && Math.max(red, green, blue) <= 1;
 }
 
-function shade(hue: number, depth: number, scheme: "light" | "dark") {
-  // Reserve part of the lightness range for every further generation.
-  // A rational curve keeps deep branches distinct without a depth cutoff.
-  const progress = depth / (depth + 3);
-  const lightness = scheme === "light" ? 0.94 - 0.22 * progress : 0.42 - 0.16 * progress;
-  let chroma = scheme === "light" ? 0.045 + 0.055 * progress : 0.065 + 0.035 * progress;
-  while (!inGamut(lightness, chroma, hue)) chroma *= 0.87;
-  return `oklch(${lightness.toFixed(7)} ${chroma.toFixed(7)} ${hue.toFixed(3)})`;
+function clampedOklch(lightness: number, chroma: number, hue: number) {
+  let c = chroma;
+  while (c > 0.001 && !inGamut(lightness, c, hue)) c *= 0.87;
+  return `oklch(${lightness.toFixed(7)} ${c.toFixed(7)} ${hue.toFixed(3)})`;
 }
 
-export function domainColors(domains: Domain[], scheme: "light" | "dark"): Map<string | null, string> {
-  const children = new Map<string | null, Domain[]>();
-  for (const domain of domains) {
-    const siblings = children.get(domain.parentId) ?? [];
-    siblings.push(domain);
-    children.set(domain.parentId, siblings);
-  }
-  for (const siblings of children.values()) siblings.sort((a, b) => a.id.localeCompare(b.id, "en"));
+export type RootAtlasPalette = {
+  hue: number;
+  field: string;
+  ink: string;
+  tones: string[];
+};
 
-  const colors = new Map<string | null, string>([[null,
-    scheme === "light" ? "oklch(0.91 0.008 250)" : "oklch(0.34 0.008 250)",
-  ]]);
+export function buildRootAtlasPalettes(
+  domains: Domain[],
+  scheme: "light" | "dark",
+): Map<string | null, RootAtlasPalette> {
+  const roots = domains
+    .filter(d => d.parentId === null)
+    .sort((a, b) => a.id.localeCompare(b.id, "en"));
+
+  const palettes = new Map<string | null, RootAtlasPalette>();
+  palettes.set(null, {
+    hue: 200,
+    field: scheme === "light" ? "#61746e" : "#8fa0a0",
+    ink: scheme === "light" ? "#364947" : "#c8d4d2",
+    tones: scheme === "light"
+      ? ["#54635e", "#485955", "#61746e", "#3e4e4a", "#6d7d77"]
+      : ["#9faeae", "#b6c4c4", "#8a9a9a", "#c6d2d0", "#7d8e8e"],
+  });
+
   const hues: number[] = [];
-  for (const root of children.get(null) ?? []) {
+  for (const root of roots) {
     const seed = phase(root.id);
-    let hue = seed * 360, bestDistance = -1;
-    // Generate new root families as needed, choosing the most separated hue
-    // from a deterministic candidate sequence instead of cycling a palette.
+    let hue = seed * 360;
+    let bestDistance = -1;
     for (let candidate = 0; candidate < 48; candidate++) {
       const next = ((seed + candidate * 0.61803398875) % 1) * 360;
       let separation = 180;
@@ -54,16 +62,27 @@ export function domainColors(domains: Domain[], scheme: "light" | "dark"): Map<s
         const difference = Math.abs(next - assigned);
         separation = Math.min(separation, difference, 360 - difference);
       }
-      if (separation > bestDistance) { bestDistance = separation; hue = next; }
+      if (separation > bestDistance) {
+        bestDistance = separation;
+        hue = next;
+      }
       if (!hues.length) break;
     }
     hues.push(hue);
-    const queue = [{ domain: root, depth: 0 }];
-    for (let cursor = 0; cursor < queue.length; cursor++) {
-      const { domain, depth } = queue[cursor];
-      colors.set(domain.id, shade(hue, depth, scheme));
-      for (const child of children.get(domain.id) ?? []) queue.push({ domain: child, depth: depth + 1 });
-    }
+
+    const field = scheme === "light"
+      ? clampedOklch(0.60, 0.085, hue)
+      : clampedOklch(0.68, 0.09, hue);
+    const ink = scheme === "light"
+      ? clampedOklch(0.38, 0.11, hue)
+      : clampedOklch(0.84, 0.095, hue);
+    const tones = Array.from({ length: 5 }, (_, i) => {
+      const l = scheme === "light" ? 0.45 + i * 0.04 : 0.66 + i * 0.035;
+      const c = scheme === "light" ? 0.125 : 0.11;
+      const h = (hue + (i - 2) * 7 + 360) % 360;
+      return clampedOklch(l, c, h);
+    });
+    palettes.set(root.id, { hue, field, ink, tones });
   }
-  return colors;
+  return palettes;
 }

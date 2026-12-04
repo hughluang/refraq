@@ -120,11 +120,16 @@ vi.mock("@/components/layout/PageChrome", () => ({
 
 vi.mock("@/features/domains/api", () => apiMocks);
 vi.mock("@/features/domains/landscape/LandscapeMap", () => ({
-  LandscapeMap: ({ assets, edges, selectedId, onSelectEdge, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
-    <div>
+  LandscapeMap: ({ assets, edges, selectedId, selectedEdge, crossOnly, onSelectEdge, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
+    <div data-cross-only={String(crossOnly)}>
       <output aria-label="Focused asset">{assets.find(({ id }) => id === selectedId)?.name}</output>
       {edges.map((edge) => <button key={edge.id} onClick={() => onSelectEdge(edge)}>{edge.kind}</button>)}
       <button onClick={onOpenUncategorized}>Open uncategorized from map</button>
+      {selectedEdge && (
+        <aside aria-label="Relation details">
+          {selectedEdge.attributes.map((attr, idx) => <span key={idx}>{attr}</span>)}
+        </aside>
+      )}
     </div>
   ),
 }));

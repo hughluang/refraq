@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 
-import type { LandscapeLayout } from "./layout";
+import type { AtlasLayoutResult } from "./atlasLayout";
 import type { LandscapeData } from "./types";
 
 type Outcome = {
   request: LandscapeData;
-  layout: LandscapeLayout | null;
+  layout: AtlasLayoutResult | null;
 };
 
 export function useLandscapeLayout({ domains, assets, edges }: LandscapeData) {
@@ -21,7 +21,7 @@ export function useLandscapeLayout({ domains, assets, edges }: LandscapeData) {
     };
     try {
       worker = new Worker(new URL("./layout.worker.ts", import.meta.url), { type: "module" });
-      worker.onmessage = ({ data }: MessageEvent<LandscapeLayout>) => {
+      worker.onmessage = ({ data }: MessageEvent<AtlasLayoutResult>) => {
         if (active) setOutcome({ request, layout: data });
         worker?.terminate();
       };
