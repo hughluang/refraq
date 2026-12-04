@@ -1182,37 +1182,47 @@ class SqlAccessStore:
         offset: int = 0,
     ) -> tuple[list[AccessLogRecord], int]:
         def read(session: Session) -> tuple[list[AccessLogRecord], int]:
-            stmt = select(EntityAccessLogRow)
+            preds = []
             if entity_ids is not None:
                 allowed = list(dict.fromkeys(entity_ids))
                 if not allowed:
                     return [], 0
-                stmt = stmt.where(EntityAccessLogRow.entity_id.in_(allowed))
+                preds.append(EntityAccessLogRow.entity_id.in_(allowed))
             if entity_id:
-                stmt = stmt.where(EntityAccessLogRow.entity_id == entity_id)
+                preds.append(EntityAccessLogRow.entity_id == entity_id)
             if outcome == "ok":
-                stmt = stmt.where(EntityAccessLogRow.outcome_code == OUTCOME_OK)
+                preds.append(EntityAccessLogRow.outcome_code == OUTCOME_OK)
             elif outcome == "error":
-                stmt = stmt.where(EntityAccessLogRow.outcome_code != OUTCOME_OK)
+                preds.append(EntityAccessLogRow.outcome_code != OUTCOME_OK)
             elif outcome:
-                stmt = stmt.where(EntityAccessLogRow.outcome_code == outcome)
+                preds.append(EntityAccessLogRow.outcome_code == outcome)
             if verb:
-                stmt = stmt.where(EntityAccessLogRow.verb == verb)
+                preds.append(EntityAccessLogRow.verb == verb)
             if request_id:
-                stmt = stmt.where(EntityAccessLogRow.request_id == request_id)
+                preds.append(EntityAccessLogRow.request_id == request_id)
             if user_id:
-                stmt = stmt.where(EntityAccessLogRow.user_id == user_id)
+                preds.append(EntityAccessLogRow.user_id == user_id)
             if pat_id:
-                stmt = stmt.where(EntityAccessLogRow.pat_id == pat_id)
+                preds.append(EntityAccessLogRow.pat_id == pat_id)
             if since is not None:
-                stmt = stmt.where(EntityAccessLogRow.created_at >= since)
+                preds.append(EntityAccessLogRow.created_at >= since)
             if until is not None:
-                stmt = stmt.where(EntityAccessLogRow.created_at <= until)
-            stmt = stmt.order_by(
-                EntityAccessLogRow.created_at.desc(),
-                EntityAccessLogRow.id.desc(),
+                preds.append(EntityAccessLogRow.created_at <= until)
+            count_stmt = select(func.count()).select_from(EntityAccessLogRow)
+            list_stmt = select(EntityAccessLogRow)
+            if preds:
+                count_stmt = count_stmt.where(*preds)
+                list_stmt = list_stmt.where(*preds)
+            total = int(session.scalar(count_stmt) or 0)
+            stmt = apply_sql_page(
+                list_stmt.order_by(
+                    EntityAccessLogRow.created_at.desc(),
+                    EntityAccessLogRow.id.desc(),
+                ),
+                limit=limit,
+                offset=offset,
             )
-            rows, total = apply_sql_page(session, stmt, limit=limit, offset=offset)
+            rows = session.scalars(stmt).all()
             return [_log(row) for row in rows], total
 
         return self._run(read)

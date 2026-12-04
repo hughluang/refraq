@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
 from backend.admin.service_health.usage import observe_call_usage, summarize_call_usage
 from backend.admin.user_store import get_user_store
+from backend.core.db import Base
 from backend.core.telemetry import (
     CallObservation,
     bind_call_observers,
@@ -18,8 +27,9 @@ from backend.core.telemetry import (
     set_telemetry_actor,
 )
 from backend.core.time import utc_now
+from backend.entity.access.models import EntityAccessLogRow
 from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
-from backend.entity.access.store import get_access_store
+from backend.entity.access.store import MemoryAccessStore, SqlAccessStore, get_access_store
 from backend.entity.channel_links import (
     EntityChannelLinkSummary,
     EntityChannelLinkTarget,
@@ -42,6 +52,11 @@ from backend.entity.monitoring.volume import VolumeSnapshotRecord, get_volume_st
 from backend.entity.records import AttributeRecord
 from backend.entity.service import create_entity
 from backend.main import app
+
+
+@compiles(JSONB, "sqlite")
+def _compile_jsonb_sqlite(_type, _compiler, **_kw) -> str:  # noqa: ANN001
+    return "JSON"
 
 
 def _create_user(account: str, role_key: str) -> tuple[str, TestClient]:
@@ -338,3 +353,200 @@ def test_http_monitoring_and_access_logs_rbac() -> None:
     # Operator lacks entity:access_manage -> 403 on access logs
     assert op_client.get("/entities/access-logs?window=24h").status_code == 403
     assert op_client.get("/entities/access-logs/log_http_1").status_code == 403
+
+
+_LOG_T = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+
+
+def _access_log(
+    log_id: str,
+    created_at: datetime,
+    *,
+    entity_id: str,
+    verb: str,
+    outcome_code: str,
+    user_id: str,
+    pat_id: str | None,
+    request_id: str,
+) -> AccessLogRecord:
+    return AccessLogRecord(
+        id=log_id,
+        created_at=created_at,
+        user_id=user_id,
+        pat_id=pat_id,
+        request_id=request_id,
+        entity_id=entity_id,
+        verb=verb,
+        effective_grant_ids=["g1"],
+        narrowing=None,
+        view_name=None,
+        policy_revision=1,
+        row_count=1,
+        outcome_code=outcome_code,
+        preview_subject_user_id=None,
+        duration_ms=5,
+        sql_sha256=None,
+        statement_summary=None,
+    )
+
+
+def _seed_access_logs(store: MemoryAccessStore | SqlAccessStore) -> None:
+    store.append_log(
+        _access_log(
+            "log_a",
+            _LOG_T,
+            entity_id="e1",
+            verb="query",
+            outcome_code=OUTCOME_OK,
+            user_id="u1",
+            pat_id="p1",
+            request_id="r1",
+        )
+    )
+    store.append_log(
+        _access_log(
+            "log_b",
+            _LOG_T,
+            entity_id="e1",
+            verb="query",
+            outcome_code=OUTCOME_OK,
+            user_id="u1",
+            pat_id="p1",
+            request_id="r1",
+        )
+    )
+    store.append_log(
+        _access_log(
+            "log_c",
+            _LOG_T + timedelta(hours=1),
+            entity_id="e2",
+            verb="sql",
+            outcome_code="ENTITY_X",
+            user_id="u2",
+            pat_id="p2",
+            request_id="r2",
+        )
+    )
+    store.append_log(
+        _access_log(
+            "log_d",
+            _LOG_T - timedelta(hours=1),
+            entity_id="e1",
+            verb="get",
+            outcome_code="DENIED",
+            user_id="u1",
+            pat_id=None,
+            request_id="r3",
+        )
+    )
+
+
+def _ids(rows: list[AccessLogRecord]) -> list[str]:
+    return [row.id for row in rows]
+
+
+def _assert_access_log_queries(store: MemoryAccessStore | SqlAccessStore) -> None:
+    _seed_access_logs(store)
+
+    rows, total = store.list_logs(limit=50, offset=0)
+    assert total == 4
+    assert _ids(rows) == ["log_c", "log_b", "log_a", "log_d"]
+
+    page, page_total = store.list_logs(limit=2, offset=1)
+    assert page_total == 4
+    assert _ids(page) == ["log_b", "log_a"]
+
+    ok_rows, ok_total = store.list_logs(outcome="ok", limit=1, offset=0)
+    assert ok_total == 2
+    assert _ids(ok_rows) == ["log_b"]
+
+    err_rows, err_total = store.list_logs(outcome="error")
+    assert err_total == 2
+    assert _ids(err_rows) == ["log_c", "log_d"]
+
+    exact_rows, exact_total = store.list_logs(outcome="ENTITY_X")
+    assert exact_total == 1
+    assert _ids(exact_rows) == ["log_c"]
+
+    empty_rows, empty_total = store.list_logs(entity_ids=[])
+    assert empty_rows == []
+    assert empty_total == 0
+
+    scoped_rows, scoped_total = store.list_logs(entity_ids=["e1", "e1"])
+    assert scoped_total == 3
+    assert _ids(scoped_rows) == ["log_b", "log_a", "log_d"]
+
+    one_entity, one_total = store.list_logs(entity_id="e2")
+    assert one_total == 1
+    assert _ids(one_entity) == ["log_c"]
+
+    verb_rows, verb_total = store.list_logs(verb="sql")
+    assert verb_total == 1
+    assert _ids(verb_rows) == ["log_c"]
+
+    request_rows, request_total = store.list_logs(request_id="r1")
+    assert request_total == 2
+    assert _ids(request_rows) == ["log_b", "log_a"]
+
+    user_rows, user_total = store.list_logs(user_id="u2")
+    assert user_total == 1
+    assert _ids(user_rows) == ["log_c"]
+
+    pat_rows, pat_total = store.list_logs(pat_id="p1")
+    assert pat_total == 2
+    assert _ids(pat_rows) == ["log_b", "log_a"]
+
+    since_rows, since_total = store.list_logs(since=_LOG_T)
+    assert since_total == 3
+    assert _ids(since_rows) == ["log_c", "log_b", "log_a"]
+
+    until_rows, until_total = store.list_logs(until=_LOG_T)
+    assert until_total == 3
+    assert _ids(until_rows) == ["log_b", "log_a", "log_d"]
+
+    found = store.get_log("log_a")
+    assert found is not None
+    assert found.id == "log_a"
+    assert found.entity_id == "e1"
+    assert store.get_log("missing") is None
+
+
+@contextmanager
+def _sqlite_access_logs() -> Iterator[None]:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _enable_foreign_keys(dbapi_connection, _connection_record) -> None:  # noqa: ANN001
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(engine, tables=[EntityAccessLogRow.__table__])
+
+    @contextmanager
+    def session_scope() -> Iterator[Session]:
+        session = Session(engine, autoflush=False, autocommit=False)
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    try:
+        with patch("backend.entity.access.store.session_scope", session_scope):
+            yield
+    finally:
+        engine.dispose()
+
+
+def test_access_log_list_matches_on_memory_and_sql() -> None:
+    _assert_access_log_queries(MemoryAccessStore())
+    with _sqlite_access_logs():
+        _assert_access_log_queries(SqlAccessStore())
