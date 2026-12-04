@@ -34,12 +34,14 @@ def _postgres_available() -> bool:
         return False
 
 
-def _call(fn: Any, secret: str, **kwargs: Any) -> dict[str, Any]:
+def _call(name: str, secret: str, **arguments: Any) -> dict[str, Any]:
     from backend.admin.principal import mcp_authorization
+    from backend.entity.mcp.server import mcp
 
     async def _run() -> dict[str, Any]:
         with mcp_authorization(f"Bearer {secret}"):
-            return json.loads(await fn(**kwargs))
+            result = await mcp.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
 
     return asyncio.run(_run())
 
@@ -91,7 +93,6 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls: Any):
     )
     from backend.entity.ids import new_entity_id, new_version_id
     from backend.entity.lifecycle import PUBLISHED
-    from backend.entity.mcp.rows import get_row, query_rows
     from backend.entity.records import (
         AttributeRecord,
         BusinessEntityRecord,
@@ -401,8 +402,8 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls: Any):
             "combo_secret": combo_secret,
             "combo_token": combo_token,
             "opened": opened,
-            "get_row": get_row,
-            "query_rows": query_rows,
+            "get_row": "get_row",
+            "query_rows": "query_rows",
         }
     finally:
         entity_db.get_entity_engine = real_owner

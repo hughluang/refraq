@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import dataclass, replace
@@ -53,8 +54,7 @@ from backend.entity.ids import (  # noqa: E402
 from backend.entity.lifecycle import latest_published_of  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
 from backend.entity.mcp.catalog import MCP_TOOLS  # noqa: E402
-from backend.entity.mcp.search import search_entities  # noqa: E402
-from backend.entity.mcp.server import list_entities  # noqa: E402
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.projection import (  # noqa: E402
     bind_entity_projection_drop_hook,
     canonical_text,
@@ -287,11 +287,20 @@ def _install_embed(
     monkeypatch.setattr("backend.entity.mcp.search.embed_texts", _fake)
 
 
-def _call(secret: str | None, **kwargs: Any) -> dict[str, Any]:
-    if secret is None:
-        return json.loads(search_entities(**kwargs))
-    with mcp_authorization(f"Bearer {secret}"):
-        return json.loads(search_entities(**kwargs))
+def _tool(name: str, secret: str | None, **arguments: Any) -> dict[str, Any]:
+    async def _run() -> dict[str, Any]:
+        if secret is None:
+            result = await mcp.call_tool(name, arguments)
+        else:
+            with mcp_authorization(f"Bearer {secret}"):
+                result = await mcp.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
+
+    return asyncio.run(_run())
+
+
+def _call(secret: str | None, **arguments: Any) -> dict[str, Any]:
+    return _tool("search_entities", secret, **arguments)
 
 
 def _names(payload: dict[str, Any]) -> list[str]:
@@ -506,7 +515,9 @@ def test_search_entities_rejects_blank_query_and_bad_limit(
     assert sink == []
     boundary = _call(world.secrets["reader"], query_text="b" * 2000, limit=1)
     assert set(boundary) == {"items"}
-    assert sink == [["b" * 2000]]
+    literal = _call(world.secrets["reader"], query_text="null", limit=1)
+    assert set(literal) == {"items"}
+    assert sink == [["b" * 2000], ["null"]]
 
 
 def test_search_entities_ranks_readable_serving_rows_by_cosine(
@@ -616,8 +627,7 @@ def test_stale_deprecated_and_hidden_edits_do_not_change_the_rank(
 ) -> None:
     _ready()
     _install_embed(monkeypatch, [])
-    with mcp_authorization(f"Bearer {world.secrets['reader']}"):
-        listed = json.loads(list_entities())
+    listed = _tool("list_entities", world.secrets["reader"])
     assert "ent_stale" in _names(listed)
     assert "ent_old" not in _names(listed)
     assert "ent_draft" not in _names(listed)

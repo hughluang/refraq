@@ -20,6 +20,8 @@ from backend.entity.schemas.data import (
     EntityDataDomainsResponse,
     EntityDataEntitiesRequest,
     EntityDataEntitiesResponse,
+    EntityDataGetRequest,
+    EntityDataQueryRequest,
     EntityDataSchemaRequest,
     EntityDataSchemaResponse,
 )
@@ -145,7 +147,10 @@ async def http_create_many(
     return {"rows": data_service.create_many_rows(table_name, body, user)}
 
 
-@router.post("/entities/{table_name}/get")
+@router.post(
+    "/entities/{table_name}/get",
+    openapi_extra=_request_body_openapi(EntityDataGetRequest),
+)
 async def http_get(
     table_name: str,
     request: Request,
@@ -179,7 +184,10 @@ async def http_delete(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/entities/{table_name}/query")
+@router.post(
+    "/entities/{table_name}/query",
+    openapi_extra=_request_body_openapi(EntityDataQueryRequest),
+)
 async def http_query(
     table_name: str,
     request: Request,

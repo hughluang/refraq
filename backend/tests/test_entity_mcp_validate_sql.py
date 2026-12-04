@@ -11,8 +11,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server import MCPServer
-
 os.environ["REFRAQ_STORE_BACKEND"] = "memory"
 os.environ["REFRAQ_SECRETS_MASTER_KEY"] = "test-secrets-master-key"
 os.environ["CELERY_TASK_ALWAYS_EAGER"] = "1"
@@ -38,7 +36,6 @@ from backend.entity.mcp.catalog import MCP_TOOLS  # noqa: E402
 from backend.entity.mcp.guidance import TOOL_DESCRIPTIONS  # noqa: E402
 from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.mcp.sql_prepare import prepare_entity_sql  # noqa: E402
-from backend.entity.mcp.sql_tools import validate_sql  # noqa: E402
 from backend.entity.store import get_entity_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.worker.app import celery_app  # noqa: E402
@@ -152,9 +149,20 @@ def _mark_views_ready(entity_id: str) -> None:
     persist_ready(head, compile_policy(load_policy(head, revision)), revision)
 
 
+def _invoke(secret: str | None, **arguments: Any) -> str:
+    async def _run() -> str:
+        if secret is None:
+            result = await mcp.call_tool("validate_sql", arguments)
+        else:
+            with mcp_authorization(f"Bearer {secret}"):
+                result = await mcp.call_tool("validate_sql", arguments)
+        return result.content[0].text
+
+    return asyncio.run(_run())
+
+
 def _call(secret: str, sql: str) -> dict[str, Any]:
-    with mcp_authorization(f"Bearer {secret}"):
-        return json.loads(validate_sql(sql=sql))
+    return json.loads(_invoke(secret, sql=sql))
 
 
 def _ok(secret: str, sql: str) -> dict[str, Any]:
@@ -435,8 +443,7 @@ def test_prepare_returns_bound_sql_and_per_entity_access(world: dict[str, Any]) 
     assert access.target.physical_table not in prepared.bound_sql
     assert access.target.read_relation
     assert "entity_data" not in prepared.bound_sql
-    with mcp_authorization(f"Bearer {world['secrets']['reader']}"):
-        text = validate_sql(sql=sql)
+    text = _invoke(world["secrets"]["reader"], sql=sql)
     assert view_name not in text
     assert access.target.physical_table not in text
     assert "entity_access" not in text
@@ -450,12 +457,13 @@ def test_validate_sql_is_in_the_catalog_and_tools_list(world: dict[str, Any]) ->
     assert len(specs) == 1
     assert specs[0].permission == "entity:data_read"
     assert specs[0].description == TOOL_DESCRIPTIONS["validate_sql"]
-    registered = list(asyncio.run(MCPServer.list_tools(mcp)))
-    tool = next(item for item in registered if item.name == "validate_sql")
-    assert tool.annotations is not None
-    assert tool.annotations.read_only_hint is True
     with mcp_authorization(f"Bearer {world['secrets']['reader']}"):
-        offered = [item.name for item in asyncio.run(mcp.list_tools())]
+        registered = list(asyncio.run(mcp.list_tools()))
+        tool = next(item for item in registered if item.name == "validate_sql")
+        assert tool.annotations is not None
+        assert tool.annotations.read_only_hint is True
+        assert tool.input_schema["additionalProperties"] is False
+        offered = [item.name for item in registered]
     assert "validate_sql" in offered
     with mcp_authorization(f"Bearer {world['secrets']['noread']}"):
         hidden = [item.name for item in asyncio.run(mcp.list_tools())]
@@ -463,7 +471,7 @@ def test_validate_sql_is_in_the_catalog_and_tools_list(world: dict[str, Any]) ->
 
 
 def test_validate_sql_requires_the_actor_permission(world: dict[str, Any]) -> None:
-    bare = json.loads(validate_sql(sql="SELECT 1"))
+    bare = json.loads(_invoke(None, sql="SELECT 1"))
     assert bare == {
         "error": {
             "code": "AUTH_UNAUTHENTICATED",

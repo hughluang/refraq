@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from mcp.types import ToolAnnotations
 from sqlalchemy import bindparam, text
 
 from backend.admin.model_services import embed_texts, get_embedding_runtime
@@ -22,23 +21,24 @@ from backend.admin.model_services.records import (
     CURRENT_PROCESSING_CONTRACT,
     EmbeddingRuntime,
 )
+from backend.admin.principal import Principal
 from backend.core.db import session_scope
 from backend.domains.api import read_domain_refs_batch
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
+from backend.entity.data.discovery import resolve_domain_filter
 from backend.entity.embed_jobs.index_state import get_entity_index_store
 from backend.entity.errors import (
     EntityIndexNotReady,
     EntityRequestInvalid,
     EntitySearchEmbedFailed,
 )
-from backend.admin.principal import require_current_principal
-from backend.entity.mcp.guidance import TOOL_DESCRIPTIONS
+from backend.entity.mcp.arguments import SEARCH_ENTITIES_FIELDS, SearchEntitiesInput
 from backend.entity.mcp.server import (
-    _entity_item,
-    _err,
-    mcp,
-    resolve_domain_filter,
+    ToolBinding,
+    entity_items,
+    register_binding,
+    tool_spec,
 )
 from backend.entity.projection import (
     EntityProjection,
@@ -297,46 +297,34 @@ def _search(
     domain_refs = read_domain_refs_batch(
         [hit.entity.domain_id for hit, _score in kept if hit.entity.domain_id]
     )
-    items: list[dict[str, Any]] = []
-    for hit, score in kept:
-        item = _entity_item(
-            hit.entity, domain_ref=domain_refs.get(hit.entity.domain_id or "")
-        )
+    items = entity_items([hit.entity for hit, _score in kept], domain_refs)
+    for item, (_hit, score) in zip(items, kept, strict=True):
         item["score"] = score
-        items.append(item)
     return {"items": items}
 
 
-@mcp.tool(
-    description=TOOL_DESCRIPTIONS["search_entities"],
-    annotations=ToolAnnotations(read_only_hint=True),
+def _search_entities(
+    principal: Principal, arguments: Mapping[str, Any]
+) -> dict[str, Any]:
+    domain_ids, is_uncategorized = resolve_domain_filter(
+        arguments.get("domain_id"),
+        include_subdomains=arguments.get("include_subdomains", True),
+        uncategorized=arguments.get("uncategorized", False),
+    )
+    return _search(
+        principal.user,
+        _clean_query(arguments["query_text"]),
+        _clean_limit(arguments.get("limit")),
+        domain_ids=domain_ids,
+        uncategorized=is_uncategorized,
+    )
+
+
+register_binding(
+    ToolBinding(
+        spec=tool_spec("search_entities"),
+        schema_model=SearchEntitiesInput,
+        fields=SEARCH_ENTITIES_FIELDS,
+        handler=_search_entities,
+    )
 )
-def search_entities(
-    query_text: str,
-    domain_id: str | None = None,
-    include_subdomains: bool | None = True,
-    uncategorized: bool | None = False,
-    limit: int | None = None,
-) -> str:
-    """Rank serving Entities the caller can read. Scores are cosine similarity."""
-    try:
-        principal = require_current_principal()
-        principal.require("entity:data_read")
-        cleaned_query = _clean_query(query_text)
-        cleaned_limit = _clean_limit(limit)
-        domain_ids, is_uncategorized = resolve_domain_filter(
-            domain_id,
-            include_subdomains=include_subdomains,
-            uncategorized=uncategorized,
-        )
-        return json.dumps(
-            _search(
-                principal.user,
-                cleaned_query,
-                cleaned_limit,
-                domain_ids=domain_ids,
-                uncategorized=is_uncategorized,
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 — tool failures stay in the envelope
-        return _err(exc)

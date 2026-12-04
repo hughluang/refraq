@@ -3,128 +3,107 @@
 from __future__ import annotations
 
 SERVER_INSTRUCTIONS = """\
-Refraq Entity MCP is the read-only face for Business Entity data the current user can read.
+Refraq Entity MCP provides read-only access to Business Entities: curated business data organized into Business Domains. All discovery, schema, row reads, and SQL reflect only the serving Entities, rows, and columns the current user is permitted to read.
 
-Workflow: call list_entities to discover Entities, describe_entity to see the attributes you can use, validate_sql to check a statement, then run_sql to execute it.
+Workflow:
+1. Discover Entities: use list_domains to browse Business Domains, search_entities to find Entities by business concept, or list_entities to browse and match exact keywords or domains.
+2. Inspect schema: call describe_entity before querying to learn visible attributes, types, allowed filter operators, business key, limits, and declared references. Call list_dictionary_codes when a dictionary attribute has codes_truncated=true or to resolve a business label to a stored code.
+3. Read data: prefer get_row for a single record by key, query_rows for single-entity filtering and pagination, and validate_sql followed by run_sql for multi-entity joins, aggregations, or complex PostgreSQL queries.
 
-Join Entities on the declared references returned by describe_entity. Do not guess join keys from column names.
-
-Masked columns group and filter on masked values, not on the underlying values.
-
-Withheld cells are NULL and are listed in __withheld.
-
-This face does not write Entity data, change definitions, or read the Change Log.
+Data rules:
+- Joins: join Entities using the declared references from describe_entity rather than guessing join keys from column names.
+- Masked columns: filtering, sorting, and grouping operate on masked values, not the underlying raw values.
+- Withheld cells: when describe_entity returns withheld_field as "__withheld", withheld cells appear as NULL and their column names are listed in __withheld. Row reads attach __withheld automatically (never list __withheld in query_rows fields); in SQL, select __withheld only on Entities whose withheld_field is "__withheld".
 """
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "list_domains": (
-        "List the Business Domain hierarchy in depth-first sibling order. "
-        "Business Domains are hierarchical containers that organize Business "
-        "Entities by business area; an Entity belongs to at most one "
-        "domain, or none when uncategorized. Each item has id, name, "
-        "description, parent_id, path (ancestors from root to this domain), "
-        "direct_entity_count, and entity_count (including subdomains). Counts "
-        "include only serving Entities the current user can read; domains "
-        "with zero readable Entities still appear. Requires entity:data_read. "
+        "Browse the Business Domain hierarchy with readable Entity counts to "
+        "see how Business Entities are organized by business area. Each Entity "
+        "belongs to at most one domain; to find Entities with no domain, pass "
+        "uncategorized=true to list_entities or search_entities. "
         "Next: pass a domain id to list_entities or search_entities."
     ),
     "list_entities": (
-        "Page the Business Entities the current user can read that are serving. "
-        "Each item has table_name, name, description, domain (with id, name, "
-        "and hierarchy path, or null when uncategorized), and tags. "
-        "query_text is an optional case-insensitive substring of name, table_name, "
-        "or description. Narrow by Business Domain with domain_id "
-        "(include_subdomains defaults to true to include descendant domains; "
-        "set false for direct members only) or pass uncategorized=true for "
-        "Entities with no domain; do not combine domain_id and uncategorized. "
-        "limit defaults to 50 and is at most 200. "
-        "Entities without an effective read grant are omitted. "
-        "Requires entity:data_read. Next: describe_entity, and join later SQL "
-        "on the references that tool declares."
+        "Browse or filter readable serving Business Entities. Use query_text "
+        "for case-insensitive substring matching on name, table_name, or "
+        "description; prefer search_entities for semantic concept search. "
+        "Scope by domain_id (include_subdomains defaults to true; set false "
+        "for direct members only) or uncategorized=true (mutually exclusive). "
+        "Offset-paginated (limit defaults to 50, max 200). "
+        "Next: call describe_entity on a table_name."
     ),
     "describe_entity": (
-        "Describe one Business Entity as the current user can read it. "
-        "Returns attributes in that read shape, with types, descriptions, "
-        "the business key, presentation levels, may_be_withheld, and "
-        "withheld_field, plus domain (with id, name, and hierarchy path, or "
-        "null when uncategorized). Dictionary attributes include up to 50 codes with "
-        "labels and active; codes_truncated is true when more exist. "
-        "references lists each reference attribute's target table_name and "
-        "target business key, or null when that Entity is not visible. "
-        "inbound_references lists visible Entities and attributes that "
-        "reference this one. Unknown and unreadable table_name values fail "
-        "the same way. Does not accept narrow. Requires entity:data_read. "
-        "Join later SQL on these declared references. Next: "
-        "list_dictionary_codes when codes_truncated is true."
+        "Inspect one Business Entity's readable schema before querying rows or "
+        "writing SQL. Returns visible attributes (types, descriptions, allowed "
+        "filter operators, business_key, title_attribute, masking, and "
+        "withheld_field), query limits, up to 50 codes per dictionary "
+        "attribute (codes_truncated indicates more), and declared references "
+        "and inbound_references for joining Entities. "
+        "Next: list_dictionary_codes if codes are truncated, get_row, "
+        "query_rows, or validate_sql."
     ),
     "list_dictionary_codes": (
-        "Page the dictionary codes of one attribute on an Entity the current "
-        "user can read. Codes are the published head snapshot, with current "
-        "labels and active taken from the Dictionary. Each item is code, "
-        "label, and active. query_text is an optional case-insensitive "
-        "substring of code or label. limit defaults to 50 and is at most 200. "
-        "An attribute that is missing, hidden, or not a dictionary is "
-        "REQUEST_INVALID. Does not accept narrow. Requires entity:data_read."
+        "List or search valid code and label values (with active status) for "
+        "one dictionary attribute on a Business Entity. Use when "
+        "describe_entity reports codes_truncated=true or to resolve a business "
+        "label to a stored code before filtering or writing SQL. query_text "
+        "matches code or label by case-insensitive substring. "
+        "Offset-paginated (limit defaults to 50, max 200)."
     ),
     "get_row": (
-        "Read one row of a Business Entity the current user can read. "
-        "Pass table_name and exactly one of row_id (an integer >= 1) or "
-        "business_key. Returns row, the same object Entity Data API get "
-        "returns. Unknown and unreadable table_name values fail the same "
-        "way. A missing row is ENTITY_ROW_NOT_FOUND. Does not accept "
-        "narrow. Requires entity:data_read."
+        "Fetch a single record from a Business Entity by identifier. Prefer "
+        "this over query_rows or run_sql when you already have the key. Pass "
+        "table_name and exactly one of row_id (integer >= 1) or business_key "
+        "(the scalar string or integer value of the business-key attribute "
+        "from describe_entity, not an object)."
     ),
     "query_rows": (
-        "Query rows of a Business Entity the current user can read. "
-        "filters, fields, sort, limit, offset, and include_total follow Entity "
-        "Data API query. filters supports all, any, and not combinators and "
-        "the per-attribute operators returned by describe_entity (including "
-        "eq, ne, ieq, gt, gte, lt, lte, between, in, not_in, contains, "
-        "not_contains, starts_with, ends_with, is_null, is_not_null, and JSON "
-        "operators). sort accepts {field, direction} with direction asc or desc. "
-        "Omit after_row_id for an offset page of items, "
-        "total, limit, and offset. Pass after_row_id, including null, for "
-        "a keyset page of items, limit, and next_after_row_id; do not "
-        "combine it with offset, include_total, or sort. limit defaults to 50 "
-        "and must not exceed the site-configurable page cap (initially 200). "
-        "offset is an integer >= 0 and has no maximum. "
-        "Out-of-range limits are REQUEST_INVALID and are not clamped. "
-        "Unknown and unreadable "
-        "table_name values fail the same way. Does not accept narrow. "
-        "Requires entity:data_read."
+        "Query rows from one Business Entity with structured filtering, "
+        "projection, sorting, and pagination. Prefer this over run_sql for "
+        "single-entity reads; use SQL for joins or aggregates. filters is a "
+        'tree of leaves {"field", "op", "value"} (omit value for '
+        'is_null/is_not_null) and groups {"all": [...]}, {"any": [...]}, '
+        '{"not": ...} - not a {column: value} map; use operators from '
+        "describe_entity. fields selects visible attributes (and optional "
+        "row_id); omit for all visible fields, and never include __withheld "
+        '(attached automatically when applicable). sort is {"field", '
+        '"direction"} (asc/desc) on row_id or a scalar attribute (not json). '
+        "Use either offset pagination (omit after_row_id; optional offset and "
+        "include_total, where include_total=false skips counting) or keyset "
+        "pagination (pass after_row_id, starting with null, and omit offset, "
+        "include_total, and sort). limit defaults to 50 and must not exceed "
+        "the site-configurable cap (initially 200; see describe_entity "
+        "limits.page_limit_max)."
     ),
     "validate_sql": (
-        "Check one read-only SQL statement that names Business Entities by "
-        "table_name. Returns entities, the referenced table_name values sorted, "
-        "and partial_columns, the row-varying columns the statement names. "
-        "Does not execute the statement and writes no Entity Access Log record. "
-        "An unknown table_name and a table_name without an effective read grant "
-        "fail with the same error. Requires entity:data_read. Next: run_sql."
+        "Dry-run validate one read-only PostgreSQL statement without executing "
+        "it. Use before run_sql to check syntax, Entity visibility, and column "
+        "access. Reference Business Entities by unqualified table_name (no "
+        "schema prefix), and reference __withheld only when describe_entity "
+        "returns withheld_field as __withheld. Returns referenced entities and "
+        "partial_columns (columns with row-varying visibility). "
+        "Next: call run_sql to execute."
     ),
     "run_sql": (
-        "Execute one read-only SQL statement that names Business Entities by "
-        "table_name. max_rows is optional, clamped to between 1 and the site "
-        "cap, and echoed. Returns columns with name and PostgreSQL type, rows, "
-        "row_count, truncated, max_rows, the submitted sql, entities, and "
-        "partial_columns. An unknown table_name and a table_name without an "
-        "effective read grant fail with the same error. A timeout is "
-        "ENTITY_SQL_TIMEOUT. Does not accept narrow. Requires entity:data_read."
+        "Execute one read-only PostgreSQL query over readable Business "
+        "Entities. Use for multi-entity joins, aggregations, or complex "
+        "filtering that query_rows cannot express; validate non-trivial "
+        "queries with validate_sql first. Reference Entities by unqualified "
+        "table_name (no schema prefix), join on declared references from "
+        "describe_entity, and reference __withheld only when describe_entity "
+        "returns withheld_field as __withheld. max_rows optionally caps "
+        "returned rows (bounded by the site cap); check truncated to see if "
+        "more rows existed."
     ),
     "search_entities": (
-        "Rank Business Entities the current user can read that are serving "
-        "by cosine similarity to query_text. query_text is required, trimmed, "
-        "and at most 2000 characters. Narrow by Business Domain with domain_id "
-        "(include_subdomains defaults to true to include descendant domains; "
-        "set false for direct members only) or pass uncategorized=true for "
-        "Entities with no domain; do not combine domain_id and uncategorized. "
-        "limit defaults to 10 and must be an "
-        "integer from 1 through 50. Out-of-range limits are REQUEST_INVALID "
-        "and are not clamped. Each item has table_name, name, description, "
-        "domain (with id, name, and hierarchy path, or null when "
-        "uncategorized), tags, and score. score is cosine similarity. Results "
-        "are ordered by score descending, then table_name ascending. There is "
-        "no threshold, offset, total, or pagination. Entities without an "
-        "effective read grant are omitted. A result does not authorize "
-        "describe_entity, row reads, or SQL. Requires entity:data_read."
+        "Semantically search readable serving Business Entities by business "
+        "concept using query_text, ranked by cosine similarity (top-K, no "
+        "pagination). Prefer this when you know the business topic but not the "
+        "exact table_name; use list_entities to browse or match exact "
+        "substrings. Scope by domain_id (include_subdomains defaults to true; "
+        "set false for direct members only) or uncategorized=true (mutually "
+        "exclusive). limit defaults to 10 (1 to 50). "
+        "Next: call describe_entity on matching table_name values."
     ),
 }

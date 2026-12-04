@@ -8,6 +8,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import jsonschema
 import pytest
 from fastapi.testclient import TestClient
 
@@ -30,7 +31,9 @@ from backend.core.time import format_instant, utc_now  # noqa: E402
 from backend.entity.access.store import get_access_store  # noqa: E402
 from backend.entity.ids import new_entity_id, new_version_id  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
-from backend.entity.mcp.rows import get_row, query_rows  # noqa: E402
+from backend.entity.attribute_type.operators import SUPPORTED_OPERATORS  # noqa: E402
+from backend.entity.errors import EntityRowNotFound  # noqa: E402
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.records import (  # noqa: E402
     AttributeRecord,
     BusinessEntityRecord,
@@ -73,10 +76,11 @@ def _pat(client: TestClient, name: str = "rows-pat") -> tuple[str, str]:
     return body["secret"], body["token"]["id"]
 
 
-def _call(fn: Any, secret: str, **kwargs: Any) -> dict[str, Any]:
+def _call(name: str, secret: str, **arguments: Any) -> dict[str, Any]:
     async def _run() -> dict[str, Any]:
         with mcp_authorization(f"Bearer {secret}"):
-            return json.loads(await fn(**kwargs))
+            result = await mcp.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
 
     return asyncio.run(_run())
 
@@ -121,11 +125,11 @@ def _seed_material() -> str:
 
 def test_narrow_is_rejected_before_row_reads(client: TestClient) -> None:
     secret, _token_id = _pat(client)
-    for fn, kwargs in (
-        (get_row, {"table_name": "material", "row_id": 1}),
-        (query_rows, {"table_name": "material"}),
+    for name, kwargs in (
+        ("get_row", {"table_name": "material", "row_id": 1}),
+        ("query_rows", {"table_name": "material"}),
     ):
-        refused = _call(fn, secret, narrow={"type": "user"}, **kwargs)
+        refused = _call(name, secret, narrow={"type": "user"}, **kwargs)
         assert refused == {
             "error": {
                 "code": "REQUEST_INVALID",
@@ -147,8 +151,8 @@ def test_zero_admission_slots_return_the_tool_error(
             "message": "Platform admission is at capacity",
         }
     }
-    assert _call(get_row, secret, table_name="material", row_id=1) == expected
-    assert _call(query_rows, secret, table_name="material") == expected
+    assert _call("get_row", secret, table_name="material", row_id=1) == expected
+    assert _call("query_rows", secret, table_name="material") == expected
 
 
 def test_missing_data_read_is_forbidden(client: TestClient) -> None:
@@ -176,21 +180,21 @@ def test_missing_data_read_is_forbidden(client: TestClient) -> None:
             "message": "Missing permission entity:data_read",
         }
     }
-    assert _call(get_row, secret, table_name="material", row_id=1) == forbidden
-    assert _call(query_rows, secret, table_name="material") == forbidden
+    assert _call("get_row", secret, table_name="material", row_id=1) == forbidden
+    assert _call("query_rows", secret, table_name="material") == forbidden
 
 
 def test_get_row_records_the_pat_and_requires_one_locator(client: TestClient) -> None:
     entity_id = _seed_material()
     secret, token_id = _pat(client)
-    missing = _call(get_row, secret, table_name="material")
+    missing = _call("get_row", secret, table_name="material")
     assert missing == {
         "error": {
             "code": "REQUEST_INVALID",
             "message": "exactly one of row_id or business_key is required",
         }
     }
-    both = _call(get_row, secret, table_name="material", row_id=1, business_key="SKU")
+    both = _call("get_row", secret, table_name="material", row_id=1, business_key="SKU")
     assert both["error"]["code"] == "REQUEST_INVALID"
     assert "exactly one of row_id or business_key" in both["error"]["message"]
     logs = get_access_store().logs_for_entity(entity_id)
@@ -204,7 +208,7 @@ def test_query_rows_rejects_limits_outside_the_data_api(
 ) -> None:
     entity_id = _seed_material()
     secret, token_id = _pat(client)
-    over_limit = _call(query_rows, secret, table_name="material", limit=201)
+    over_limit = _call("query_rows", secret, table_name="material", limit=201)
     assert over_limit == {
         "error": {"code": "REQUEST_INVALID", "message": "limit must be <= 200"}
     }
@@ -245,7 +249,7 @@ def test_http_and_mcp_read_live_page_limits(
         if limit is not None:
             body["limit"] = limit
         http = client.post("/entities/material/query", json=body)
-        mcp = _call(query_rows, secret, table_name="material", **body)
+        mcp = _call("query_rows", secret, table_name="material", **body)
         return http, mcp
     http, mcp = request(201)
     assert http.status_code == 422
@@ -291,8 +295,10 @@ def test_get_row_and_query_rows_log_the_calling_request_id(client: TestClient) -
         token = correlation_id.set(request_id)
         try:
             with mcp_authorization(f"Bearer {secret}"):
-                await get_row(table_name="material")
-                await query_rows(table_name="material", limit=201)
+                await mcp.call_tool("get_row", {"table_name": "material"})
+                await mcp.call_tool(
+                    "query_rows", {"table_name": "material", "limit": 201}
+                )
         finally:
             correlation_id.reset(token)
 
@@ -306,12 +312,149 @@ def test_get_row_and_query_rows_log_the_calling_request_id(client: TestClient) -
 
 def test_unknown_table_is_not_found_without_an_access_log(client: TestClient) -> None:
     secret, _token_id = _pat(client)
-    missing = _call(get_row, secret, table_name="no_such_entity", row_id=1)
+    missing = _call("get_row", secret, table_name="no_such_entity", row_id=1)
     assert missing == {
         "error": {
             "code": "ENTITY_NOT_FOUND",
             "message": "Business Entity with table_name 'no_such_entity' was not found",
         }
     }
-    queried = _call(query_rows, secret, table_name="no_such_entity")
+    queried = _call("query_rows", secret, table_name="no_such_entity")
     assert queried["error"]["code"] == "ENTITY_NOT_FOUND"
+
+
+def _query_schema(secret: str) -> dict[str, Any]:
+    with mcp_authorization(f"Bearer {secret}"):
+        tools = asyncio.run(mcp.list_tools())
+    tool = next(item for item in tools if item.name == "query_rows")
+    return tool.input_schema
+
+
+def test_query_rows_schema_describes_filters_and_sort(client: TestClient) -> None:
+    secret, _token_id = _pat(client)
+    schema = _query_schema(secret)
+    assert schema["additionalProperties"] is False
+    defs = schema["$defs"]
+    assert set(defs) >= {"FilterLeaf", "FilterAll", "FilterAny", "FilterNot", "SortSpec"}
+    leaf = defs["FilterLeaf"]
+    assert leaf["additionalProperties"] is False
+    assert leaf["required"] == ["field", "op"]
+    assert leaf["properties"]["op"]["enum"] == list(SUPPORTED_OPERATORS)
+    assert "default" not in leaf["properties"]["value"]
+    assert defs["SortSpec"]["properties"]["direction"]["enum"] == ["asc", "desc"]
+    fields = next(
+        branch
+        for branch in schema["properties"]["fields"]["anyOf"]
+        if branch.get("type") == "array"
+    )
+    assert fields["minItems"] == 1
+    assert fields["items"]["minLength"] == 1
+    valid = {
+        "table_name": "material",
+        "filters": {
+            "all": [
+                {"field": "employee_code", "op": "eq", "value": "E09108"},
+                {"not": {"field": "note", "op": "is_null"}},
+            ]
+        },
+        "sort": {"field": "row_id", "direction": "asc"},
+    }
+    jsonschema.validate(valid, schema)
+    for invalid in (
+        {"table_name": "material", "filters": {"employee_code": {"eq": "E09108"}}},
+        {"table_name": "material", "filters": {"all": []}},
+        {"table_name": "material", "sort": {"field": "sku", "order": "asc"}},
+        {"table_name": "material", "business_key": {"sku": "A01"}},
+    ):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(invalid, schema)
+    get_tool = next(
+        item
+        for item in asyncio.run(_listed(secret))
+        if item.name == "get_row"
+    )
+    jsonschema.validate(
+        {"table_name": "material", "business_key": "E09108"}, get_tool.input_schema
+    )
+    jsonschema.validate({"table_name": "material", "business_key": 1001}, get_tool.input_schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            {"table_name": "material", "business_key": {"sku": "A01"}},
+            get_tool.input_schema,
+        )
+
+
+async def _listed(secret: str) -> list[Any]:
+    with mcp_authorization(f"Bearer {secret}"):
+        return await mcp.list_tools()
+
+
+def test_call_tool_preserves_string_business_keys_and_rejects_bool_ints(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entity_id = _seed_material()
+    secret, _token_id = _pat(client)
+    seen: list[Any] = []
+
+    def _capture(table_name: str, body: dict[str, Any], user: object) -> dict[str, Any]:
+        seen.append((table_name, body["business_key"]))
+        raise EntityRowNotFound()
+
+    monkeypatch.setattr("backend.entity.mcp.rows.data_service.get_row", _capture)
+
+    async def _run(arguments: dict[str, Any]) -> dict[str, Any]:
+        with mcp_authorization(f"Bearer {secret}"):
+            result = await mcp.call_tool("get_row", arguments)
+        body = json.loads(result.content[0].text)
+        assert result.structured_content == {"result": result.content[0].text}
+        assert result.is_error is False
+        return body
+
+    for key in ("null", "true"):
+        missing = asyncio.run(
+            _run({"table_name": "material", "business_key": key})
+        )
+        assert missing["error"]["code"] == "ENTITY_ROW_NOT_FOUND"
+    assert seen == [("material", "null"), ("material", "true")]
+    flagged = asyncio.run(_run({"table_name": "material", "row_id": True}))
+    assert flagged == {
+        "error": {
+            "code": "REQUEST_INVALID",
+            "message": "row_id must be an integer >= 1",
+        }
+    }
+
+    async def _query(arguments: dict[str, Any]) -> dict[str, Any]:
+        with mcp_authorization(f"Bearer {secret}"):
+            result = await mcp.call_tool("query_rows", arguments)
+        return json.loads(result.content[0].text)
+
+    assert asyncio.run(_query({"table_name": "material", "limit": True})) == {
+        "error": {"code": "REQUEST_INVALID", "message": "limit must be an integer"}
+    }
+    invalid = asyncio.run(
+        _query(
+            {
+                "table_name": "material",
+                "filters": {"employee_code": {"eq": "E09108"}},
+            }
+        )
+    )
+    assert invalid["error"]["code"] == "ENTITY_ROW_INVALID"
+    logs = [
+        item
+        for item in get_access_store().logs_for_entity(entity_id)
+        if item.verb == "query"
+    ]
+    assert [item.outcome_code for item in logs] == ["ENTITY_ROW_INVALID"]
+    openapi = client.get("/openapi.json")
+    assert openapi.status_code == 200
+    paths = openapi.json()["paths"]
+    for path in ("/entities/{table_name}/get", "/entities/{table_name}/query"):
+        body = paths[path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        assert body["additionalProperties"] is False
+    query_schema = paths["/entities/{table_name}/query"]["post"]["requestBody"][
+        "content"
+    ]["application/json"]["schema"]
+    assert "FilterLeaf" in query_schema["$defs"]
+    assert "SortSpec" in query_schema["$defs"]

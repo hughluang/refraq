@@ -525,7 +525,7 @@ Avoid naming it Entity Consumer API, Entity Row API, a "consume" service, or Ser
 
 ### Entity MCP endpoint
 
-The read-only MCP port for **Business Entity** data: Console-origin path `/mcp/entity`, User PAT in the HTTP `Authorization` header, Streamable HTTP, process role `entity_mcp`. Eight tools require `entity:data_read` and, where a row or name is read, an effective `read` **Access Grant**. Row tools and read-only SQL read through the caller's **Profile View**. `search_entities` ranks serving definitions the caller can read by cosine similarity and stays outside the admission pool. It is not a Metadata MCP tool. Contract: `docs/api-contracts-entity-mcp.md`.
+The read-only MCP port for **Business Entity** data: Console-origin path `/mcp/entity`, User PAT (`rfq_pat_`) or an `/mcp/entity`-bound Delegated Access Token (`rfq_oat_`) in the HTTP `Authorization` header, Streamable HTTP, process role `entity_mcp`. Nine tools require `entity:data_read` and, where a row or name is read, an effective `read` **Access Grant**. Row tools and read-only SQL read through the caller's **Profile View**. `search_entities` ranks serving definitions the caller can read by cosine similarity and stays outside the admission pool. It is not a Metadata MCP tool. Contract: `docs/api-contracts-entity-mcp.md`.
 Avoid the Metadata **MCP endpoint** (`/mcp`), a Session-authenticated Console API, a write or authoring surface, a tool argument named `authorization`, and natural-language SQL.
 
 ### Attribute Type

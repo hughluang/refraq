@@ -6,11 +6,11 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server import MCPServer
 from starlette.testclient import TestClient as StarletteTestClient
 
 os.environ["REFRAQ_STORE_BACKEND"] = "memory"
@@ -26,14 +26,22 @@ from backend.admin.security import hash_password  # noqa: E402
 from backend.admin.user_store import get_user_store, reset_user_store  # noqa: E402
 from backend.core.config import reset_settings_cache  # noqa: E402
 from backend.core.time import format_instant, utc_now  # noqa: E402
-from backend.admin.principal import mcp_authorization  # noqa: E402
+from backend.admin.principal import (  # noqa: E402
+    Principal,
+    ResourceSurface,
+    mcp_authorization,
+    principal_context,
+)
+from backend.admin.user_store import UserRecord  # noqa: E402
+from backend.core.metrics import MCP_TOOL_CALLS  # noqa: E402
+from backend.entity.attribute_type.operators import SUPPORTED_OPERATORS  # noqa: E402
 from backend.entity.mcp.catalog import (  # noqa: E402
     MCP_TOOLS,
     TOOLS_LIST_TTL_MS,
     tools_for_permissions,
 )
 from backend.entity.mcp.http import create_mcp_http_app  # noqa: E402
-from backend.entity.mcp.server import list_entities, mcp  # noqa: E402
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.tests.problem import assert_problem  # noqa: E402
 
@@ -112,8 +120,35 @@ def _jsonrpc_result(response: object) -> dict:
     return body["result"]
 
 
+def _reader_principal() -> Principal:
+    return Principal(
+        user=UserRecord(
+            id="usr_entity_mcp",
+            account="ada",
+            display_name="Ada",
+            password_hash=None,
+            role_id=None,
+            status="active",
+        ),
+        surface=ResourceSurface.ENTITY_MCP,
+        credential_kind="pat",
+        actor_token_id="pat_entity",
+        effective_permissions=frozenset({"entity:data_read"}),
+    )
+
+
+def _tool_text(result: object) -> str:
+    content = result.content  # type: ignore[attr-defined]
+    structured = result.structured_content  # type: ignore[attr-defined]
+    assert result.is_error is False  # type: ignore[attr-defined]
+    text = content[0].text
+    assert structured == {"result": text}
+    return text
+
+
 def test_catalog_names_match_registered_tools() -> None:
-    registered = list(asyncio.run(MCPServer.list_tools(mcp)))
+    with principal_context(_reader_principal()):
+        registered = list(asyncio.run(mcp.list_tools()))
     assert {tool.name for tool in registered} == {spec.name for spec in MCP_TOOLS}
     assert [spec.name for spec in MCP_TOOLS] == [
         "list_domains",
@@ -130,6 +165,9 @@ def test_catalog_names_match_registered_tools() -> None:
     for tool in registered:
         assert tool.annotations is not None
         assert tool.annotations.read_only_hint is True
+        assert tool.input_schema.get("additionalProperties") is False
+        assert "narrow" not in (tool.input_schema.get("properties") or {})
+        assert "authorization" not in (tool.input_schema.get("properties") or {})
 
 
 def test_server_instructions_describe_the_read_workflow() -> None:
@@ -246,8 +284,20 @@ def test_tools_list_requires_entity_data_read(client: TestClient) -> None:
     assert tools_for_permissions(["entity:write"]) == []
 
 
+def _list_entities(secret: str | None = None, **arguments: Any) -> dict[str, Any]:
+    async def _run() -> dict[str, Any]:
+        if secret is None:
+            result = await mcp.call_tool("list_entities", arguments)
+        else:
+            with mcp_authorization(f"Bearer {secret}"):
+                result = await mcp.call_tool("list_entities", arguments)
+        return json.loads(result.content[0].text)
+
+    return asyncio.run(_run())
+
+
 def test_tool_failure_uses_the_error_envelope(client: TestClient) -> None:
-    bare = json.loads(list_entities())
+    bare = _list_entities()
     assert bare == {
         "error": {
             "code": "AUTH_UNAUTHENTICATED",
@@ -274,8 +324,7 @@ def test_tool_failure_uses_the_error_envelope(client: TestClient) -> None:
     )
     assert login.status_code == 200, login.text
     secret = _pat(client, name="noread-pat")
-    with mcp_authorization(f"Bearer {secret}"):
-        forbidden = json.loads(list_entities())
+    forbidden = _list_entities(secret)
     assert forbidden == {
         "error": {
             "code": "AUTH_FORBIDDEN",
@@ -289,9 +338,145 @@ def test_tool_failure_uses_the_error_envelope(client: TestClient) -> None:
     )
     assert admin.status_code == 200, admin.text
     admin_secret = _pat(client, name="admin-envelope")
+    broken = _list_entities(admin_secret, limit="nope")
+    assert broken == {
+        "error": {"code": "REQUEST_INVALID", "message": "limit must be an integer"}
+    }
+
+    before = MCP_TOOL_CALLS.labels(
+        surface="entity_mcp", tool="list_entities", outcome="MCP_TOOL_ERROR"
+    )._value.get()
+
+    class _BoomStore:
+        def list_entity_candidates(self, **_kwargs: object) -> list[object]:
+            raise RuntimeError("boom")
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(
+        "backend.entity.mcp.server.get_entity_store", lambda: _BoomStore()
+    )
+    try:
+        crashed = _list_entities(admin_secret)
+    finally:
+        monkeypatch.undo()
+    assert crashed["error"]["code"] == "MCP_ERROR"
+    assert "boom" in crashed["error"]["message"]
+    after = MCP_TOOL_CALLS.labels(
+        surface="entity_mcp", tool="list_entities", outcome="MCP_TOOL_ERROR"
+    )._value.get()
+    assert after == before
+
+
+def test_call_tool_checks_permission_before_argument_shape(client: TestClient) -> None:
+    roles = get_role_store()
+    create_role(
+        roles,
+        key="entity_mcp_shape",
+        name="Shape",
+        permissions=["console:access", "tokens:write", "entity:write"],
+    )
+    get_user_store().create_user(
+        account="shape",
+        display_name="Shape",
+        password_hash=hash_password("secret"),
+        role_id=roles.get_by_key("entity_mcp_shape").id,  # type: ignore[union-attr]
+        status="active",
+    )
+    login = client.post(
+        "/auth/login", json={"account": "shape", "password": "secret"}
+    )
+    assert login.status_code == 200, login.text
+    secret = _pat(client, name="shape-pat")
+    before_forbidden = MCP_TOOL_CALLS.labels(
+        surface="entity_mcp", tool="query_rows", outcome="AUTH_FORBIDDEN"
+    )._value.get()
+    before_tool_error = MCP_TOOL_CALLS.labels(
+        surface="entity_mcp", tool="query_rows", outcome="MCP_TOOL_ERROR"
+    )._value.get()
+    with mcp_authorization(f"Bearer {secret}"):
+        forbidden = json.loads(
+            _tool_text(
+                asyncio.run(
+                    mcp.call_tool(
+                        "query_rows",
+                        {"table_name": "orders", "limit": "nope", "filter": {}},
+                    )
+                )
+            )
+        )
+    assert forbidden["error"]["code"] == "AUTH_FORBIDDEN"
+    assert (
+        MCP_TOOL_CALLS.labels(
+            surface="entity_mcp", tool="query_rows", outcome="AUTH_FORBIDDEN"
+        )._value.get()
+        - before_forbidden
+        == 1
+    )
+    assert (
+        MCP_TOOL_CALLS.labels(
+            surface="entity_mcp", tool="query_rows", outcome="MCP_TOOL_ERROR"
+        )._value.get()
+        == before_tool_error
+    )
+
+    client.post("/auth/logout")
+    admin = client.post(
+        "/auth/login", json={"account": "admin", "password": "secret"}
+    )
+    assert admin.status_code == 200, admin.text
+    admin_secret = _pat(client, name="shape-admin")
     with mcp_authorization(f"Bearer {admin_secret}"):
-        broken = json.loads(list_entities(limit="nope"))  # type: ignore[arg-type]
-    assert set(broken) == {"error"}
-    assert set(broken["error"]) == {"code", "message"}
-    assert broken["error"]["code"] == "MCP_ERROR"
-    assert broken["error"]["message"]
+        tools = asyncio.run(mcp.list_tools())
+        query_rows = next(tool for tool in tools if tool.name == "query_rows")
+        operators = query_rows.input_schema["$defs"]["FilterLeaf"]["properties"]["op"][
+            "enum"
+        ]
+        assert operators == list(SUPPORTED_OPERATORS)
+        unknown = json.loads(
+            _tool_text(
+                asyncio.run(
+                    mcp.call_tool(
+                        "query_rows",
+                        {"table_name": "orders", "filter": {"field": "sku"}},
+                    )
+                )
+            )
+        )
+        listed = json.loads(
+            _tool_text(
+                asyncio.run(mcp.call_tool("list_entities", {"q": "orders"}))
+            )
+        )
+        sql_narrow = json.loads(
+            _tool_text(
+                asyncio.run(
+                    mcp.call_tool("run_sql", {"sql": "SELECT 1", "narrow": None})
+                )
+            )
+        )
+        sql_limit = json.loads(
+            _tool_text(
+                asyncio.run(
+                    mcp.call_tool(
+                        "run_sql", {"sql": "SELECT 1", "limit": 10}
+                    )
+                )
+            )
+        )
+        typed = json.loads(
+            _tool_text(
+                asyncio.run(
+                    mcp.call_tool(
+                        "list_entities", {"limit": True}
+                    )
+                )
+            )
+        )
+    assert unknown["error"]["code"] == "REQUEST_INVALID"
+    assert unknown["error"]["message"] == "Unknown argument(s): filter"
+    assert listed["error"]["message"] == "Unknown argument(s): q"
+    assert sql_narrow["error"]["message"] == "Unknown argument(s): narrow"
+    assert sql_limit["error"]["message"] == "Unknown argument(s): limit"
+    assert typed == {
+        "error": {"code": "REQUEST_INVALID", "message": "limit must be an integer"}
+    }

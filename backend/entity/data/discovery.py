@@ -28,13 +28,15 @@ from backend.entity.table_name import published_attributes
 from backend.tags.api import KIND_ENTITY, SubjectTags, read_assignments_batch
 
 __all__ = [
+    "domain_payload",
     "list_readable_domains",
     "list_readable_entities",
     "readable_inbound_references",
+    "resolve_domain_filter",
 ]
 
 
-def _domain_payload(domain_ref: DomainRef | None) -> dict[str, Any] | None:
+def domain_payload(domain_ref: DomainRef | None) -> dict[str, Any] | None:
     if domain_ref is None:
         return None
     return {
@@ -44,7 +46,7 @@ def _domain_payload(domain_ref: DomainRef | None) -> dict[str, Any] | None:
     }
 
 
-def _resolve_domain_filter(
+def resolve_domain_filter(
     domain_id: Any,
     *,
     include_subdomains: Any,
@@ -170,7 +172,7 @@ def list_readable_entities(
     query_text = body.get("query_text")
     if query_text is not None and not isinstance(query_text, str):
         raise EntityRequestInvalid("query_text must be a string")
-    domain_ids, is_uncategorized = _resolve_domain_filter(
+    domain_ids, is_uncategorized = resolve_domain_filter(
         body.get("domain_id"),
         include_subdomains=body.get("include_subdomains"),
         uncategorized=body.get("uncategorized"),
@@ -250,7 +252,7 @@ def list_readable_entities(
                 "description": entity.description,
                 "business_key": bk_name,
                 "title_attribute": title_attr,
-                "domain": _domain_payload(domain_refs.get(entity.domain_id or "")),
+                "domain": domain_payload(domain_refs.get(entity.domain_id or "")),
                 "tags": [
                     {"id": tag.id, "name": tag.name}
                     for tag in (subj_tags.tags if subj_tags is not None else ())

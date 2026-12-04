@@ -46,17 +46,17 @@ Those two answers are HTTP Problem Details. Tool failures are not. Tool-error en
 Server instructions:
 
 ```text
-Refraq Entity MCP is the read-only face for Business Entity data the current user can read.
+Refraq Entity MCP provides read-only access to Business Entities: curated business data organized into Business Domains. All discovery, schema, row reads, and SQL reflect only the serving Entities, rows, and columns the current user is permitted to read.
 
-Workflow: call list_entities to discover Entities, describe_entity to see the attributes you can use, validate_sql to check a statement, then run_sql to execute it.
+Workflow:
+1. Discover Entities: use list_domains to browse Business Domains, search_entities to find Entities by business concept, or list_entities to browse and match exact keywords or domains.
+2. Inspect schema: call describe_entity before querying to learn visible attributes, types, allowed filter operators, business key, limits, and declared references. Call list_dictionary_codes when a dictionary attribute has codes_truncated=true or to resolve a business label to a stored code.
+3. Read data: prefer get_row for a single record by key, query_rows for single-entity filtering and pagination, and validate_sql followed by run_sql for multi-entity joins, aggregations, or complex PostgreSQL queries.
 
-Join Entities on the declared references returned by describe_entity. Do not guess join keys from column names.
-
-Masked columns group and filter on masked values, not on the underlying values.
-
-Withheld cells are NULL and are listed in __withheld.
-
-This face does not write Entity data, change definitions, or read the Change Log.
+Data rules:
+- Joins: join Entities using the declared references from describe_entity rather than guessing join keys from column names.
+- Masked columns: filtering, sorting, and grouping operate on masked values, not the underlying raw values.
+- Withheld cells: when describe_entity returns withheld_field as "__withheld", withheld cells appear as NULL and their column names are listed in __withheld. Row reads attach __withheld automatically (never list __withheld in query_rows fields); in SQL, select __withheld only on Entities whose withheld_field is "__withheld".
 ```
 
 `GET /mcp/entity/catalog` is the cropped Entity tool list for the Entity endpoint. The Console surface is `/console/mcp/entity`. It is not the Metadata catalog and not an MCP connection. The overview `/console/mcp` may link here; it does not serve this catalog as if it were Metadata.
@@ -93,7 +93,9 @@ An unregistered `table_name` and a registered `table_name` with no effective `re
 
 Deprecated, not-serving, pending, and combination-limit states use the Entity Data API codes: `ENTITY_DEPRECATED`, `ENTITY_NOT_SERVING`, `ENTITY_ACCESS_PENDING` (retryable), `ENTITY_ACCESS_COMBINATION_LIMIT`. A deprecated or not-serving Entity that still has a `read` grant is a visible SQL name and then fails with its lifecycle code. A successor publish does not block schema or reads.
 
-`describe_entity`, `list_dictionary_codes`, `get_row`, and `query_rows` do not advertise `narrow`. A non-null `narrow` on those tools is `REQUEST_INVALID` with message `narrow is not accepted`, before admission. The other tools have no `narrow` argument.
+`describe_entity`, `list_dictionary_codes`, `get_row`, and `query_rows` do not advertise `narrow`. A non-null `narrow` on those tools is `REQUEST_INVALID` with message `narrow is not accepted`, before admission. The other tools have no `narrow` argument. Passing `narrow` to one of those other tools is `REQUEST_INVALID` with message `Unknown argument(s): narrow`.
+
+Every tool `inputSchema` is a JSON object with `additionalProperties` false. A key the tool does not declare is `REQUEST_INVALID` with message `Unknown argument(s): {names}` before admission. A boolean is not an integer. A string is not parsed again as JSON. Permission is checked before argument shape: a caller who lacks `entity:data_read` receives `AUTH_FORBIDDEN` even when an argument has the wrong JSON type. A wrong JSON type on an authorized call is the tool-error envelope `REQUEST_INVALID`, not `MCP_TOOL_ERROR`. Value ranges that the tool clamps, an empty SQL statement, an unknown `table_name`, and a filter tree still reach the tool body so their existing codes and Entity Access Log rows stay in place.
 
 All nine tools have `execution` `read`, including `run_sql`, `search_entities`, and `list_domains`. `read` does not mean the tool skips audit or maintenance effects. `tools/list` copies that class onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is advisory and is not this class; it does not replace the gate or the read-only transaction.
 
@@ -191,13 +193,13 @@ A model call that fails, or that does not return one usable vector, is `ENTITY_S
 
 ### 6.1 `get_row`
 
-Arguments: `table_name`, and exactly one of `row_id` (integer ≥ 1) or `business_key`. Both, or neither, is `REQUEST_INVALID`. A missing row, or a row the caller cannot see, is `ENTITY_ROW_NOT_FOUND`.
+Arguments: `table_name`, and exactly one of `row_id` (integer ≥ 1) or `business_key`. `business_key` is the scalar string or integer value of the business-key attribute `describe_entity` names. It is not an object of field names. A boolean is not an integer key. Both locators, or neither, is `REQUEST_INVALID`. A missing row, or a row the caller cannot see, is `ENTITY_ROW_NOT_FOUND`.
 
 Result: `{ "row": <Entity Data API get object> }`.
 
 ### 6.2 `query_rows`
 
-Arguments: `table_name`, and the Entity Data API query fields `filters`, `fields`, `sort`, `limit`, `offset`, `include_total`, `after_row_id`. A null optional field is omitted, so an omitted `after_row_id` stays offset mode. JSON `null` for `after_row_id` is the first keyset page. `after_row_id` together with `offset`, `include_total`, or `sort` is `REQUEST_INVALID`. `sort` accepts `{"field": "<attribute|row_id>", "direction": "asc"|"desc"}`. `filters` supports `all`, `any`, and `not` combinators and the full per-attribute operator set advertised by `describe_entity`.
+Arguments: `table_name`, and the Entity Data API query fields `filters`, `fields`, `sort`, `limit`, `offset`, `include_total`, `after_row_id`. A null optional field is omitted, so an omitted `after_row_id` stays offset mode. JSON `null` for `after_row_id` is the first keyset page. `after_row_id` together with `offset`, `include_total`, or `sort` is `REQUEST_INVALID`. `sort` is `{"field": "<attribute|row_id>", "direction": "asc"|"desc"}` and no other keys. `field` is `row_id` or a visible scalar attribute. `filters` is one leaf or one group. A leaf is `{"field": "<attribute|row_id>", "op": "<op>", "value": <value>}`. `is_null` and `is_not_null` omit `value`. `between` takes `[low, high]`. `in`, `not_in`, `has_any_keys`, and `has_all_keys` take a non-empty array. Groups are `{"all": [<node>, ...]}`, `{"any": [<node>, ...]}`, and `{"not": <node>}`. An object keyed by column name is not a filter. `op` is one of the operators `describe_entity` advertises for that attribute. `fields`, when sent, is a non-empty array of attribute names and may include `row_id`. It must not include `__withheld`. Omitted `fields` returns `row_id` and every visible attribute. Omitted `include_total` counts an offset page. `include_total` false skips that count and returns `total` null. A filter tree, operator, operand, or unknown, hidden, or unsortable field that fails in the Entity Data service is `ENTITY_ROW_INVALID` or `REQUEST_INVALID` from that service, and the query still writes an Entity Access Log row.
 
 `limit` defaults to 50 and must be an integer from 1 through the effective `entity_page_limit_max`, shared with HTTP Entity Data offset/keyset queries and access preview. The parameter belongs to owner/group `entity`, has seed 200, and is configurable from 50 through 10000; requests of 1–49 remain valid. Pagination validation reads the effective maximum once per call. Changes apply to subsequent calls without restart or another Entity bootstrap, not to in-flight calls. Excess returns the tool-error envelope with code `REQUEST_INVALID` (AppError status 422) and message `limit must be <= {effective_max}`; the corresponding HTTP Entity Data failure uses that text as `detail`. Tool descriptions describe a configurable maximum rather than caching its current value.
 
@@ -334,6 +336,7 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 | `ENTITY_ACCESS_PENDING` | 503 | Views do not match the policy revision, or the combination view is still being generated |
 | `ENTITY_ACCESS_COMBINATION_LIMIT` | 409 | Combination above `max_profile_combinations` |
 | `ENTITY_ROW_NOT_FOUND` | 404 | `get_row` row missing or not visible |
+| `ENTITY_ROW_INVALID` | 422 | `query_rows` filter tree, operator, operand, or unknown, hidden, or unsortable field |
 | `REQUEST_INVALID` | 422 | `narrow`, query bounds, dictionary attribute, `search_entities` input, or other request-shape failures shared with the Entity Data API |
 | `ENTITY_INDEX_NOT_READY` | 409 | `search_entities` while the Entity index is not ready on the current generation |
 | `ENTITY_SEARCH_EMBED_FAILED` | 503 | `search_entities` query embed failed or returned no usable vector; the message names no provider body |
