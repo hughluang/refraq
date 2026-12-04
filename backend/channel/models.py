@@ -394,7 +394,11 @@ class ChannelDatasetRow(Base):
     )
     node_id: Mapped[str] = mapped_column(String(64), nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
-    relation: Mapped[str] = mapped_column(Text, nullable=False)
+    relation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    storage_kind: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pg_unlogged"
+    )
+    storage_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
     columns: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
     row_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)

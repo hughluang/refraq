@@ -175,6 +175,7 @@ def database_statements(database: str, *, has_public_schema: bool) -> list[str]:
         f"REVOKE ALL ON DATABASE {db} FROM PUBLIC",
         f"GRANT CONNECT ON DATABASE {db} TO {ident(ENTITY_OWNER_ROLE)}, "
         f"{ident(READER_ROLE)}, {ident(SIGNER_ROLE)}",
+        f"GRANT TEMP ON DATABASE {db} TO {ident(ENTITY_OWNER_ROLE)}",
     ]
     if has_public_schema:
         statements.append("REVOKE ALL ON SCHEMA public FROM PUBLIC")

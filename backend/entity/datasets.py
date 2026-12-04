@@ -46,6 +46,7 @@ __all__ = [
     "physical_relation",
     "read_keyset_page",
     "relation_size_on",
+    "stream_query_rows",
 ]
 
 ORD_COLUMN = "_ord"
@@ -535,6 +536,107 @@ def _one_select(query: str) -> str:
     if not isinstance(statement, (exp.Query, exp.Values)):
         raise ValueError("dataset query must be one SELECT")
     return body
+
+
+def _format_type_from_description(conn: Any, col: Any) -> str:
+    fmt = str(
+        conn.execute(
+            text("SELECT format_type(:oid, -1)"),
+            {"oid": int(col.type_code)},
+        ).scalar_one()
+    )
+    precision = getattr(col, "precision", None)
+    scale = getattr(col, "scale", None)
+    if fmt == "numeric" and precision is not None:
+        if scale is not None:
+            return f"numeric({int(precision)},{int(scale)})"
+        return f"numeric({int(precision)})"
+    if precision is not None:
+        for base in ("timestamp", "time"):
+            if fmt.startswith(f"{base} "):
+                return f"{base}({int(precision)}){fmt[len(base):]}"
+    return fmt
+
+
+def stream_query_rows(
+    query: str,
+    *,
+    chunk_size: int = 10_000,
+    prepare_conn: Callable[[Any], str] | None = None,
+) -> tuple[list[dict[str, str]], Iterator[list[tuple[Any, ...]]], Callable[[], None]]:
+    """Run ``query`` in a read-only transaction and stream column metadata + row chunks.
+
+    Returns ``(columns, chunk_iterator, close_fn)``. Callers must invoke
+    ``close_fn()`` (e.g. in a ``finally`` block) to close the connection.
+    """
+    _one_select(query)
+    conn = get_entity_engine().connect()
+    transaction = conn.begin()
+    try:
+        if prepare_conn is not None:
+            effective_query = prepare_conn(conn)
+            body = _one_select(effective_query)
+        else:
+            conn.execute(text("SET TRANSACTION READ ONLY"))
+            body = _one_select(query)
+        wrapped_sql = f"SELECT q.* FROM (\n{body}\n) AS q"
+        conn.execute(
+            text("SELECT set_config('search_path', :path, true)"),
+            {"path": ENTITY_DATA_SCHEMA},
+        )
+        raw = conn.connection.driver_connection
+        cursor = raw.cursor()
+        cursor.execute(wrapped_sql)
+        description = cursor.description or ()
+        columns = [
+            {
+                "name": str(col.name),
+                "type": _format_type_from_description(conn, col),
+            }
+            for col in description
+        ]
+        if any(col["name"] == ORD_COLUMN for col in columns):
+            raise ValueError(f"dataset query cannot return reserved column {ORD_COLUMN}")
+
+        def _iter() -> Iterator[list[tuple[Any, ...]]]:
+            try:
+                while True:
+                    batch = cursor.fetchmany(chunk_size)
+                    if not batch:
+                        break
+                    yield [tuple(row) for row in batch]
+            finally:
+                try:
+                    cursor.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        def _close() -> None:
+            if transaction.is_active:
+                try:
+                    transaction.commit()
+                except Exception:  # noqa: BLE001
+                    try:
+                        transaction.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        return columns, _iter(), _close
+    except Exception:
+        if transaction.is_active:
+            try:
+                transaction.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 def _relation_size(conn: Any, relation: str) -> int:

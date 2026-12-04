@@ -399,3 +399,29 @@ Walkthrough against that realm (Management Console on `http://127.0.0.1:3000`):
 4. Unfederation: from the Users list, set a new local password. Later SSO follows unbound admission.
 5. Every-login group check: with auto-provisioning on, remove alice from `/dept/analytics` in Keycloak and sign in again. No new Session, User unchanged, no pending row.
 6. Disable or delete the provider: the confirmation shows bound-user count and may optionally disable those Users (clears Sessions; disabled status rejects PATs).
+
+## 11. Channel Dataset External Storage
+
+`CHANNEL_DATASET_STORAGE_URI` configures the external storage root for **Data Channel** intermediate datasets (Parquet `.parquet` and streaming `DatasetBuffer` Arrow IPC `.arrows` files).
+
+| Variable | Default / Example | Notes |
+| --- | --- | --- |
+| `CHANNEL_DATASET_STORAGE_URI` | `file://<system-temp>/refraq-datasets` (Compose: `file:///var/lib/refraq/datasets`) | Must be shared between `api` and `worker` processes (shared named volume `refraq_datasets` in Compose, or `s3://<bucket>/<prefix>` for multi-host deployments) |
+
+Objects are laid out under `<root>/YYYY-MM-DD/<root_job_id>/<dataset_id>.{parquet,arrows}` so expired or discarded runs can be swept by run prefix.
+
+For `s3://` deployments, configure an S3 / MinIO Bucket Lifecycle expiration rule as a hard safety net above the configured `channel_dataset_retention_days` / `channel_dataset_success_retention_hours` ceiling (for example, `Expiration = max_retention_days + 1`):
+
+```json
+{
+  "Rules": [
+    {
+      "ID": "refraq-channel-datasets-ttl",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "datasets/" },
+      "Expiration": { "Days": 31 }
+    }
+  ]
+}
+```
+

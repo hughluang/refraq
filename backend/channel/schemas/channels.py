@@ -592,6 +592,8 @@ class DatasetCapacityResponse(BaseModel):
 
     used_bytes: int
     ceiling_bytes: int
+    active_count: int = 0
+    ceiling_count: int = 0
 
 
 class ChannelDatasetListItem(BaseModel):

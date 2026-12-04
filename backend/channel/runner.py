@@ -104,9 +104,9 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                 "outcome": "skipped",
             }
             done = mark_succeeded(job_id, result=result)
+            seal_dataset_expiry(job_id)
             if done is not None and done.status == "succeeded":
                 recovery.settle_success(run)
-            seal_dataset_expiry(job_id)
             return {"status": done.status if done is not None else "missing"}
     try:
         started = utc_now()
@@ -143,6 +143,7 @@ def run_channel_job(job_id: str) -> dict[str, str]:
         except SandboxFailed as exc:
             code, message = "CHANNEL_SANDBOX_FAILED", str(exc)
             failed = mark_failed(job_id, error_code=code, error_summary=message)
+            seal_dataset_expiry(job_id)
             if failed is not None and failed.status == "failed":
                 recovery.settle_failure(
                     job=failed,
@@ -151,7 +152,6 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                     error_message=message,
                     node_id=None,
                 )
-            seal_dataset_expiry(job_id)
             return {"status": "failed"}
         run.outcome = outcome.outcome
         run.failed_node_id = outcome.failed_node_id
@@ -172,9 +172,9 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                 "outcome": outcome.outcome,
             }
             done = mark_succeeded(job_id, result=result)
+            seal_dataset_expiry(job_id)
             if done is not None and done.status == "succeeded":
                 recovery.settle_success(run)
-            seal_dataset_expiry(job_id)
             return {"status": done.status if done is not None else "missing"}
         if outcome.status == "cancelled":
             mark_cancelled(job_id)
@@ -183,6 +183,7 @@ def run_channel_job(job_id: str) -> dict[str, str]:
         code = outcome.error_code or "CHANNEL_NODE_FAILED"
         message = outcome.error_message or "Channel run failed"
         failed = mark_failed(job_id, error_code=code, error_summary=message)
+        seal_dataset_expiry(job_id)
         if failed is not None and failed.status == "failed":
             recovery.settle_failure(
                 job=failed,
@@ -191,7 +192,6 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                 error_message=message,
                 node_id=outcome.failed_node_id or outcome.stopped_node_id,
             )
-        seal_dataset_expiry(job_id)
         return {"status": "failed"}
     finally:
         if run_lock is not None:

@@ -11,7 +11,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.admin.deps import get_actor_token_id, require_permission
 from backend.admin.errors import AuthForbidden
 from backend.admin.user_store import UserRecord, get_user_store
-from backend.channel.dataset_registry import dataset_belongs_to_run, get_dataset_store
+from backend.channel.dataset_registry import (
+    DatasetRegistry,
+    dataset_belongs_to_run,
+    get_dataset_store,
+    read_dataset_page,
+)
 from backend.channel.errors import (
     ChannelDatasetUnavailable,
     ChannelRequestInvalid,
@@ -35,7 +40,6 @@ from backend.channel.schemas.channels import GraphIn
 from backend.channel.template_preview import node_sample, preview_template
 from backend.core.pagination import PageParams, page_params
 from backend.core.time import Instant, format_instant, utc_now
-from backend.entity.datasets import any_row_exists, read_keyset_page
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord, get_job_store
 
@@ -360,9 +364,9 @@ def http_dataset_rows(
         raise ChannelDatasetUnavailable("not_found")
     # Lost means the registry still counts rows and the table has none.
     # EXISTS, not count(*).
-    if record.row_count > 0 and not any_row_exists(record.relation):
+    if DatasetRegistry(get_dataset_store()).is_lost(dataset_id):
         raise ChannelDatasetUnavailable("lost")
-    fetched = read_keyset_page(record.relation, after_ord=after_ord, limit=limit + 1)
+    fetched = read_dataset_page(record, after_ord=after_ord, limit=limit + 1)
     kinds = temporal_kinds_by_name(record.columns)
     items = [_present_dataset_row(row, kinds) for row in fetched[:limit]]
     next_after_ord = int(items[-1]["_ord"]) if len(fetched) > limit else None

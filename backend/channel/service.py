@@ -540,6 +540,9 @@ def delete_channel(
     withdraw_schedules_by_owner_ref(owner_ref_for(channel_id))
     get_inbound_path_store().withdraw_channel(channel_id)
     cancel_channel_jobs(channel_id)
+    from backend.channel.dataset_registry import drop_datasets_for_jobs
+
+    drop_datasets_for_jobs(get_run_store().job_ids_for_channel(channel_id))
 
     def _clear(session: Any) -> None:
         clear_assignment(kind=KIND_CHANNEL, subject_id=channel_id, session=session)

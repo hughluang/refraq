@@ -17,8 +17,8 @@ from sqlglot.errors import SqlglotError
 import backend.entity.datasets as entity_datasets
 from backend.channel.dataset_bindings import (
     DATASETS_CONFIG_SCHEMA,
-    bind_dataset_sql,
-    resolve_dataset_bindings,
+    prepare_entity_dataset_sql,
+    resolve_dataset_records,
     validate_dataset_bindings,
 )
 from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA, dataset_reference
@@ -113,10 +113,10 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             error_code="CHANNEL_SQL_NOT_ONE_STATEMENT",
             error_message=_ONE_STATEMENT,
         )
-    bindings, error = resolve_dataset_bindings(config.get("datasets"), hooks)
+    records, error = resolve_dataset_records(config.get("datasets"), hooks)
     if error is not None:
         return error
-    bound_sql = bind_dataset_sql(str(statement), bindings)
+    bound_sql, prepare_conn = prepare_entity_dataset_sql(str(statement), records)
     timeout_sec = int(config.get("statement_timeout_sec", _DEFAULT_TIMEOUT_SEC))
     try:
         with _wall_clock(timeout_sec):
@@ -125,6 +125,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 node_id=str(node["id"]),
                 seq=_execution_seq(node, hooks),
                 query=bound_sql,
+                prepare_conn=prepare_conn,
             )
     except DatasetQuotaExceeded:
         return _quota_failed()

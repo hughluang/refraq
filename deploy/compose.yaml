@@ -87,6 +87,9 @@ services:
       INITIAL_ADMIN_ACCOUNT: ${INITIAL_ADMIN_ACCOUNT:-root}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD}
       REFRAQ_BROWSER_FACING_HOST: ${REFRAQ_BROWSER_FACING_HOST:-}
+      CHANNEL_DATASET_STORAGE_URI: file:///var/lib/refraq/datasets
+    volumes:
+      - refraq_datasets:/var/lib/refraq/datasets
     depends_on:
       postgres:
         condition: service_healthy
@@ -120,6 +123,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/2
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
+      CHANNEL_DATASET_STORAGE_URI: file:///var/lib/refraq/datasets
+    volumes:
+      - refraq_datasets:/var/lib/refraq/datasets
     depends_on:
       postgres:
         condition: service_healthy
@@ -360,3 +366,4 @@ volumes:
   refraq_pg:
   refraq_redis:
   refraq_prometheus:
+  refraq_datasets:

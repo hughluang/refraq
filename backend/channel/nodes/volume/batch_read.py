@@ -9,7 +9,12 @@ from typing import Any
 from sqlalchemy.exc import DBAPIError
 
 from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA
-from backend.channel.dataset_registry import dataset_belongs_to_run, get_dataset_store
+from backend.channel.dataset_registry import (
+    DatasetRegistry,
+    dataset_belongs_to_run,
+    get_dataset_store,
+    read_dataset_page,
+)
 from backend.channel.item_limit import ITEM_LIMIT
 from backend.channel.node_support import render_field
 from backend.channel.nodes.spec import (
@@ -27,7 +32,7 @@ from backend.channel.sql_read import _db_message, jsonable_cell
 from backend.channel.template import schema_at_path
 from backend.channel.values import dataset_row_schema, temporal_kinds_by_name
 from backend.core.time import utc_now
-from backend.entity.datasets import ORD_COLUMN, any_row_exists, read_keyset_page
+from backend.entity.datasets import ORD_COLUMN
 
 __all__ = ["NODE_TYPE"]
 
@@ -105,7 +110,7 @@ def _run(node: Mapping[str, Any], hooks: EngineHooks, body: ContainerBody) -> No
     count = _batch_count(total, batch_size)
     if count:
         for step in _rounds(
-            record.relation,
+            record,
             total=total,
             batch_size=batch_size,
             count=count,
@@ -153,7 +158,7 @@ def _load_dataset(
     if record.row_count <= 0:
         return record, None
     try:
-        present = any_row_exists(record.relation)
+        present = not DatasetRegistry(get_dataset_store()).is_lost(record.id)
     except DBAPIError as exc:
         return None, NodeResult(
             status="failed",
@@ -166,7 +171,7 @@ def _load_dataset(
 
 
 def _rounds(
-    relation: str,
+    record: Any,
     *,
     total: int,
     batch_size: int,
@@ -175,7 +180,7 @@ def _rounds(
 ) -> Iterator[dict[str, Any]]:
     kinds = temporal_kinds_by_name(columns)
     for index in range(count):
-        page = read_keyset_page(relation, after_ord=index * batch_size, limit=batch_size)
+        page = read_dataset_page(record, after_ord=index * batch_size, limit=batch_size)
         yield {
             "rows": [_json_row(row, kinds) for row in page],
             "index": index,

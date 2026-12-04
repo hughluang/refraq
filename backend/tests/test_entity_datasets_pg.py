@@ -196,8 +196,9 @@ def test_dataset_reference_schema_names_id_columns_and_count() -> None:
 
 
 _PARAMETER_BOUNDS = {
-    "channel_dataset_retention_days": (7, 1, 3650),
+    "channel_dataset_retention_days": (1, 1, 3650),
     "channel_dataset_success_retention_hours": (24, 0, 720),
+    "channel_dataset_max_active_count": (5000, 100, 100000),
     "channel_dataset_max_total_gb": (100, 1, 100000),
     "channel_http_response_max_bytes": (1048576, 65536, 16777216),
 }
@@ -340,6 +341,10 @@ def test_ctas_resolves_unqualified_names_in_entity_data(
 def test_ctas_round_trip_stores_rows_without_rls(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
+    from pathlib import Path
+    from backend.channel.dataset_registry import read_dataset_page
+    from backend.channel.dataset_storage import parse_storage_uri
+
     registry, _store = dataset_registry
     record = registry.create_from_query(
         job_id="job_1",
@@ -351,7 +356,10 @@ def test_ctas_round_trip_stores_rows_without_rls(
     assert record.row_count == 2
     assert record.size_bytes > 0
     assert record.expires_at is None
-    assert record.relation == physical_relation(record.id)
+    assert record.storage_kind == "parquet"
+    assert record.storage_uri is not None
+    assert record.relation is None
+    assert Path(parse_storage_uri(record.storage_uri)[1]).exists()
     assert {column["name"]: column["type"] for column in record.columns} == {
         "n": "integer",
         "label": "text",
@@ -380,35 +388,18 @@ def test_ctas_round_trip_stores_rows_without_rls(
         },
     ]
     assert "relation" not in reference
-    page = read_keyset_page(record.relation, after_ord=0, limit=10)
+    page = read_dataset_page(record, after_ord=0, limit=10)
     assert {(row["n"], row["label"]) for row in page} == {(1, "a"), (2, "b")}
     assert registry.is_lost(record.id) is False
-    from backend.entity.entity_db import get_entity_engine
-
-    table = f"ds_{record.id}"
-    with get_entity_engine().connect() as conn:
-        row = conn.execute(
-            text(
-                """
-                SELECT n.nspname, c.relrowsecurity, c.relpersistence, r.rolname
-                FROM pg_class AS c
-                JOIN pg_namespace AS n ON n.oid = c.relnamespace
-                JOIN pg_roles AS r ON r.oid = c.relowner
-                WHERE c.relname = :name
-                """
-            ),
-            {"name": table},
-        ).one()
-    assert row.nspname == "channel_dataset"
-    assert row.relrowsecurity is False
-    assert row.relpersistence == "u"
-    assert row.rolname == ENTITY_OWNER_ROLE
+    assert _dataset_table_exists() is False
 
 
 @pytest.mark.integration
 def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
+    from backend.channel.dataset_registry import read_dataset_page
+
     registry, _store = dataset_registry
     commented = registry.create_from_query(
         job_id="job_1",
@@ -418,7 +409,7 @@ def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
     )
     assert commented.status == "ready"
     assert commented.row_count == 1
-    assert read_keyset_page(commented.relation, after_ord=0, limit=5)[0]["n"] == 1
+    assert read_dataset_page(commented, after_ord=0, limit=5)[0]["n"] == 1
     doubled = registry.create_from_query(
         job_id="job_1",
         node_id="node_1",
@@ -426,13 +417,15 @@ def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
         query="SELECT 2 AS n;;",
     )
     assert doubled.row_count == 1
-    assert read_keyset_page(doubled.relation, after_ord=0, limit=5)[0]["n"] == 2
+    assert read_dataset_page(doubled, after_ord=0, limit=5)[0]["n"] == 2
 
 
 @pytest.mark.integration
 def test_keyset_page_continues_after_ord(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
+    from backend.channel.dataset_registry import read_dataset_page
+
     registry, _store = dataset_registry
     record = registry.create_from_query(
         job_id="job_1",
@@ -440,10 +433,10 @@ def test_keyset_page_continues_after_ord(
         seq=1,
         query="SELECT * FROM (VALUES (10), (20), (30)) AS t(n)",
     )
-    first = read_keyset_page(record.relation, after_ord=0, limit=2)
+    first = read_dataset_page(record, after_ord=0, limit=2)
     assert len(first) == 2
     assert first[0]["_ord"] < first[1]["_ord"]
-    second = read_keyset_page(record.relation, after_ord=first[-1]["_ord"], limit=2)
+    second = read_dataset_page(record, after_ord=first[-1]["_ord"], limit=2)
     assert [row["_ord"] for row in second] == [first[-1]["_ord"] + 1]
     assert {row["n"] for row in first + second} == {10, 20, 30}
 
@@ -452,6 +445,9 @@ def test_keyset_page_continues_after_ord(
 def test_truncated_table_with_a_row_count_is_lost(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
+    from pathlib import Path
+    from backend.channel.dataset_storage import parse_storage_uri
+
     registry, _store = dataset_registry
     record = registry.create_from_query(
         job_id="job_1",
@@ -459,10 +455,8 @@ def test_truncated_table_with_a_row_count_is_lost(
         seq=1,
         query="SELECT * FROM (VALUES (1), (2)) AS t(n)",
     )
-    from backend.entity.entity_db import get_entity_engine
-
-    with get_entity_engine().begin() as conn:
-        conn.exec_driver_sql(f"TRUNCATE {record.relation}")
+    assert record.storage_uri is not None
+    Path(parse_storage_uri(record.storage_uri)[1]).unlink()
     assert registry.is_lost(record.id) is True
 
 
@@ -569,10 +563,12 @@ def test_chunked_copy_round_trip_uses_normalized_types(
             "nullable": None,
         },
     ]
-    first = read_keyset_page(record.relation, after_ord=0, limit=2)
+    from backend.channel.dataset_registry import read_dataset_page
+
+    first = read_dataset_page(record, after_ord=0, limit=2)
     assert [row["_ord"] for row in first] == [1, 2]
     assert [row["n"] for row in first] == [1, 2]
-    second = read_keyset_page(record.relation, after_ord=2, limit=2)
+    second = read_dataset_page(record, after_ord=2, limit=2)
     assert [(row["_ord"], row["n"], row["label"]) for row in second] == [(3, 3, "c")]
     assert second[0]["amount"] == Decimal("3.25")
     assert registry.is_lost(record.id) is False
@@ -616,15 +612,14 @@ def test_ctas_stays_ready_when_finished_size_crosses_capacity(
     )
     registry, store = dataset_registry
     _plant(store, "dplanted", 1024**3 - 1)
-    record = registry.create_from_query(
-        job_id="job_1",
-        node_id="node_2",
-        seq=2,
-        query="SELECT 1 AS n",
-    )
-    assert record.status == "ready"
-    assert store.used_bytes() >= 1024**3
-    assert _dataset_table_exists() is True
+    with pytest.raises(DatasetQuotaExceeded):
+        registry.create_from_query(
+            job_id="job_1",
+            node_id="node_2",
+            seq=2,
+            query="SELECT 1 AS n",
+        )
+    assert _dataset_table_exists() is False
 
 
 @pytest.mark.integration
@@ -769,6 +764,8 @@ def sql_dataset_registry(monkeypatch: pytest.MonkeyPatch):
 def test_sql_registry_persists_a_ready_dataset_and_ignores_dropped_bytes(
     sql_dataset_registry: tuple[DatasetRegistry, SqlDatasetStore],
 ) -> None:
+    from backend.channel.dataset_registry import read_dataset_page
+
     registry, store = sql_dataset_registry
     store.save(_record("ddroppedsql", status="dropped", size_bytes=50_000))
     assert store.used_bytes() == 0
@@ -780,16 +777,17 @@ def test_sql_registry_persists_a_ready_dataset_and_ignores_dropped_bytes(
     )
     assert record.status == "ready"
     assert record.expires_at is None
-    assert record.relation == physical_relation(record.id)
+    assert record.storage_kind == "parquet"
+    assert record.storage_uri is not None
     loaded = SqlDatasetStore().get(record.id)
     assert loaded is not None
     assert loaded.status == "ready"
     assert loaded.job_id == "job_ds_sql"
     assert loaded.row_count == 2
     assert loaded.size_bytes == record.size_bytes
-    assert loaded.relation == record.relation
+    assert loaded.storage_uri == record.storage_uri
     assert store.used_bytes() == record.size_bytes
-    page = read_keyset_page(record.relation, after_ord=0, limit=10)
+    page = read_dataset_page(record, after_ord=0, limit=10)
     assert {(row["n"], row["label"]) for row in page} == {(1, "a"), (2, "b")}
 
 
@@ -797,6 +795,10 @@ def test_sql_registry_persists_a_ready_dataset_and_ignores_dropped_bytes(
 def test_buffer_appends_assign_contiguous_ord_blocks(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
+    from pathlib import Path
+    from backend.channel.dataset_registry import read_dataset_page
+    from backend.channel.dataset_storage import parse_storage_uri
+
     registry, _store = dataset_registry
     cols = [DatasetColumnSpec("sku", "string"), DatasetColumnSpec("qty", "integer")]
 
@@ -809,6 +811,7 @@ def test_buffer_appends_assign_contiguous_ord_blocks(
         chunks=[[("A", 1), ("B", 2)]],
     )
     assert buf.row_count == 2
+    assert buf.storage_kind == "arrow_ipc"
 
     src = registry.create_from_chunks(
         job_id="job_ord",
@@ -835,8 +838,10 @@ def test_buffer_appends_assign_contiguous_ord_blocks(
         chunks=[[("F", 6)]],
     )
     assert buf.row_count == 6
+    assert buf.storage_uri is not None
+    assert Path(parse_storage_uri(buf.storage_uri)[1]).exists()
 
-    rows = read_keyset_page(buf.relation, after_ord=0, limit=10)
+    rows = read_dataset_page(buf, after_ord=0, limit=10)
     assert [(row["_ord"], row["sku"], row["qty"]) for row in rows] == [
         (1, "A", 1),
         (2, "B", 2),
@@ -851,19 +856,11 @@ def test_buffer_appends_assign_contiguous_ord_blocks(
 def test_buffer_append_analyzes_only_after_growth_threshold(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
-    from backend.entity.entity_db import get_entity_engine
+    from pathlib import Path
+    from backend.channel.dataset_storage import parse_storage_uri
 
     registry, _store = dataset_registry
     cols = [DatasetColumnSpec("n", "integer")]
-
-    def reltuples(relation: str) -> float:
-        with get_entity_engine().connect() as conn:
-            return float(
-                conn.execute(
-                    text("SELECT reltuples FROM pg_class WHERE oid = cast(:relation AS regclass)"),
-                    {"relation": relation},
-                ).scalar_one()
-            )
 
     buf = registry.append_buffer_chunks(
         job_id="job_an",
@@ -874,28 +871,19 @@ def test_buffer_append_analyzes_only_after_growth_threshold(
         chunks=[[(i,) for i in range(100)]],
     )
     assert buf.row_count == 100
-    assert reltuples(buf.relation) == 100.0
+    assert buf.storage_kind == "arrow_ipc"
+    assert buf.storage_uri is not None
+    ipc_path = Path(parse_storage_uri(buf.storage_uri)[1])
+    assert ipc_path.exists()
 
-    # 10 rows is below 50 + 0.1 * 100 = 60, so ANALYZE is skipped.
-    buf = registry.append_buffer_chunks(
+    buf2 = registry.append_buffer_chunks(
         job_id="job_an",
         buffer_name="buf_an",
         node_id="n2",
         seq=2,
         columns=cols,
-        chunks=[[(i,) for i in range(100, 110)]],
+        chunks=[[(i,) for i in range(100, 150)]],
     )
-    assert buf.row_count == 110
-    assert reltuples(buf.relation) == 100.0
-
-    # 100 more rows brings delta to 110 > 60, triggering ANALYZE.
-    buf = registry.append_buffer_chunks(
-        job_id="job_an",
-        buffer_name="buf_an",
-        node_id="n3",
-        seq=3,
-        columns=cols,
-        chunks=[[(i,) for i in range(110, 210)]],
-    )
-    assert buf.row_count == 210
-    assert reltuples(buf.relation) == 210.0
+    assert buf2.row_count == 150
+    assert buf2.storage_uri == buf.storage_uri
+    assert _dataset_table_exists() is False

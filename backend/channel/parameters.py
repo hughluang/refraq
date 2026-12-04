@@ -15,6 +15,7 @@ __all__ = [
     "RUN_RECORD_INTERVAL_SECONDS",
     "RUN_RECORD_SCHEDULE_KEY",
     "RUN_RECORD_TASK_NAME",
+    "channel_dataset_max_active_count",
     "channel_dataset_max_total_gb",
     "channel_dataset_retention_days",
     "channel_dataset_success_retention_hours",
@@ -56,7 +57,7 @@ CHANNEL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
     ParameterSpec(
         key="channel_dataset_retention_days",
         constraint=IntConstraint(minimum=1, maximum=3650),
-        seed=7,
+        seed=1,
         owner="channel",
         group="data_channel",
         operator_action_required=False,
@@ -120,6 +121,17 @@ CHANNEL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         help_key="settings.parameter.channel_run_stats_retention_days.help",
     ),
     ParameterSpec(
+        key="channel_dataset_max_active_count",
+        constraint=IntConstraint(minimum=100, maximum=100000),
+        seed=5000,
+        owner="channel",
+        group="data_channel",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.channel_dataset_max_active_count.apply",
+        label_key="settings.parameter.channel_dataset_max_active_count.label",
+        help_key="settings.parameter.channel_dataset_max_active_count.help",
+    ),
+    ParameterSpec(
         key="channel_dataset_max_total_gb",
         constraint=IntConstraint(minimum=1, maximum=100000),
         seed=100,
@@ -147,6 +159,10 @@ def channel_dataset_success_retention_hours() -> int:
 
 def channel_http_response_max_bytes() -> int:
     return resolve_int("channel_http_response_max_bytes").value
+
+
+def channel_dataset_max_active_count() -> int:
+    return resolve_int("channel_dataset_max_active_count").value
 
 
 def channel_dataset_max_total_gb() -> int:

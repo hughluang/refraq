@@ -264,6 +264,14 @@ class MemoryRunStore:
         items.sort(key=lambda item: (item.created_at, item.job_id))
         return items
 
+    def job_ids_for_channel(self, channel_id: str) -> list[str]:
+        with self._lock:
+            return [
+                item.job_id
+                for item in self._runs.values()
+                if item.channel_id == channel_id
+            ]
+
     def list_runs(
         self,
         channel_id: str,
@@ -538,6 +546,13 @@ class SqlRunStore:
                 .order_by(ChannelRunRow.created_at, ChannelRunRow.job_id)
             ).all()
             return [_run_record(row) for row in rows]
+
+    def job_ids_for_channel(self, channel_id: str) -> list[str]:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(ChannelRunRow.job_id).where(ChannelRunRow.channel_id == channel_id)
+            ).all()
+            return [str(job_id) for job_id in rows]
 
     def list_runs(
         self,

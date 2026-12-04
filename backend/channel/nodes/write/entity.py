@@ -10,6 +10,7 @@ from backend.channel.dataset_registry import (
     DatasetRegistry,
     dataset_belongs_to_run,
     get_dataset_store,
+    iter_dataset_record_chunks,
 )
 from backend.channel.item_limit import ITEM_LIMIT
 from backend.channel.node_support import render_field
@@ -30,7 +31,6 @@ from backend.channel.nodes.spec import (
 from backend.channel.values import LIST_OF_OBJECTS
 from backend.channel.write_compatibility import write_reasons
 from backend.core.time import utc_now
-from backend.entity.datasets import iter_dataset_chunks
 from backend.entity.errors import EntityRowWriteFailed
 from backend.entity.rows import WRITE_CHUNK_SIZE, head_target, write_rows
 
@@ -216,18 +216,18 @@ def _dataset_rows(
     if record.row_count <= 0:
         return [], None
     return (
-        _projected_dataset(record.relation, mapping, max(1, timeout_sec * 1000)),
+        _projected_dataset(record, mapping, max(1, timeout_sec * 1000)),
         None,
     )
 
 
 def _projected_dataset(
-    relation: str,
+    record: Any,
     mapping: list[dict[str, Any]],
     timeout_ms: int,
 ) -> Iterator[list[tuple[int, dict[str, Any]]]]:
-    chunks = iter_dataset_chunks(
-        relation,
+    chunks = iter_dataset_record_chunks(
+        record,
         chunk_size=WRITE_CHUNK_SIZE,
         timeout_ms=timeout_ms,
     )
