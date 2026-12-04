@@ -1367,7 +1367,11 @@ function AtlasScene({
       ) : activeEdge ? (
         <aside
           className={`${styles.readout} ${panelAtLeft ? styles.atLeft : ""}`}
-          aria-label={copy.crossDomainRelation}
+          aria-label={
+            layout.crossEdgeIds.has(activeEdge.id)
+              ? copy.crossDomainRelation
+              : copy.verb[activeEdge.kind]
+          }
         >
           <header className={styles.inspectHead}>
             <div className={styles.inspectTitleWrap}>
