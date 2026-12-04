@@ -181,5 +181,21 @@ def require_permission(permission: Permission) -> Callable[[Principal], UserReco
     return _checker
 
 
+def require_any_permission(
+    *required: Permission,
+) -> Callable[[Principal], UserRecord]:
+    def _checker(
+        principal: Principal = Depends(get_current_principal),
+    ) -> UserRecord:
+        if not any(
+            permissions_include(principal.effective_permissions, permission)
+            for permission in required
+        ):
+            raise AuthForbidden()
+        return principal.user
+
+    return _checker
+
+
 def get_actor_token_id(request: Request) -> str | None:
     return getattr(request.state, "actor_token_id", None)

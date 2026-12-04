@@ -13,7 +13,7 @@ type ConsoleSideNavProps = {
   pathname: string;
   rail: boolean;
   iconFor: (moduleId: string) => string | null;
-  onNavigate?: () => void;
+  onNavItemClick: (isCurrent: boolean) => void;
 };
 
 export function ConsoleSideNav({
@@ -21,7 +21,7 @@ export function ConsoleSideNav({
   pathname,
   rail,
   iconFor,
-  onNavigate,
+  onNavItemClick,
 }: ConsoleSideNavProps) {
   const t = useTranslate();
   const active = activeNavigationRoute(
@@ -59,7 +59,7 @@ export function ConsoleSideNav({
                   aria-current={current ? "page" : undefined}
                   active={current}
                   leftSection={<Icon />}
-                  onClick={onNavigate}
+                  onClick={() => onNavItemClick(current)}
                 />
               </Tooltip>
             );

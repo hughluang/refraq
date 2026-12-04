@@ -16,6 +16,7 @@ from backend.core.time import utc_now
 from backend.entity.access import plan as access_plan
 from backend.entity import service as entity_service
 from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.records import GrantRecord, ProfileRecord, RestrictionRecord
 from backend.entity.access.store import get_access_store
 from backend.entity.ids import (
@@ -204,7 +205,7 @@ def test_readable_entity_ids_matches_definition(client: TestClient) -> None:
             )
 
     ids = list(cases.values())
-    readable = readable_entity_ids(ids, person_of(reader))
+    readable = readable_entity_ids(ids, ReadScope(person=person_of(reader), narrow=None))
     for entity_id in ids:
         assert (entity_id in readable) == _definition(reader, entity_id)[0]
     assert readable == {

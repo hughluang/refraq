@@ -199,6 +199,16 @@ def normalize_permissions(permissions: list[str]) -> list[str]:
 def permissions_include(permissions: list[str] | tuple[str, ...], permission: str) -> bool:
     return permission in permissions
 
+
+def requirement_satisfied(
+    permissions: list[str] | tuple[str, ...],
+    requirement: str | tuple[str, ...] | list[str],
+) -> bool:
+    """True when the caller holds the single key, or any key of a list."""
+    if isinstance(requirement, str):
+        return permissions_include(permissions, requirement)
+    return any(permissions_include(permissions, key) for key in requirement)
+
 GRANTING_PERMISSIONS: frozenset[str] = frozenset(
     {
         "users:write",

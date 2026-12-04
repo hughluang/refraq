@@ -606,7 +606,7 @@ export function operandText(
 export function dataAccessExpired(error: unknown): boolean {
   return error instanceof ApiError && (
     [401, 403, 404].includes(error.status) ||
-    ["ENTITY_ACCESS_INVALID", "ENTITY_ACCESS_PENDING", "ENTITY_ACCESS_COMBINATION_LIMIT",
+    ["ENTITY_ACCESS_PENDING", "ENTITY_ACCESS_COMBINATION_LIMIT",
      "ENTITY_NOT_SERVING", "ENTITY_DEPRECATED", "ENTITY_ROW_INVALID"].includes(error.code)
   );
 }

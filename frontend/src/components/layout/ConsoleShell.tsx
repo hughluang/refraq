@@ -330,9 +330,7 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
               pathname={pathname}
               rail={rail}
               iconFor={iconFor}
-              onNavigate={() => {
-                if (overlay.opened) overlay.close();
-              }}
+              onNavItemClick={overlay.onNavItemClick}
             />
           ) : null}
         </AppShell.Section>

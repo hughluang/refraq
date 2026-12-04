@@ -28,6 +28,7 @@ from backend.domains.api import (
     require_domain_exists,
 )
 from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.errors import EntityRequestInvalid
 from backend.entity.mcp.describe import describe_for, dictionary_codes
 from backend.entity.mcp.catalog import Execution, TOOLS_LIST_TTL_MS, tools_for_permissions
@@ -171,7 +172,8 @@ def list_domains() -> str:
         direct: dict[str, int] = {}
         if candidates:
             visible = readable_entity_ids(
-                [entity.id for entity in candidates], person_of(principal.user)
+                [entity.id for entity in candidates],
+                ReadScope(person=person_of(principal.user), narrow=None),
             )
             for entity in candidates:
                 if entity.id in visible and entity.domain_id is not None:
@@ -237,7 +239,8 @@ def list_entities(
         )
         if candidates:
             visible = readable_entity_ids(
-                [entity.id for entity in candidates], person_of(user)
+                [entity.id for entity in candidates],
+                ReadScope(person=person_of(user), narrow=None),
             )
             candidates = [entity for entity in candidates if entity.id in visible]
         candidates.sort(key=lambda entity: entity.table_name)

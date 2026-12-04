@@ -1016,6 +1016,7 @@ def _indexed_join_top_n_and_redteam_oracle(
 def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     from backend.admin.user_store import get_user_store
     from backend.entity.access.context import issue_contexts, load_shared_ring
+    from backend.entity.access.scope import ReadScope
     from backend.entity.entity_db import get_entity_reader_engine, get_entity_signer_engine
     from backend.entity.mcp.sql_prepare import prepare_entity_sql
 
@@ -1069,7 +1070,7 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     policies = tuple((d.policy, d.compiled) for d in prepared.decisions)
     token = issue_contexts(
         policies,
-        prepared.decisions[0].person,
+        ReadScope(person=prepared.decisions[0].person, narrow=None),
         ring,
         action="read",
         request_id="",

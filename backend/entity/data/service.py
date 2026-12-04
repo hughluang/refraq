@@ -21,6 +21,7 @@ from backend.entity.access.enforce import (
 )
 from backend.entity.access.membership import readable_entity_ids
 from backend.entity.access.records import OUTCOME_OK
+from backend.entity.access.scope import ReadScope
 from backend.entity.data.capabilities import ROW_WRITE_LIMIT, upsert_key_for
 from backend.entity.data.discovery import (
     list_readable_domains,
@@ -94,13 +95,16 @@ def schema_for(
             page_limit_max=resolve_int("entity_page_limit_max").value,
             visible_entity_ids=visible_ids,
             visible_target_titles=visible_target_titles_for(
-                access.target, access.person, visible_ids
+                access.target,
+                ReadScope(person=access.person, narrow=access.narrow),
+                visible_ids,
             ),
             truncate_codes=truncate_codes,
         )
         _annotate_schema(schema, access)
         schema["inbound_references"] = readable_inbound_references(
-            access.target.entity.id, user
+            access.target.entity.id,
+            ReadScope(person=access.person, narrow=access.narrow),
         )
         access.log(row_count=None, outcome_code=OUTCOME_OK, verb="schema")
         return schema
@@ -771,7 +775,12 @@ def _visible_reference_targets(access: DataAccess) -> frozenset[str]:
     visible = {access.target.entity.id}
     others = wanted - visible
     if others:
-        visible.update(readable_entity_ids(tuple(others), access.person))
+        visible.update(
+            readable_entity_ids(
+                tuple(others),
+                ReadScope(person=access.person, narrow=access.narrow),
+            )
+        )
     return frozenset(visible)
 
 

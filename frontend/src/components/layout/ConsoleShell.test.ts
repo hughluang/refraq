@@ -109,6 +109,7 @@ describe("console shell navigation", () => {
           pathname: "/console/users/user_1",
           rail: false,
           iconFor: () => "users",
+          onNavItemClick: () => undefined,
         }),
       ),
     );
@@ -129,6 +130,7 @@ describe("console shell navigation", () => {
           pathname: "/console",
           rail: true,
           iconFor: () => null,
+          onNavItemClick: () => undefined,
         }),
       ),
     );
@@ -231,6 +233,45 @@ describe("console shell navigation", () => {
       expect(screen.queryByTestId("overlay")).toBeNull();
     });
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Menu" }));
+  });
+
+  it("closes the overlay immediately only for the current nav item", async () => {
+    const { useNavOverlay } = await import("@/components/layout/useConsoleChrome");
+
+    function Probe() {
+      const overlay = useNavOverlay("/console/users");
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          { type: "button", onClick: overlay.toggle },
+          "Open",
+        ),
+        createElement(
+          "button",
+          { type: "button", onClick: () => overlay.onNavItemClick(false) },
+          "Other",
+        ),
+        createElement(
+          "button",
+          { type: "button", onClick: () => overlay.onNavItemClick(true) },
+          "Current",
+        ),
+        overlay.opened
+          ? createElement("div", { "data-testid": "overlay" }, "Nav")
+          : null,
+      );
+    }
+
+    render(shell(createElement(Probe)));
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    expect(screen.getByTestId("overlay")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Current" }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("overlay")).toBeNull();
+    });
   });
 
   it("points skip to content at the console main region", async () => {

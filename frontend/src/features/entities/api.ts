@@ -97,6 +97,32 @@ export function createEntity(body: EntityCreate) {
   });
 }
 
+export type EntitySummary = {
+  id: string;
+  name: string;
+  table_name: string;
+  status: "not_serving" | "serving" | "deprecated";
+  change_log_enabled: boolean;
+};
+
+export function listEntitySummaries(params?: {
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}) {
+  const { signal, ...query } = params ?? {};
+  return apiClient<OffsetPage<EntitySummary>>(
+    `/entities/summaries${querySuffix(query)}`,
+    { signal },
+  );
+}
+
+export function getEntitySummary(id: string, init?: { signal?: AbortSignal }) {
+  return apiClient<EntitySummary>(`/entities/${id}/summary`, {
+    signal: init?.signal,
+  });
+}
+
 export function getEntity(id: string, init?: { signal?: AbortSignal }) {
   return apiClient<{ entity: BusinessEntity }>(`/entities/${id}`, {
     signal: init?.signal,

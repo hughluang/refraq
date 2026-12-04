@@ -7,6 +7,8 @@ from typing import Any
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import PageBounds
 from backend.domains.api import DomainRef, read_domain_refs_batch
+from backend.entity.access.membership import person_of
+from backend.entity.access.scope import ReadScope
 from backend.entity.data.discovery import readable_inbound_references
 from backend.entity.data.service import schema_for
 from backend.entity.errors import EntityRequestInvalid
@@ -128,7 +130,9 @@ def _references(attributes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _inbound(entity_id: str, user: UserRecord) -> list[dict[str, str]]:
     return [
         {"table_name": str(row["table_name"]), "attribute": str(row["attribute"])}
-        for row in readable_inbound_references(entity_id, user)
+        for row in readable_inbound_references(
+            entity_id, ReadScope(person=person_of(user), narrow=None)
+        )
     ]
 
 

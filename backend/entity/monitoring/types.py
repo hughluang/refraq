@@ -6,6 +6,26 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 Window = Literal["1h", "24h", "7d"]
+AccessVerb = Literal[
+    "schema",
+    "dictionary-codes",
+    "get",
+    "query",
+    "create",
+    "create-many",
+    "update",
+    "delete",
+    "update-where",
+    "delete-where",
+    "upsert",
+    "resolve",
+    "sql",
+    "preview",
+    "channel-read",
+    "channel-write",
+    "read",
+    "write",
+]
 PillarName = Literal[
     "service",
     "freshness",

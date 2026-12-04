@@ -25,6 +25,7 @@ from backend.entity.access.enforce import (
 )
 from backend.entity.access.errors import EntityAccessCombinationLimit
 from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.plan import load_head, load_policy
 from backend.entity.access.service import _ensure_generated
 from backend.entity.access.store import get_access_store
@@ -149,7 +150,8 @@ def _visible_relations(user: UserRecord) -> dict[str, str]:
 
     entities = get_entity_store().list_all_entities()
     visible = readable_entity_ids(
-        [entity.id for entity in entities], person_of(user)
+        [entity.id for entity in entities],
+        ReadScope(person=person_of(user), narrow=None),
     )
     return {
         entity.table_name: _PLACEHOLDER

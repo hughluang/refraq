@@ -14,6 +14,7 @@ from backend.admin.user_store import UserRecord
 from backend.core.time import utc_now
 from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.facts import Person, SubjectAttrFact
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.plan import Head, head_from, load_policy, policy_for_membership
 from backend.entity.access.records import MembershipFacts
 from backend.entity.access.store import get_access_store
@@ -35,11 +36,11 @@ def person_of(user: UserRecord) -> Person:
 
 
 def readable_entity_ids(
-    entity_ids: Sequence[str], person: Person
+    entity_ids: Sequence[str], scope: ReadScope
 ) -> frozenset[str]:
-    """Entity ids this person can read. Missing ids are omitted.
+    """Entity ids this scope can read. Missing ids are omitted.
 
-    The decision matches ``subject_outcome(..., action="read", narrow=None)``
+    The decision matches ``subject_outcome(..., action="read", narrow=scope.narrow)``
     on a policy that carries this Entity's grants and head, and no population.
     """
 
@@ -63,7 +64,7 @@ def readable_entity_ids(
         if _can_read(
             head_from(entity, version),
             facts[entity_id],
-            person,
+            scope,
             subject_attrs=subject_attrs,
             now=now,
         ):
@@ -74,7 +75,7 @@ def readable_entity_ids(
 def _can_read(
     head: Head,
     facts: MembershipFacts,
-    person: Person,
+    scope: ReadScope,
     *,
     subject_attrs: dict[str, SubjectAttrFact],
     now: datetime,
@@ -89,12 +90,14 @@ def _can_read(
         now=now,
     )
     compiled = compile_decisions(policy)
-    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+    outcome = subject_outcome(
+        compiled, policy, scope.person, action="read", narrow=scope.narrow
+    )
     return bool(outcome.grant_ids)
 
 
-def read_shape_names(entity_id: str, person: Person) -> set[str] | None:
-    """Attribute names in this person's un-narrowed read shape.
+def read_shape_names(entity_id: str, scope: ReadScope) -> set[str] | None:
+    """Attribute names in this scope's read shape.
 
     ``None`` means the serving head could not be loaded, so the caller keeps
     the attribute name of a referrer it can already read.
@@ -106,7 +109,9 @@ def read_shape_names(entity_id: str, person: Person) -> set[str] | None:
     entity, version = pair
     head = head_from(entity, version)
     revision = get_access_store().revision(entity_id)
-    policy = load_policy(head, revision, people=(person,))
+    policy = load_policy(head, revision, people=(scope.person,))
     compiled = compile_decisions(policy)
-    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+    outcome = subject_outcome(
+        compiled, policy, scope.person, action="read", narrow=scope.narrow
+    )
     return {column.attr.name for column in outcome.columns}

@@ -1,6 +1,7 @@
 /**
- * Fallback for unmatched /console/* paths so Next.js stays inside ConsoleLayout.
- * PageCanAccess renders the in-shell not-found state for unregistered paths.
+ * Not-found boundary for an unmatched /console path.
+ * The catch-all page calls notFound(). PageCanAccess paints the in-shell
+ * state and does not mount this element.
  */
 export default function ConsoleNotFoundPage() {
   return null;

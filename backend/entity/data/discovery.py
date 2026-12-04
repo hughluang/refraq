@@ -18,6 +18,7 @@ from backend.entity.access.membership import (
     read_shape_names,
     readable_entity_ids,
 )
+from backend.entity.access.scope import ReadScope
 from backend.entity.data.schema import visible_title_attribute
 from backend.entity.errors import EntityRequestInvalid
 from backend.entity.inbound import serving_inbound_references
@@ -117,7 +118,8 @@ def list_readable_domains(
     uncategorized_count = 0
     if candidates:
         visible = readable_entity_ids(
-            [entity.id for entity in candidates], person_of(user)
+            [entity.id for entity in candidates],
+            ReadScope(person=person_of(user), narrow=None),
         )
         for entity in candidates:
             if entity.id not in visible:
@@ -184,9 +186,9 @@ def list_readable_entities(
         uncategorized=is_uncategorized,
         match_description=True,
     )
-    person = person_of(user)
+    scope = ReadScope(person=person_of(user), narrow=None)
     if candidates:
-        visible = readable_entity_ids([entity.id for entity in candidates], person)
+        visible = readable_entity_ids([entity.id for entity in candidates], scope)
         candidates = [entity for entity in candidates if entity.id in visible]
 
     assignments: dict[str, SubjectTags] = {}
@@ -231,7 +233,7 @@ def list_readable_entities(
         title_attr: str | None = None
         if version is not None:
             head_attrs = published_attributes(version)
-            shape = read_shape_names(entity.id, person)
+            shape = read_shape_names(entity.id, scope)
             visible_attrs = [
                 attr for attr in head_attrs if shape is None or attr.name in shape
             ]
@@ -264,16 +266,15 @@ def list_readable_entities(
 
 
 def readable_inbound_references(
-    entity_id: str, user: UserRecord
+    entity_id: str, scope: ReadScope
 ) -> list[dict[str, str | None]]:
-    """Serving inbound references filtered to entities and columns ``user`` can read."""
+    """Serving inbound references filtered to entities and columns ``scope`` can read."""
     store = get_entity_store()
     rows = serving_inbound_references(store, entity_id)
     if not rows:
         return []
-    person = person_of(user)
     visible = readable_entity_ids(
-        tuple(row["entity_id"] for row in rows), person
+        tuple(row["entity_id"] for row in rows), scope
     )
     if not visible:
         return []
@@ -293,7 +294,7 @@ def readable_inbound_references(
         if referrer not in visible:
             continue
         if referrer not in shapes:
-            shapes[referrer] = read_shape_names(referrer, person)
+            shapes[referrer] = read_shape_names(referrer, scope)
         names = shapes[referrer]
         if names is not None and row["attribute"] not in names:
             continue

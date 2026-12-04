@@ -310,6 +310,14 @@ Repeat `tag_id` to keep entities that carry any listed Tag. The condition combin
 
 Response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Items use the Business Entity shape.
 
+### 4.1a Entity summary
+
+`GET /entities/summaries` and `GET /entities/{id}/summary` share one shape: `{ "id", "name", "table_name", "status", "change_log_enabled" }`. Either endpoint admits `entity:read`, `entity:data_read`, or `entity:access_manage`. `limit` follows the entity list page (default 50, max 200). A value outside `1..200` is `422 REQUEST_INVALID`.
+
+`GET /entities/{id}/summary` reads that entity by primary key. A caller who holds `entity:write` or `entity:access_manage` receives it. Any other admitted caller receives it only when that one entity is readable, and otherwise `404 ENTITY_NOT_FOUND`. The check does not scan other entities.
+
+`GET /entities/summaries` is an offset page ordered by name. A caller who holds `entity:write` or `entity:access_manage` pages every entity in one query. A caller who holds `entity:read` and neither of those keys pages the entities they can see as definitions. A caller who holds only `entity:data_read` receives serving entities they can read. That path resolves membership once for the serving set and does not load read-shape names.
+
 ### 4.2 `POST /entities`
 
 ```json

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deprecateEntity,
   getEntity,
+  getEntitySummary,
   getVersion,
   listVersions,
   publishVersion,
@@ -57,6 +58,7 @@ const LABELS: Record<string, string> = {
   "common.leaveUnsaved": "Leave?",
   "entities.status.notServing": "Not in service",
   "entities.status.serving": "In service",
+  "entities.status.deprecated": "Deprecated",
   "entities.tabs.overview": "Overview",
   "entities.tabs.attributes": "Attributes",
   "entities.tabs.versions": "Versions",
@@ -105,6 +107,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/features/entities/api", () => ({
   getEntity: vi.fn(),
+  getEntitySummary: vi.fn(),
   listVersions: vi.fn(),
   getVersion: vi.fn(),
   publishVersion: vi.fn(),
@@ -315,7 +318,7 @@ async function renderRecord(entity: BusinessEntity) {
 describe("EntityRecord lifecycle confirms", () => {
   beforeEach(() => {
     stubDomApis();
-    permissions.data = [];
+    permissions.data = ["entity:read"];
     vi.clearAllMocks();
   });
 
@@ -359,7 +362,7 @@ describe("EntityRecord lifecycle confirms", () => {
   });
 
   it("follows a publish already running when the record opens", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     let snapshot = publishingEntity();
     let resolveJob: (status: string) => void = () => {};
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -442,7 +445,7 @@ describe("EntityRecord lifecycle confirms", () => {
   );
 
   it("follows the version job after a publish started on the open record", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     await renderRecord(unpublishedEntity());
     let snapshot = publishingEntity();
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -582,5 +585,30 @@ describe("EntityRecord lifecycle confirms", () => {
     await waitFor(() => {
       expect(deprecateEntity).toHaveBeenCalledWith("ent_1");
     });
+  });
+
+  it("keeps delete and deprecate off a summary", async () => {
+    permissions.data = ["entity:write"];
+    vi.mocked(getEntitySummary).mockResolvedValue({
+      id: "ent_1",
+      name: "Material",
+      table_name: "material",
+      status: "deprecated",
+      change_log_enabled: false,
+    });
+    const { EntityRecord } = await import("@/features/entities/EntityRecord");
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(EntityRecord, { mode: "show", entityId: "ent_1" }),
+      ),
+    );
+
+    expect(await screen.findByText("Material · material")).toBeTruthy();
+    expect(screen.getByText("Deprecated")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deprecate" })).toBeNull();
+    expect(getEntity).not.toHaveBeenCalled();
   });
 });

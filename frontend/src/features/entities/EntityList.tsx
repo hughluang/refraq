@@ -14,7 +14,7 @@ import {
   Text,
   Tooltip,
 } from "@mantine/core";
-import { useCan, useNotification, useTranslate } from "@refinedev/core";
+import { useCan, useNotification, usePermissions, useTranslate } from "@refinedev/core";
 import {
   useCallback,
   useEffect,
@@ -30,6 +30,8 @@ import {
   type DirectionBadgeItem,
 } from "@/components/display/DirectionBadges";
 import { ListTable } from "@/components/display/ListTable";
+import { StatusBadge } from "@/components/display/StatusBadge";
+import { presentEntityStatus } from "@/components/display/statusTone";
 import { ListToolbar } from "@/components/display/ListToolbar";
 import { RecordReference } from "@/components/display/RecordReference";
 import { SelectionActionBar } from "@/components/display/SelectionActionBar";
@@ -53,6 +55,7 @@ import {
   bulkSetEntityDomain,
   fetchEntityFacets,
   listEntities,
+  listEntitySummaries,
   removeEntityTags,
   setEntityDomain,
 } from "@/features/entities/api";
@@ -68,6 +71,7 @@ import {
   type EntitySavedFilter,
   type EntitySavedQuery,
 } from "@/features/entities/entityListFilter";
+import type { EntitySummary } from "@/features/entities/api";
 import type {
   BusinessEntity,
   EntityChannelLinkTarget,
@@ -183,7 +187,73 @@ function ExistingTagPicker({
   );
 }
 
+function entityRecordTab(
+  entityId: string,
+  canData: boolean,
+): string {
+  return canData
+    ? `/console/entities/${entityId}?tab=data`
+    : `/console/entities/${entityId}?tab=access`;
+}
+
+function EntitySummaryList({ canData }: { canData: boolean }) {
+  const t = useTranslate();
+  const list = useConsolePagedList<EntitySummary>({
+    pageSize: PAGE_SIZE,
+    fetch: useCallback(
+      async ({ limit, offset }: PageQuery) => listEntitySummaries({ limit, offset }),
+      [],
+    ),
+  });
+  return (
+    <PageChrome title={t("entities.title")}>
+      <ListTable
+        list={list}
+        columnCount={3}
+        emptyMessage={t("entities.list.empty")}
+        head={
+          <Table.Tr>
+            <Table.Th>{t("entities.fields.name")}</Table.Th>
+            <Table.Th>{t("entities.columns.status")}</Table.Th>
+            <Table.Th>{t("entities.fields.tableName")}</Table.Th>
+          </Table.Tr>
+        }
+      >
+        {list.items.map((entity) => {
+          const status = presentEntityStatus(entity.status);
+          return (
+            <Table.Tr key={entity.id}>
+              <Table.Td>
+                <RecordReference
+                  href={entityRecordTab(entity.id, canData)}
+                  name={entity.name}
+                  recordKey={entity.table_name}
+                />
+              </Table.Td>
+              <Table.Td>
+                <StatusBadge tone={status.tone} labelKey={status.labelKey} />
+              </Table.Td>
+              <Table.Td>{entity.table_name}</Table.Td>
+            </Table.Tr>
+          );
+        })}
+      </ListTable>
+    </PageChrome>
+  );
+}
+
 export function EntityList() {
+  const { data: permissions, isLoading } = usePermissions<string[]>({});
+  if (isLoading || !Array.isArray(permissions)) return null;
+  if (!permissions.includes("entity:read")) {
+    return (
+      <EntitySummaryList canData={permissions.includes("entity:data_read")} />
+    );
+  }
+  return <EntityDefinitionList />;
+}
+
+function EntityDefinitionList() {
   const t = useTranslate();
   const { open } = useNotification();
   const showInstant = useShowInstant();

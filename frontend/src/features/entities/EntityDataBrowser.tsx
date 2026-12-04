@@ -48,21 +48,32 @@ import type { CurrentUser } from "@/providers/session-store";
 
 type Translate = (key: string) => string;
 /** Copy that replaces a misleading server detail. Null means use the problem message. */
-function replacedTitle(translate: Translate, err: ApiError): string | null {
+function replacedTitle(
+  translate: Translate,
+  err: ApiError,
+  narrowSchema: boolean,
+): string | null {
   if (err.code === "ENTITY_NOT_FOUND") return translate("entities.data.noGrant");
-  if (err.code === "ENTITY_ACCESS_INVALID") return translate("entities.data.narrowRejected");
+  if (narrowSchema && err.code === "REQUEST_INVALID") {
+    return translate("entities.data.narrowRejected");
+  }
   const problem = classifyAccessProblem(err.code);
   if (problem === "pending") return translate("entities.data.pending");
   if (problem === "combination_limit") return translate("entities.access.overLimit");
   return null;
 }
 
-function notifyFailure(translate: Translate, err: unknown, onRetry: () => void) {
+function notifyFailure(
+  translate: Translate,
+  err: unknown,
+  onRetry: () => void,
+  narrowSchema = false,
+) {
   if (!(err instanceof ApiError)) {
     presentProblemNotification(translate, err, { onRetry });
     return;
   }
-  const replaced = replacedTitle(translate, err);
+  const replaced = replacedTitle(translate, err, narrowSchema);
   if (replaced == null) {
     presentProblemNotification(translate, err, { onRetry });
     return;
@@ -338,13 +349,17 @@ function ScopedData({
       setBusy(false);
       setFailure(true);
       setPending(err instanceof ApiError && classifyAccessProblem(err.code) === "pending");
-      if (dataAccessExpired(err)) {
+      const narrowSchema = "narrow" in narrow;
+      if (
+        dataAccessExpired(err) ||
+        (narrowSchema && err instanceof ApiError && err.code === "REQUEST_INVALID")
+      ) {
         setResult(null);
         setLoaded(null);
       }
-      notifyFailure(tRef.current, err, refresh);
+      notifyFailure(tRef.current, err, refresh, narrowSchema);
     },
-    [refresh],
+    [narrow, refresh],
   );
 
   useEffect(() => {
@@ -457,6 +472,7 @@ function ScopedData({
       {schema ? (
         <EntityDataQueryControls
           schema={schema}
+          narrow={narrow}
           query={options.query ?? EMPTY_DATA_QUERY}
           onChange={(next) =>
             updateDataLocation((params) => {

@@ -25,6 +25,7 @@ from backend.admin.model_services.records import (
 from backend.core.db import session_scope
 from backend.domains.api import read_domain_refs_batch
 from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.embed_jobs.index_state import get_entity_index_store
 from backend.entity.errors import (
     EntityIndexNotReady,
@@ -146,7 +147,8 @@ def _authorized_serving(
     if not candidates:
         return []
     visible = readable_entity_ids(
-        [entity.id for entity in candidates], person_of(user)
+        [entity.id for entity in candidates],
+        ReadScope(person=person_of(user), narrow=None),
     )
     return [entity for entity in candidates if entity.id in visible]
 
@@ -284,7 +286,8 @@ def _search(
     if not ranked:
         return {"items": []}
     visible = readable_entity_ids(
-        [hit.entity.id for hit, _score in ranked], person_of(user)
+        [hit.entity.id for hit, _score in ranked],
+        ReadScope(person=person_of(user), narrow=None),
     )
     kept: list[tuple[_Hit, float]] = []
     for hit, score in ranked:

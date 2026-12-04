@@ -12,13 +12,16 @@ export type ModuleRoutes = {
   aliases?: RouteAlias[];
 };
 
+/** One permission, or any of the listed permissions. */
+export type PermissionRequirement = string | readonly string[];
+
 export type ModuleActions = {
-  list: string;
-  create?: string | null;
-  edit?: string | null;
-  delete?: string | null;
-  show?: string | null;
-  sample?: string | null;
+  list: PermissionRequirement;
+  create?: PermissionRequirement | null;
+  edit?: PermissionRequirement | null;
+  delete?: PermissionRequirement | null;
+  show?: PermissionRequirement | null;
+  sample?: PermissionRequirement | null;
 };
 
 export type ModuleIdentity = {

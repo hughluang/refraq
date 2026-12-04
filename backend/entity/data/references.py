@@ -23,8 +23,8 @@ from backend.entity.access.enforce import (
     read_contexts,
     shape_names,
 )
-from backend.entity.access.facts import Person
 from backend.entity.access.membership import readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.plan import Head, load_head, load_policy
 from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
 from backend.entity.access.service import view_ready
@@ -62,7 +62,7 @@ class _TargetPlan:
 
 def visible_target_titles_for(
     target: HeadTarget,
-    person: Person,
+    scope: ReadScope,
     visible_entity_ids: frozenset[str],
 ) -> dict[str, str | None]:
     """Return target ``title_attribute`` per readable target id, hidden-column filtered."""
@@ -88,9 +88,11 @@ def visible_target_titles_for(
             continue
         head = load_head(entity.id)
         revision = access_store.revision(entity.id)
-        policy = load_policy(head, revision, people=(person,))
+        policy = load_policy(head, revision, people=(scope.person,))
         compiled = compile_policy(policy)
-        outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+        outcome = subject_outcome(
+            compiled, policy, scope.person, action="read", narrow=scope.narrow
+        )
         if not outcome.grant_ids or outcome.over_limit or outcome.shape is None:
             titles[tid] = None
             continue
@@ -170,7 +172,7 @@ def resolve_references_for_rows(
     if cross_plans:
         ctx = read_contexts(
             [(plan.policy, plan.compiled) for plan in cross_plans],
-            access.person,
+            ReadScope(person=access.person, narrow=access.narrow),
             action="read",
         )
         _execute_plans(cross_plans, ctx, access, out)
@@ -188,7 +190,12 @@ def _readable_targets(access: DataAccess, target_ids: tuple[str, ...]) -> frozen
     visible = {access.target.entity.id}
     others = tuple(tid for tid in target_ids if tid != access.target.entity.id)
     if others:
-        visible.update(readable_entity_ids(others, access.person))
+        visible.update(
+            readable_entity_ids(
+                others,
+                ReadScope(person=access.person, narrow=access.narrow),
+            )
+        )
     return frozenset(visible)
 
 
@@ -238,7 +245,9 @@ def _plan_target(
     revision = get_access_store().revision(entity.id)
     policy = load_policy(head, revision, people=(access.person,))
     compiled = compile_policy(policy)
-    outcome = subject_outcome(compiled, policy, access.person, action="read", narrow=None)
+    outcome = subject_outcome(
+        compiled, policy, access.person, action="read", narrow=access.narrow
+    )
     if outcome.over_limit or not outcome.grant_ids or outcome.shape is None:
         return None, _stub(entity, bk_name=None, title_attr=None, available=False)
     if not view_ready(head, outcome, revision):
@@ -393,7 +402,7 @@ def _log_resolve(
     view_name = plan.outcome.shape.view_name if plan.outcome.shape is not None else None
     narrowing = (
         {"type": access.narrow.kind, "id": access.narrow.id}
-        if plan.self_narrowed and access.narrow is not None
+        if access.narrow is not None
         else None
     )
     get_access_store().append_log(

@@ -19,6 +19,7 @@ from backend.core.errors import AppError, PlatformCapacityExceeded
 from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
 from backend.entity.access.enforce import _signing_ring, append_sql_log
 from backend.entity.access.membership import person_of
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.records import OUTCOME_OK
 from backend.entity.entity_db import get_entity_reader_engine
 from backend.entity.errors import EntitySqlFailed, EntitySqlTimeout
@@ -92,7 +93,7 @@ def _sign(
     policies = tuple((access.policy, access.compiled) for access in prepared.decisions)
     return issue_contexts(
         policies,
-        person,
+        ReadScope(person=person, narrow=None),
         ring,
         action="read",
         request_id=request_id,
