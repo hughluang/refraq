@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from backend.admin.deps import resolve_user_permissions
@@ -69,6 +69,24 @@ _SEVERITY_ORDER: dict[PillarStatus, int] = {
     "unknown": 2,
     "healthy": 3,
 }
+
+
+def resolve_log_time_bounds(
+    window: Window | None,
+    since: datetime | None,
+    until: datetime | None,
+    now: datetime,
+) -> tuple[datetime | None, datetime | None]:
+    """Lower and upper bounds for an access-log page.
+
+    An explicit ``since`` or ``until`` wins and ``window`` is ignored. When
+    both are omitted, the lower bound is ``now`` minus ``window`` (default
+    ``1h``) and the upper bound stays open.
+    """
+    if since is not None or until is not None:
+        return since, until
+    chosen: Window = window or "1h"
+    return now - _window_delta(chosen), None
 
 
 def _window_delta(window: Window) -> timedelta:

@@ -13,12 +13,12 @@ Defines the HTTP contracts for the **Entity Monitoring** endpoints (`backend/ent
 
 Query parameters:
 
-- `window`: `"1h"` | `"24h"` (default) | `"7d"`
+- `window`: `"1h"` (default) | `"24h"` | `"7d"`
 - `pillar`: optional `"service"` | `"freshness"` | `"volume"` | `"structure"` | `"quality"` | `"lineage"`
 - `status`: optional `"healthy"` | `"attention"` | `"unhealthy"` | `"unknown"`
 - `domain_id`: optional string
 - `tag`: optional string
-- `limit`: integer `1..100` (default `50`)
+- `limit`: integer `1..200` (default `50`). Above 200 is `422 REQUEST_INVALID`
 - `offset`: integer `>= 0` (default `0`)
 
 Response `200`:
@@ -34,7 +34,7 @@ Response `200`:
 
 ## 4. `GET /entities/monitoring/{entity_id}`
 
-Query parameters: `window` (`"1h"` | `"24h"` | `"7d"`, default `"24h"`).
+Query parameters: `window` (`"1h"` (default) | `"24h"` | `"7d"`).
 Returns `404 ENTITY_NOT_FOUND` when the Entity does not exist or is not visible to the caller.
 
 Response `200`:
@@ -49,7 +49,7 @@ Response `200`:
 
 ## 5. `GET /entities/monitoring/mcp`
 
-Query parameters: `window` (`"1h"` | `"24h"` | `"7d"`, default `"24h"`).
+Query parameters: `window` (`"1h"` (default) | `"24h"` | `"7d"`).
 
 Response `200`:
 
@@ -69,14 +69,15 @@ Requires `entity:access_manage`.
 
 Query parameters:
 
-- `window`: `"1h"` | `"24h"` (default) | `"7d"`
+- `window`: `"1h"` (default) | `"24h"` | `"7d"`. When `since` and `until` are both omitted, rows older than the window are excluded. When either `since` or `until` is present, `window` is ignored and the explicit interval is used (an omitted end stays open).
+- `since`, `until`: optional Instants
 - `entity_id`: optional string
 - `outcome`: optional `"ok"` | `"error"` | exact outcome code
-- `verb`: optional `"read"` | `"write"` | `"get"` | `"query"` | `"sql"` | `"schema"` | `"resolve"` | `"channel-read"` | `"channel-write"` | `"preview"`
+- `verb`: optional `"schema"` | `"dictionary-codes"` | `"get"` | `"query"` | `"create"` | `"create-many"` | `"update"` | `"delete"` | `"update-where"` | `"delete-where"` | `"upsert"` | `"resolve"` | `"sql"` | `"preview"` | `"channel-read"` | `"channel-write"` | `"read"` | `"write"`. Any other value is `422 REQUEST_INVALID`
 - `user_id`: optional string
 - `pat_id`: optional string
 - `request_id`: optional string
-- `limit`: integer `1..100` (default `50`)
+- `limit`: integer `1..200` (default `50`). Above 200 is `422 REQUEST_INVALID`
 - `offset`: integer `>= 0` (default `0`)
 
 Response `200`: `{ total, limit, offset, items: EntityAccessLogSummary[] }`.

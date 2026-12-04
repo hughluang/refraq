@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from backend.admin.deps import (
     get_actor_token_id,
     get_current_user,
+    require_any_permission,
     require_permission,
     resolve_user_permissions,
 )
@@ -39,6 +40,8 @@ from backend.entity.schemas.entities import (
     BusinessEntityListResponse,
     BusinessEntityOut,
     BusinessEntityResponse,
+    EntitySummaryListResponse,
+    EntitySummaryOut,
     ChangeLogEntryOut,
     ChangeLogPageOut,
     ChangeLogSideOut,
@@ -69,9 +72,11 @@ from backend.entity.service import (
     deprecate_entity,
     entity_facets,
     get_entity,
+    get_entity_summary,
     get_version,
     live_change_log,
     list_entities,
+    list_entity_summaries,
     list_versions,
     open_version,
     patch_entity,
@@ -250,6 +255,34 @@ def http_set_entity_title_attribute(
         user=user,
     )
     return BusinessEntityResponse(entity=BusinessEntityOut.model_validate(payload))
+
+
+@router.get("/entities/summaries", response_model=EntitySummaryListResponse)
+def http_list_entity_summaries(
+    page: PageParams = Depends(page_params(ENTITY_LIST)),
+    user: UserRecord = Depends(
+        require_any_permission("entity:read", "entity:data_read", "entity:access_manage")
+    ),
+) -> EntitySummaryListResponse:
+    items, total = list_entity_summaries(
+        user=user, limit=page.limit, offset=page.offset
+    )
+    return EntitySummaryListResponse(
+        items=[EntitySummaryOut.model_validate(item) for item in items],
+        total=total,
+        limit=page.limit,
+        offset=page.offset,
+    )
+
+
+@router.get("/entities/{entity_id}/summary", response_model=EntitySummaryOut)
+def http_get_entity_summary(
+    entity_id: str,
+    user: UserRecord = Depends(
+        require_any_permission("entity:read", "entity:data_read", "entity:access_manage")
+    ),
+) -> EntitySummaryOut:
+    return EntitySummaryOut.model_validate(get_entity_summary(entity_id, user=user))
 
 
 @router.get("/entities/{entity_id}", response_model=BusinessEntityResponse)

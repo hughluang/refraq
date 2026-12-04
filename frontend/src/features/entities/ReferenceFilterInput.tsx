@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { queryDataRows } from "@/features/entities/accessApi";
 import type { DataAttribute } from "@/features/entities/accessTypes";
+import type { DataSchemaBody } from "@/features/entities/accessLogic";
 import type { DataFilter } from "@/features/entities/entityDataQuery";
 
 type Option = {
@@ -21,6 +22,7 @@ type Props = {
   submit: () => void;
   compact?: boolean;
   disabled?: boolean;
+  narrow?: DataSchemaBody;
 };
 
 export function ReferenceFilterInput({
@@ -31,6 +33,7 @@ export function ReferenceFilterInput({
   submit,
   compact,
   disabled,
+  narrow,
 }: Props) {
   const t = useTranslate();
   const combobox = useCombobox({
@@ -79,6 +82,7 @@ export function ReferenceFilterInput({
         filters,
         limit: 20,
         include_total: false,
+        ...narrow,
       })
         .then((res) => {
           if (requestId.current !== id) return;
@@ -107,7 +111,7 @@ export function ReferenceFilterInput({
     }, 200);
 
     return () => window.clearTimeout(timer);
-  }, [bk, disabled, focused, isIntegerKey, targetTable, titleAttr, value]);
+  }, [bk, disabled, focused, isIntegerKey, narrow, targetTable, titleAttr, value]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Enter" && !event.nativeEvent.isComposing) {

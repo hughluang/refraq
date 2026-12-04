@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backend.admin.permissions import Permission, permissions_include
+from backend.admin.permissions import Permission, requirement_satisfied
+
+PermissionRequirement = Permission | tuple[Permission, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,12 +30,12 @@ class ModuleRoutes:
 
 @dataclass(frozen=True, slots=True)
 class ModuleActions:
-    list: Permission
-    create: Permission | None = None
-    edit: Permission | None = None
-    delete: Permission | None = None
-    show: Permission | None = None
-    sample: Permission | None = None
+    list: PermissionRequirement
+    create: PermissionRequirement | None = None
+    edit: PermissionRequirement | None = None
+    delete: PermissionRequirement | None = None
+    show: PermissionRequirement | None = None
+    sample: PermissionRequirement | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,11 +237,11 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
             ),
         ),
         actions=ModuleActions(
-            list="sources:read",
+            list=("sources:read", "sources:access_manage"),
             create="sources:write",
             edit="sources:write",
             delete="sources:write",
-            show="sources:read",
+            show=("sources:read", "sources:access_manage"),
         ),
         group_order=25,
         module_order=10,
@@ -313,11 +315,11 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
             show="/console/entities/:id",
         ),
         actions=ModuleActions(
-            list="entity:read",
+            list=("entity:read", "entity:data_read", "entity:access_manage"),
             create="entity:write",
             edit="entity:write",
             delete="entity:write",
-            show="entity:read",
+            show=("entity:read", "entity:data_read", "entity:access_manage"),
         ),
         group_order=26,
         module_order=10,
@@ -355,8 +357,8 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
             show="/console/entity-monitoring/:id",
         ),
         actions=ModuleActions(
-            list="entity:read",
-            show="entity:read",
+            list=("entity:read", "entity:access_manage", "entity:data_read"),
+            show=("entity:read", "entity:access_manage", "entity:data_read"),
         ),
         group_order=26,
         module_order=22,
@@ -490,7 +492,7 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         ),
         actions=ModuleActions(
             list="host:read",
-            show="metadata:read",
+            show=("metadata:read", "host:read"),
         ),
         group_order=27,
         module_order=35,
@@ -706,7 +708,7 @@ def build_navigation(permissions: list[str] | tuple[str, ...]) -> list[Navigatio
         module
         for module in CONSOLE_MODULE_CATALOG
         if module.routes.list is not None
-        and permissions_include(permissions, module.actions.list)
+        and requirement_satisfied(permissions, module.actions.list)
     ]
     buckets: dict[str, list[ConsoleModuleSeed]] = {}
     for module in visible:

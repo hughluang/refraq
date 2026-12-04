@@ -17,6 +17,7 @@ import { useTranslate } from "@refinedev/core";
 import { FilterIcon, SearchIcon } from "@/components/icons";
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 
+import type { DataSchemaBody } from "./accessLogic";
 import type { DataAttribute, DataSchema } from "./accessTypes";
 import { attributeDisplayLabel, attributeTitle } from "./entityPresentation";
 import {
@@ -86,8 +87,9 @@ type ScalarProps = {
 function ValueInput({
   field,
   op,
+  narrow,
   ...props
-}: ScalarProps & { field: DataAttribute; op?: string }) {
+}: ScalarProps & { field: DataAttribute; op?: string; narrow?: DataSchemaBody }) {
   const t = useTranslate();
   const { label, value, onChange, submit, compact, disabled } = props;
   const domain = op ? getFilterOperatorMeta(op).valueDomain : "field";
@@ -139,7 +141,7 @@ function ValueInput({
     field.target?.table_name &&
     field.target?.business_key
   ) {
-    return <ReferenceFilterInput field={field} {...props} />;
+    return <ReferenceFilterInput field={field} narrow={narrow} {...props} />;
   }
   return (
     <TextInput
@@ -170,6 +172,7 @@ type Props = {
   disabled?: boolean;
   columnAction?: ReactNode;
   actions?: ReactNode;
+  narrow?: DataSchemaBody;
 };
 
 type EditorTarget =
@@ -183,6 +186,7 @@ export function EntityDataQueryControls({
   disabled = false,
   columnAction,
   actions,
+  narrow,
 }: Props) {
   const t = useTranslate();
   const editorId = useId();
@@ -307,6 +311,7 @@ export function EntityDataQueryControls({
               <ValueInput
                 field={quickAttribute}
                 label={quickLabel}
+                narrow={narrow}
                 compact
                 disabled={disabled}
                 value={quickValue}
@@ -525,6 +530,7 @@ export function EntityDataQueryControls({
                   <ValueInput
                     field={field}
                     op={draft.op}
+                    narrow={narrow}
                     value={value}
                     label={
                       draftMeta.arity === "range"

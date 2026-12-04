@@ -118,6 +118,20 @@ describe("evaluateCan", () => {
     ).toEqual({ can: true });
   });
 
+  it("grants entity pages to a data reader or an access manager", () => {
+    for (const resource of ["entities", "entity-monitoring"] as const) {
+      expect(
+        evaluateCan(CATALOG, ["entity:data_read"], resource, "list"),
+      ).toEqual({ can: true });
+      expect(
+        evaluateCan(CATALOG, ["entity:access_manage"], resource, "show"),
+      ).toEqual({ can: true });
+    }
+    expect(
+      evaluateCan(CATALOG, ["entity:data_read"], "entities", "edit"),
+    ).toEqual({ can: false, reason: "entity:write" });
+  });
+
   it("grants catalog sample with catalog:sample", () => {
     expect(
       evaluateCan(CATALOG, ["catalog:sample"], "catalog", "sample"),

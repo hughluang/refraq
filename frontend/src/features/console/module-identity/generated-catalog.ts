@@ -217,11 +217,17 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       ]
     },
     "actions": {
-      "list": "sources:read",
+      "list": [
+        "sources:read",
+        "sources:access_manage"
+      ],
       "create": "sources:write",
       "edit": "sources:write",
       "delete": "sources:write",
-      "show": "sources:read",
+      "show": [
+        "sources:read",
+        "sources:access_manage"
+      ],
       "sample": null
     }
   },
@@ -297,11 +303,19 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "entity:read",
+      "list": [
+        "entity:read",
+        "entity:data_read",
+        "entity:access_manage"
+      ],
       "create": "entity:write",
       "edit": "entity:write",
       "delete": "entity:write",
-      "show": "entity:read",
+      "show": [
+        "entity:read",
+        "entity:data_read",
+        "entity:access_manage"
+      ],
       "sample": null
     }
   },
@@ -337,11 +351,19 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "entity:read",
+      "list": [
+        "entity:read",
+        "entity:access_manage",
+        "entity:data_read"
+      ],
       "create": null,
       "edit": null,
       "delete": null,
-      "show": "entity:read",
+      "show": [
+        "entity:read",
+        "entity:access_manage",
+        "entity:data_read"
+      ],
       "sample": null
     }
   },
@@ -506,7 +528,10 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "create": null,
       "edit": null,
       "delete": null,
-      "show": "metadata:read",
+      "show": [
+        "metadata:read",
+        "host:read"
+      ],
       "sample": null
     }
   },

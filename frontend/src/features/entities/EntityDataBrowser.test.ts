@@ -343,8 +343,9 @@ describe("EntityDataBrowser", () => {
   });
 
   it("shows the narrow-rejected copy for an identity the caller does not hold", async () => {
+    window.history.replaceState(null, "", "/console/entities/material?tab=data&dataView=role");
     vi.mocked(loadDataSchema).mockRejectedValue(
-      new ApiError(422, "ENTITY_ACCESS_INVALID", "narrow group is not an identity of the subject"),
+      new ApiError(422, "REQUEST_INVALID", "narrow role is not an identity of the subject"),
     );
     renderBrowser();
 
@@ -352,7 +353,7 @@ describe("EntityDataBrowser", () => {
     expect(await screen.findAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert").textContent).toContain("entities.data.narrowRejected");
     expect(screen.getByRole("table").querySelector("[role='alert']")).toBeNull();
-    expect(screen.queryByText("narrow group is not an identity of the subject")).toBeNull();
+    expect(screen.queryByText("narrow role is not an identity of the subject")).toBeNull();
   });
 
   it("shows an empty status row under the columns", async () => {

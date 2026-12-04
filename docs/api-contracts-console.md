@@ -220,13 +220,13 @@ Purpose: return the full seeded Console Module Identity catalog (Foundation, met
 | `identity-providers` | `admin` | `plug` | `/console/identity-providers` | `identity_providers:read` | create/edit/delete/test → `identity_providers:write` |
 | `tokens` | `admin` (identity only; **not** in navigation) | `key` | `null` (UI in Account Center) | `tokens:read` | create/edit/delete → `tokens:write`; see `docs/business-account.md` |
 | `account` | `workbench` (identity only; **not** in navigation) | `user-circle` | `null` | `console:access` | show `/console/account` → `console:access`; see `docs/business-account.md` |
-| `sources` | `metadata` | `database` | `/console/sources` | `sources:read` | create `/console/sources/new`, edit `/console/sources/:id/edit`, and delete → `sources:write`; show `/console/sources/:id` → `sources:read`; diffs are a tab on show (`record` default, `?tab=diffs`); aliases `/console/sources/:id/structure-diffs` and `/console/sources/:id/structure-diffs/:diffId` reuse show |
+| `sources` | `metadata` | `database` | `/console/sources` | `sources:read` or `sources:access_manage` | create `/console/sources/new`, edit `/console/sources/:id/edit`, and delete → `sources:write`; show `/console/sources/:id` admits the same keys as list; diffs are a tab on show (`record` default, `?tab=diffs`); aliases `/console/sources/:id/structure-diffs` and `/console/sources/:id/structure-diffs/:diffId` reuse show |
 | `catalog` | `metadata` | `table` | `/console/catalog` | `metadata:read` | edit → `metadata:write`; show → `metadata:read`; sample → `catalog:sample` (no route); show route `/console/catalog/:id` |
 | `type-mappings` | `metadata` | `arrows-exchange` | `/console/type-mappings` | `metadata:read` | edit → `metadata:write` (no create/delete) |
 | `domains` | `domain` | `stack-2` | `/console/domains` | `domain:read` | create/edit/delete → `domain:write` (no create/edit routes); show `/console/domains/:id` → `domain:read` |
-| `entities` | `entity` | `box` | `/console/entities` | `entity:read` | create/edit/delete → `entity:write`; create `/console/entities/new`; edit `/console/entities/:id/edit`; show `/console/entities/:id` → `entity:read` |
+| `entities` | `entity` | `box` | `/console/entities` | `entity:read` or `entity:data_read` or `entity:access_manage` | create/edit/delete → `entity:write`; create `/console/entities/new`; edit `/console/entities/:id/edit`; show `/console/entities/:id` admits the same keys as list |
 | `dictionaries` | `entity` | `book` | `/console/dictionaries` | `entity:read` | create/edit/delete → `entity:write`; create `/console/dictionaries/new`; edit `/console/dictionaries/:id/edit`; show `/console/dictionaries/:id` → `entity:read` |
-| `entity-monitoring` | `entity` | `activity` | `/console/entity-monitoring` | `entity:read` | show `/console/entity-monitoring/:id` → `entity:read` |
+| `entity-monitoring` | `entity` | `activity` | `/console/entity-monitoring` | `entity:read` or `entity:access_manage` or `entity:data_read` | show `/console/entity-monitoring/:id` admits the same keys as list |
 | `tags` | `tags` | `tag` | `/console/tags` | `tag:read` | create/edit/delete → `tag:write`; create `/console/tags/new`; edit `/console/tags/:id/edit`; show `/console/tags/:id` → `tag:read` |
 | `channels` | `channel` | `route` | `/console/channels` | `channel:read` | create/edit/delete → `channel:write`; create `/console/channels/new`; edit `/console/channels/:id/edit`; show `/console/channels/:id` → `channel:read`; alias show `/console/channels/:id/runs/:jobId` |
 | `channel-variables` | `channel` | `variable` | `/console/channel-variables` | `channel:read` | delete → `channel:write` |
@@ -243,7 +243,7 @@ Purpose: return the full seeded Console Module Identity catalog (Foundation, met
 | `http-accounts` | `settings` | `world` | `/console/http-accounts` | `http_account:read` | create/edit/delete → `http_account:write`; create `/console/http-accounts/new`; edit `/console/http-accounts/:id/edit`; show `/console/http-accounts/:id` → `http_account:read` |
 | `inbound-credentials` | `settings` | `lock` | `/console/inbound-credentials` | `inbound_credential:read` | create/edit/delete → `inbound_credential:write`; create `/console/inbound-credentials/new`; edit `/console/inbound-credentials/:id/edit`; show `/console/inbound-credentials/:id` → `inbound_credential:read` |
 
-`sources` navigation uses `actions.list` `sources:read`. `GET /console/navigation` omits Sources when the Role lacks that key. The console page gate for the Source list and show routes, including the structure-diff aliases of show, also admits `sources:access_manage`. Create, edit, and delete stay `sources:write`. The structure-diff HTTP API still requires `metadata:read` on that Source (`docs/api-contracts-metadata.md` §3.1).
+An action value is one permission key or a list of keys. Navigation and the page gate admit the action when the caller holds any listed key. `GET /console/navigation` includes Sources when the Role holds `sources:read` or `sources:access_manage`. Create, edit, and delete stay `sources:write`. The structure-diff HTTP API still requires `metadata:read` on that Source (`docs/api-contracts-metadata.md` §3.1).
 
 ## 6. Console Home Dashboard (`GET / PUT / DELETE /console/dashboard` and `GET /console/dashboard/signals`)
 
@@ -281,4 +281,4 @@ Requires `host:read`.
 
 ## 8. Non-Goals
 
-- A navigation permission other than `actions.list`. Sources stays `sources:read` in the seed; the page-gate exception above is not a second seed key.
+- A navigation permission other than `actions.list`. When list admits more than one key, the seed stores that list; the page gate uses the same value.

@@ -55,6 +55,7 @@ from backend.entity.access.facts import (
     Person,
     SubjectAttrFact,
 )
+from backend.entity.access.scope import resolve_scope
 from backend.entity.access.jobs import (
     enqueue_view_job,
     failed_recently,
@@ -667,7 +668,7 @@ def preview(
     limit = resolve_limit(limit, maximum=page_limit_max)
     head, policy, compiled, revision = _decisions(entity_id)
     person = _person(user_id)
-    parsed_narrow = _narrow(person, narrow)
+    parsed_narrow = resolve_scope(person, narrow).narrow
     policy = replace(
         policy,
         subject_values={
@@ -831,26 +832,6 @@ def _person(user_id: str) -> Person:
     if user is None:
         raise EntityAccessInvalid(f"unknown user '{user_id}'")
     return Person(user_id=user.id, role_id=user.role_id, group_ids=user_group_ids(user.id))
-
-
-def _narrow(person: Person, raw: dict[str, Any] | None) -> Narrow | None:
-    if raw is None:
-        return None
-    kind = raw.get("type")
-    ident = raw.get("id")
-    if kind == "user":
-        if ident not in (None, person.user_id):
-            raise EntityAccessInvalid("narrow user id must be the preview subject")
-        return Narrow("user")
-    if kind == "role":
-        if not isinstance(ident, str) or ident != person.role_id:
-            raise EntityAccessInvalid("narrow role is not an identity of the subject")
-        return Narrow("role", ident)
-    if kind == "group":
-        if not isinstance(ident, str) or ident not in person.group_ids:
-            raise EntityAccessInvalid("narrow group is not an identity of the subject")
-        return Narrow("group", ident)
-    raise EntityAccessInvalid("narrow type must be user, role, or group")
 
 
 def view_ready(head: _Head, outcome: Outcome, revision: int) -> bool:

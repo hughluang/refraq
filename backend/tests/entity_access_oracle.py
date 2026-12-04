@@ -33,6 +33,7 @@ from backend.entity.access.compiler import (
 from backend.entity.access.context import KeyRing, SigningKey
 from backend.entity.access.dsl import eval_rule
 from backend.entity.access import service
+from backend.entity.access.scope import resolve_scope
 from backend.entity.access.errors import EntityAccessCombinationLimit
 from backend.entity.access.plan import load_policy
 from backend.entity.access.facts import AttrFact, GrantSpec, Narrow, Person, RestrictionSpec
@@ -296,7 +297,7 @@ def require_subject_view(
     policy = load_policy(head, revision)
     compiled = compile_policy(policy)
     person = service._person(user_id)
-    parsed = service._narrow(person, narrow)
+    parsed = resolve_scope(person, narrow).narrow
     outcome = subject_outcome(
         compiled, policy, person, action=action, narrow=parsed
     )

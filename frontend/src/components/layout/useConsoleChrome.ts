@@ -71,7 +71,15 @@ export function useNavOverlay(pathname: string) {
     return () => window.removeEventListener("keydown", onKey);
   }, [opened, close]);
 
-  return { opened, toggle, close, menuRef };
+  const onNavItemClick = useCallback(
+    (isCurrent: boolean) => {
+      if (!isCurrent || !openedRef.current) return;
+      close();
+    },
+    [close],
+  );
+
+  return { opened, toggle, close, menuRef, onNavItemClick };
 }
 
 export function usePageHeadingFocus(pathname: string) {

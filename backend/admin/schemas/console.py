@@ -39,12 +39,12 @@ class ModuleRoutesResponse(BaseModel):
 
 
 class ModuleActionsResponse(BaseModel):
-    list: str
-    create: str | None = None
-    edit: str | None = None
-    delete: str | None = None
-    show: str | None = None
-    sample: str | None = None
+    list: str | list[str]
+    create: str | list[str] | None = None
+    edit: str | list[str] | None = None
+    delete: str | list[str] | None = None
+    show: str | list[str] | None = None
+    sample: str | list[str] | None = None
 
 
 class ModuleIdentityResponse(BaseModel):

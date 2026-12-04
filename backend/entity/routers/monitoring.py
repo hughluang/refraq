@@ -14,8 +14,8 @@ from backend.admin.permissions import permissions_include
 from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
-from backend.core.pagination import PageBounds
-from backend.core.time import format_instant
+from backend.core.pagination import ENTITY_LIST, PageParams, page_params
+from backend.core.time import format_instant, utc_now
 from backend.entity.access.store import get_access_store
 from backend.entity.errors import EntityAccessLogNotFound
 from backend.entity.monitoring import (
@@ -25,7 +25,8 @@ from backend.entity.monitoring import (
     assess_fleet,
     viewer_for,
 )
-from backend.entity.monitoring.types import PillarName, PillarStatus, Window
+from backend.entity.monitoring.service import resolve_log_time_bounds
+from backend.entity.monitoring.types import AccessVerb, PillarName, PillarStatus, Window
 from backend.entity.schemas.monitoring import (
     EntityAccessLogDetailOut,
     EntityAccessLogItemOut,
@@ -39,8 +40,6 @@ from backend.entity.store import get_entity_store
 router = APIRouter(tags=["entity-monitoring"])
 
 _MONITOR_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
-_MONITOR_PAGE = PageBounds(default_limit=50, max_limit=200)
-_LOG_PAGE = PageBounds(default_limit=50, max_limit=200)
 
 
 def _require_monitoring_access(
@@ -60,11 +59,9 @@ def http_entity_monitoring_fleet(
     status: Annotated[PillarStatus | None, Query()] = None,
     domain_id: Annotated[str | None, Query()] = None,
     tag: Annotated[str | None, Query()] = None,
-    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    page: PageParams = Depends(page_params(ENTITY_LIST)),
     user: UserRecord = Depends(_require_monitoring_access),
 ) -> FleetMonitoringResponse:
-    lim = _MONITOR_PAGE.clamp(limit)
     viewer = viewer_for(user)
     result = assess_fleet(
         viewer,
@@ -75,8 +72,8 @@ def http_entity_monitoring_fleet(
             domain_id=domain_id,
             tag_id=tag,
         ),
-        limit=lim,
-        offset=offset,
+        limit=page.limit,
+        offset=page.offset,
         user=user,
     )
     return FleetMonitoringResponse.model_validate(asdict(result))
@@ -122,17 +119,17 @@ def _user_label_str(labels: dict[str, object], user_id: str | None) -> str | Non
 def http_list_entity_access_logs(
     entity_id: Annotated[str | None, Query()] = None,
     outcome: Annotated[str | None, Query()] = None,
-    verb: Annotated[str | None, Query()] = None,
+    verb: Annotated[AccessVerb | None, Query()] = None,
     request_id: Annotated[str | None, Query()] = None,
     user_id: Annotated[str | None, Query()] = None,
     pat_id: Annotated[str | None, Query()] = None,
+    window: Annotated[Window | None, Query()] = None,
     since: Annotated[datetime | None, Query()] = None,
     until: Annotated[datetime | None, Query()] = None,
-    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    page: PageParams = Depends(page_params(ENTITY_LIST)),
     _user: UserRecord = Depends(require_permission("entity:access_manage")),
 ) -> EntityAccessLogPageOut:
-    lim = _LOG_PAGE.clamp(limit)
+    since_bound, until_bound = resolve_log_time_bounds(window, since, until, utc_now())
     rows, total = get_access_store().list_logs(
         entity_id=entity_id,
         outcome=outcome,
@@ -140,10 +137,10 @@ def http_list_entity_access_logs(
         request_id=request_id,
         user_id=user_id,
         pat_id=pat_id,
-        since=since,
-        until=until,
-        limit=lim,
-        offset=offset,
+        since=since_bound,
+        until=until_bound,
+        limit=page.limit,
+        offset=page.offset,
     )
     ent_map = {e.id: e for e in get_entity_store().list_all_entities()}
     labels = user_labels([r.user_id for r in rows if r.user_id]) if rows else {}
@@ -168,8 +165,8 @@ def http_list_entity_access_logs(
             for r in rows
         ],
         total=total,
-        limit=lim,
-        offset=offset,
+        limit=page.limit,
+        offset=page.offset,
     )
 
 

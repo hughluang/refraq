@@ -354,6 +354,62 @@ def test_http_monitoring_and_access_logs_rbac() -> None:
     assert op_client.get("/entities/access-logs?window=24h").status_code == 403
     assert op_client.get("/entities/access-logs/log_http_1").status_code == 403
 
+    omitted = admin_client.get("/entities/monitoring")
+    assert omitted.status_code == 200, omitted.text
+    assert omitted.json()["window"] == "1h"
+    mcp = admin_client.get("/entities/monitoring/mcp")
+    assert mcp.status_code == 200, mcp.text
+    assert mcp.json()["window"] == "1h"
+    detail = admin_client.get(f"/entities/monitoring/{eid}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["window"] == "1h"
+
+    too_many = admin_client.get("/entities/monitoring?limit=201")
+    assert too_many.status_code == 422, too_many.text
+    assert too_many.json()["code"] == "REQUEST_INVALID"
+    logs_too_many = admin_client.get("/entities/access-logs?limit=201")
+    assert logs_too_many.status_code == 422, logs_too_many.text
+    assert logs_too_many.json()["code"] == "REQUEST_INVALID"
+
+    bad_verb = admin_client.get("/entities/access-logs?verb=not-a-verb")
+    assert bad_verb.status_code == 422, bad_verb.text
+    assert bad_verb.json()["code"] == "REQUEST_INVALID"
+
+    get_access_store().append_log(
+        AccessLogRecord(
+            id="log_http_old",
+            created_at=utc_now() - timedelta(days=3),
+            user_id=admin_id,
+            pat_id=None,
+            request_id="req_http_old",
+            entity_id=eid,
+            verb="read",
+            effective_grant_ids=["g1"],
+            narrowing=None,
+            view_name=None,
+            policy_revision=1,
+            row_count=1,
+            outcome_code=OUTCOME_OK,
+            preview_subject_user_id=None,
+            duration_ms=1,
+            sql_sha256=None,
+            statement_summary=None,
+        )
+    )
+    recent = admin_client.get("/entities/access-logs")
+    assert recent.status_code == 200, recent.text
+    recent_ids = {item["id"] for item in recent.json()["items"]}
+    assert "log_http_1" in recent_ids
+    assert "log_http_old" not in recent_ids
+    widened = admin_client.get("/entities/access-logs?window=7d")
+    assert "log_http_old" in {item["id"] for item in widened.json()["items"]}
+    explicit = admin_client.get(
+        "/entities/access-logs",
+        params={"since": (utc_now() - timedelta(days=4)).isoformat()},
+    )
+    assert explicit.status_code == 200, explicit.text
+    assert "log_http_old" in {item["id"] for item in explicit.json()["items"]}
+
 
 _LOG_T = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
 

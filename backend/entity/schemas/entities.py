@@ -17,6 +17,7 @@ from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
 from backend.entity.attribute_type import resolve
 from backend.entity.errors import EntityAttributeInvalid
+from backend.entity.lifecycle import EntityListStatus
 from backend.jobs.schemas.jobs import JobOut
 
 
@@ -301,6 +302,18 @@ class ClassificationOut(BaseModel):
 
 
 class BusinessEntityListResponse(OffsetPage[BusinessEntityOut]):
+    pass
+
+
+class EntitySummaryOut(BaseModel):
+    id: str
+    name: str
+    table_name: str
+    status: EntityListStatus
+    change_log_enabled: bool
+
+
+class EntitySummaryListResponse(OffsetPage[EntitySummaryOut]):
     pass
 
 

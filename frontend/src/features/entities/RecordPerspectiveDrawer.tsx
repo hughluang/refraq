@@ -542,8 +542,7 @@ export function RecordPerspectiveDrawer({
                                 entityId: refCell.targetEntityId,
                                 entityName: refCell.targetName,
                                 locator: { row_id: refCell.entry.row_id },
-                                narrow:
-                                  refCell.targetTable === rootTableName ? rootNarrow : {},
+                                narrow: rootNarrow,
                                 previewTitle: refCell.titleText,
                               })
                             }
@@ -572,8 +571,7 @@ export function RecordPerspectiveDrawer({
                                 locator: {
                                   business_key: rawVal as string | number | bigint,
                                 },
-                                narrow:
-                                  refCell.targetTable === rootTableName ? rootNarrow : {},
+                                narrow: rootNarrow,
                               })
                             }
                           >

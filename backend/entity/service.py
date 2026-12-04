@@ -36,6 +36,7 @@ from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
 from backend.entity.access.compiler import compile_decisions, subject_outcome
 from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.plan import load_head, load_policy
 from backend.entity.access.store import get_access_store
 from backend.entity.inbound import inbound_references_for
@@ -268,7 +269,8 @@ def _visible_inbound(entity_id: str, user: UserRecord | None) -> list[dict[str, 
     if not rows or user is None or _sees_every_definition(user):
         return rows
     visible = readable_entity_ids(
-        [row["entity_id"] for row in rows], person_of(user)
+        [row["entity_id"] for row in rows],
+        ReadScope(person=person_of(user), narrow=None),
     )
     return [row for row in rows if row["entity_id"] in visible]
 
@@ -316,6 +318,76 @@ def get_entity(entity_id: str, *, user: UserRecord | None = None) -> dict[str, A
             "retention_days": days,
         }
     return payload
+
+
+def _entity_summary(entity: BusinessEntityRecord) -> dict[str, Any]:
+    store = get_entity_store()
+    versions = store.list_all_versions(entity.id)
+    current = store.current_version(entity.id)
+    assert current is not None
+    return {
+        "id": entity.id,
+        "name": entity.name,
+        "table_name": entity.table_name,
+        "status": entity_list_status(entity, versions),
+        "change_log_enabled": bool(current.change_log_enabled),
+    }
+
+
+def get_entity_summary(entity_id: str, *, user: UserRecord) -> dict[str, Any]:
+    """One entity's shell. A caller who does not see every definition is checked
+    for this id only.
+    """
+    entity = get_entity_store().get_entity(entity_id)
+    if entity is None:
+        raise EntityNotFound()
+    if not _sees_every_definition(user):
+        visible = readable_entity_ids(
+            [entity.id],
+            ReadScope(person=person_of(user), narrow=None),
+        )
+        if entity.id not in set(visible):
+            raise EntityNotFound()
+    return _entity_summary(entity)
+
+
+def list_entity_summaries(
+    *,
+    user: UserRecord,
+    limit: int,
+    offset: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Paged shells. Definition managers page in SQL. A data reader sees serving
+    entities they can read, in one membership pass and without shape names.
+    """
+    store = get_entity_store()
+    if _sees_every_definition(user) or "entity:read" in _catalog_permissions(user):
+        subject_ids = None
+        if not _sees_every_definition(user):
+            subject_ids = _visible_ids(user, store.list_entity_ids())
+        records, total = store.list_entities(
+            q=None,
+            statuses=None,
+            subject_ids=subject_ids,
+            sort="name_asc",
+            limit=limit,
+            offset=offset,
+        )
+        return [_entity_summary(item) for item in records], total
+    candidates = store.list_entity_candidates(
+        q=None,
+        statuses=frozenset({"serving"}),
+        sort="name_asc",
+    )
+    readable = set(
+        readable_entity_ids(
+            [item.id for item in candidates],
+            ReadScope(person=person_of(user), narrow=None),
+        )
+    )
+    matched = [item for item in candidates if item.id in readable]
+    page = matched[offset : offset + limit]
+    return [_entity_summary(item) for item in page], len(matched)
 
 
 def change_log_tables(entity_id: str) -> list[ChangeLogTable]:
@@ -434,7 +506,8 @@ def list_entities(
             candidates = [item for item in candidates if item.id not in assigned]
         if candidates:
             visible = readable_entity_ids(
-                [entity.id for entity in candidates], person_of(user)
+                [entity.id for entity in candidates],
+                ReadScope(person=person_of(user), narrow=None),
             )
             candidates = [entity for entity in candidates if entity.id in visible]
         total = len(candidates)
@@ -470,7 +543,7 @@ def entity_facets(*, user: UserRecord | None = None) -> dict[str, Any]:
     if user is not None and not _sees_every_definition(user):
         all_ids = store.list_entity_ids()
         eids = (
-            sorted(readable_entity_ids(all_ids, person_of(user)))
+            sorted(readable_entity_ids(all_ids, ReadScope(person=person_of(user), narrow=None)))
             if all_ids
             else []
         )
@@ -1209,7 +1282,7 @@ def _collapse_ids(values: list[str]) -> list[str]:
 def _visible_ids(user: UserRecord, entity_ids: Sequence[str]) -> frozenset[str]:
     if _sees_every_definition(user):
         return frozenset(entity_ids)
-    return readable_entity_ids(entity_ids, person_of(user))
+    return readable_entity_ids(entity_ids, ReadScope(person=person_of(user), narrow=None))
 
 
 def _require_entity_subjects(user: UserRecord, entity_ids: list[str]) -> None:

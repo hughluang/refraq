@@ -333,8 +333,8 @@ The first successful publish of an Entity that has no published version creates 
 
 | Problem Code | HTTP status | When |
 | --- | --- | --- |
-| `REQUEST_INVALID` | 422 | Preview pagination or body structure is invalid; a limit above the effective maximum has `detail` `limit must be <= {effective_max}` |
-| `ENTITY_ACCESS_INVALID` | 422 | Ladder, profile, grant, restriction, rule, subject, or preview body breaks a rule; `detail` names it |
+| `REQUEST_INVALID` | 422 | Preview pagination or body structure is invalid; a limit above the effective maximum has `detail` `limit must be <= {effective_max}`. A `narrow` identity the subject does not hold is the same code (§5.6), on preview and on the data plane |
+| `ENTITY_ACCESS_INVALID` | 422 | Ladder, profile, grant, restriction, rule, subject, or preview body breaks a rule; `detail` names it. This is not the code for an unheld `narrow` identity |
 | `ENTITY_ACCESS_PROFILE_NOT_FOUND` | 404 | Unknown profile id on this Entity, or unknown copy source |
 | `ENTITY_ACCESS_GRANT_NOT_FOUND` | 404 | Unknown grant id on this Entity |
 | `ENTITY_ACCESS_RESTRICTION_NOT_FOUND` | 404 | Unknown restriction id on this Entity |

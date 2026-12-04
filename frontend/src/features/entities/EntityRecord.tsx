@@ -12,6 +12,8 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DisplayField } from "@/components/display/DisplayField";
+import { StatusBadge } from "@/components/display/StatusBadge";
+import { presentEntityStatus } from "@/components/display/statusTone";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
@@ -50,12 +52,14 @@ import {
   type EntityTagsControlHandle,
 } from "@/features/entities/EntityTagsControl";
 import { EntityTitleAttributeControl } from "@/features/entities/EntityTitleAttributeControl";
+import type { EntitySummary } from "@/features/entities/api";
 import {
   createEntity,
   deleteEntity,
   deprecateEntity,
   enqueueDropTable,
   getEntity,
+  getEntitySummary,
   getVersion,
   listVersions,
   openVersion,
@@ -141,30 +145,39 @@ export function EntityRecord(props: Props) {
     resource: ModuleId.entities,
     action: ModuleAction.edit,
   });
-  const { data: permissions } = usePermissions<string[]>({});
+  const { data: permissions, isLoading: permissionsLoading } =
+    usePermissions<string[]>({});
+  const held = Array.isArray(permissions) ? permissions : [];
+  const permissionsReady = !permissionsLoading && Array.isArray(permissions);
+  const canReadDefinition = held.includes("entity:read");
   const canDropTable =
     Array.isArray(permissions) && permissions.includes(DROP_TABLE_PERMISSION);
-  const canAccess =
-    Array.isArray(permissions) && permissions.includes(ACCESS_MANAGE_PERMISSION);
-  const canData =
-    Array.isArray(permissions) && permissions.includes(DATA_READ_PERMISSION);
+  const canAccess = held.includes(ACCESS_MANAGE_PERMISSION);
+  const canData = held.includes(DATA_READ_PERMISSION);
 
   const [entity, setEntity] = useState<BusinessEntity | null>(null);
-  const recordingOn = entity?.change_log_recording === true;
+  const [summary, setSummary] = useState<EntitySummary | null>(null);
+  const recordingOn =
+    entity != null
+      ? entity.change_log_recording === true
+      : summary?.change_log_enabled === true;
 
   const tabItems = useMemo(() => {
-    const items = [
-      { value: "overview" },
-      { value: "attributes" },
-      { value: "versions" },
-    ];
+    const items =
+      canReadDefinition || mode === "create"
+        ? [
+            { value: "overview" },
+            { value: "attributes" },
+            { value: "versions" },
+          ]
+        : [];
     if (mode !== "create" && canAccess) items.push({ value: "access" });
     if (mode !== "create" && canData) items.push({ value: "data" });
     if (mode !== "create" && canData && recordingOn) {
       items.push({ value: "change_log" });
     }
     return items;
-  }, [canAccess, canData, mode, recordingOn]);
+  }, [canAccess, canData, canReadDefinition, mode, recordingOn]);
   const consoleTab = useConsoleTab(tabItems);
   const tab = parseEntityDetailTab(consoleTab.value);
   const setTab = consoleTab.setTab;
@@ -258,11 +271,21 @@ export function EntityRecord(props: Props) {
   const loadGeneration = useRef(0);
 
   const load = useCallback(async () => {
-    if (!entityId) return;
+    if (!entityId || !permissionsReady) return;
     const generation = ++loadGeneration.current;
     setLoading(true);
     setLoadFailed(false);
     try {
+      if (!canReadDefinition) {
+        const loadedSummary = await getEntitySummary(entityId);
+        if (generation !== loadGeneration.current) return;
+        setSummary(loadedSummary);
+        setEntity(null);
+        setVersions([]);
+        setCurrent(null);
+        setLoading(false);
+        return;
+      }
       const [entityRes, versionsRes] = await Promise.all([
         getEntity(entityId),
         listVersions(entityId, { limit: 200 }),
@@ -277,6 +300,7 @@ export function EntityRecord(props: Props) {
         version = versionRes.version;
       }
       setEntity(loaded);
+      setSummary(null);
       setVersions(versionsRes.items);
       setCurrent(version);
       form.setValues({
@@ -293,11 +317,12 @@ export function EntityRecord(props: Props) {
       if (generation !== loadGeneration.current) return;
       setLoadFailed(true);
       setEntity(null);
+      setSummary(null);
       presentProblemNotification(t, err, { onRetry: () => void load() });
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [entityId]);
+  }, [canReadDefinition, entityId, permissionsReady]);
 
   const publishJobId = inflightReconcileJobId(current);
   const followedJobId = publishJobId ?? watchedJobId;
@@ -327,11 +352,24 @@ export function EntityRecord(props: Props) {
   }, [load, mode]);
 
   useEffect(() => {
-    if (mode !== "edit" || !entityId || !entity) return;
-    if (canAuthor(entity)) return;
+    if (mode === "create" || !permissionsReady || canReadDefinition) return;
+    if (tab === "data" || tab === "access" || tab === "change_log") return;
+    if (canData) setTab("data");
+    else if (canAccess) setTab("access");
+  }, [canAccess, canData, canReadDefinition, mode, permissionsReady, setTab, tab]);
+
+  useEffect(() => {
+    if (mode !== "edit" || !entityId) return;
+    if (entity) {
+      if (canAuthor(entity)) return;
+      suppressLeaveGuard();
+      replace(entityDetailHref(entityId, tab));
+      return;
+    }
+    if (!summary) return;
     suppressLeaveGuard();
     replace(entityDetailHref(entityId, tab));
-  }, [entity, entityId, mode, replace, tab]);
+  }, [entity, entityId, mode, replace, summary, tab]);
 
   useEffect(() => {
     if (!Array.isArray(permissions) || mode === "create") return;
@@ -478,7 +516,9 @@ export function EntityRecord(props: Props) {
     }
   };
 
-  if (mode !== "create" && loading && !entity) {
+  const shown = entity ?? summary;
+
+  if (mode !== "create" && loading && !shown) {
     return (
       <PageChrome
         title={t("entities.title")}
@@ -499,7 +539,7 @@ export function EntityRecord(props: Props) {
     );
   }
 
-  if (mode !== "create" && !entity) {
+  if (mode !== "create" && !shown) {
     return (
       <PageChrome
         title={t("entities.title")}
@@ -509,7 +549,10 @@ export function EntityRecord(props: Props) {
     );
   }
 
-  if (mode === "edit" && entity && !canAuthor(entity)) {
+  if (
+    mode === "edit" &&
+    ((entity != null && !canAuthor(entity)) || (summary != null && entity == null))
+  ) {
     return <PageChrome title={t("entities.edit.title")} status="loading" />;
   }
 
@@ -520,14 +563,16 @@ export function EntityRecord(props: Props) {
   const savedEmpty = (current?.attributes ?? []).length === 0;
   const published = entity?.current_version?.publish_status === "published";
   const recordTitle =
-    mode === "create" || !entity ? undefined : `${entity.name} · ${entity.table_name}`;
+    mode === "create" || shown == null
+      ? undefined
+      : `${shown.name} · ${shown.table_name}`;
   const title = recordTitle ? t("entities.title") : mode === "create"
     ? t("entities.create.title")
     : t("entities.edit.title");
 
   const header = entityRecordHeaderActions({
     mode,
-    canWrite: Boolean(canWrite?.can),
+    canWrite: Boolean(canWrite?.can) && (mode === "create" || entity != null),
     canAuthor: writable,
     publishing,
     deprecated,
@@ -856,11 +901,13 @@ export function EntityRecord(props: Props) {
           ) : null
         }
         data={
-          entity ? (
+          shown ? (
             <EntityDataBrowser
-              tableName={entity.table_name}
+              tableName={shown.table_name}
               physicalHidden={Boolean(
-                entity.ever_published && entity.current_version?.table_name == null
+                entity != null &&
+                  entity.ever_published &&
+                  entity.current_version?.table_name == null,
               )}
               active={tab === "data"}
             />
@@ -883,11 +930,17 @@ export function EntityRecord(props: Props) {
       recordTitle={recordTitle}
       fill={tab === "data"}
       recent={
-        recordTitle && entity
-          ? { moduleId: "entities", title: entity.name, href: entityRecordHref(mode, entity.id) }
+        recordTitle && shown
+          ? { moduleId: "entities", title: shown.name, href: entityRecordHref(mode, shown.id) }
           : undefined
       }
-      titleExtra={entity ? <EntityStatusBadge entity={entity} /> : undefined}
+      titleExtra={
+        entity ? (
+          <EntityStatusBadge entity={entity} />
+        ) : summary ? (
+          <StatusBadge {...presentEntityStatus(summary.status)} />
+        ) : undefined
+      }
       actions={headerActions}
       tabs={list}
     >

@@ -124,6 +124,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/features/entities/api", () => ({
   getEntity: vi.fn(),
+  getEntitySummary: vi.fn(),
   listVersions: vi.fn(),
   getVersion: vi.fn(),
   publishVersion: vi.fn(),
@@ -289,7 +290,7 @@ async function renderRecord(
 describe("change log tab", () => {
   beforeEach(() => {
     stubDomApis();
-    permissions.data = [];
+    permissions.data = ["entity:read"];
     writePermission.can = true;
     vi.clearAllMocks();
     vi.mocked(listEntityChangeLog).mockResolvedValue({
@@ -309,18 +310,18 @@ describe("change log tab", () => {
   });
 
   it("is absent unless recording is on and the operator can read data", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     await renderRecord(entity({ change_log_recording: false }));
     expect(screen.queryByRole("tab", { name: "Change log" })).toBeNull();
     cleanup();
 
-    permissions.data = [];
+    permissions.data = ["entity:read"];
     await renderRecord(entity({ change_log_recording: true }));
     expect(screen.queryByRole("tab", { name: "Change log" })).toBeNull();
   });
 
   it("stays on a published entity and on a draft that turns recording off", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     await renderRecord(entity());
     expect(screen.getByRole("tab", { name: "Change log" })).toBeTruthy();
     cleanup();
@@ -369,7 +370,7 @@ describe("change log tab", () => {
   });
 
   it("lists the newest page and asks for the continuation cursor", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     const newer = entry({
       sequence: 60,
       before: side("unavailable", { row_id: 99, sku: "HIDDEN" }),
@@ -413,7 +414,7 @@ describe("change log tab", () => {
   });
 
   it("sends combined filters and shows one entry's physical images", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     const userRow = entry({ sequence: 8, subject_label: "Ada", subject: "user_ada" });
     const missing = entry({
       sequence: 7,
@@ -511,7 +512,7 @@ describe("change log tab", () => {
   });
 
   it("shows a json value as JSON text", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     const row = entry({ sequence: 9 });
     vi.mocked(listEntityChangeLog).mockResolvedValue({
       items: [row],
@@ -554,7 +555,7 @@ describe("change log tab", () => {
   });
 
   it("keeps the tab when the log is empty", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     await renderRecord(entity());
     fireEvent.click(screen.getByRole("tab", { name: "Change log" }));
     expect(await screen.findByText("No changes recorded.")).toBeTruthy();
@@ -562,7 +563,7 @@ describe("change log tab", () => {
   });
 
   it("keeps older on an empty continuation and does not call that the end", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     vi.mocked(listEntityChangeLog).mockResolvedValue({
       items: [],
       limit: 50,
@@ -575,7 +576,7 @@ describe("change log tab", () => {
   });
 
   it("does not call a later exhausted page empty history", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     vi.mocked(listEntityChangeLog).mockImplementation(async (_entityId, query) => {
       if (query?.cursor === "cursor-last") {
         return { items: [], limit: 50, next_cursor: null };
@@ -599,7 +600,7 @@ describe("change log tab", () => {
   });
 
   it("shows the problem for a rejected cursor and does not retry", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     vi.mocked(listEntityChangeLog).mockImplementation(async (_entityId, query) => {
       if (query?.cursor === "cursor-bad") {
         throw new ApiError(422, "REQUEST_INVALID", "Request validation failed");
@@ -627,7 +628,7 @@ describe("change log tab", () => {
   });
 
   it("reads the first page when the same tab opens another entity", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     const cursor = "cursor-from-ent_1";
     vi.mocked(listEntityChangeLog).mockImplementation(async (id, query) => {
       if (id === "ent_2" && query?.cursor) {
@@ -690,7 +691,7 @@ describe("change log tab", () => {
   });
 
   it("keeps the filter draft after the page unmounts and drops the continuation", async () => {
-    permissions.data = ["entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read"];
     const cursor = "cursor-from-ent_1";
     vi.mocked(listEntityChangeLog).mockImplementation(async (id, query) => {
       if (query?.cursor) {

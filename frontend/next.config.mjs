@@ -10,6 +10,9 @@ const nextConfig = {
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   experimental: {
     useTypeScriptCli: true,
+    // Next 16 turns this on by default. On this machine the dev cache grows
+    // to many gigabytes and its compaction writes starve Postgres WAL reads.
+    turbopackFileSystemCacheForDev: false,
   },
   async rewrites() {
     return [

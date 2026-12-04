@@ -64,7 +64,7 @@ vi.mock("@refinedev/core", () => ({
   },
   useNotification: () => ({ open: vi.fn() }),
   useCan: () => ({ data: { can: writePermission.can } }),
-  usePermissions: () => ({ data: [] }),
+  usePermissions: () => ({ data: ["entity:read"] }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -87,6 +87,7 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/features/entities/api", () => ({
   getEntity: vi.fn(),
+  getEntitySummary: vi.fn(),
   listVersions: vi.fn(),
   getVersion: vi.fn(),
   publishVersion: vi.fn(),

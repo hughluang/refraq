@@ -300,7 +300,7 @@ export function EntityDataResults({
                               entityId: refCell.targetEntityId,
                               entityName: refCell.targetName,
                               locator: { row_id: refCell.entry.row_id },
-                              narrow: refCell.targetTable === tableName ? narrow : {},
+                              narrow,
                               previewTitle: refCell.titleText,
                             },
                             event.currentTarget,
@@ -334,7 +334,7 @@ export function EntityDataResults({
                               entityId: refCell.targetEntityId,
                               entityName: refCell.targetName,
                               locator: { business_key: rawVal as string | number | bigint },
-                              narrow: refCell.targetTable === tableName ? narrow : {},
+                              narrow,
                             },
                             event.currentTarget,
                           )

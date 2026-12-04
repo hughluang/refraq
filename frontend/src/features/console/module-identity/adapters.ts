@@ -6,6 +6,7 @@ import {
 import type {
   MatchedModuleAction,
   ModuleIdentity,
+  PermissionRequirement,
 } from "@/features/console/module-identity/types";
 
 export type CanEvaluateResult = {
@@ -30,7 +31,7 @@ export function isAccessEvaluationPending(
 function actionPermission(
   module: ModuleIdentity,
   action: string,
-): string | null | undefined {
+): PermissionRequirement | null | undefined {
   const { actions } = module;
   if (action === "list") return actions.list;
   if (action === "create") return actions.create;
@@ -75,40 +76,13 @@ export function evaluateCan(
 
   const required = actionPermission(module, action);
   if (required == null) return { can: false, reason: "unsupported_action" };
-
-  // evaluateCan has no general OR slot. Each helper admits one extra key;
-  // the catalog key stays on the generic check below. Source list/show also
-  // admits sources:access_manage. Metadata service health also admits host:read.
-  if (allowsSourcePage(resource, action, required, permissions)) {
-    return { can: true };
-  }
-  if (allowsMetadataServicePage(resource, action, permissions)) {
-    return { can: true };
-  }
-
-  return permissions.includes(required)
-    ? { can: true }
-    : { can: false, reason: required };
+  const keys = requirementKeys(required);
+  if (keys.some((key) => permissions.includes(key))) return { can: true };
+  return { can: false, reason: keys[0] };
 }
 
-function allowsMetadataServicePage(
-  resource: string,
-  action: string,
-  permissions: readonly string[],
-): boolean {
-  if (resource !== "services" || action !== "show") return false;
-  return permissions.includes("host:read");
-}
-
-function allowsSourcePage(
-  resource: string,
-  action: string,
-  required: string,
-  permissions: readonly string[],
-): boolean {
-  if (resource !== "sources" || required !== "sources:read") return false;
-  if (action !== "list" && action !== "show") return false;
-  return permissions.includes("sources:access_manage");
+function requirementKeys(required: PermissionRequirement): readonly string[] {
+  return typeof required === "string" ? [required] : required;
 }
 
 export function matchPath(

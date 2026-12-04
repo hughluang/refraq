@@ -27,6 +27,8 @@ from backend.admin.user_store import (  # noqa: E402
 
 EXPECTED_ICONS = {
     "dashboard": "layout-dashboard",
+    "mirrors": "database",
+    "oauth-clients": "key",
     "users": "users",
     "user-groups": "users-group",
     "subject-attributes": "id-badge",
@@ -47,6 +49,7 @@ EXPECTED_ICONS = {
     "jobs": "list-check",
     "schedules": "clock",
     "host": "chart-bar",
+    "services": "activity",
     "settings": "settings",
     "branding": "palette",
     "webhooks": "webhook",
@@ -59,6 +62,28 @@ EXPECTED_ICONS = {
 }
 
 EXPECTED_IDENTITIES = {
+    "mirrors": {
+        "label_key": "mirrors.title",
+        "routes": {
+            "list": "/console/mirrors",
+            "create": None,
+            "edit": None,
+            "show": "/console/mirrors/:id",
+            "aliases": [
+                {"path": "/console/mirrors/diagnostics", "action": "list"},
+                {"path": "/console/mirrors/inventory", "action": "list"},
+                {"path": "/console/mirrors/setup", "action": "list"},
+            ],
+        },
+        "actions": {
+            "list": "mirror:read",
+            "create": None,
+            "edit": "mirror:write",
+            "delete": "mirror:write",
+            "show": "mirror:read",
+            "sample": None,
+        },
+    },
     "dashboard": {
         "label_key": "layout.nav.home",
         "routes": {"list": "/console", "create": None, "edit": None, "show": None, "aliases": []},
@@ -129,9 +154,9 @@ EXPECTED_IDENTITIES = {
         "label_key": "identityProviders.title",
         "routes": {
             "list": "/console/identity-providers",
-            "create": None,
-            "edit": None,
-            "show": None,
+            "create": "/console/identity-providers/new",
+            "edit": "/console/identity-providers/:id/edit",
+            "show": "/console/identity-providers/:id",
             "aliases": [],
         },
         "actions": {
@@ -139,7 +164,25 @@ EXPECTED_IDENTITIES = {
             "create": "identity_providers:write",
             "edit": "identity_providers:write",
             "delete": "identity_providers:write",
-            "show": None,
+            "show": "identity_providers:read",
+            "sample": None,
+        },
+    },
+    "oauth-clients": {
+        "label_key": "oauthClients.title",
+        "routes": {
+            "list": "/console/oauth-clients",
+            "create": "/console/oauth-clients/new",
+            "edit": "/console/oauth-clients/:id/edit",
+            "show": "/console/oauth-clients/:id",
+            "aliases": [],
+        },
+        "actions": {
+            "list": "oauth_client:read",
+            "create": "oauth_client:write",
+            "edit": "oauth_client:write",
+            "delete": "oauth_client:write",
+            "show": "oauth_client:read",
             "sample": None,
         },
     },
@@ -192,11 +235,11 @@ EXPECTED_IDENTITIES = {
             ],
         },
         "actions": {
-            "list": "sources:read",
+            "list": ["sources:read", "sources:access_manage"],
             "create": "sources:write",
             "edit": "sources:write",
             "delete": "sources:write",
-            "show": "sources:read",
+            "show": ["sources:read", "sources:access_manage"],
             "sample": None,
         },
     },
@@ -264,11 +307,11 @@ EXPECTED_IDENTITIES = {
             "aliases": [],
         },
         "actions": {
-            "list": "entity:read",
+            "list": ["entity:read", "entity:data_read", "entity:access_manage"],
             "create": "entity:write",
             "edit": "entity:write",
             "delete": "entity:write",
-            "show": "entity:read",
+            "show": ["entity:read", "entity:data_read", "entity:access_manage"],
             "sample": None,
         },
     },
@@ -300,11 +343,11 @@ EXPECTED_IDENTITIES = {
             "aliases": [],
         },
         "actions": {
-            "list": "entity:read",
+            "list": ["entity:read", "entity:access_manage", "entity:data_read"],
             "create": None,
             "edit": None,
             "delete": None,
-            "show": "entity:read",
+            "show": ["entity:read", "entity:access_manage", "entity:data_read"],
             "sample": None,
         },
     },
@@ -447,7 +490,7 @@ EXPECTED_IDENTITIES = {
             "create": None,
             "edit": None,
             "delete": None,
-            "show": "metadata:read",
+            "show": ["metadata:read", "host:read"],
             "sample": None,
         },
     },
@@ -458,7 +501,9 @@ EXPECTED_IDENTITIES = {
             "create": None,
             "edit": None,
             "show": None,
-            "aliases": [],
+            "aliases": [
+                {"path": "/console/settings/notification-channel", "action": "list"},
+            ],
         },
         "actions": {
             "list": "settings:read",

@@ -251,3 +251,105 @@ def test_resolve_references_fail_open_on_pending_target(
 
     assert result["locators"]["available"] is False
     assert result["locators"]["resolved"] == []
+
+
+def test_unheld_narrow_is_request_invalid(client: TestClient) -> None:
+    target_id, _source_id = _make_target_and_source(client)
+    schema = client.post(
+        "/entities/items/schema",
+        json={"narrow": {"type": "role", "id": "role_missing"}},
+    )
+    assert schema.status_code == 422, schema.text
+    assert schema.json()["code"] == "REQUEST_INVALID"
+
+    extra = client.post(
+        "/entities/items/schema",
+        json={"narrow": {"type": "role", "id": "role_missing", "extra": True}},
+    )
+    assert extra.status_code == 422, extra.text
+    assert extra.json()["code"] == "REQUEST_INVALID"
+
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    preview = client.post(
+        f"/entities/{target_id}/access/preview",
+        json={
+            "subject": {"type": "user", "id": admin.id},
+            "narrow": {"type": "role", "id": "role_missing"},
+        },
+    )
+    assert preview.status_code == 422, preview.text
+    assert preview.json()["code"] == "REQUEST_INVALID"
+
+
+def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
+    from backend.admin.roles import create_role
+    from backend.entity.access.service import create_grant, list_profiles
+    from backend.entity.access.views import rebuild_entity_views
+    from backend.entity.data.service import schema_for
+
+    target_id, source_id = _make_target_and_source(client)
+    role = create_role(
+        get_role_store(),
+        key="viewer",
+        name="Viewer",
+        permissions=["entity:data_read"],
+    )
+    reader = get_user_store().create_user(
+        account="reader",
+        display_name="Reader",
+        password_hash=hash_password("secret"),
+        role_id=role.id,
+        status="active",
+    )
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+
+    def grant(entity_id: str, subject: dict[str, str]) -> None:
+        profiles = list_profiles(entity_id)["profiles"]
+        profile_id = next(item["id"] for item in profiles if item["key"] == "all_clear")
+        create_grant(
+            entity_id,
+            subject=subject,
+            profile_id=profile_id,
+            row_rule=None,
+            actions=["read"],
+            status="active",
+            valid_until=None,
+            actor_user_id=admin.id,
+            actor_token_id=None,
+        )
+        rebuild_entity_views(entity_id)
+
+    grant(source_id, {"type": "user", "id": reader.id})
+    grant(target_id, {"type": "user", "id": reader.id})
+    grant(source_id, {"type": "role", "id": role.id})
+
+    plain = schema_for("items", {}, reader)
+    primary = next(attr for attr in plain["attributes"] if attr["name"] == "primary_loc")
+    assert primary["target"]["entity_id"] == target_id
+
+    narrowed = schema_for(
+        "items",
+        {"narrow": {"type": "role", "id": role.id}},
+        reader,
+    )
+    hidden = next(attr for attr in narrowed["attributes"] if attr["name"] == "primary_loc")
+    assert hidden["target"] is None
+
+    access = begin_data(
+        "items",
+        reader,
+        {"narrow": {"type": "role", "id": role.id}},
+        action="read",
+        for_write=False,
+    )
+    with patch(
+        "backend.entity.data.references.data_sql.query_in_rows",
+        side_effect=AssertionError("cross-entity query"),
+    ):
+        resolved = resolve_references_for_rows(
+            access,
+            [{"row_id": 1, "sku": "SKU-1", "primary_loc": "LOC-1", "__withheld": []}],
+        )
+    assert "locators" not in resolved

@@ -32,10 +32,11 @@ from backend.entity.access.errors import (
     EntityAccessWriteDenied,
 )
 from backend.entity.access.facts import GrantSpec, Narrow, Person
+from backend.entity.access.scope import ReadScope, resolve_scope
 from backend.entity.ids import new_access_log_id
 from backend.entity.access.plan import Head, load_head, load_policy
 from backend.entity.access.records import AccessLogRecord
-from backend.entity.access.service import _ensure_generated, _narrow, _person, view_ready
+from backend.entity.access.service import _ensure_generated, _person, view_ready
 from backend.entity.access.store import get_access_store
 from backend.entity.ddl import ENTITY_ACCESS_SCHEMA, qualified_table
 from backend.entity.entity_db import get_entity_engine, get_entity_signer_engine
@@ -174,7 +175,7 @@ def begin_data(
         _log_pending(user, entity.id, base, revision, action, started)
         raise
     target = resolve_head(table_name, for_write=for_write)
-    narrow = _read_narrow(body, person, action=action)
+    narrow = _read_scope(body, person, action=action).narrow
     outcome = _subject_outcome(head, revision, person, policy, compiled, action, narrow)
     if outcome.over_limit:
         raise EntityAccessCombinationLimit(
@@ -335,7 +336,7 @@ def read_context(access: DataAccess) -> str | None:
 
 def read_contexts(
     policies: list[tuple[Policy, CompiledPolicy]],
-    person: Person,
+    scope: ReadScope,
     *,
     action: str = "read",
 ) -> str | None:
@@ -351,7 +352,7 @@ def read_contexts(
         raise
     return issue_contexts(
         policies,
-        person,
+        scope,
         ring,
         action=action,
         request_id=get_request_id() or "",
@@ -532,12 +533,11 @@ def _grant(access: DataAccess, grant_id: str) -> GrantSpec | None:
     return None
 
 
-def _read_narrow(body: dict, person: Person, *, action: str) -> Narrow | None:
-    if "narrow" not in body:
-        return None
-    if action == "write":
+def _read_scope(body: dict, person: Person, *, action: str) -> ReadScope:
+    if action == "write" and "narrow" in body:
         raise EntityRequestInvalid("narrow is not accepted on write")
-    return _narrow(person, body.get("narrow"))
+    raw = body["narrow"] if "narrow" in body else None
+    return resolve_scope(person, raw)
 
 
 def _missing(table_name: str) -> EntityNotFound:

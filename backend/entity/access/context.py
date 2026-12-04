@@ -21,6 +21,7 @@ from sqlalchemy import text
 from backend.entity.access.combos import grant_reaches
 from backend.entity.access.compiler import CompiledPolicy, Policy, context_attribute_keys
 from backend.entity.access.facts import GrantSpec, Narrow, Person
+from backend.entity.access.scope import ReadScope
 
 __all__ = [
     "CONTEXT_TTL_SEC",
@@ -140,7 +141,7 @@ def issue_context(
 
 def issue_contexts(
     policies: Sequence[tuple[Policy, CompiledPolicy]],
-    person: Person,
+    scope: ReadScope,
     ring: KeyRing,
     *,
     action: str,
@@ -151,20 +152,22 @@ def issue_contexts(
     """Sign one payload whose grants, attributes, and revisions cover every policy.
 
     Policies are ordered by ``entity_id``. Grants follow that order, then each
-    policy's own grant order, without duplicates. Attribute keys are the union
-    of each policy's context keys for ``person``. ``rev`` maps every entity id
-    to its revision. One subject, request, key, and expiry are shared. The
-    one-policy payload from :func:`issue_context` is unchanged.
+    policy's own grant order, without duplicates. The same ``scope.narrow``
+    filters every policy. Attribute keys are the union of each policy's context
+    keys for ``scope.person``. ``rev`` maps every entity id to its revision.
+    One subject, request, key, and expiry are shared. The one-policy payload
+    from :func:`issue_context` is unchanged.
     """
 
     moment = now or datetime.now(timezone.utc)
     key = ring.current()
+    person = scope.person
     ordered = tuple(sorted(policies, key=lambda item: item[0].entity_id))
     grants: list[str] = []
     seen: set[str] = set()
     for policy, compiled in ordered:
         for grant in effective_grants(
-            policy, compiled, person, action=action, narrow=None
+            policy, compiled, person, action=action, narrow=scope.narrow
         ):
             if grant.id in seen:
                 continue
