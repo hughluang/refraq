@@ -626,7 +626,8 @@ def _two_users_see_different_rows_columns_and_join(
     assert _records(masked_join) == [
         {"sku": "E-HIGH", "note": masked_rows[0]["note"], "line_no": "L1"}
     ]
-    assert masked_join["partial_columns"] == []
+    assert "partial_columns" not in masked_join
+    assert "sql" not in masked_join
     assert _records(combo_join) == [
         {"sku": "E-HIGH", "note": raw["E-HIGH"], "line_no": "L1"},
         {"sku": "E-LOW", "note": None, "line_no": "L3"},
@@ -635,7 +636,7 @@ def _two_users_see_different_rows_columns_and_join(
     assert combo_join["partial_columns"] == [
         {"table_name": orders, "column": "note"}
     ]
-    assert combo_join["sql"] == joined_sql
+    assert "sql" not in combo_join
     assert combo_join["entities"] == sorted([orders, lines])
     assert combo_join["row_count"] == 3
     assert combo_join["truncated"] is False
@@ -899,9 +900,9 @@ def _constant_select_writes_no_access_log(sql_world: dict[str, Any]) -> None:
     }
     sql = "SELECT 1 AS n"
     payload = _ok(_call(sql_world["run_sql"], sql_world["combo_secret"], sql=sql))
-    assert payload["sql"] == sql
+    assert "sql" not in payload
     assert payload["entities"] == []
-    assert payload["partial_columns"] == []
+    assert "partial_columns" not in payload
     assert payload["rows"] == [[1]]
     assert payload["row_count"] == 1
     assert payload["truncated"] is False

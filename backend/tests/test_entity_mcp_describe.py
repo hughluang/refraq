@@ -275,10 +275,11 @@ def test_describe_entity_returns_the_read_shape_without_write_fields(
     assert body["entity"]["table_name"] == "material"
     assert body["entity"]["name"] == "Material"
     assert body["entity"]["description"] == "Stock material"
-    assert "writable" not in body["entity"]
+    assert set(body["entity"]) == {"table_name", "name", "description"}
+    assert "head" not in body
+    assert "access" not in body
+    assert "withheld_field" not in body
     assert body["business_key"] == "sku"
-    assert body["withheld_field"] is None
-    assert body["access"]["narrowed"] is False
     assert body["references"] == []
     assert body["inbound_references"] == []
     assert "row_write_max" not in body["limits"]
@@ -288,12 +289,13 @@ def test_describe_entity_returns_the_read_shape_without_write_fields(
     assert names == ["sku", "note"]
     sku = body["attributes"][0]
     assert sku["description"] == "SKU code"
-    assert sku["business_key"] is True
-    assert sku["presentation"] == {
-        "row_varying": False,
-        "levels": [{"key": "clear", "mode": "clear"}],
-        "may_be_withheld": False,
-    }
+    assert "business_key" not in sku
+    assert "presentation" not in sku
+    assert "config" not in sku
+    assert "attribute_id" not in sku
+    assert "masked" not in sku
+    assert "row_varying" not in sku
+    assert "may_be_withheld" not in sku
     assert "writable" not in sku
     assert "upsert_key" not in sku
     assert "codes_truncated" not in sku
@@ -324,7 +326,7 @@ def test_describe_entity_rejects_narrow(client: TestClient) -> None:
         "error": {"code": "REQUEST_INVALID", "message": "narrow is not accepted"}
     }
     plain = _describe(secret, table_name="material")
-    assert plain["access"]["narrowed"] is False
+    assert "access" not in plain
     assert [item["name"] for item in plain["attributes"]] == ["sku", "note"]
 
 
@@ -375,12 +377,13 @@ def test_describe_entity_marks_withheld_columns(client: TestClient) -> None:
     assert body["withheld_field"] == "__withheld"
     by_name = {item["name"]: item for item in body["attributes"]}
     assert set(by_name) == {"sku", "note"}
-    assert by_name["note"]["presentation"]["may_be_withheld"] is True
-    assert by_name["note"]["presentation"]["row_varying"] is True
-    assert by_name["sku"]["presentation"]["may_be_withheld"] is False
-    assert by_name["sku"]["presentation"]["levels"] == [
-        {"key": "clear", "mode": "clear"}
-    ]
+    assert by_name["note"]["may_be_withheld"] is True
+    assert by_name["note"]["row_varying"] is True
+    assert "masked" not in by_name["note"]
+    assert "presentation" not in by_name["note"]
+    assert "may_be_withheld" not in by_name["sku"]
+    assert "row_varying" not in by_name["sku"]
+    assert "masked" not in by_name["sku"]
 
 
 _PREDATES = "Serving head predates reference snapshots; publish a new version"
@@ -568,10 +571,10 @@ def test_references_name_the_visible_target_business_key(
     assert "hidden_supplier" not in json.dumps(body)
     assert "Hidden Supplier" not in json.dumps(body)
     by_name = {item["name"]: item for item in body["attributes"]}
-    assert by_name["supplier_code"]["target"]["table_name"] == "supplier"
-    assert by_name["supplier_code"]["target"]["business_key"] == "legacy_code"
+    assert "target" not in by_name["supplier_code"]
+    assert "config" not in by_name["supplier_code"]
     assert by_name["supplier_code"]["operators"] == list(resolve("string").operators)
-    assert by_name["hidden_code"]["target"] is None
+    assert "target" not in by_name["hidden_code"]
     assert body["references"] == [
         {
             "attribute": "supplier_code",
@@ -1059,10 +1062,7 @@ def test_describe_entity_includes_domain_and_null(client: TestClient) -> None:
         assert cat_body["domain"] == {
             "id": child.id,
             "name": "Inventory",
-            "path": [
-                {"id": root.id, "name": "Operations"},
-                {"id": child.id, "name": "Inventory"},
-            ],
+            "path": ["Operations", "Inventory"],
         }
     finally:
         reset_domain_store()

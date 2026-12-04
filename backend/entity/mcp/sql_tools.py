@@ -24,13 +24,14 @@ from backend.entity.mcp.sql_run import run_entity_sql
 
 def _validate_sql(principal: Principal, arguments: Mapping[str, Any]) -> dict[str, Any]:
     prepared = prepare_entity_sql(arguments["sql"], principal.user)
-    return {
-        "entities": list(prepared.entities),
-        "partial_columns": [
-            {"table_name": item.table_name, "column": item.column}
-            for item in prepared.partial_columns
-        ],
-    }
+    body: dict[str, Any] = {"entities": list(prepared.entities)}
+    partial = [
+        {"table_name": item.table_name, "column": item.column}
+        for item in prepared.partial_columns
+    ]
+    if partial:
+        body["partial_columns"] = partial
+    return body
 
 
 def _run_sql(principal: Principal, arguments: Mapping[str, Any]) -> dict[str, Any]:

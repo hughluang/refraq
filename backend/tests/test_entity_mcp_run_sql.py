@@ -539,7 +539,9 @@ def test_read_only_execution_rolls_back_and_hides_bound_sql() -> None:
     assert raw.statements[0] == (f"SELECT * FROM ({bound}) AS _q LIMIT 11", None)
     assert raw.extended == [True]
     assert raw.statements[1][0].startswith("SELECT oid, typname FROM pg_catalog.pg_type")
-    assert result["sql"] == submitted
+    assert "sql" not in result
+    assert result["entities"] == ["orders"]
+    assert "partial_columns" not in result
     assert result["columns"] == [{"name": "region", "type": "_orders"}]
     assert bound not in rendered
     assert "orders__p_ab12cd34" not in rendered

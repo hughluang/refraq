@@ -46,17 +46,17 @@ Those two answers are HTTP Problem Details. Tool failures are not. Tool-error en
 Server instructions:
 
 ```text
-Refraq Entity MCP provides read-only access to Business Entities: curated business data organized into Business Domains. All discovery, schema, row reads, and SQL reflect only the serving Entities, rows, and columns the current user is permitted to read.
+Refraq Entity MCP provides read-only access to Business Entities: curated business records organized into Business Domains. Every response reflects only the serving Entities, rows, and columns the caller is permitted to read.
 
 Workflow:
-1. Discover Entities: use list_domains to browse Business Domains, search_entities to find Entities by business concept, or list_entities to browse and match exact keywords or domains.
-2. Inspect schema: call describe_entity before querying to learn visible attributes, types, allowed filter operators, business key, limits, and declared references. Call list_dictionary_codes when a dictionary attribute has codes_truncated=true or to resolve a business label to a stored code.
-3. Read data: prefer get_row for a single record by key, query_rows for single-entity filtering and pagination, and validate_sql followed by run_sql for multi-entity joins, aggregations, or complex PostgreSQL queries.
+1. Discover: browse Business Domains with list_domains, find Entities by business concept with search_entities, or browse and match keywords with list_entities.
+2. Inspect: call describe_entity before reading data to obtain visible attributes, filter operators, business key, limits, and declared references. Use list_dictionary_codes to resolve business labels to stored codes or when codes_truncated is true.
+3. Read: use get_row for one record by key, query_rows for single-entity filtering and pagination, and validate_sql then run_sql for joins, aggregations, or complex PostgreSQL queries.
 
-Data rules:
-- Joins: join Entities using the declared references from describe_entity rather than guessing join keys from column names.
-- Masked columns: filtering, sorting, and grouping operate on masked values, not the underlying raw values.
-- Withheld cells: when describe_entity returns withheld_field as "__withheld", withheld cells appear as NULL and their column names are listed in __withheld. Row reads attach __withheld automatically (never list __withheld in query_rows fields); in SQL, select __withheld only on Entities whose withheld_field is "__withheld".
+Data semantics:
+- Joins: join Entities on the declared references from describe_entity.
+- Masked columns: attributes marked masked are filtered, sorted, and grouped by their masked values.
+- Withheld cells: when describe_entity includes withheld_field ("__withheld"), withheld cells read as NULL and __withheld lists those column names. Row tools attach __withheld automatically; in SQL, select __withheld only on Entities that declare withheld_field.
 ```
 
 `GET /mcp/entity/catalog` is the cropped Entity tool list for the Entity endpoint. The Console surface is `/console/mcp/entity`. It is not the Metadata catalog and not an MCP connection. The overview `/console/mcp` may link here; it does not serve this catalog as if it were Metadata.
@@ -125,7 +125,7 @@ The admission pool does not copy context. `get_row`, `query_rows`, and `run_sql`
 
 Arguments: none.
 
-Result: `{ "items": [{ "id", "name", "description", "parent_id", "path": [{ "id", "name" }], "direct_entity_count", "entity_count" }] }`, ordered depth-first in sibling order (`sort_order`, `name_key`, `id`). `direct_entity_count` and `entity_count` (subtree) count serving Entities the caller can read (`read` grant).
+Result: `{ "items": […], "uncategorized_entity_count" }`. Each item is `{ "id", "name", "description", "parent_id", "path", "direct_entity_count", "entity_count" }`, ordered depth-first in sibling order (`sort_order`, `name_key`, `id`). `path` is the domain names from the root to this domain. `direct_entity_count` and `entity_count` (subtree) count serving Entities the caller can read (`read` grant). `uncategorized_entity_count` counts serving Entities the caller can read that have no domain. Pass that domain `id` to `list_entities` or `search_entities`, or pass `uncategorized: true` when the uncategorized count is non-zero.
 
 ### 5.1 `list_entities`
 
@@ -135,7 +135,7 @@ Arguments: `query_text` (optional), `domain_id` (optional), `include_subdomains`
 
 Result is an **Offset Page** `{ "items", "total", "limit", "offset" }`. `limit` defaults to 50. A supplied value is clamped to the integers 1 through 200, and the clamped value is echoed. `offset` below 0 is 0.
 
-Each item is `{ "table_name", "name", "description", "domain", "tags" }`. `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null`. `tags` is `[{ "id", "name" }]`, the same Tag assignment the Entity HTTP projection uses.
+Each item is `{ "table_name", "name", "description", "domain", "tags" }`. `domain` is `{ "id", "name", "path": [<name>, …] } | null`. `path` is the domain names from the root. `domain.id` is the value to pass as `domain_id`. `tags` is a list of tag names.
 
 The page includes Entities whose list status is `serving` (a serving head with a publishing successor is `serving`) and on which the caller holds an effective `read` grant. Order is `table_name` ascending.
 
@@ -145,17 +145,15 @@ The page includes Entities whose list status is `serving` (a serving head with a
 
 Argument: `table_name`.
 
-The body is the Entity Data API outbound schema for the caller's un-narrowed read shape (`docs/api-contracts-entity-data.md` §5, `docs/api-contracts-entity-access.md` §5.2), then:
+The document is the caller's un-narrowed read shape (`docs/api-contracts-entity-data.md` §5, `docs/api-contracts-entity-access.md` §5.2), projected for this host. It is `{ "entity", "domain", "row_id", "business_key", "title_attribute", "attributes", "limits", "references", "inbound_references" }`, plus `withheld_field` when the shape withholds cells.
 
-- `entity.writable` is omitted
-- `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null`
-- each attribute omits `writable` and `upsert_key`
-- `limits.row_write_max` is omitted
-- a dictionary attribute's `codes` are at most 50 objects `{ "code", "label", "active" }`, in snapshot order, where `active` is that schema code's `writable`; `codes_truncated` is true when the snapshot has more than 50 codes, otherwise false
-- `references` is `[{ "attribute", "target" }]` for each reference attribute still in the shape; `target` is `{ "table_name", "business_key" }` or `null`
-- `inbound_references` is `[{ "table_name", "attribute" }]`
+`entity` is `{ "table_name", "name", "description" }`. `domain` is `{ "id", "name", "path": [<name>, …] } | null`. `path` is the domain names from the root. `domain` is null when the Entity has no domain. `withheld_field`, when present, is `"__withheld"`. The document omits `head` and `access`. `limits` keeps `page_limit_default`, `page_limit_max`, `filter_leaves_max`, `filter_depth_max`, and `filter_in_values_max`, and omits `row_write_max`. `row_id` keeps `{ "type", "operators" }`.
 
-On a reference attribute, `target` is `null` when the caller has no effective `read` grant on the target Entity. `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible. When the target is visible, the attribute's `target` object still carries the schema fields (`entity_id`, `name`, `table_name`, `business_key`). `references[].target` keeps only `table_name` and `business_key`. Operators still follow the snapshotted key type.
+Each attribute is `{ "name", "display_name", "type", "description", "required", "unique", "indexed", "operators" }`. A dictionary attribute also has `codes` and `codes_truncated`. `codes` are at most 50 objects `{ "code", "label", "active" }`, in snapshot order, where `active` is that schema code's writable flag. `codes_truncated` is true when the snapshot has more than 50 codes, otherwise false. An attribute includes `masked: true` when a presentation level is not clear, `row_varying: true` when visibility varies by row, and `may_be_withheld: true` when a cell of that column can be withheld. A clear column omits those three keys. The attribute does not repeat `business_key`, `target`, `config`, dictionary identity, presentation levels, or `attribute_id`.
+
+`references` is `[{ "attribute", "target" }]` for each reference attribute still in the shape; `target` is `{ "table_name", "business_key" }` or `null`. `inbound_references` is `[{ "table_name", "attribute" }]`.
+
+`references[].target` is `null` when the caller has no effective `read` grant on the target Entity. `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible. When the target is visible, `references[].target` is `{ "table_name", "business_key" }`. Operators still follow the snapshotted key type.
 
 Inbound references are collected from each Entity's latest published head. A deprecated Entity that still has a published head is included. An unpublished current version is not the source. The caller's effective `read` grant then drops hidden referrers. Of a visible referrer, only attributes in that referrer's un-narrowed read shape are listed. An over-limit combination or an empty shape omits that referrer's attributes. When the serving head cannot be loaded, the attribute name is kept. `entity:write` does not widen this list.
 
@@ -183,7 +181,7 @@ Before ranking, the call requires an in-use embedding service with a URL, an ope
 
 When the index is ready and no currently readable Entity has a current projection, the result is `{ "items": [] }` and the embedding endpoint is not called.
 
-Otherwise the result is `{ "items": [ … ] }` ordered by `score` descending, then `table_name` ascending. Each item is `{ "table_name", "name", "description", "domain", "tags", "score" }`. `domain` is `{ "id", "name", "path": [{ "id", "name" }] } | null` and `tags` is the same `[{ "id", "name" }]` assignment as §5.1. `score` is cosine similarity. It is not a confidence and not a probability. There is no score cutoff, including no distance cutoff, and there is no `offset`, `total`, or further page. A concurrent grant or definition change may return fewer than `limit` items. The tool does not fill the count with a stale row.
+Otherwise the result is `{ "items": [ … ] }` ordered by `score` descending, then `table_name` ascending. Each item is `{ "table_name", "name", "description", "domain", "tags", "score" }`. `domain` and `tags` match §5.1. `score` is cosine similarity. It is not a confidence and not a probability. There is no score cutoff, including no distance cutoff, and there is no `offset`, `total`, or further page. A concurrent grant or definition change may return fewer than `limit` items. The tool does not fill the count with a stale row.
 
 A model call that fails, or that does not return one usable vector, is `ENTITY_SEARCH_EMBED_FAILED`. A generation or control revision that changes during the call is `MODEL_SERVICE_GENERATION_MISMATCH` or `MODEL_SERVICE_CONTROL_REVISION_MISMATCH`. The tool does not fall back to `list_entities` or to a lexical rank. A hit does not authorize `describe_entity`, a row read, or SQL.
 
@@ -237,7 +235,7 @@ Name matching folds an unquoted identifier to lower case and matches a quoted id
 
 Binding rewrites each unqualified relation that is not a CTE in scope to that caller's **Profile View** for the head (`entity_access.<view>`), aliased to the original name. An alias the statement already has is kept. A CTE name that shadows an Entity name binds to the CTE. Schema-qualified relations are rejected before binding. The bound text is `statement.sql(dialect="postgres")`. Callers echo the submitted text. Bound SQL is never returned and never logged. Physical table names, stem view names, and Profile View names do not appear in a successful result or in an error message.
 
-`partial_columns` lists `{ "table_name", "column" }` for each row-varying column of a referenced Entity that the statement names. An unqualified column is attributed only to Entities of the nearest scope. A bare `*` or `alias.*` includes every row-varying column of the Entities that star selects. `__withheld` is a legal SQL column name. The list is sorted by `table_name`, then `column`. `entities` is the referenced `table_name`s, sorted.
+`partial_columns` lists `{ "table_name", "column" }` for each row-varying column of a referenced Entity that the statement names. An unqualified column is attributed only to Entities of the nearest scope. A bare `*` or `alias.*` includes every row-varying column of the Entities that star selects. `__withheld` is a legal SQL column name. The list is sorted by `table_name`, then `column`. `entities` is the referenced `table_name`s, sorted. §8 and §9 omit `partial_columns` when that list is empty.
 
 Failure order: gate rejection, then the first unknown or invisible name in scope-walk order, then access decisions in `table_name` order. The first failure wins.
 
@@ -256,7 +254,7 @@ Result:
 }
 ```
 
-The tool writes no Entity Access Log record. It does not open an entity connection. A statement that references no Entity (for example `SELECT 1`) returns empty `entities` and empty `partial_columns`.
+`partial_columns` is omitted when the statement names no row-varying column. The tool writes no Entity Access Log record. It does not open an entity connection. A statement that references no Entity (for example `SELECT 1`) returns `{ "entities": [] }`.
 
 ## 9. `run_sql`
 
@@ -288,13 +286,11 @@ A statement that references no Entity still executes and writes no Entity Access
   "row_count": 1,
   "truncated": false,
   "max_rows": 1000,
-  "sql": "SELECT region FROM orders",
-  "entities": ["orders"],
-  "partial_columns": []
+  "entities": ["orders"]
 }
 ```
 
-`sql` is the submitted text. `row_count` is the number of rows returned to the caller, after the extra probe row is dropped. `truncated` is true when the fetch returned more than `max_rows` rows. `columns[].type` is the PostgreSQL type name (`pg_type.typname`; arrays use the catalog name with one leading underscore, such as `_int4`). Those type names pass through the same identifier rewrite as error text (§9.2). An OID with no catalog row is `unknown` before that rewrite.
+The result does not include the submitted SQL. `entities` is the referenced `table_name`s. `partial_columns` is included only when the statement names a row-varying column, in the same `{ "table_name", "column" }` shape as §8. `row_count` is the number of rows returned to the caller, after the extra probe row is dropped. `truncated` is true when the fetch returned more than `max_rows` rows. `columns[].type` is the PostgreSQL type name (`pg_type.typname`; arrays use the catalog name with one leading underscore, such as `_int4`). Those type names pass through the same identifier rewrite as error text (§9.2). An OID with no catalog row is `unknown` before that rewrite.
 
 | Type name | JSON cell |
 | --- | --- |

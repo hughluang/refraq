@@ -284,7 +284,7 @@ def listed() -> dict[str, str]:
         deprecated = client.post(f"/entities/{old_id}/deprecate")
         assert deprecated.status_code == 200, deprecated.text
 
-        assigned = replace_assignment(
+        replace_assignment(
             kind="entity",
             subject_id=built["ent_alpha"][0],
             base_revision=1,
@@ -295,7 +295,6 @@ def listed() -> dict[str, str]:
         )
         secrets["reader"] = _pat(client, "reader")
         secrets["author"] = _pat(client, "author")
-        secrets["ledger_tag_id"] = assigned.tags[0].id
         yield secrets
     reset_tag_store()
     reset_domain_store()
@@ -323,7 +322,7 @@ def test_list_entities_pages_readable_serving_entities(listed: dict[str, str]) -
     assert alpha["domain"] is None
     assert alpha["name"] == "Alpha Goods"
     assert alpha["description"] == "Regional supply ledger"
-    assert alpha["tags"] == [{"id": listed["ledger_tag_id"], "name": "Ledger"}]
+    assert alpha["tags"] == ["Ledger"]
     assert page["items"][1]["tags"] == []
 
     supply = _tool(listed["reader"], query_text="SUPPLY")
@@ -437,13 +436,14 @@ def test_list_domains_and_list_entities_domain_filters(
 
     domains_payload = _invoke("list_domains", listed["reader"])
     assert "error" not in domains_payload, domains_payload
+    assert domains_payload["uncategorized_entity_count"] == 2
     assert domains_payload["items"] == [
         {
             "id": commerce.id,
             "name": "Commerce",
             "description": "Sales and orders",
             "parent_id": None,
-            "path": [{"id": commerce.id, "name": "Commerce"}],
+            "path": ["Commerce"],
             "direct_entity_count": 1,
             "entity_count": 3,
         },
@@ -452,10 +452,7 @@ def test_list_domains_and_list_entities_domain_filters(
             "name": "Checkout",
             "description": "Cart and payment",
             "parent_id": commerce.id,
-            "path": [
-                {"id": commerce.id, "name": "Commerce"},
-                {"id": checkout.id, "name": "Checkout"},
-            ],
+            "path": ["Commerce", "Checkout"],
             "direct_entity_count": 1,
             "entity_count": 2,
         },
@@ -464,11 +461,7 @@ def test_list_domains_and_list_entities_domain_filters(
             "name": "Returns",
             "description": None,
             "parent_id": checkout.id,
-            "path": [
-                {"id": commerce.id, "name": "Commerce"},
-                {"id": checkout.id, "name": "Checkout"},
-                {"id": empty_leaf.id, "name": "Returns"},
-            ],
+            "path": ["Commerce", "Checkout", "Returns"],
             "direct_entity_count": 1,
             "entity_count": 1,
         },
@@ -477,10 +470,7 @@ def test_list_domains_and_list_entities_domain_filters(
             "name": "Shipping",
             "description": None,
             "parent_id": commerce.id,
-            "path": [
-                {"id": commerce.id, "name": "Commerce"},
-                {"id": shipping.id, "name": "Shipping"},
-            ],
+            "path": ["Commerce", "Shipping"],
             "direct_entity_count": 0,
             "entity_count": 0,
         },
@@ -489,7 +479,7 @@ def test_list_domains_and_list_entities_domain_filters(
             "name": "Finance",
             "description": None,
             "parent_id": None,
-            "path": [{"id": finance.id, "name": "Finance"}],
+            "path": ["Finance"],
             "direct_entity_count": 1,
             "entity_count": 1,
         },
@@ -497,6 +487,7 @@ def test_list_domains_and_list_entities_domain_filters(
 
     # Restricted author with no read grants sees the whole tree with zero counts.
     author_domains = _invoke("list_domains", listed["author"])
+    assert author_domains["uncategorized_entity_count"] == 0
     assert len(author_domains["items"]) == 5
     assert all(
         item["direct_entity_count"] == 0 and item["entity_count"] == 0
@@ -511,11 +502,7 @@ def test_list_domains_and_list_entities_domain_filters(
     assert by_name["ent_role"]["domain"] == {
         "id": empty_leaf.id,
         "name": "Returns",
-        "path": [
-            {"id": commerce.id, "name": "Commerce"},
-            {"id": checkout.id, "name": "Checkout"},
-            {"id": empty_leaf.id, "name": "Returns"},
-        ],
+        "path": ["Commerce", "Checkout", "Returns"],
     }
 
     direct_only = _tool(
