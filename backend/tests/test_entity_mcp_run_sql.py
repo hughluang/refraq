@@ -37,7 +37,7 @@ from backend.entity.access.store import (  # noqa: E402
 from backend.entity.access.views import persist_ready  # noqa: E402
 from backend.entity.ids import new_access_grant_id, new_access_profile_id  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
-from backend.entity.mcp.sql_tools import run_sql  # noqa: E402
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.store import reset_entity_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.worker.app import celery_app  # noqa: E402
@@ -57,10 +57,11 @@ SKU = {
 }
 
 
-def _call(secret: str, **kwargs: Any) -> dict[str, Any]:
+def _call(secret: str, **arguments: Any) -> dict[str, Any]:
     async def _run() -> dict[str, Any]:
         with mcp_authorization(f"Bearer {secret}"):
-            return json.loads(await run_sql(**kwargs))
+            result = await mcp.call_tool("run_sql", arguments)
+        return json.loads(result.content[0].text)
 
     return asyncio.run(_run())
 
@@ -785,6 +786,21 @@ def test_missing_data_read_is_forbidden(world: dict[str, Any]) -> None:
         "error": {
             "code": "AUTH_FORBIDDEN",
             "message": "Missing permission entity:data_read",
+        }
+    }
+    _assert_no_logs(world["ids"]["sql_alpha"])
+
+
+def test_bool_max_rows_is_rejected_before_execution(world: dict[str, Any]) -> None:
+    refused = _call(
+        world["secrets"]["reader"],
+        sql="SELECT sku FROM sql_alpha",
+        max_rows=True,
+    )
+    assert refused == {
+        "error": {
+            "code": "REQUEST_INVALID",
+            "message": "max_rows must be an integer >= 1",
         }
     }
     _assert_no_logs(world["ids"]["sql_alpha"])

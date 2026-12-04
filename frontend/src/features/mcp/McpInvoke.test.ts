@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { checkArguments } from "@/features/mcp/mcp-arguments";
 import en from "@/locales/en-US/common.json";
 import {
   resetSessionStoreForTests,
@@ -1195,5 +1196,97 @@ describe("MCP explicit read invocation", () => {
     });
     expect(screen.queryByRole("button", { name: "Run /mcp/entity validate_sql" })).toBeNull();
     expect(screen.getByRole("button", { name: "Run /mcp/entity run_sql" })).toBeTruthy();
+  });
+});
+
+describe("checkArguments against advertised tool schemas", () => {
+  const queryRowsSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["table_name"],
+    properties: {
+      table_name: { type: "string", minLength: 1 },
+      limit: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] },
+      filters: { $ref: "#/$defs/FilterNode" },
+    },
+    $defs: {
+      FilterNode: {
+        anyOf: [{ $ref: "#/$defs/FilterLeaf" }, { $ref: "#/$defs/FilterAll" }, { type: "null" }],
+      },
+      FilterLeaf: {
+        type: "object",
+        additionalProperties: false,
+        required: ["field", "op"],
+        properties: {
+          field: { type: "string", minLength: 1 },
+          op: { type: "string", enum: ["eq", "is_null"] },
+          value: { description: "Operand" },
+        },
+      },
+      FilterAll: {
+        type: "object",
+        additionalProperties: false,
+        required: ["all"],
+        properties: {
+          all: {
+            type: "array",
+            minItems: 1,
+            items: { $ref: "#/$defs/FilterNode" },
+          },
+        },
+      },
+      SortSpec: {
+        type: "object",
+        additionalProperties: false,
+        required: ["field", "direction"],
+        properties: {
+          field: { type: "string", minLength: 1 },
+          direction: { type: "string", enum: ["asc", "desc"] },
+        },
+      },
+    },
+  };
+
+  it("accepts a leaf, a null optional integer, and a nested group", () => {
+    expect(
+      checkArguments(
+        JSON.stringify({
+          table_name: "orders",
+          limit: null,
+          filters: { field: "note", op: "is_null" },
+        }),
+        queryRowsSchema,
+      ).ok,
+    ).toBe(true);
+    expect(
+      checkArguments(
+        JSON.stringify({
+          table_name: "orders",
+          limit: 10,
+          filters: { all: [{ field: "sku", op: "eq", value: "A01" }] },
+        }),
+        queryRowsSchema,
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("rejects a column-keyed filter, an empty group, and a boolean integer", () => {
+    const keyed = checkArguments(
+      JSON.stringify({ table_name: "orders", filters: { employee_code: { eq: "E09108" } } }),
+      queryRowsSchema,
+    );
+    expect(keyed.ok).toBe(false);
+    const empty = checkArguments(
+      JSON.stringify({ table_name: "orders", filters: { all: [] } }),
+      queryRowsSchema,
+    );
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.issue.kind).toBe("minItems");
+    const flag = checkArguments(
+      JSON.stringify({ table_name: "orders", limit: true }),
+      queryRowsSchema,
+    );
+    expect(flag.ok).toBe(false);
+    if (!flag.ok) expect(flag.issue.kind).toBe("type");
   });
 });

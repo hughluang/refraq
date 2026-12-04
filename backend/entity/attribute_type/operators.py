@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 __all__ = [
+    "SUPPORTED_OPERATORS",
     "OperatorSpec",
     "resolve_operator",
 ]
@@ -39,6 +40,9 @@ _OPERATOR_SPECS: dict[str, OperatorSpec] = {
     "has_any_keys": OperatorSpec(btree_leakproof=False),
     "has_all_keys": OperatorSpec(btree_leakproof=False),
 }
+
+
+SUPPORTED_OPERATORS: tuple[str, ...] = tuple(_OPERATOR_SPECS)
 
 
 def resolve_operator(name: str) -> OperatorSpec | None:

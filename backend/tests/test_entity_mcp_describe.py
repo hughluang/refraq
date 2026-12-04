@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -41,11 +42,7 @@ from backend.entity.ids import (  # noqa: E402
 from backend.entity.lifecycle import latest_published_of  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
 from backend.entity.errors import EntityNotServing  # noqa: E402
-from backend.entity.mcp.server import (  # noqa: E402
-    describe_entity,
-    list_dictionary_codes,
-    list_entities,
-)
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.records import (  # noqa: E402
     AttributeRecord,
     BusinessEntityRecord,
@@ -121,17 +118,21 @@ def _account(
     return _secret(client, name=f"{account}-pat"), user.id
 
 
-def _call(fn: Any, secret: str, **kwargs: Any) -> dict[str, Any]:
-    with mcp_authorization(f"Bearer {secret}"):
-        return json.loads(fn(**kwargs))
+def _call(name: str, secret: str, **arguments: Any) -> dict[str, Any]:
+    async def _run() -> dict[str, Any]:
+        with mcp_authorization(f"Bearer {secret}"):
+            result = await mcp.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
+
+    return asyncio.run(_run())
 
 
 def _describe(secret: str, **kwargs: Any) -> dict[str, Any]:
-    return _call(describe_entity, secret, **kwargs)
+    return _call("describe_entity", secret, **kwargs)
 
 
 def _codes(secret: str, **kwargs: Any) -> dict[str, Any]:
-    return _call(list_dictionary_codes, secret, **kwargs)
+    return _call("list_dictionary_codes", secret, **kwargs)
 
 
 def _seed(
@@ -334,6 +335,8 @@ def test_unknown_and_invisible_entities_match(
     secret, _user_id = _account(client, "reader", READER_PERMISSIONS)
     missing = _describe(secret, table_name="missing_table")
     hidden = _describe(secret, table_name="secret_goods")
+    blank = _describe(secret, table_name="")
+    assert blank["error"]["code"] == "ENTITY_NOT_FOUND"
     assert missing == _not_found("missing_table")
     assert hidden == _not_found("secret_goods")
     assert set(missing) == set(hidden) == {"error"}
@@ -418,7 +421,7 @@ def test_profile_reference_without_a_snapshot_stays_listed(
         ],
     )
     secret = _secret(client, name="listed-pat")
-    listed = _call(list_entities, secret)
+    listed = _call("list_entities", secret)
     assert "error" not in listed, listed
     assert {item["table_name"] for item in listed["items"]} >= {
         "material",
@@ -881,6 +884,17 @@ def test_list_dictionary_codes_pages_the_head_snapshot(client: TestClient) -> No
     assert clamped["limit"] == 200
     assert clamped["offset"] == 0
     assert clamped["total"] == 3
+    flagged = _codes(
+        secret, table_name="ticket", attribute="status", limit=True
+    )
+    assert flagged == {
+        "error": {"code": "REQUEST_INVALID", "message": "limit must be an integer"}
+    }
+    literal = _codes(
+        secret, table_name="ticket", attribute="status", query_text="null"
+    )
+    assert literal["items"] == []
+    assert literal["total"] == 0
 
     missing = _codes(secret, table_name="ticket", attribute="nope")
     hidden = _codes(secret, table_name="ticket", attribute="secret_code")

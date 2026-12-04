@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from dataclasses import replace
@@ -32,7 +33,7 @@ from backend.entity.access.store import get_access_store  # noqa: E402
 from backend.entity.ids import new_access_grant_id, new_access_profile_id  # noqa: E402
 from backend.entity.lifecycle import PUBLISHING  # noqa: E402
 from backend.admin.principal import mcp_authorization  # noqa: E402
-from backend.entity.mcp.server import list_domains, list_entities  # noqa: E402
+from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.store import get_entity_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.tags.api import replace_assignment  # noqa: E402
@@ -131,9 +132,17 @@ def _grant(
     )
 
 
+def _invoke(name: str, secret: str, **arguments: Any) -> dict[str, Any]:
+    async def _run() -> dict[str, Any]:
+        with mcp_authorization(f"Bearer {secret}"):
+            result = await mcp.call_tool(name, arguments)
+        return json.loads(result.content[0].text)
+
+    return asyncio.run(_run())
+
+
 def _tool(secret: str, **kwargs: Any) -> dict[str, Any]:
-    with mcp_authorization(f"Bearer {secret}"):
-        payload = json.loads(list_entities(**kwargs))
+    payload = _invoke("list_entities", secret, **kwargs)
     assert "error" not in payload, payload
     return payload
 
@@ -355,6 +364,14 @@ def test_list_entities_pages_readable_serving_entities(listed: dict[str, str]) -
     assert author["limit"] == 50
     assert author["offset"] == 0
 
+    literal = _tool(listed["reader"], query_text="null")
+    assert literal["items"] == []
+    assert literal["total"] == 0
+    flagged = _invoke("list_entities", listed["reader"], limit=True)
+    assert flagged == {
+        "error": {"code": "REQUEST_INVALID", "message": "limit must be an integer"}
+    }
+
 
 def _assign_domain(table_name: str, domain_id: str | None) -> None:
     store = get_entity_store()
@@ -418,8 +435,7 @@ def test_list_domains_and_list_entities_domain_filters(
     _assign_domain("ent_old", finance.id)
     # ent_zebra and ent_successor remain uncategorized (domain_id=None).
 
-    with mcp_authorization(f"Bearer {listed['reader']}"):
-        domains_payload = json.loads(list_domains())
+    domains_payload = _invoke("list_domains", listed["reader"])
     assert "error" not in domains_payload, domains_payload
     assert domains_payload["items"] == [
         {
@@ -480,8 +496,7 @@ def test_list_domains_and_list_entities_domain_filters(
     ]
 
     # Restricted author with no read grants sees the whole tree with zero counts.
-    with mcp_authorization(f"Bearer {listed['author']}"):
-        author_domains = json.loads(list_domains())
+    author_domains = _invoke("list_domains", listed["author"])
     assert len(author_domains["items"]) == 5
     assert all(
         item["direct_entity_count"] == 0 and item["entity_count"] == 0
@@ -515,15 +530,16 @@ def test_list_domains_and_list_entities_domain_filters(
     assert all(item["domain"] is None for item in uncat["items"])
 
     # Unknown domain_id -> DOMAIN_NOT_FOUND.
-    with mcp_authorization(f"Bearer {listed['reader']}"):
-        missing_dom = json.loads(list_entities(domain_id="dom_missing"))
+    missing_dom = _invoke("list_entities", listed["reader"], domain_id="dom_missing")
     assert missing_dom["error"]["code"] == "DOMAIN_NOT_FOUND"
 
     # uncategorized + domain_id -> REQUEST_INVALID.
-    with mcp_authorization(f"Bearer {listed['reader']}"):
-        conflict = json.loads(
-            list_entities(domain_id=commerce.id, uncategorized=True)
-        )
+    conflict = _invoke(
+        "list_entities",
+        listed["reader"],
+        domain_id=commerce.id,
+        uncategorized=True,
+    )
     assert conflict["error"]["code"] == "REQUEST_INVALID"
 
     # Batch domain lookup: one read_domain_refs_batch call per page.

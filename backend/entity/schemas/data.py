@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.entity.attribute_type.operators import SUPPORTED_OPERATORS
+
 
 class DomainBreadcrumbOut(BaseModel):
     id: str
@@ -204,3 +206,93 @@ class EntityDataSchemaResponse(BaseModel):
     withheld_field: str | None = None
     access: SchemaAccessOut
     inbound_references: list[InboundReferenceOut]
+
+
+def _drop_default(schema: dict[str, Any]) -> None:
+    """Keep an optional operand out of the advertised default so callers send it."""
+    schema.pop("default", None)
+
+
+class FilterLeaf(BaseModel):
+    """One comparison. ``is_null`` and ``is_not_null`` omit ``value``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(
+        min_length=1,
+        description="Attribute name from describe_entity, or row_id.",
+    )
+    op: str = Field(
+        min_length=1,
+        description="Operator advertised for this attribute.",
+        json_schema_extra={"enum": list(SUPPORTED_OPERATORS)},
+    )
+    value: Any = Field(
+        default=None,
+        description=(
+            "Operand. Required except for is_null and is_not_null, which omit value. "
+            "between takes [low, high]. in, not_in, has_any_keys, and has_all_keys "
+            "take a non-empty array."
+        ),
+        json_schema_extra=_drop_default,
+    )
+
+
+class FilterAll(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    all: list["FilterNode"] = Field(min_length=1)
+
+
+class FilterAny(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    any: list["FilterNode"] = Field(min_length=1)
+
+
+class FilterNot(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    not_: "FilterNode" = Field(alias="not")
+
+
+FilterNode = FilterLeaf | FilterAll | FilterAny | FilterNot
+FilterAll.model_rebuild()
+FilterAny.model_rebuild()
+FilterNot.model_rebuild()
+
+
+class SortSpec(BaseModel):
+    """One sort key. ``field`` is ``row_id`` or a visible scalar attribute."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1)
+    direction: Literal["asc", "desc"]
+
+
+class EntityDataGetRequest(BaseModel):
+    """HTTP get body. OpenAPI only; the route still parses JSON after permission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    row_id: int | None = Field(default=None, ge=1)
+    business_key: str | int | None = None
+    narrow: SchemaNarrowIn | None = None
+    resolve_references: bool = False
+
+
+class EntityDataQueryRequest(BaseModel):
+    """HTTP query body. OpenAPI only; the route still parses JSON after permission."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filters: FilterNode | None = None
+    fields: list[str] | None = None
+    sort: SortSpec | None = None
+    limit: int | None = None
+    offset: int | None = None
+    include_total: bool | None = None
+    after_row_id: int | None = None
+    narrow: SchemaNarrowIn | None = None
+    resolve_references: bool = False

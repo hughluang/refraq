@@ -9,7 +9,7 @@ from backend.core.pagination import PageBounds
 from backend.domains.api import DomainRef, read_domain_refs_batch
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
-from backend.entity.data.discovery import readable_inbound_references
+from backend.entity.data.discovery import domain_payload, readable_inbound_references
 from backend.entity.data.service import schema_for
 from backend.entity.errors import EntityRequestInvalid
 from backend.entity.store import get_entity_store
@@ -70,15 +70,7 @@ def _present(schema: dict[str, Any], user: UserRecord) -> dict[str, Any]:
     limits.pop("row_write_max", None)
     body = dict(schema)
     body["entity"] = entity
-    body["domain"] = (
-        {
-            "id": domain_ref.id,
-            "name": domain_ref.name,
-            "path": [{"id": b.id, "name": b.name} for b in domain_ref.path],
-        }
-        if domain_ref is not None
-        else None
-    )
+    body["domain"] = domain_payload(domain_ref)
     body["attributes"] = attributes
     body["limits"] = limits
     body["references"] = _references(attributes)

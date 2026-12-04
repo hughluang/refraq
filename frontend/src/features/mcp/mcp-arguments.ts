@@ -54,8 +54,72 @@ function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function checkSchema(value: unknown, schema: unknown, path: string): McpArgumentIssue | null {
+function isNullSchema(schema: unknown): boolean {
+  if (!isRecord(schema)) return false;
+  if (schema.type === "null") return true;
+  return Array.isArray(schema.type) && schema.type.length === 1 && schema.type[0] === "null";
+}
+
+function issueRank(issue: McpArgumentIssue): number {
+  const depth = issue.path.split(".").length;
+  if (issue.kind === "type" || issue.kind === "enum") return depth;
+  return depth + 20;
+}
+
+function resolvedSchema(schema: unknown, defs: Record<string, unknown>): unknown {
+  if (!isRecord(schema) || typeof schema.$ref !== "string" || !schema.$ref.startsWith("#/$defs/")) {
+    return schema;
+  }
+  return defs[schema.$ref.slice("#/$defs/".length)] ?? schema;
+}
+
+function branchOverlap(value: unknown, schema: unknown, defs: Record<string, unknown>): number {
+  const resolved = resolvedSchema(schema, defs);
+  if (!isRecord(value) || !isRecord(resolved) || !isRecord(resolved.properties)) return 0;
+  return Object.keys(resolved.properties).filter((key) =>
+    Object.prototype.hasOwnProperty.call(value, key),
+  ).length;
+}
+
+function checkSchema(
+  value: unknown,
+  schema: unknown,
+  path: string,
+  defs: Record<string, unknown>,
+  seen: Set<string>,
+): McpArgumentIssue | null {
   if (!isRecord(schema)) return null;
+
+  if (typeof schema.$ref === "string") {
+    const ref = schema.$ref;
+    if (!ref.startsWith("#/$defs/")) return null;
+    const marker = `${path}|${ref}`;
+    if (seen.has(marker)) return null;
+    const target = defs[ref.slice("#/$defs/".length)];
+    if (!isRecord(target)) return null;
+    const next = new Set(seen);
+    next.add(marker);
+    return checkSchema(value, target, path, defs, next);
+  }
+
+  if (Array.isArray(schema.anyOf)) {
+    let best: McpArgumentIssue | null = null;
+    let bestScore = -1;
+    let sawTypedBranch = false;
+    for (const branch of schema.anyOf) {
+      const issue = checkSchema(value, branch, path, defs, seen);
+      if (!issue) return null;
+      if (isNullSchema(branch)) continue;
+      sawTypedBranch = true;
+      const score = issueRank(issue) + branchOverlap(value, branch, defs) * 50;
+      if (best === null || score > bestScore) {
+        best = issue;
+        bestScore = score;
+      }
+    }
+    if (sawTypedBranch) return best;
+    return { kind: "type", path, expected: "null" };
+  }
 
   if (Array.isArray(schema.enum) && !schema.enum.some((item) => sameJson(item, value))) {
     return { kind: "enum", path, values: JSON.stringify(schema.enum) };
@@ -106,7 +170,7 @@ function checkSchema(value: unknown, schema: unknown, path: string): McpArgument
     }
     if (isRecord(schema.items)) {
       for (let index = 0; index < value.length; index += 1) {
-        const issue = checkSchema(value[index], schema.items, `${path}.${index}`);
+        const issue = checkSchema(value[index], schema.items, `${path}.${index}`, defs, seen);
         if (issue) return issue;
       }
     }
@@ -125,7 +189,7 @@ function checkSchema(value: unknown, schema: unknown, path: string): McpArgument
     if (properties) {
       for (const key of Object.keys(properties)) {
         if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-        const issue = checkSchema(value[key], properties[key], `${path}.${key}`);
+        const issue = checkSchema(value[key], properties[key], `${path}.${key}`, defs, seen);
         if (issue) return issue;
       }
     }
@@ -137,7 +201,13 @@ function checkSchema(value: unknown, schema: unknown, path: string): McpArgument
           return { kind: "additional", path: `${path}.${key}` };
         }
         if (isRecord(schema.additionalProperties)) {
-          const issue = checkSchema(value[key], schema.additionalProperties, `${path}.${key}`);
+          const issue = checkSchema(
+            value[key],
+            schema.additionalProperties,
+            `${path}.${key}`,
+            defs,
+            seen,
+          );
           if (issue) return issue;
         }
       }
@@ -158,7 +228,8 @@ export function checkArguments(text: string, schema: unknown): McpArgumentCheck 
     return { ok: false, issue: { kind: "json", reason } };
   }
   if (schema === null || schema === undefined) return { ok: true, value };
-  const issue = checkSchema(value, schema, "arguments");
+  const defs = isRecord(schema) && isRecord(schema.$defs) ? schema.$defs : {};
+  const issue = checkSchema(value, schema, "arguments", defs, new Set());
   if (issue) return { ok: false, issue };
   return { ok: true, value };
 }
