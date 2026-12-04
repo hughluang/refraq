@@ -476,6 +476,59 @@ describe("DomainLandscape", () => {
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
+  it("clears a selection that falls outside the cross-domain filter", async () => {
+    apiMocks.fetchDomainLandscape.mockResolvedValue({
+      domains: [
+        { id: "dom-sales", name: "Sales", parent_id: null },
+        { id: "dom-ops", name: "Ops", parent_id: null },
+      ],
+      assets: [
+        { id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: "dom-sales" },
+        { id: "ent-invoice", name: "Invoice", kind: "entity", description: null, domain_id: "dom-sales" },
+        { id: "ch-sync", name: "Order Sync", kind: "channel", description: null, domain_id: "dom-ops" },
+      ],
+      edges: [
+        { source: "ent-order", target: "ent-invoice", kind: "reference", attributes: ["InvoiceId"] },
+        { source: "ch-sync", target: "ent-order", kind: "write", attributes: [] },
+      ],
+    });
+
+    render(
+      <DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
+      { wrapper: wrap },
+    );
+
+    const search = await screen.findByRole("combobox", { name: "Find an entity or channel" });
+    const filter = screen.getByRole("button", { name: "Cross-domain only" });
+
+    fireEvent.focus(search);
+    fireEvent.change(search, { target: { value: "Invoice" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Invoice/ }));
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("Invoice");
+    fireEvent.click(filter);
+    expect(filter.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("");
+
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole("button", { name: "reference" }));
+    expect(screen.getByRole("complementary", { name: "Relation details" })).toBeTruthy();
+    fireEvent.click(filter);
+    expect(screen.queryByRole("complementary")).toBeNull();
+
+    fireEvent.click(filter);
+    fireEvent.click(screen.getByRole("button", { name: "write" }));
+    fireEvent.click(filter);
+    expect(screen.getByRole("complementary", { name: "Relation details" })).toBeTruthy();
+
+    fireEvent.click(filter);
+    fireEvent.focus(search);
+    fireEvent.change(search, { target: { value: "Order Sync" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Order Sync/ }));
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("Order Sync");
+    fireEvent.click(filter);
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("Order Sync");
+  });
+
   it("retries failed reads and displays an empty map only after a successful response", async () => {
     apiMocks.fetchDomainLandscape.mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce({
       domains: [{ id: "dom-empty", name: "Empty Domain", parent_id: null }],

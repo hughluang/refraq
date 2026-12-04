@@ -204,12 +204,33 @@ describe("LandscapeMap SVG Atlas", () => {
       ),
     );
 
-    const inspector = screen.getByRole("complementary", { name: "Cross-domain relation" });
+    const inspector = screen.getByRole("complementary", { name: "reference" });
     expect(within(inspector).getByText("InvoiceId")).toBeTruthy();
 
     // Non-cross-domain asset (ent-invoice) should be out-of-view when crossOnly=true
     const svg = screen.getByRole("img", { name: "Domain landscape" });
     const invoiceNode = svg.querySelector("g[data-asset-id='ent-invoice']");
     expect(invoiceNode?.className.baseVal).toContain("outOfView");
+  });
+
+  it("names a cross-domain edge inspector with the cross-domain relation label", () => {
+    render(
+      wrap(
+        <LandscapeMap
+          {...sampleData}
+          copy={copy}
+          crossOnly={false}
+          focusRevision={1}
+          selectedId={null}
+          selectedEdge={sampleData.edges[1]}
+          onSelect={vi.fn()}
+          onSelectEdge={vi.fn()}
+          onOpenDomain={vi.fn()}
+          onOpenUncategorized={vi.fn()}
+        />,
+      ),
+    );
+
+    expect(screen.getByRole("complementary", { name: "Cross-domain relation" })).toBeTruthy();
   });
 });

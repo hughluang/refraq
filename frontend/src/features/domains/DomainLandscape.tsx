@@ -260,12 +260,14 @@ function DomainLandscapeView({
     const next = !crossOnly;
     setCrossOnly(next);
     if (next) {
-      if (selectedId && !crossAssetIds.has(selectedId)) {
-        setSelection({ assetId: null, edge: null });
-      }
-      if (selectedEdge && !crossEdgeIds.has(selectedEdge.id)) {
-        setSelection({ assetId: null, edge: null });
-      }
+      setSelection((prev) => {
+        const assetOutside = prev.assetId !== null && !crossAssetIds.has(prev.assetId);
+        const edgeOutside = prev.edge !== null && !crossEdgeIds.has(prev.edge.id);
+        if (assetOutside || edgeOutside) {
+          return { assetId: null, edge: null };
+        }
+        return prev;
+      });
     }
   };
 
