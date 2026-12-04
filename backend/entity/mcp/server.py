@@ -34,7 +34,6 @@ from backend.domains.api import read_domain_refs_batch
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
 from backend.entity.data.discovery import (
-    domain_payload,
     list_readable_domains,
     resolve_domain_filter,
 )
@@ -56,7 +55,7 @@ from backend.entity.mcp.catalog import (
     McpToolSpec,
     tools_for_permissions,
 )
-from backend.entity.mcp.describe import describe_for, dictionary_codes
+from backend.entity.mcp.describe import describe_for, dictionary_codes, mcp_domain
 from backend.entity.mcp.guidance import SERVER_INSTRUCTIONS
 from backend.entity.records import BusinessEntityRecord
 from backend.entity.store import get_entity_store
@@ -306,8 +305,8 @@ def entity_items(
                 "table_name": entity.table_name,
                 "name": entity.name,
                 "description": entity.description,
-                "domain": domain_payload(domain_refs.get(entity.domain_id or "")),
-                "tags": [{"id": tag.id, "name": tag.name} for tag in tags],
+                "domain": mcp_domain(domain_refs.get(entity.domain_id or "")),
+                "tags": [tag.name for tag in tags],
             }
         )
     return items
@@ -317,7 +316,13 @@ def _list_domains(
     principal: Principal, _arguments: Mapping[str, Any]
 ) -> dict[str, Any]:
     payload = list_readable_domains({}, principal.user)
-    return {"items": payload["items"]}
+    return {
+        "items": [
+            {**item, "path": [crumb["name"] for crumb in item["path"]]}
+            for item in payload["items"]
+        ],
+        "uncategorized_entity_count": payload["uncategorized_entity_count"],
+    }
 
 
 def _list_entities(

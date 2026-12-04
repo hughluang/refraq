@@ -329,7 +329,7 @@ def test_validate_sql_returns_one_entity(
 ) -> None:
     _refuse_entity_pool(monkeypatch)
     payload = _ok(world["secrets"]["reader"], "SELECT sku FROM ent_alpha")
-    assert payload == {"entities": ["ent_alpha"], "partial_columns": []}
+    assert payload == {"entities": ["ent_alpha"]}
     _assert_no_logs(world["ids"]["ent_alpha"])
 
 
@@ -341,10 +341,7 @@ def test_validate_sql_returns_a_join_and_row_varying_columns(
         "SELECT ent_alpha.sku FROM ent_alpha JOIN ent_beta "
         "ON ent_alpha.sku = ent_beta.sku",
     )
-    assert joined == {
-        "entities": ["ent_alpha", "ent_beta"],
-        "partial_columns": [],
-    }
+    assert joined == {"entities": ["ent_alpha", "ent_beta"]}
     named = _ok(world["secrets"]["reader"], "SELECT note FROM ent_mask")
     assert named == {
         "entities": ["ent_mask"],
@@ -354,7 +351,7 @@ def test_validate_sql_returns_a_join_and_row_varying_columns(
     assert starred["entities"] == ["ent_mask"]
     assert starred["partial_columns"] == [{"table_name": "ent_mask", "column": "note"}]
     clear = _ok(world["secrets"]["reader"], "SELECT sku FROM ent_mask")
-    assert clear["partial_columns"] == []
+    assert "partial_columns" not in clear
     _assert_no_logs(world["ids"]["ent_alpha"], world["ids"]["ent_beta"], world["ids"]["ent_mask"])
 
 
@@ -414,7 +411,7 @@ def test_validate_sql_uses_data_api_lifecycle_codes(world: dict[str, Any]) -> No
         }
     }
     serving = _ok(world["secrets"]["reader"], "SELECT sku FROM ent_next")
-    assert serving == {"entities": ["ent_next"], "partial_columns": []}
+    assert serving == {"entities": ["ent_next"]}
     _assert_no_logs(
         world["ids"]["ent_old"],
         world["ids"]["ent_gap"],

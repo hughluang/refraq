@@ -9,12 +9,33 @@ from backend.core.pagination import PageBounds
 from backend.domains.api import DomainRef, read_domain_refs_batch
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
-from backend.entity.data.discovery import domain_payload, readable_inbound_references
+from backend.entity.data.discovery import readable_inbound_references
 from backend.entity.data.service import schema_for
 from backend.entity.errors import EntityRequestInvalid
 from backend.entity.store import get_entity_store
 
 _CODE_PAGE = PageBounds(default_limit=50, max_limit=200)
+_ATTRIBUTE_KEYS = (
+    "name",
+    "display_name",
+    "type",
+    "description",
+    "required",
+    "unique",
+    "indexed",
+    "operators",
+)
+
+
+def mcp_domain(domain_ref: DomainRef | None) -> dict[str, Any] | None:
+    """Domain as this host can consume it: id for filtering, names for context."""
+    if domain_ref is None:
+        return None
+    return {
+        "id": domain_ref.id,
+        "name": domain_ref.name,
+        "path": [crumb.name for crumb in domain_ref.path],
+    }
 
 
 def describe_for(user: UserRecord, table_name: str) -> dict[str, Any]:
@@ -57,35 +78,54 @@ def dictionary_codes(
 
 
 def _present(schema: dict[str, Any], user: UserRecord) -> dict[str, Any]:
-    entity = dict(schema["entity"])
-    entity.pop("writable", None)
+    entity = schema["entity"]
     entity_record = get_entity_store().get_entity(str(entity["id"]))
     domain_ref: DomainRef | None = None
     if entity_record is not None and entity_record.domain_id is not None:
         domain_ref = read_domain_refs_batch([entity_record.domain_id]).get(
             entity_record.domain_id
         )
-    attributes = [_attribute(item) for item in schema["attributes"]]
     limits = dict(schema["limits"])
     limits.pop("row_write_max", None)
-    body = dict(schema)
-    body["entity"] = entity
-    body["domain"] = domain_payload(domain_ref)
-    body["attributes"] = attributes
-    body["limits"] = limits
-    body["references"] = _references(attributes)
-    body["inbound_references"] = _inbound(str(entity["id"]), user)
+    body: dict[str, Any] = {
+        "entity": {
+            "table_name": entity["table_name"],
+            "name": entity["name"],
+            "description": entity["description"],
+        },
+        "domain": mcp_domain(domain_ref),
+        "row_id": schema["row_id"],
+        "business_key": schema["business_key"],
+        "title_attribute": schema["title_attribute"],
+        "attributes": [_attribute(item) for item in schema["attributes"]],
+        "limits": limits,
+        "references": _references(schema["attributes"]),
+        "inbound_references": _inbound(str(entity["id"]), user),
+    }
+    withheld = schema.get("withheld_field")
+    if withheld is not None:
+        body["withheld_field"] = withheld
     return body
 
 
 def _attribute(raw: dict[str, Any]) -> dict[str, Any]:
-    attr = dict(raw)
-    attr.pop("writable", None)
-    attr.pop("upsert_key", None)
-    if attr.get("type") != "dictionary":
+    attr = {key: raw.get(key) for key in _ATTRIBUTE_KEYS}
+    presentation = raw.get("presentation")
+    if isinstance(presentation, dict):
+        levels = presentation.get("levels") or []
+        if any(
+            isinstance(level, dict) and level.get("mode") != "clear"
+            for level in levels
+        ):
+            attr["masked"] = True
+        if presentation.get("row_varying"):
+            attr["row_varying"] = True
+        if presentation.get("may_be_withheld"):
+            attr["may_be_withheld"] = True
+    if raw.get("type") != "dictionary":
         return attr
-    codes = list(attr.get("codes") or [])
-    attr["codes_truncated"] = bool(attr.get("codes_truncated"))
+    codes = list(raw.get("codes") or [])
+    attr["codes_truncated"] = bool(raw.get("codes_truncated"))
     attr["codes"] = [_active_code(item) for item in codes]
     return attr
 

@@ -34,77 +34,162 @@ class ListDomainsInput(BaseModel):
 class ListEntitiesInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    query_text: str | None = None
-    domain_id: str | None = Field(default=None, min_length=1)
-    include_subdomains: bool | None = True
-    uncategorized: bool | None = False
-    limit: int | None = Field(default=None, ge=1, le=200)
-    offset: int | None = Field(default=None, ge=0)
+    query_text: str | None = Field(
+        default=None,
+        description="Case-insensitive substring matched against name, table_name, or description.",
+    )
+    domain_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Business Domain id from list_domains.",
+    )
+    include_subdomains: bool | None = Field(
+        default=True,
+        description="Include child domains when domain_id is set.",
+    )
+    uncategorized: bool | None = Field(
+        default=False,
+        description="When true, match only Entities with no domain.",
+    )
+    limit: int | None = Field(
+        default=None, ge=1, le=200, description="Page size (default 50)."
+    )
+    offset: int | None = Field(
+        default=None, ge=0, description="Zero-based offset."
+    )
 
 
 class DescribeEntityInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    table_name: str = Field(min_length=1)
+    table_name: str = Field(
+        min_length=1,
+        description="Entity table_name from discovery or references.",
+    )
 
 
 class ListDictionaryCodesInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    table_name: str = Field(min_length=1)
-    attribute: str = Field(min_length=1)
-    query_text: str | None = None
-    limit: int | None = Field(default=None, ge=1, le=200)
-    offset: int | None = Field(default=None, ge=0)
+    table_name: str = Field(min_length=1, description="Entity table_name.")
+    attribute: str = Field(
+        min_length=1, description="Dictionary attribute name from describe_entity."
+    )
+    query_text: str | None = Field(
+        default=None,
+        description="Case-insensitive substring matched against code or label.",
+    )
+    limit: int | None = Field(
+        default=None, ge=1, le=200, description="Page size (default 50)."
+    )
+    offset: int | None = Field(
+        default=None, ge=0, description="Zero-based offset."
+    )
 
 
 class GetRowInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    table_name: str = Field(min_length=1)
-    row_id: int | None = Field(default=None, ge=1)
+    table_name: str = Field(min_length=1, description="Entity table_name.")
+    row_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Internal row identifier.",
+    )
     business_key: str | int | None = Field(
         default=None,
-        description="Scalar value of the business-key attribute. Not an object.",
+        description="Scalar value of the Entity's business_key attribute.",
     )
 
 
 class QueryRowsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    table_name: str = Field(min_length=1)
-    filters: FilterNode | None = None
-    fields: list[Annotated[str, Field(min_length=1)]] | None = Field(
-        default=None, min_length=1
+    table_name: str = Field(min_length=1, description="Entity table_name.")
+    filters: FilterNode | None = Field(
+        default=None,
+        description="Filter tree using attributes and operators from describe_entity.",
     )
-    sort: SortSpec | None = None
-    limit: int | None = Field(default=None, ge=1)
-    offset: int | None = Field(default=None, ge=0)
-    include_total: bool | None = None
-    after_row_id: int | None = Field(default=None, ge=1)
+    fields: list[Annotated[str, Field(min_length=1)]] | None = Field(
+        default=None,
+        min_length=1,
+        description="Visible attribute names (and optional row_id) to project; omit for all visible fields.",
+    )
+    sort: SortSpec | None = Field(
+        default=None,
+        description="Sort by row_id or a visible scalar attribute.",
+    )
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        description="Page size (default 50).",
+    )
+    offset: int | None = Field(
+        default=None,
+        ge=0,
+        description="Zero-based row offset.",
+    )
+    include_total: bool | None = Field(
+        default=None,
+        description="Count total matching rows (default true; false skips counting).",
+    )
+    after_row_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Keyset cursor: null for the first page, then next_after_row_id.",
+    )
 
 
 class ValidateSqlInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    sql: str = Field(min_length=1)
+    sql: str = Field(
+        min_length=1,
+        description="Single read-only PostgreSQL statement referencing Entities by unqualified table_name.",
+    )
 
 
 class RunSqlInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    sql: str = Field(min_length=1)
-    max_rows: int | None = Field(default=None, ge=1)
+    sql: str = Field(
+        min_length=1,
+        description="Single read-only PostgreSQL statement referencing Entities by unqualified table_name.",
+    )
+    max_rows: int | None = Field(
+        default=None,
+        ge=1,
+        description="Maximum rows to return, bounded by the site cap.",
+    )
 
 
 class SearchEntitiesInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    query_text: str = Field(min_length=1, max_length=2000)
-    domain_id: str | None = Field(default=None, min_length=1)
-    include_subdomains: bool | None = True
-    uncategorized: bool | None = False
-    limit: int | None = Field(default=None, ge=1, le=50)
+    query_text: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Business concept or natural-language search phrase.",
+    )
+    domain_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Business Domain id from list_domains.",
+    )
+    include_subdomains: bool | None = Field(
+        default=True,
+        description="Include child domains when domain_id is set.",
+    )
+    uncategorized: bool | None = Field(
+        default=False,
+        description="When true, search only Entities with no domain.",
+    )
+    limit: int | None = Field(
+        default=None,
+        ge=1,
+        le=50,
+        description="Maximum results to return (default 10).",
+    )
 
 
 LIST_DOMAINS_FIELDS: dict[str, FieldRule] = {}

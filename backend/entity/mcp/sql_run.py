@@ -49,7 +49,8 @@ def run_entity_sql(
     """Prepare, sign, execute, and append one access-log row per Entity.
 
     Gate rejection and an unknown or invisible name raise before execution and
-    write no access log. ``sql`` in the result is the submitted text.
+    write no access log. The result echoes the referenced entities and omits
+    the submitted text.
     """
 
     prepared = prepare_entity_sql(sql, user)
@@ -143,19 +144,21 @@ def _query(
         columns, rows, truncated = _present(
             description, fetched, type_names, prepared, limit
         )
-        return {
+        body: dict[str, Any] = {
             "columns": columns,
             "rows": rows,
             "row_count": len(rows),
             "truncated": truncated,
             "max_rows": limit,
-            "sql": prepared.submitted_sql,
             "entities": list(prepared.entities),
-            "partial_columns": [
-                {"table_name": item.table_name, "column": item.column}
-                for item in prepared.partial_columns
-            ],
         }
+        partial = [
+            {"table_name": item.table_name, "column": item.column}
+            for item in prepared.partial_columns
+        ]
+        if partial:
+            body["partial_columns"] = partial
+        return body
     except Exception as exc:
         body_error = exc
         raise

@@ -90,7 +90,6 @@ class World:
     secrets: dict[str, str]
     entities: dict[str, str]
     grants: dict[str, GrantRecord]
-    tag_id: str
 
 
 def _reset() -> None:
@@ -450,7 +449,7 @@ def world() -> World:
     get_entity_store().save_entity(
         replace(old, deprecated_at=utc_now(), updated_at=utc_now())
     )
-    assigned = replace_assignment(
+    replace_assignment(
         kind="entity",
         subject_id=entities["ent_alpha"],
         base_revision=1,
@@ -469,7 +468,6 @@ def world() -> World:
         },
         entities=entities,
         grants=grants,
-        tag_id=assigned.tags[0].id,
     )
     yield built
     bind_entity_projection_drop_hook(None)
@@ -559,7 +557,7 @@ def test_search_entities_ranks_readable_serving_rows_by_cosine(
     assert alpha["domain"] is None
     assert alpha["name"] == "ent_alpha"
     assert alpha["description"] == "Serving definition for ent_alpha"
-    assert alpha["tags"] == [{"id": world.tag_id, "name": "Ledger"}]
+    assert alpha["tags"] == ["Ledger"]
     assert by_name["ent_bravo"]["tags"] == []
     assert sink == [["zzzz-not-a-name"]]
     assert "hidden-attribute-zz" not in sink[0][0]
@@ -840,15 +838,12 @@ def test_search_entities_domain_filters_and_rename_without_reembed(
         assert by_name["ent_alpha"]["domain"] == {
             "id": root.id,
             "name": "Commerce",
-            "path": [{"id": root.id, "name": "Commerce"}],
+            "path": ["Commerce"],
         }
         assert by_name["ent_bravo"]["domain"] == {
             "id": child.id,
             "name": "Checkout",
-            "path": [
-                {"id": root.id, "name": "Commerce"},
-                {"id": child.id, "name": "Checkout"},
-            ],
+            "path": ["Commerce", "Checkout"],
         }
 
         # Parent without subdomains.
@@ -911,10 +906,7 @@ def test_search_entities_domain_filters_and_rename_without_reembed(
         assert renamed_by_name["ent_bravo"]["domain"] == {
             "id": child.id,
             "name": "Checkout",
-            "path": [
-                {"id": root.id, "name": "Retail"},
-                {"id": child.id, "name": "Checkout"},
-            ],
+            "path": ["Retail", "Checkout"],
         }
     finally:
         reset_domain_store()
