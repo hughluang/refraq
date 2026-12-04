@@ -269,7 +269,22 @@ def _not_found(table_name: str) -> dict[str, Any]:
 def test_describe_entity_returns_the_read_shape_without_write_fields(
     client: TestClient,
 ) -> None:
-    _seed(table_name="material")
+    _seed(
+        table_name="material",
+        attributes=[
+            AttributeRecord(
+                name="sku",
+                type="string",
+                required=True,
+                unique=True,
+                business_key=True,
+                display_name="SKU",
+                description="SKU code",
+                max_length=32,
+            ),
+            AttributeRecord(name="note", type="text", description="Free text"),
+        ],
+    )
     body = _describe(_secret(client), table_name="material")
     assert "error" not in body, body
     assert body["entity"]["table_name"] == "material"
@@ -288,7 +303,9 @@ def test_describe_entity_returns_the_read_shape_without_write_fields(
     names = [item["name"] for item in body["attributes"]]
     assert names == ["sku", "note"]
     sku = body["attributes"][0]
+    assert sku["display_name"] == "SKU"
     assert sku["description"] == "SKU code"
+    assert "display_name" not in body["attributes"][1]
     assert "business_key" not in sku
     assert "presentation" not in sku
     assert "config" not in sku
