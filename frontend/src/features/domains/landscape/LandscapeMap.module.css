@@ -1,17 +1,17 @@
 .atlasRoot {
-  --atlas-ground: #faf8f1;
-  --atlas-ink: #1e302f;
-  --atlas-soft: #54635e;
-  --atlas-rule: #aaafa6;
-  --atlas-legend: #394b47;
-  --atlas-symbol: #364947;
-  --atlas-active: #935006;
-  --atlas-legend-cross: #734d27;
-  --atlas-curve: #61746e;
-  --atlas-hover: #eeeee5;
-  --atlas-picked: #eee3d1;
-  --atlas-edge-ui: #cbcbbf;
-  --atlas-panel: #fffdf7;
+  --atlas-ground: var(--mantine-color-body);
+  --atlas-ink: var(--mantine-color-text);
+  --atlas-soft: var(--mantine-color-dimmed);
+  --atlas-rule: var(--refraq-tone-neutral-border, var(--mantine-color-default-border));
+  --atlas-legend: var(--mantine-color-dimmed);
+  --atlas-symbol: var(--mantine-color-text);
+  --atlas-active: var(--mantine-primary-color-filled);
+  --atlas-legend-cross: var(--mantine-primary-color-light-color);
+  --atlas-curve: var(--mantine-color-dimmed);
+  --atlas-hover: var(--mantine-color-default-hover);
+  --atlas-picked: var(--mantine-primary-color-light);
+  --atlas-edge-ui: var(--refraq-tone-neutral-border, var(--mantine-color-default-border));
+  --atlas-panel: var(--mantine-color-body);
   --atlas-serif: "Songti SC", "Noto Serif CJK SC", Georgia, serif;
   --atlas-sans: var(--mantine-font-family, "PingFang SC", "Microsoft YaHei", sans-serif);
   --atlas-number: Georgia, "Times New Roman", serif;
@@ -36,19 +36,7 @@
 }
 
 :global([data-mantine-color-scheme="dark"]) .atlasRoot {
-  --atlas-ground: #10151a;
-  --atlas-ink: #f4f2e8;
-  --atlas-soft: #9faeae;
-  --atlas-rule: #485253;
-  --atlas-legend: #d1d9d5;
-  --atlas-symbol: #dde6df;
-  --atlas-active: #ffcb86;
-  --atlas-legend-cross: #ded3bf;
-  --atlas-curve: #b6c4c4;
-  --atlas-hover: #222b30;
-  --atlas-picked: #383128;
-  --atlas-edge-ui: #3a464b;
-  --atlas-panel: #1a2228;
+  --atlas-active: var(--mantine-primary-color-light-color);
   --atlas-root-wash: 0.11;
   --atlas-domain-wash: 0.08;
   --atlas-curve-alpha: 0.88;
@@ -365,7 +353,7 @@
   color: var(--atlas-ink);
   border: 1px solid var(--atlas-edge-ui);
   border-radius: 8px;
-  box-shadow: 0 3px 14px rgba(16, 21, 26, 0.09);
+  box-shadow: var(--mantine-shadow-md);
   font-size: 12px;
   overflow-y: auto;
 }
@@ -558,7 +546,7 @@
   color: var(--atlas-legend);
   border: 1px solid var(--atlas-edge-ui);
   border-radius: 6px;
-  box-shadow: 0 3px 14px rgba(16, 21, 26, 0.14);
+  box-shadow: var(--mantine-shadow-md);
   font-size: 13px;
 }
 

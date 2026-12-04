@@ -42,12 +42,12 @@ export function buildRootAtlasPalettes(
 
   const palettes = new Map<string | null, RootAtlasPalette>();
   palettes.set(null, {
-    hue: 200,
-    field: scheme === "light" ? "#61746e" : "#8fa0a0",
-    ink: scheme === "light" ? "#364947" : "#c8d4d2",
+    hue: 210,
+    field: scheme === "light" ? "#868e96" : "#909296",
+    ink: scheme === "light" ? "#495057" : "#c1c2c5",
     tones: scheme === "light"
-      ? ["#54635e", "#485955", "#61746e", "#3e4e4a", "#6d7d77"]
-      : ["#9faeae", "#b6c4c4", "#8a9a9a", "#c6d2d0", "#7d8e8e"],
+      ? ["#495057", "#5c646d", "#868e96", "#343a40", "#6c757d"]
+      : ["#a6a7ab", "#c1c2c5", "#909296", "#d5d7e0", "#82858a"],
   });
 
   const hues: number[] = [];
