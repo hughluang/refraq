@@ -69,6 +69,7 @@ __all__ = [
     "render_shape",
     "script_source_table",
     "script_statements",
+    "subject_can_read",
     "subject_outcome",
     "view_statements",
 ]
@@ -360,6 +361,48 @@ def subject_outcome(
         withheld_field="__withheld" if shape.withheld else None,
         shape=shape,
     )
+
+
+def subject_can_read(
+    policy: Policy,
+    person: Person,
+    *,
+    narrow: Narrow | None,
+) -> bool:
+    """Boolean read-membership check equivalent to ``bool(subject_outcome(..., action='read').grant_ids)``."""
+    candidates = [
+        grant
+        for grant in policy.grants
+        if grant_reaches(
+            grant,
+            person,
+            action="read",
+            narrow=narrow,
+            now=policy.now,
+            broken_grant_ids=frozenset(),
+        )
+    ]
+    if not candidates:
+        return False
+    attrs = {item.attribute_id: item for item in policy.attributes}
+    for item in policy.restrictions:
+        if "read" not in item.actions:
+            continue
+        if item.mode != "all" and not _applies(item, person):
+            continue
+        if _restriction_reasons(item, policy, attrs):
+            return False
+    profiles = {item.id: item for item in policy.profiles}
+    broken_profiles: dict[str, tuple[str, ...]] = {}
+    for grant in candidates:
+        profile = profiles.get(grant.profile_id)
+        if profile is not None and grant.profile_id not in broken_profiles:
+            reasons = _profile_reasons(profile, policy, attrs)
+            if reasons:
+                broken_profiles[grant.profile_id] = reasons
+        if not _grant_reasons(grant, policy, attrs, profiles, broken_profiles):
+            return True
+    return False
 
 
 def render_shape(

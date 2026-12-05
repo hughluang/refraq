@@ -142,11 +142,6 @@ def test_summary_is_one_entity_and_list_skips_shape_names(
     assert manager_id
     _grant(visible_id, attribute_id, reader_id, utc_now())
 
-    def _forbidden(*_args, **_kwargs):
-        raise AssertionError("summary must not load read shape names")
-
-    monkeypatch.setattr(membership, "read_shape_names", _forbidden)
-
     _login(client, "data_reader")
     visible = client.get(f"/entities/{visible_id}/summary")
     assert visible.status_code == 200, visible.text

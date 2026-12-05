@@ -7,8 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import bindparam, text
-
 from backend.admin.model_services import embed_texts, get_embedding_runtime
 from backend.admin.model_services.errors import (
     ModelServiceClosed,
@@ -17,12 +15,8 @@ from backend.admin.model_services.errors import (
     ModelServiceGenerationMismatch,
     ModelServiceNotInUse,
 )
-from backend.admin.model_services.records import (
-    CURRENT_PROCESSING_CONTRACT,
-    EmbeddingRuntime,
-)
+from backend.admin.model_services.records import EmbeddingRuntime
 from backend.admin.principal import Principal
-from backend.core.db import session_scope
 from backend.domains.api import read_domain_refs_batch
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
@@ -42,11 +36,8 @@ from backend.entity.mcp.server import (
 )
 from backend.entity.projection import (
     EntityProjection,
-    _digest,
-    _serving_head_id,
-    _sql_backend,
-    canonical_text,
-    current_projection,
+    current_projections,
+    rank_projections,
 )
 from backend.entity.records import BusinessEntityRecord
 from backend.entity.store import get_entity_store
@@ -84,16 +75,6 @@ def _clean_limit(raw: int | None) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1 or raw > _LIMIT_MAX:
         raise EntityRequestInvalid("limit must be an integer from 1 through 50")
     return raw
-
-
-def _projection_current(entity_id: str, projection: EntityProjection, generation: int) -> bool:
-    if projection.generation != generation:
-        return False
-    if projection.processing_contract != CURRENT_PROCESSING_CONTRACT:
-        return False
-    if projection.head_version_id != _serving_head_id(entity_id):
-        return False
-    return projection.content_hash == _digest(canonical_text(entity_id))
 
 
 def _require_open_runtime() -> EmbeddingRuntime:
@@ -154,13 +135,14 @@ def _authorized_serving(
 
 
 def _eligible(entities: list[BusinessEntityRecord], generation: int) -> list[_Hit]:
-    hits: list[_Hit] = []
-    for entity in entities:
-        projection = current_projection(entity.id)
-        if projection is None or not _projection_current(entity.id, projection, generation):
-            continue
-        hits.append(_Hit(entity, projection))
-    return hits
+    if not entities:
+        return []
+    projections = current_projections([entity.id for entity in entities], generation=generation)
+    return [
+        _Hit(entity, projections[entity.id])
+        for entity in entities
+        if entity.id in projections
+    ]
 
 
 def _cosine(left: list[float] | tuple[float, ...], right: list[float] | tuple[float, ...]) -> float | None:
@@ -181,57 +163,17 @@ def _cosine(left: list[float] | tuple[float, ...], right: list[float] | tuple[fl
     return score
 
 
-def _vector_literal(values: list[float]) -> str:
-    return "[" + ",".join(repr(float(item)) for item in values) + "]"
-
-
-def _rank_sql(
-    hits: list[_Hit], query: list[float], limit: int
-) -> list[tuple[_Hit, float]]:
-    by_id = {hit.entity.id: hit for hit in hits}
-    stmt = text(
-        """
-        SELECT e.entity_id,
-               (1 - (e.embedding <=> CAST(:q AS vector))) AS score
-        FROM entity_embeddings AS e
-        JOIN business_entities AS b ON b.id = e.entity_id
-        WHERE e.entity_id IN :entity_ids
-          AND e.generation = :generation
-          AND e.processing_contract = :contract
-          AND e.embedding_dim = :dim
-        ORDER BY e.embedding <=> CAST(:q AS vector), b.table_name COLLATE "C"
-        LIMIT :k
-        """
-    ).bindparams(bindparam("entity_ids", expanding=True))
-    params = {
-        "entity_ids": list(by_id),
-        "q": _vector_literal(query),
-        "generation": hits[0].projection.generation,
-        "contract": CURRENT_PROCESSING_CONTRACT,
-        "dim": len(query),
-        "k": limit,
-    }
-    with session_scope() as session:
-        rows = session.execute(stmt, params).all()
-    ordered: list[tuple[_Hit, float]] = []
-    for entity_id, score in rows:
-        ordered.append((by_id[str(entity_id)], float(score)))
-    return ordered
-
-
 def _rank(hits: list[_Hit], query: list[float], limit: int) -> list[tuple[_Hit, float]]:
-    scored: list[tuple[_Hit, float]] = []
-    for hit in hits:
-        score = _cosine(query, hit.projection.embedding)
-        if score is None:
-            continue
-        scored.append((hit, score))
-    if not scored:
+    if not hits:
         return []
-    if _sql_backend():
-        return _rank_sql([hit for hit, _score in scored], query, limit)
-    scored.sort(key=lambda item: (-item[1], item[0].entity.table_name))
-    return scored[:limit]
+    by_id = {hit.entity.id: hit for hit in hits}
+    ranked_ids = rank_projections(
+        {hit.entity.id: hit.projection for hit in hits},
+        query,
+        limit=limit,
+        table_names={hit.entity.id: hit.entity.table_name for hit in hits},
+    )
+    return [(by_id[eid], score) for eid, score in ranked_ids]
 
 
 def _embed_query(text_value: str, generation: int, control_revision: int) -> list[float]:
@@ -249,20 +191,6 @@ def _embed_query(text_value: str, generation: int, control_revision: int) -> lis
     if len(vectors) != 1 or _cosine(vectors[0], vectors[0]) is None:
         raise EntitySearchEmbedFailed()
     return [float(item) for item in vectors[0]]
-
-
-def _still_current(hit: _Hit, generation: int) -> bool:
-    current = current_projection(hit.entity.id)
-    if current is None:
-        return False
-    if (
-        current.head_version_id != hit.projection.head_version_id
-        or current.content_hash != hit.projection.content_hash
-        or current.generation != hit.projection.generation
-        or current.processing_contract != hit.projection.processing_contract
-    ):
-        return False
-    return _projection_current(hit.entity.id, current, generation)
 
 
 def _search(
@@ -289,9 +217,21 @@ def _search(
         [hit.entity.id for hit, _score in ranked],
         ReadScope(person=person_of(user), narrow=None),
     )
+    fresh = current_projections(
+        [hit.entity.id for hit, _score in ranked if hit.entity.id in visible],
+        generation=generation,
+    )
     kept: list[tuple[_Hit, float]] = []
     for hit, score in ranked:
-        if hit.entity.id not in visible or not _still_current(hit, generation):
+        current = fresh.get(hit.entity.id)
+        if current is None:
+            continue
+        if (
+            current.head_version_id != hit.projection.head_version_id
+            or current.content_hash != hit.projection.content_hash
+            or current.generation != hit.projection.generation
+            or current.processing_contract != hit.projection.processing_contract
+        ):
             continue
         kept.append((hit, score))
     domain_refs = read_domain_refs_batch(

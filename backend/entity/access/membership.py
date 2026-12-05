@@ -9,20 +9,40 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from backend.admin.subjects import subject_attributes, user_group_ids
+from backend.admin.subjects import (
+    effective_subject_values,
+    subject_attributes,
+    user_group_ids,
+)
 from backend.admin.user_store import UserRecord
 from backend.core.time import utc_now
-from backend.entity.access.compiler import compile_decisions, subject_outcome
+from backend.entity.access.combos import grant_reaches
+from backend.entity.access.compiler import (
+    Policy,
+    compile_decisions,
+    subject_can_read,
+    subject_outcome,
+)
 from backend.entity.access.facts import Person, SubjectAttrFact
-from backend.entity.access.scope import ReadScope
-from backend.entity.access.plan import Head, head_from, load_policy, policy_for_membership
+from backend.entity.access.plan import (
+    Head,
+    _grant_spec,
+    _ladder_map,
+    _profile_spec,
+    _reference_snapshots,
+    _restriction_spec,
+    head_from,
+    policy_for_membership,
+)
 from backend.entity.access.records import MembershipFacts
+from backend.entity.access.scope import ReadScope
 from backend.entity.access.store import get_access_store
+from backend.entity.parameters import max_profile_combinations
 from backend.entity.store import get_entity_store
 
 __all__ = [
     "person_of",
-    "read_shape_names",
+    "read_shape_names_batch",
     "readable_entity_ids",
 ]
 
@@ -47,8 +67,28 @@ def readable_entity_ids(
     ids = frozenset(entity_ids)
     if not ids:
         return frozenset()
-    sources = get_entity_store().membership_sources(ids)
-    facts = get_access_store().membership_facts(frozenset(sources))
+    now = utc_now()
+    access_store = get_access_store()
+    grants_map = access_store.grants_by_entity(ids)
+    candidate_ids = frozenset(
+        entity_id
+        for entity_id, grants in grants_map.items()
+        if any(
+            grant_reaches(
+                _grant_spec(grant),
+                scope.person,
+                action="read",
+                narrow=scope.narrow,
+                now=now,
+                broken_grant_ids=frozenset(),
+            )
+            for grant in grants
+        )
+    )
+    if not candidate_ids:
+        return frozenset()
+    sources = get_entity_store().membership_sources(candidate_ids)
+    facts = access_store.membership_facts(frozenset(sources))
     subject_attrs = {
         item.key: SubjectAttrFact(
             key=item.key,
@@ -58,7 +98,6 @@ def readable_entity_ids(
         )
         for item in subject_attributes()
     }
-    now = utc_now()
     visible: set[str] = set()
     for entity_id, (entity, version) in sources.items():
         if _can_read(
@@ -89,29 +128,80 @@ def _can_read(
         subject_attrs=subject_attrs,
         now=now,
     )
-    compiled = compile_decisions(policy)
-    outcome = subject_outcome(
-        compiled, policy, scope.person, action="read", narrow=scope.narrow
+    return subject_can_read(policy, scope.person, narrow=scope.narrow)
+
+
+def read_shape_names_batch(
+    entity_ids: Sequence[str], scope: ReadScope
+) -> dict[str, set[str] | None]:
+    """Attribute names in this scope's read shape, batched across entities."""
+    ids = frozenset(entity_ids)
+    if not ids:
+        return {}
+    sources = get_entity_store().membership_sources(ids)
+    valid_ids = frozenset(
+        entity_id
+        for entity_id, (_entity, version) in sources.items()
+        if version is not None
     )
-    return bool(outcome.grant_ids)
-
-
-def read_shape_names(entity_id: str, scope: ReadScope) -> set[str] | None:
-    """Attribute names in this scope's read shape.
-
-    ``None`` means the serving head could not be loaded, so the caller keeps
-    the attribute name of a referrer it can already read.
-    """
-    sources = get_entity_store().membership_sources(frozenset({entity_id}))
-    pair = sources.get(entity_id)
-    if pair is None or pair[1] is None:
-        return None
-    entity, version = pair
-    head = head_from(entity, version)
-    revision = get_access_store().revision(entity_id)
-    policy = load_policy(head, revision, people=(scope.person,))
-    compiled = compile_decisions(policy)
-    outcome = subject_outcome(
-        compiled, policy, scope.person, action="read", narrow=scope.narrow
-    )
-    return {column.attr.name for column in outcome.columns}
+    if not valid_ids:
+        return {entity_id: None for entity_id in ids}
+    access_store = get_access_store()
+    facts_by_entity = access_store.membership_facts(valid_ids)
+    bindings_map = access_store.bindings_by_entity(valid_ids)
+    subject_attrs = {
+        item.key: SubjectAttrFact(
+            key=item.key,
+            value_type=item.value_type,
+            dictionary_id=item.dictionary_id,
+            multi_value=item.multi_value,
+        )
+        for item in subject_attributes()
+    }
+    person_values = {
+        key: tuple(items)
+        for key, items in effective_subject_values(scope.person.user_id).items()
+    }
+    cap = max_profile_combinations()
+    now = utc_now()
+    result: dict[str, set[str] | None] = {}
+    for entity_id in ids:
+        pair = sources.get(entity_id)
+        if pair is None or pair[1] is None:
+            result[entity_id] = None
+            continue
+        entity, version = pair
+        head = head_from(entity, version)
+        facts = facts_by_entity[entity_id]
+        head_facts = {item.attribute_id: item for item in head.facts}
+        existing = frozenset(
+            item.combo_key
+            for item in bindings_map.get(entity_id, ())
+            if "," in item.combo_key
+        )
+        policy = Policy(
+            entity_id=head.entity_id,
+            table_name=head.table_name,
+            revision=0,
+            source_sql=head.source_sql or 'entity_data."unbound"',
+            head_version_id=head.version_id,
+            attributes=head.facts,
+            ladders=_ladder_map(facts.ladders, head_facts),
+            profiles=tuple(_profile_spec(item) for item in facts.profiles),
+            grants=tuple(_grant_spec(item) for item in facts.grants),
+            restrictions=tuple(_restriction_spec(item) for item in facts.restrictions),
+            people=(scope.person,),
+            subject_attrs=subject_attrs,
+            subject_values={scope.person.user_id: person_values},
+            cap=cap,
+            existing_combos=existing,
+            now=now,
+            source_attributes=head.attributes,
+            reference_snapshots=_reference_snapshots(head),
+        )
+        compiled = compile_decisions(policy)
+        outcome = subject_outcome(
+            compiled, policy, scope.person, action="read", narrow=scope.narrow
+        )
+        result[entity_id] = {column.attr.name for column in outcome.columns}
+    return result

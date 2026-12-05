@@ -910,3 +910,33 @@ def test_search_entities_domain_filters_and_rename_without_reembed(
         }
     finally:
         reset_domain_store()
+
+
+def test_search_entities_uses_o1_batch_calls_regardless_of_entity_count(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.entity.projection as proj_mod
+    from backend.entity.store import get_entity_store
+
+    _ready()
+    _install_embed(monkeypatch, [])
+
+    def _forbid_single(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("search_entities must not call single-entity current_projection")
+
+    monkeypatch.setattr(proj_mod, "current_projection", _forbid_single)
+
+    store = get_entity_store()
+    head_calls = 0
+    orig_serving_head_ids = store.serving_head_ids
+
+    def _spy_serving_head_ids(entity_ids: frozenset[str]) -> dict[str, str]:
+        nonlocal head_calls
+        head_calls += 1
+        return orig_serving_head_ids(entity_ids)
+
+    monkeypatch.setattr(store, "serving_head_ids", _spy_serving_head_ids)
+    payload = _call(world.secrets["reader"], query_text="alpha", limit=2)
+    assert _names(payload) == ["ent_alpha", "ent_bravo"]
+    # Exactly 2 batch calls: pre-embed _eligible and post-embed currency recheck.
+    assert head_calls == 2

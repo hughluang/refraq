@@ -106,6 +106,10 @@ class AccessStore(Protocol):
 
     def grants(self, entity_id: str) -> list[GrantRecord]: ...
 
+    def grants_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[GrantRecord, ...]]: ...
+
     def grant(self, grant_id: str) -> GrantRecord | None: ...
 
     def grants_for_profile(self, profile_id: str) -> list[GrantRecord]: ...
@@ -131,6 +135,10 @@ class AccessStore(Protocol):
     def delete_restriction(self, restriction_id: str) -> None: ...
 
     def bindings(self, entity_id: str) -> list[BindingRecord]: ...
+
+    def bindings_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[BindingRecord, ...]]: ...
 
     def replace_bindings(self, entity_id: str, records: list[BindingRecord]) -> None: ...
 
@@ -247,6 +255,18 @@ class MemoryAccessStore:
         with self._lock:
             return [item for item in self._grants.values() if item.entity_id == entity_id]
 
+    def grants_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[GrantRecord, ...]]:
+        if not entity_ids:
+            return {}
+        with self._lock:
+            grouped: dict[str, list[GrantRecord]] = {eid: [] for eid in entity_ids}
+            for item in self._grants.values():
+                if item.entity_id in grouped:
+                    grouped[item.entity_id].append(item)
+            return {eid: tuple(items) for eid, items in grouped.items()}
+
     def grant(self, grant_id: str) -> GrantRecord | None:
         with self._lock:
             return self._grants.get(grant_id)
@@ -314,6 +334,18 @@ class MemoryAccessStore:
                 for (owner, _key), item in self._bindings.items()
                 if owner == entity_id
             ]
+
+    def bindings_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[BindingRecord, ...]]:
+        if not entity_ids:
+            return {}
+        with self._lock:
+            grouped: dict[str, list[BindingRecord]] = {eid: [] for eid in entity_ids}
+            for (owner, _key), item in self._bindings.items():
+                if owner in grouped:
+                    grouped[owner].append(item)
+            return {eid: tuple(items) for eid, items in grouped.items()}
 
     def replace_bindings(self, entity_id: str, records: list[BindingRecord]) -> None:
         with self._lock:
@@ -722,6 +754,23 @@ class SqlAccessStore:
 
         return self._run(read)
 
+    def grants_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[GrantRecord, ...]]:
+        if not entity_ids:
+            return {}
+
+        def read(session: Session) -> dict[str, tuple[GrantRecord, ...]]:
+            rows = session.scalars(
+                select(AccessGrantRow).where(AccessGrantRow.entity_id.in_(entity_ids))
+            ).all()
+            grouped: dict[str, list[GrantRecord]] = {eid: [] for eid in entity_ids}
+            for row in rows:
+                grouped[row.entity_id].append(_grant(row))
+            return {eid: tuple(items) for eid, items in grouped.items()}
+
+        return self._run(read)
+
     def grant(self, grant_id: str) -> GrantRecord | None:
         def read(session: Session) -> GrantRecord | None:
             row = session.get(AccessGrantRow, grant_id)
@@ -856,6 +905,25 @@ class SqlAccessStore:
                 )
             ).all()
             return [_binding(row) for row in rows]
+
+        return self._run(read)
+
+    def bindings_by_entity(
+        self, entity_ids: frozenset[str]
+    ) -> dict[str, tuple[BindingRecord, ...]]:
+        if not entity_ids:
+            return {}
+
+        def read(session: Session) -> dict[str, tuple[BindingRecord, ...]]:
+            rows = session.scalars(
+                select(ProfileViewBindingRow).where(
+                    ProfileViewBindingRow.entity_id.in_(entity_ids)
+                )
+            ).all()
+            grouped: dict[str, list[BindingRecord]] = {eid: [] for eid in entity_ids}
+            for row in rows:
+                grouped[row.entity_id].append(_binding(row))
+            return {eid: tuple(items) for eid, items in grouped.items()}
 
         return self._run(read)
 
