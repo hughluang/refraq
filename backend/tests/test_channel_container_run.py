@@ -137,8 +137,8 @@ def test_batch_read_run_fetches_the_next_page_after_the_round_returns(
         2: [{"_ord": 3, "n": 3}],
     }
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict[str, Any]]:
-        del relation
+    def page(record: Any, *, after_ord: int, limit: int) -> list[dict[str, Any]]:
+        del record
         assert limit == 2
         trace.append(("page", after_ord))
         return [dict(row) for row in pages[after_ord]]
@@ -181,8 +181,8 @@ def test_batch_read_run_skips_an_empty_dataset(monkeypatch: pytest.MonkeyPatch) 
     import backend.channel.nodes.volume.batch_read as batch_read
     from backend.tests.test_channel_engine import _plant_dataset
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict[str, Any]]:
-        del relation, after_ord, limit
+    def page(record: Any, *, after_ord: int, limit: int) -> list[dict[str, Any]]:
+        del record, after_ord, limit
         raise AssertionError("empty dataset has no page")
 
     _plant_dataset(monkeypatch, batch_read, row_count=0, page=page)

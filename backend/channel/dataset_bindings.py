@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from sqlglot import exp, parse
 from sqlglot.errors import SqlglotError
@@ -22,11 +22,10 @@ from backend.channel.dataset_registry import (
     postgres_relation,
 )
 from backend.channel.dataset_storage.types import pg_type_for_column
+from backend.channel.node_support import render_field
+from backend.channel.nodes.spec import EngineHooks, NodeResult, Problem
 from backend.core.time import utc_now
 from backend.entity.datasets import ORD_COLUMN
-
-if TYPE_CHECKING:
-    from backend.channel.nodes.spec import EngineHooks, NodeResult, Problem
 
 
 def _ident(name: str) -> str:
@@ -67,8 +66,6 @@ DATASETS_CONFIG_SCHEMA: dict[str, Any] = {
 
 def validate_dataset_bindings(config: Mapping[str, Any]) -> list[Problem]:
     """Validate optional ``datasets`` alias map in node configuration."""
-    from backend.channel.nodes.spec import Problem
-
     raw = config.get("datasets")
     autocommit_problem = _autocommit_problem(config, raw)
     if raw is None or raw == {}:
@@ -112,8 +109,6 @@ def validate_dataset_bindings(config: Mapping[str, Any]) -> list[Problem]:
 
 
 def _autocommit_problem(config: Mapping[str, Any], raw: Any) -> Problem | None:
-    from backend.channel.nodes.spec import Problem
-
     if config.get("autocommit") is not True or raw in (None, {}):
         return None
     return Problem(
@@ -139,8 +134,6 @@ def resolve_dataset_records(
     store = get_dataset_store()
     registry = DatasetRegistry(store)
     records: dict[str, DatasetRecord] = {}
-    from backend.channel.node_support import render_field
-    from backend.channel.nodes.spec import NodeResult
 
     for alias, tmpl in raw.items():
         if not isinstance(alias, str) or not _ALIAS_RE.match(alias):
@@ -456,8 +449,6 @@ def bind_dataset_sql(sql: str, bindings: Mapping[str, str]) -> str:
 
 
 def _unavailable(reason: str) -> NodeResult:
-    from backend.channel.nodes.spec import NodeResult
-
     return NodeResult(
         status="failed",
         error_code="CHANNEL_DATASET_UNAVAILABLE",

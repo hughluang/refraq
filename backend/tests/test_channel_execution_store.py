@@ -771,15 +771,18 @@ def test_batch_round_stores_clipped_rows_and_the_body_reads_every_row(
         )
     )
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation
+    def page(record: Any, *, after_ord: int, limit: int) -> list[dict]:
+        del record
         assert after_ord == 0
         assert limit == 1000
         return [{"_ord": index + 1, "n": index} for index in range(120)]
 
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_keyset_page", page)
-    monkeypatch.setattr(batch_read, "any_row_exists", lambda relation: True)
+    monkeypatch.setattr(batch_read, "read_dataset_page", page)
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.any_row_exists",
+        lambda relation: True,
+    )
 
     seen: list[int] = []
 
