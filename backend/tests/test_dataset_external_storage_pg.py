@@ -21,9 +21,7 @@ from backend.channel.dataset_registry import (
     seal_dataset_expiry,
 )
 from backend.channel.dataset_storage import (
-    arrow_ipc_uri_for,
     get_dataset_storage,
-    parquet_uri_for,
     parse_storage_uri,
 )
 from backend.channel.run_store import ChannelRunRecord, get_run_store
@@ -156,13 +154,12 @@ def test_all_normalized_types_round_trip_parquet_and_arrow_ipc(
         (None, None, None, None, None, None, None, None, None, None, None, None),
     ]
 
-    pq_uri = parquet_uri_for(
-        external_env.as_uri(),
+    pq_uri = storage.parquet_uri(
         dataset_id="d_types_pq",
         root_job_id="job_types",
         created_at=datetime(2026, 4, 5, tzinfo=timezone.utc),
     )
-    pq_rows, pq_bytes = storage.write_parquet_chunks(pq_uri, columns=columns, chunks=[rows])
+    pq_rows, pq_bytes = storage.write_chunks(pq_uri, columns=columns, chunks=[rows])
     assert pq_rows == 2
     assert pq_bytes > 0
 
@@ -175,9 +172,7 @@ def test_all_normalized_types_round_trip_parquet_and_arrow_ipc(
         }
         for c in columns
     ]
-    pq_pages = storage.read_keyset_page(
-        pq_uri, storage_kind="parquet", columns=cols_meta, after_ord=0, limit=10
-    )
+    pq_pages = storage.read_page(pq_uri, columns=cols_meta, after_ord=0, limit=10)
     assert len(pq_pages) == 2
     first = pq_pages[0]
     assert first["_ord"] == 1
@@ -197,20 +192,17 @@ def test_all_normalized_types_round_trip_parquet_and_arrow_ipc(
     assert second["_ord"] == 2
     assert all(second[col.name] is None for col in columns)
 
-    ipc_uri = arrow_ipc_uri_for(
-        external_env.as_uri(),
+    ipc_uri = storage.buffer_uri(
         dataset_id="d_types_ipc",
         root_job_id="job_types",
         created_at=datetime(2026, 4, 5, tzinfo=timezone.utc),
     )
-    ipc_rows, ipc_bytes = storage.append_arrow_ipc_chunks(
+    ipc_rows, ipc_bytes = storage.append_chunks(
         ipc_uri, columns=columns, chunks=[rows[:1], rows[1:]], start_ord=1
     )
     assert ipc_rows == 2
     assert ipc_bytes > 0
-    ipc_pages = storage.read_keyset_page(
-        ipc_uri, storage_kind="arrow_ipc", columns=cols_meta, after_ord=0, limit=10
-    )
+    ipc_pages = storage.read_page(ipc_uri, columns=cols_meta, after_ord=0, limit=10)
     assert ipc_pages == pq_pages
 
 
@@ -311,7 +303,7 @@ def test_dataset_bindings_tiered_unnest_vs_temp_table_on_commit_drop(
     external_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from backend.channel.dataset_bindings import prepare_entity_dataset_sql
+    from backend.channel.dataset_bindings import bind_entity_query
 
     registry = DatasetRegistry(SqlDatasetStore())
     cols = [DatasetColumnSpec("code", "string"), DatasetColumnSpec("qty", "integer")]
@@ -341,30 +333,38 @@ def test_dataset_bindings_tiered_unnest_vs_temp_table_on_commit_drop(
         SELECT d.code, d.qty, e.price, (d.qty * e.price) AS total
         FROM items AS d
         JOIN t_bind_items AS e ON e.code = d.code
+        WHERE %s::text IS NOT NULL
         ORDER BY d._ord
     """
     resolved = {"items": small}
+    user_params = ["keep"]
 
-    # Fast path: CTE + unnest (zero PG DDL)
-    sql_small, prepare_small = prepare_entity_dataset_sql(sql, resolved)
-    assert prepare_small is None
-    assert "UNNEST(" in sql_small.upper()
-    out_small = execute_entity_statement(sql_small, timeout_sec=30, max_rows=100)
+    small_bound = bind_entity_query(sql, resolved, user_params=user_params)
+    assert small_bound.prepare is None
+    assert "UNNEST(" in small_bound.sql.upper()
+    assert small_bound.params is not None
+    assert small_bound.params[0] == [1, 2, 3]
+    assert small_bound.params[1] == ["A", "B", "C"]
+    assert small_bound.params[2] == [10, 20, 30]
+    assert small_bound.params[3:] == ("keep",)
+    out_small = execute_entity_statement(
+        small_bound.sql, timeout_sec=30, max_rows=100, params=small_bound.params
+    )
     assert out_small.rows == [
         {"code": "A", "qty": 10, "price": 5, "total": 50},
         {"code": "C", "qty": 30, "price": 7, "total": 210},
     ]
 
-    # Large-dataset fallback path: CREATE TEMP TABLE ... ON COMMIT DROP
     monkeypatch.setattr("backend.channel.dataset_bindings.SMALL_BINDING_MAX_ROWS", 1)
-    sql_large, prepare_large = prepare_entity_dataset_sql(sql, resolved)
-    assert prepare_large is not None
-    assert "UNNEST(" not in sql_large.upper()
+    large_bound = bind_entity_query(sql, resolved, user_params=user_params)
+    assert large_bound.prepare is not None
+    assert "UNNEST(" not in large_bound.sql.upper()
     out_large = execute_entity_statement(
-        sql_large,
+        large_bound.sql,
         timeout_sec=30,
         max_rows=100,
-        prepare_conn=prepare_large,
+        params=large_bound.params,
+        prepare=large_bound.prepare,
     )
     assert out_large.rows == [
         {"code": "A", "qty": 10, "price": 5, "total": 50},
@@ -453,3 +453,88 @@ def test_dual_read_and_purge_legacy_pg_unlogged_and_external_parquet(
             text("SELECT to_regclass(:rel)"), {"rel": legacy_rel}
         ).scalar_one()
     assert exists is None
+
+
+class _NamedCursor:
+    """Proxy a named server cursor without assigning its read-only methods."""
+
+    def __init__(self, inner: object, *, on_close: object, execute: object | None = None) -> None:
+        self._inner = inner
+        self._on_close = on_close
+        self._execute = execute
+
+    def close(self, *args: object, **kwargs: object) -> object:
+        self._on_close()
+        return self._inner.close(*args, **kwargs)  # type: ignore[attr-defined]
+
+    def execute(self, *args: object, **kwargs: object) -> object:
+        if self._execute is not None:
+            return self._execute(*args, **kwargs)  # type: ignore[operator]
+        return self._inner.execute(*args, **kwargs)  # type: ignore[attr-defined]
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+
+def _patch_named_cursors(engine: object, seen: dict[str, object], *, fail_execute: bool = False):
+    real_connect = engine.connect  # type: ignore[attr-defined]
+
+    def connect() -> object:
+        conn = real_connect()
+        raw = conn.connection.driver_connection
+        real_cursor = raw.cursor
+
+        def cursor(*args: object, **kwargs: object) -> object:
+            name = kwargs.get("name")
+            inner = real_cursor(*args, **kwargs)
+            if not name:
+                return inner
+            seen["name"] = name
+
+            def on_close() -> None:
+                seen["closed"] = True
+
+            def fail(*_args: object, **_kwargs: object) -> None:
+                raise RuntimeError("cursor failed")
+
+            return _NamedCursor(inner, on_close=on_close, execute=fail if fail_execute else None)
+
+        raw.cursor = cursor
+        return conn
+
+    engine.connect = connect  # type: ignore[method-assign]
+    return real_connect
+
+
+def test_stream_query_rows_names_the_server_cursor_and_closes_it(external_env: Path) -> None:
+    from backend.entity.datasets import stream_query_rows
+
+    engine = get_entity_engine()
+    seen: dict[str, object] = {"name": None, "closed": False}
+    real_connect = _patch_named_cursors(engine, seen)
+    try:
+        _columns, chunks, close = stream_query_rows(
+            "SELECT g AS n FROM generate_series(1, 5) AS g",
+            chunk_size=2,
+        )
+        first = next(chunks)
+        assert [row[0] for row in first] == [1, 2]
+        assert str(seen["name"]).startswith("refraq_ds_")
+        close()
+        assert seen["closed"] is True
+    finally:
+        engine.connect = real_connect  # type: ignore[method-assign]
+
+
+def test_stream_query_rows_closes_the_cursor_when_execute_fails(external_env: Path) -> None:
+    from backend.entity.datasets import stream_query_rows
+
+    engine = get_entity_engine()
+    seen: dict[str, object] = {"closed": False}
+    real_connect = _patch_named_cursors(engine, seen, fail_execute=True)
+    try:
+        with pytest.raises(RuntimeError, match="cursor failed"):
+            stream_query_rows("SELECT 1")
+        assert seen["closed"] is True
+    finally:
+        engine.connect = real_connect  # type: ignore[method-assign]

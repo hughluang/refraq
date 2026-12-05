@@ -404,14 +404,14 @@ def test_materialize_infers_types_and_copies_chunks(
     from backend.channel.dataset_storage.local import LocalFileDatasetStorage
 
     seen: list[list[int]] = []
-    real = LocalFileDatasetStorage.write_parquet_chunks
+    real = LocalFileDatasetStorage.write_chunks
 
     def spy(self, uri, columns, chunks, *, on_chunk_size=None):
         listed = [list(chunk) for chunk in chunks]
         seen.append([len(chunk) for chunk in listed])
         return real(self, uri, columns, listed, on_chunk_size=on_chunk_size)
 
-    monkeypatch.setattr(LocalFileDatasetStorage, "write_parquet_chunks", spy)
+    monkeypatch.setattr(LocalFileDatasetStorage, "write_chunks", spy)
     monkeypatch.setattr("backend.channel.nodes.volume.materialize._CHUNK_ROWS", 1)
     big = 2**63
     rows = [

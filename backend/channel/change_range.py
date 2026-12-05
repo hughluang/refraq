@@ -22,10 +22,12 @@ from backend.entity.errors import EntityNotFound
 from backend.entity.heads import get_entity_head
 from backend.entity.history.service import (
     ChangesDatasetShape,
+    IncrementalChunkStream,
     IncrementalDatasetResult,
     IncrementalGroupingUnsafe,
     IncrementalPage,
     IncrementalPosition,
+    iter_incremental_dataset_chunks,
     materialize_incremental_dataset,
     read_incremental,
 )
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ChangeRange",
     "ChangeRangeError",
+    "iter_change_range_chunks",
     "land_change_range",
     "open_change_range",
     "propose_change_range",
@@ -144,6 +147,59 @@ def read_change_range(
             limit=limit,
             sources=sources,
         )
+
+
+def iter_change_range_chunks(
+    opened: ChangeRange,
+    *,
+    limit: int,
+    columns: Sequence[str] | None = None,
+    shape: ChangesDatasetShape = "entries",
+    sources: Collection[str] | None = None,
+    page_size: int = 10_000,
+    before_page: Callable[[], int | None] | None = None,
+) -> IncrementalChunkStream:
+    """Stream ``opened`` without landing a ``channel_dataset`` table.
+
+    The purge-mark check runs after the scan is consumed. ``progress`` on the
+    returned stream is set when ``chunks`` is exhausted.
+    """
+    cursor = (
+        None
+        if opened.after is None
+        else IncrementalPosition(
+            commit_seq=opened.after.xact, seq=opened.after.seq
+        )
+    )
+    mark_before = purge_mark(opened.entity_id)
+    inner = iter_incremental_dataset_chunks(
+        opened.entity_id,
+        after=cursor,
+        bound=opened.bound,
+        limit=limit,
+        columns=columns,
+        shape=shape,
+        sources=sources,
+        page_size=page_size,
+        before_page=before_page,
+    )
+    holder = IncrementalChunkStream(chunks=iter(()))
+
+    def _chunks() -> Iterator[list[tuple[object, ...]]]:
+        try:
+            with _range_errors():
+                yield from inner.chunks
+        finally:
+            holder.progress = inner.progress
+            holder.has_more = inner.has_more
+            holder.row_count = inner.row_count
+        with _range_errors():
+            mark_after = purge_mark(opened.entity_id)
+            if _purge_moved_past_start(opened.after, mark_before, mark_after):
+                raise ChangeRangeError("CHANNEL_CHECKPOINT_INVALID", _INVALID)
+
+    holder.chunks = _chunks()
+    return holder
 
 
 def land_change_range(

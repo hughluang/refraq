@@ -369,15 +369,22 @@ def execute_nosides_dataset_page(
     plan: IncrementalPlan,
     *,
     entity_id: str,
-    relation: str,
+    relation: str | None,
     after_commit: int | None,
     bound_commit: int,
     page_limit: int,
     base_ord: int,
     sources: Collection[str] | None = None,
+    collect_rows: list[tuple[Any, ...]] | None = None,
 ) -> tuple[PageScanSummary, int]:
-    """Execute one page directly into ``relation`` without returning rows to Python."""
+    """Execute one NoSides page.
+
+    ``relation`` inserts the page into that table. ``collect_rows`` instead
+    appends the projected tuples, in column order, with no table write.
+    """
     assert not plan.want_sides
+    if relation is None and collect_rows is None:
+        raise ValueError("relation or collect_rows is required")
     validated_entity = _validate_entity_id(entity_id)
     params: dict[str, Any] = {}
     cte_prefix = _common_ctes(
@@ -406,6 +413,69 @@ def execute_nosides_dataset_page(
         plan, params, table_expr="MAX(ss.physical_table)"
     )
     params["base_ord"] = int(base_ord)
+
+    if collect_rows is not None:
+        select_exprs = [f"{_nosides_column_expr(col)} AS {ident(col)}" for col in plan.columns]
+        data_sql = (
+            f"{cte_prefix},\n"
+            f"projected_sides AS (\n{shape_sql}\n),\n"
+            "side_summary AS (\n"
+            "  SELECT\n"
+            f"    p.{ident(_CARRY_RN)} AS rn,\n"
+            f"    p.{ident(_CARRY_SIDE)} AS side_kind,\n"
+            f"    p.{ident(_CARRY_PT)} AS physical_table,\n"
+            f"    p.{ident(_CARRY_SEQ)} AS seq,\n"
+            f"    p.{ident(_CARRY_OP)} AS operation,\n"
+            f"    p.{ident(_CARRY_AT)} AS occurred_at,\n"
+            f"    p.{ident(_CARRY_SRC)} AS source,\n"
+            f"    p.{ident(_CARRY_SUBJ)} AS subject,\n"
+            f"    p.{ident('row_id')} AS row_id,\n"
+            f"    {clear_bk_expr} AS clear_bk\n"
+            "  FROM projected_sides AS p\n"
+            "),\n"
+            "eligible AS (\n"
+            "  SELECT\n"
+            "    ss.rn,\n"
+            "    MAX(ss.seq) AS seq,\n"
+            "    MAX(ss.operation) AS operation,\n"
+            "    MAX(ss.occurred_at) AS occurred_at,\n"
+            "    MAX(ss.source) AS source,\n"
+            "    MAX(ss.subject) AS subject,\n"
+            "    MAX(ss.physical_table) AS physical_table,\n"
+            f"    {version_id_expr} AS version_id,\n"
+            f"    {version_num_expr} AS version_number,\n"
+            "    BOOL_OR(ss.side_kind = 0) AS b_present,\n"
+            "    BOOL_OR(ss.side_kind = 1) AS a_present,\n"
+            "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 0) AS b_row_id,\n"
+            "    MAX(ss.row_id) FILTER (WHERE ss.side_kind = 1) AS a_row_id,\n"
+            "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 0))[1] AS b_bk,\n"
+            "    (ARRAY_AGG(ss.clear_bk) FILTER (WHERE ss.side_kind = 1))[1] AS a_bk\n"
+            "  FROM side_summary AS ss\n"
+            "  GROUP BY ss.rn\n"
+            ")\n"
+            "SELECT\n"
+            "  sum_cte.__sum_fetched,\n"
+            "  sum_cte.__sum_cseq,\n"
+            "  sum_cte.__sum_seq,\n"
+            "  sum_cte.__sum_unk,\n"
+            "  sum_cte.__sum_unserv,\n"
+            "  sum_cte.__sum_bad_img,\n"
+            "  sum_cte.__sum_miss_after,\n"
+            "  sum_cte.__sum_miss_before,\n"
+            "  e.rn AS __row_rn"
+            + ("," if select_exprs else "")
+            + f"\n  {', '.join(select_exprs)}\n"
+            "FROM summary AS sum_cte\n"
+            "LEFT JOIN eligible AS e ON TRUE\n"
+            "ORDER BY e.rn"
+        )
+        fetched = list(conn.execute(text(data_sql), params).mappings())
+        summary = _parse_summary(fetched[0], page_limit=page_limit)
+        for item in fetched:
+            if item["__row_rn"] is None:
+                continue
+            collect_rows.append(tuple(item[col] for col in plan.columns))
+        return summary, len(collect_rows)
 
     insert_cols = [ident("_ord"), *(ident(col) for col in plan.columns)]
     select_exprs = [f":base_ord + row_number() OVER (ORDER BY e.rn)"]
@@ -876,6 +946,26 @@ def finalize_net_dataset(
         )
     )
     return int(result.rowcount)
+
+
+def select_net_final_rows(
+    conn: Connection,
+    net_stage_relation: str,
+    columns: Sequence[ChangesDatasetColumn],
+) -> list[tuple[Any, ...]]:
+    """Read surviving folded rows from a net stage table, in first-seen order."""
+    select_exprs = [
+        f"{_net_final_column_expr(col)} AS {ident(col)}" for col in columns
+    ]
+    result = conn.execute(
+        text(
+            f"SELECT {', '.join(select_exprs)} "
+            f"FROM {net_stage_relation} AS s "
+            "WHERE NOT (s.first_op = 'insert' AND s.last_op = 'delete') "
+            "ORDER BY s.first_ord"
+        )
+    )
+    return [tuple(row) for row in result]
 
 
 def _net_final_column_expr(col: ChangesDatasetColumn) -> str:

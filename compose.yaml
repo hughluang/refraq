@@ -178,4 +178,6 @@ volumes:
   refraq_pg:
   refraq_redis:
   refraq_prometheus:
+  # Mounted by api and worker in deploy/compose.yaml. Those processes set
+  # MIMALLOC_PURGE_DELAY=0 so PyArrow returns idle pages to the OS.
   refraq_datasets:

@@ -38,7 +38,7 @@ def run_channel_sql(
     statement_timeout_sec: int,
     params: Sequence[Any] | None = None,
     autocommit: bool = False,
-    prepare_conn: Callable[[Any], str] | None = None,
+    prepare: Callable[[Any], None] | None = None,
 ) -> dict[str, Any]:
     """Execute one statement and return ``{rows, count, rowcount}``.
 
@@ -56,8 +56,8 @@ def run_channel_sql(
         if autocommit:
             bound["autocommit"] = True
         if kind == "entity":
-            if prepare_conn is not None:
-                bound["prepare_conn"] = prepare_conn
+            if prepare is not None:
+                bound["prepare"] = prepare
             page = execute_entity_statement(
                 statement,
                 timeout_sec=statement_timeout_sec,

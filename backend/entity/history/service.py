@@ -9,7 +9,8 @@ System Identity policy per page.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+import uuid
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -68,6 +69,7 @@ from backend.entity.history.incremental import (
     finalize_net_dataset,
     format_dataset_rows,
     normalize_dataset_columns,
+    select_net_final_rows,
     upsert_net_events,
 )
 from backend.entity.history.project import HistorySide, SideWork, project_sides
@@ -87,7 +89,9 @@ __all__ = [
     "IncrementalGroupingUnsafe",
     "IncrementalPage",
     "IncrementalPosition",
+    "IncrementalChunkStream",
     "clear_cell",
+    "iter_incremental_dataset_chunks",
     "materialize_incremental_dataset",
     "normalize_dataset_columns",
     "read_history",
@@ -479,6 +483,195 @@ def materialize_incremental_dataset(
         size_bytes=size,
         progress=progress,
         has_more=has_more,
+    )
+
+
+@dataclass
+class IncrementalChunkStream:
+    """Row chunks from one incremental scan, filled when ``chunks`` is exhausted."""
+
+    chunks: Iterator[list[tuple[Any, ...]]]
+    progress: IncrementalPosition | None = None
+    has_more: bool = False
+    row_count: int = 0
+
+
+def iter_incremental_dataset_chunks(
+    entity_id: str,
+    *,
+    after: IncrementalPosition | None,
+    bound: int,
+    limit: int,
+    columns: Sequence[str] | None = None,
+    shape: ChangesDatasetShape = "entries",
+    sources: Collection[str] | None = None,
+    page_size: int = _INCREMENTAL_BATCH_SIZE,
+    before_page: Callable[[], int | None] | None = None,
+) -> IncrementalChunkStream:
+    """Yield projected change rows without a ``channel_dataset`` table.
+
+    ``entries`` yields each page as it is read. ``net`` folds on one
+    connection in a temporary table, then yields the surviving rows.
+    ``progress`` and ``has_more`` are set once ``chunks`` is exhausted.
+    """
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    if page_size < 1:
+        raise ValueError("page_size must be at least 1")
+    selected = normalize_dataset_columns(columns, shape=shape)
+    stream = IncrementalChunkStream(chunks=iter(()))
+
+    def _generate() -> Iterator[list[tuple[Any, ...]]]:
+        row_count = 0
+        scanned = 0
+        progress: IncrementalPosition | None = None
+        has_more = False
+        cursor_commit = None if after is None else after.commit_seq
+        user = ensure_system_user(get_user_store())
+        cache = _PagePlanCache(entity_id=entity_id, columns=selected, shape=shape)
+        conn = get_entity_engine().connect()
+        stage = ""
+        try:
+            if shape == "net":
+                quoted = f'pg_temp."refraq_net_{uuid.uuid4().hex[:12]}"'
+                with conn.begin():
+                    _create_net_temp(conn, quoted)
+                stage = quoted
+            while scanned < limit:
+                if scanned > 0 and before_page is not None:
+                    before_page()
+                plan = cache.resolve(user)
+                effective_page_size = (
+                    _NOSIDES_BATCH_SIZE
+                    if not plan.want_sides and page_size == _INCREMENTAL_BATCH_SIZE
+                    else page_size
+                )
+                batch_limit = min(effective_page_size, limit - scanned)
+                page_rows: list[tuple[Any, ...]] = []
+                with conn.begin():
+                    if before_page is not None:
+                        rem_ms = before_page()
+                        if rem_ms is not None:
+                            set_write_timeouts(conn, max(1, int(rem_ms)))
+                    effective = read_effective(conn, entity_id)
+                    if effective is None or not effective.recording:
+                        raise ChangeLogOff()
+                    if shape == "net":
+                        if not plan.want_sides:
+                            summary = execute_net_nosides_page(
+                                conn,
+                                plan,
+                                entity_id=entity_id,
+                                net_stage_relation=stage,
+                                after_commit=cursor_commit,
+                                bound_commit=bound,
+                                page_limit=batch_limit,
+                                base_ord=scanned,
+                                sources=sources,
+                            )
+                        else:
+                            summary, raw_events = execute_with_sides_page(
+                                conn,
+                                plan,
+                                entity_id=entity_id,
+                                after_commit=cursor_commit,
+                                bound_commit=bound,
+                                page_limit=batch_limit,
+                                sources=sources,
+                            )
+                            upsert_net_events(
+                                conn, stage, raw_events, base_ord=scanned
+                            )
+                    elif not plan.want_sides:
+                        summary, _inserted = execute_nosides_dataset_page(
+                            conn,
+                            plan,
+                            entity_id=entity_id,
+                            relation=None,
+                            after_commit=cursor_commit,
+                            bound_commit=bound,
+                            page_limit=batch_limit,
+                            base_ord=row_count,
+                            sources=sources,
+                            collect_rows=page_rows,
+                        )
+                    else:
+                        summary, raw_events = execute_with_sides_page(
+                            conn,
+                            plan,
+                            entity_id=entity_id,
+                            after_commit=cursor_commit,
+                            bound_commit=bound,
+                            page_limit=batch_limit,
+                            sources=sources,
+                        )
+                        page_rows = format_dataset_rows(raw_events, selected)
+                if summary.scanned_count == 0:
+                    has_more = False
+                    break
+                assert summary.last_commit_seq is not None
+                assert summary.last_seq is not None
+                progress = IncrementalPosition(
+                    commit_seq=summary.last_commit_seq,
+                    seq=summary.last_seq,
+                )
+                cursor_commit = summary.last_commit_seq
+                scanned += summary.scanned_count
+                has_more = summary.has_more
+                if shape != "net" and page_rows:
+                    row_count += len(page_rows)
+                    yield page_rows
+                if not summary.has_more:
+                    break
+            if shape == "net":
+                with conn.begin():
+                    if before_page is not None:
+                        rem_ms = before_page()
+                        if rem_ms is not None:
+                            set_write_timeouts(conn, max(1, int(rem_ms)))
+                    final_rows = select_net_final_rows(conn, stage, selected)
+                row_count = len(final_rows)
+                step = max(1, page_size)
+                for start in range(0, row_count, step):
+                    yield final_rows[start : start + step]
+            stream.row_count = row_count
+            stream.progress = progress
+            stream.has_more = has_more
+        finally:
+            if stage:
+                try:
+                    with conn.begin():
+                        conn.exec_driver_sql(f"DROP TABLE IF EXISTS {stage}")
+                except Exception:
+                    conn.invalidate()
+            conn.close()
+
+    stream.chunks = _generate()
+    return stream
+
+
+def _create_net_temp(conn: Any, quoted: str) -> None:
+    conn.exec_driver_sql(
+        f"CREATE TEMP TABLE {quoted} ("
+        "physical_table text NOT NULL, "
+        "identity_kind text NOT NULL, "
+        "identity_key text NOT NULL, "
+        "first_ord bigint NOT NULL, "
+        "first_op text NOT NULL, "
+        "first_seq bigint NOT NULL, "
+        "first_before jsonb, "
+        "last_op text NOT NULL, "
+        "last_seq bigint NOT NULL, "
+        "occurred_at text NOT NULL, "
+        "source text, "
+        "subject text, "
+        "version_id text NOT NULL, "
+        "version_number bigint NOT NULL, "
+        "row_id bigint, "
+        "business_key jsonb, "
+        "last_after jsonb, "
+        "PRIMARY KEY (physical_table, identity_kind, identity_key)"
+        ") ON COMMIT PRESERVE ROWS"
     )
 
 

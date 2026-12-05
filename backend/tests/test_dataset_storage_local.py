@@ -21,15 +21,12 @@ def _touch_old(path: Path) -> None:
     os.utime(path, (stamp, stamp))
 
 
-def test_seal_raises_when_the_ipc_directory_is_not_writable(tmp_path: Path) -> None:
+def test_compact_leaves_the_ipc_file_when_the_directory_is_not_writable(tmp_path: Path) -> None:
     ipc_dir = tmp_path / "ipc"
-    parquet_dir = tmp_path / "parquet"
     ipc_dir.mkdir()
-    parquet_dir.mkdir()
     storage = LocalFileDatasetStorage(tmp_path.as_uri())
     ipc_path = ipc_dir / "buffer.arrows"
-    parquet_path = parquet_dir / "buffer.parquet"
-    storage.append_arrow_ipc_chunks(
+    storage.append_chunks(
         ipc_path.as_uri(),
         _COLUMNS,
         [[(1,), (2,)]],
@@ -39,10 +36,52 @@ def test_seal_raises_when_the_ipc_directory_is_not_writable(tmp_path: Path) -> N
     ipc_dir.chmod(0o555)
     try:
         with pytest.raises(PermissionError):
-            storage.seal_arrow_ipc_to_parquet(ipc_path.as_uri(), parquet_path.as_uri())
+            storage.compact(ipc_path.as_uri())
         assert ipc_path.is_file()
+        assert not ipc_path.with_suffix(".parquet").is_file()
     finally:
         ipc_dir.chmod(0o755)
+
+
+def test_compact_writes_parquet_and_leaves_the_buffer_file(tmp_path: Path) -> None:
+    storage = LocalFileDatasetStorage(tmp_path.as_uri())
+    created = datetime(2026, 4, 5, tzinfo=timezone.utc)
+    uri = storage.buffer_uri(created_at=created, root_job_id="job", dataset_id="dbuf")
+    storage.append_chunks(uri, _COLUMNS, [[(1,), (2,)]], start_ord=1)
+
+    sealed_uri, size = storage.compact(uri)
+
+    ipc_path = Path(uri.removeprefix("file://"))
+    sealed_path = Path(sealed_uri.removeprefix("file://"))
+    assert ipc_path.is_file()
+    assert sealed_path.is_file()
+    assert size == sealed_path.stat().st_size
+    page = storage.read_page(sealed_uri, _COLUMNS, after_ord=0, limit=10)
+    assert [row["n"] for row in page] == [1, 2]
+    storage.delete(uri)
+    assert not ipc_path.exists()
+    assert sealed_path.is_file()
+
+
+def test_parquet_keyset_page_follows_ord_across_row_groups(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+    from urllib.parse import unquote, urlparse
+
+    storage = LocalFileDatasetStorage(tmp_path.as_uri())
+    created = datetime(2026, 4, 5, tzinfo=timezone.utc)
+    uri = storage.parquet_uri(created_at=created, root_job_id="job", dataset_id="dwide")
+    total = 20_000
+    chunks = [
+        [(value,) for value in range(start, min(start + 4_000, total + 1))]
+        for start in range(1, total + 1, 4_000)
+    ]
+    storage.write_chunks(uri, _COLUMNS, chunks)
+    path = Path(unquote(urlparse(uri).path))
+    assert pq.ParquetFile(path).num_row_groups >= 2
+
+    page = storage.read_page(uri, _COLUMNS, after_ord=16_380, limit=8)
+    assert [row["_ord"] for row in page] == list(range(16_381, 16_389))
+    assert [row["n"] for row in page] == list(range(16_381, 16_389))
 
 
 def test_list_orphan_uris_raises_when_stat_is_denied(
