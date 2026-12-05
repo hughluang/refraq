@@ -8,6 +8,7 @@ row-level security.
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
@@ -525,7 +526,11 @@ def _one_select(query: str) -> str:
     if not body:
         raise ValueError("dataset query must be one SELECT")
     try:
-        statements = [item for item in parse(body, read="postgres") if item is not None]
+        statements = [
+            item
+            for item in parse(_without_driver_placeholders(body), read="postgres")
+            if item is not None
+        ]
     except SqlglotError as exc:
         raise ValueError("dataset query must be one SELECT") from exc
     if len(statements) != 1:
@@ -558,35 +563,82 @@ def _format_type_from_description(conn: Any, col: Any) -> str:
     return fmt
 
 
+def _without_driver_placeholders(sql: str) -> str:
+    """Replace ``%s`` / ``%(name)s`` so a statement count can parse driver SQL."""
+    out: list[str] = []
+    index = 0
+    while index < len(sql):
+        if sql.startswith("%%", index):
+            out.append("%%")
+            index += 2
+            continue
+        if sql.startswith("%s", index):
+            out.append("NULL")
+            index += 2
+            continue
+        if sql.startswith("%(", index):
+            end = sql.find(")s", index)
+            if end != -1:
+                out.append("NULL")
+                index = end + 2
+                continue
+        out.append(sql[index])
+        index += 1
+    return "".join(out)
+
+
 def stream_query_rows(
     query: str,
     *,
     chunk_size: int = 10_000,
-    prepare_conn: Callable[[Any], str] | None = None,
+    prepare: Callable[[Any], None] | None = None,
+    params: Sequence[Any] | None = None,
 ) -> tuple[list[dict[str, str]], Iterator[list[tuple[Any, ...]]], Callable[[], None]]:
-    """Run ``query`` in a read-only transaction and stream column metadata + row chunks.
+    """Run ``query`` and stream column metadata plus row chunks.
 
     Returns ``(columns, chunk_iterator, close_fn)``. Callers must invoke
-    ``close_fn()`` (e.g. in a ``finally`` block) to close the connection.
+    ``close_fn()`` to close the server cursor and the connection.
+
+    A named server cursor keeps the result on the server and ``fetchmany``
+    pulls one batch at a time. The cursor is closed before the transaction
+    ends so PostgreSQL releases the portal.
+
+    ``prepare`` may create a temporary table. PostgreSQL rejects
+    ``CREATE TEMP TABLE`` after ``SET TRANSACTION READ ONLY``, so that
+    transaction stays read-write and ``_one_select`` rejects writes in the
+    statement text. Without ``prepare`` the transaction is read-only.
     """
-    _one_select(query)
     conn = get_entity_engine().connect()
     transaction = conn.begin()
+    cursor: Any = None
+
+    def _close_cursor() -> None:
+        nonlocal cursor
+        if cursor is None:
+            return
+        try:
+            cursor.close()
+        except Exception:  # noqa: BLE001
+            pass
+        cursor = None
+
     try:
-        if prepare_conn is not None:
-            effective_query = prepare_conn(conn)
-            body = _one_select(effective_query)
+        if prepare is not None:
+            prepare(conn)
         else:
             conn.execute(text("SET TRANSACTION READ ONLY"))
-            body = _one_select(query)
+        body = _one_select(query)
         wrapped_sql = f"SELECT q.* FROM (\n{body}\n) AS q"
         conn.execute(
             text("SELECT set_config('search_path', :path, true)"),
             {"path": ENTITY_DATA_SCHEMA},
         )
         raw = conn.connection.driver_connection
-        cursor = raw.cursor()
-        cursor.execute(wrapped_sql)
+        cursor = raw.cursor(name=f"refraq_ds_{uuid.uuid4().hex[:16]}")
+        if params is None:
+            cursor.execute(wrapped_sql)
+        else:
+            cursor.execute(wrapped_sql, tuple(params))
         description = cursor.description or ()
         columns = [
             {
@@ -601,17 +653,15 @@ def stream_query_rows(
         def _iter() -> Iterator[list[tuple[Any, ...]]]:
             try:
                 while True:
-                    batch = cursor.fetchmany(chunk_size)
+                    batch = cursor.fetchmany(chunk_size) if cursor is not None else None
                     if not batch:
                         break
                     yield [tuple(row) for row in batch]
             finally:
-                try:
-                    cursor.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                _close_cursor()
 
         def _close() -> None:
+            _close_cursor()
             if transaction.is_active:
                 try:
                     transaction.commit()
@@ -627,6 +677,7 @@ def stream_query_rows(
 
         return columns, _iter(), _close
     except Exception:
+        _close_cursor()
         if transaction.is_active:
             try:
                 transaction.rollback()

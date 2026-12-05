@@ -48,16 +48,44 @@ def _exactly_one_postgres_statement(sql: str) -> bool:
     """Same count as ``prove_one_statement`` for postgresql.
 
     Entity does not import metadata. One trailing semicolon is ignored.
+    Driver placeholders are ignored by the count; they are not SQL syntax.
     """
     cleaned = (sql or "").strip()
     body = cleaned[:-1].strip() if cleaned.endswith(";") else cleaned
     if not body:
         return False
     try:
-        statements = [item for item in parse(body, read="postgres") if item is not None]
+        statements = [
+            item
+            for item in parse(_without_driver_placeholders(body), read="postgres")
+            if item is not None
+        ]
     except SqlglotError:
         return False
     return len(statements) == 1
+
+
+def _without_driver_placeholders(sql: str) -> str:
+    out: list[str] = []
+    index = 0
+    while index < len(sql):
+        if sql.startswith("%%", index):
+            out.append("%%")
+            index += 2
+            continue
+        if sql.startswith("%s", index):
+            out.append("NULL")
+            index += 2
+            continue
+        if sql.startswith("%(", index):
+            end = sql.find(")s", index)
+            if end != -1:
+                out.append("NULL")
+                index = end + 2
+                continue
+        out.append(sql[index])
+        index += 1
+    return "".join(out)
 
 
 def execute_entity_statement(
@@ -67,7 +95,7 @@ def execute_entity_statement(
     max_rows: int,
     params: Sequence[Any] | None = None,
     autocommit: bool = False,
-    prepare_conn: Callable[[Any], str] | None = None,
+    prepare: Callable[[Any], None] | None = None,
 ) -> EntityStatement:
     """Run ``sql`` as the entity owner with ``search_path`` set to ``entity_data``.
 
@@ -75,42 +103,47 @@ def execute_entity_statement(
     commits when this returns, a driver error rolls back, and a result past
     ``max_rows`` raises and rolls back. When ``autocommit`` is true, the
     statement runs outside a transaction block with session-scoped settings that
-    are reset before the connection returns to the pool. ``params`` is omitted
-    from the driver call when it is absent. A present list, including an empty
-    one, is bound.
+    are reset before the connection returns to the pool. ``prepare`` loads
+    statement-scoped temporary tables and requires that transaction, so it is
+    rejected together with ``autocommit``. ``params`` is omitted from the
+    driver call when it is absent. A present list, including an empty one, is
+    bound.
     """
+    if autocommit and prepare is not None:
+        raise ValueError("datasets cannot be used when autocommit is true")
     if not _exactly_one_postgres_statement(sql):
         raise EntityStatementRejected()
-    if not autocommit or prepare_conn is not None:
-        with get_entity_engine().begin() as conn:
-            effective_sql = prepare_conn(conn) if prepare_conn is not None else sql
-            if not _exactly_one_postgres_statement(effective_sql):
-                raise EntityStatementRejected()
+    if autocommit:
+        raw_conn = get_entity_engine().connect()
+        conn = raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+        body_failed = False
+        try:
             return _run_statement(
                 conn,
-                effective_sql,
+                sql,
                 timeout_sec=timeout_sec,
                 max_rows=max_rows,
                 params=params,
-                is_local=True,
+                is_local=False,
             )
-    raw_conn = get_entity_engine().connect()
-    conn = raw_conn.execution_options(isolation_level="AUTOCOMMIT")
-    body_failed = False
-    try:
+        except Exception:
+            body_failed = True
+            raise
+        finally:
+            _reset_autocommit_connection(raw_conn, conn, body_failed=body_failed)
+    with get_entity_engine().begin() as conn:
+        if prepare is not None:
+            prepare(conn)
+        if not _exactly_one_postgres_statement(sql):
+            raise EntityStatementRejected()
         return _run_statement(
             conn,
             sql,
             timeout_sec=timeout_sec,
             max_rows=max_rows,
             params=params,
-            is_local=False,
+            is_local=True,
         )
-    except Exception:
-        body_failed = True
-        raise
-    finally:
-        _reset_autocommit_connection(raw_conn, conn, body_failed=body_failed)
 
 
 def _reset_autocommit_connection(

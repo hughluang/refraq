@@ -1,4 +1,4 @@
-"""Local filesystem (shared volume) Parquet and Arrow IPC dataset storage."""
+"""Local filesystem (shared volume) dataset storage."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.ipc as ipc
 import pyarrow.parquet as pq
 
-from backend.channel.dataset_storage.base import DatasetStorageBackend, parse_storage_uri
+from backend.channel.dataset_storage.base import DatasetStorage, parse_storage_uri
 from backend.channel.dataset_storage.types import (
     arrow_schema_for_columns,
     decode_arrow_table_rows,
@@ -24,7 +25,9 @@ from backend.entity.datasets import ORD_COLUMN
 
 __all__ = ["LocalFileDatasetStorage"]
 
-_PARQUET_ROW_GROUP_SIZE = 65_536
+_PARQUET_ROW_GROUP_SIZE = 16_384
+_PAGE_BATCH_FLOOR = 1_024
+_PAGE_BATCH_CEILING = 8_192
 _ARROW_IPC_EOS = b"\xff\xff\xff\xff\x00\x00\x00\x00"
 
 
@@ -35,14 +38,40 @@ def _local_path(uri: str) -> Path:
     return Path(path)
 
 
-class LocalFileDatasetStorage(DatasetStorageBackend):
-    """Stores dataset files under ``base_uri`` on a local/shared POSIX filesystem."""
+def _artifact_uri(base_uri: str, created_at: datetime, root_job_id: str, dataset_id: str, suffix: str) -> str:
+    base = base_uri.rstrip("/")
+    day = created_at.strftime("%Y-%m-%d")
+    safe_root = quote(root_job_id, safe="-_")
+    safe_id = quote(dataset_id, safe="-_")
+    return f"{base}/{day}/{safe_root}/{safe_id}{suffix}"
+
+
+class LocalFileDatasetStorage(DatasetStorage):
+    """Stores dataset files under ``base_uri`` on a local or shared POSIX filesystem."""
 
     def __init__(self, base_uri: str) -> None:
         self._base_uri = base_uri.rstrip("/")
         self._root = _local_path(self._base_uri)
 
-    def write_parquet_chunks(
+    def parquet_uri(
+        self,
+        *,
+        created_at: datetime,
+        root_job_id: str,
+        dataset_id: str,
+    ) -> str:
+        return _artifact_uri(self._base_uri, created_at, root_job_id, dataset_id, ".parquet")
+
+    def buffer_uri(
+        self,
+        *,
+        created_at: datetime,
+        root_job_id: str,
+        dataset_id: str,
+    ) -> str:
+        return _artifact_uri(self._base_uri, created_at, root_job_id, dataset_id, ".arrows")
+
+    def write_chunks(
         self,
         uri: str,
         columns: Sequence[Any],
@@ -75,8 +104,7 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
                         current_size = tmp_path.stat().st_size if tmp_path.exists() else 0
                         on_chunk_size(int(current_size))
             os.replace(tmp_path, path)
-            size = int(path.stat().st_size)
-            return total, size
+            return total, int(path.stat().st_size)
         except Exception:
             if tmp_path.exists():
                 try:
@@ -85,7 +113,7 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
                     pass
             raise
 
-    def append_arrow_ipc_chunks(
+    def append_chunks(
         self,
         uri: str,
         columns: Sequence[Any],
@@ -160,16 +188,14 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
             handle.flush()
         return start_ord - 1 + appended, int(path.stat().st_size)
 
-    def seal_arrow_ipc_to_parquet(
-        self,
-        ipc_uri: str,
-        parquet_uri: str,
-    ) -> int:
-        ipc_path = _local_path(ipc_uri)
-        pq_path = _local_path(parquet_uri)
+    def compact(self, uri: str) -> tuple[str, int]:
+        ipc_path = _local_path(uri)
+        if ipc_path.suffix != ".arrows":
+            raise ValueError(f"compact requires an Arrow IPC buffer URI, got {uri!r}")
+        pq_path = ipc_path.with_suffix(".parquet")
         if not ipc_path.exists():
             if pq_path.exists():
-                return int(pq_path.stat().st_size)
+                return pq_path.as_uri(), int(pq_path.stat().st_size)
             raise FileNotFoundError(ipc_path)
         pq_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = pq_path.with_name(f".{pq_path.name}.{os.getpid()}.tmp")
@@ -185,12 +211,7 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
                     for batch in reader:
                         writer.write_batch(batch, row_group_size=_PARQUET_ROW_GROUP_SIZE)
             os.replace(tmp_path, pq_path)
-            size = int(pq_path.stat().st_size)
-            try:
-                ipc_path.unlink()
-            except FileNotFoundError:
-                pass
-            return size
+            return pq_path.as_uri(), int(pq_path.stat().st_size)
         except Exception:
             if tmp_path.exists():
                 try:
@@ -199,10 +220,9 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
                     pass
             raise
 
-    def read_keyset_page(
+    def read_page(
         self,
         uri: str,
-        storage_kind: str,
         columns: Sequence[Mapping[str, Any]],
         *,
         after_ord: int,
@@ -213,14 +233,13 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
         path = _local_path(uri)
         if not path.exists():
             return []
-        if storage_kind == "arrow_ipc":
+        if path.suffix == ".arrows":
             return _read_arrow_ipc_page(path, columns, after_ord=after_ord, limit=limit)
         return _read_parquet_page(path, columns, after_ord=after_ord, limit=limit)
 
     def iter_chunks(
         self,
         uri: str,
-        storage_kind: str,
         columns: Sequence[Mapping[str, Any]],
         *,
         chunk_size: int,
@@ -230,9 +249,7 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
             return
         after = 0
         while True:
-            page = self.read_keyset_page(
-                uri, storage_kind, columns, after_ord=after, limit=chunk_size
-            )
+            page = self.read_page(uri, columns, after_ord=after, limit=chunk_size)
             if not page:
                 break
             chunk: list[tuple[int, dict[str, Any]]] = []
@@ -244,11 +261,11 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
             if len(page) < chunk_size:
                 break
 
-    def any_row_exists(self, uri: str, storage_kind: str) -> bool:
+    def any_row_exists(self, uri: str) -> bool:
         path = _local_path(uri)
         if not path.exists():
             return False
-        if storage_kind == "arrow_ipc":
+        if path.suffix == ".arrows":
             with ipc.open_stream(path) as reader:
                 for batch in reader:
                     if batch.num_rows > 0:
@@ -280,15 +297,15 @@ class LocalFileDatasetStorage(DatasetStorageBackend):
                 if not (name.endswith(".parquet") or name.endswith(".arrows")):
                     continue
                 full = Path(dirpath) / name
-                uri = full.as_uri()
-                if uri in active_uris:
+                artifact = full.as_uri()
+                if artifact in active_uris:
                     continue
                 try:
                     mtime = full.stat().st_mtime
                 except FileNotFoundError:
                     continue
                 if mtime <= cutoff_ts:
-                    orphans.append(uri)
+                    orphans.append(artifact)
         return orphans
 
 
@@ -309,6 +326,27 @@ def _prune_empty_parents(directory: Path, *, stop_at: Path) -> None:
         current = current.parent
 
 
+def _page_batch_size(limit: int) -> int:
+    return min(max(limit, _PAGE_BATCH_FLOOR), _PAGE_BATCH_CEILING)
+
+
+def _extend_page(
+    rows: list[dict[str, Any]],
+    table: pa.Table,
+    columns: Sequence[Mapping[str, Any]],
+    *,
+    after_ord: int,
+    remaining: int,
+) -> int:
+    filtered = table.filter(pc.greater(table[ORD_COLUMN], after_ord))
+    if filtered.num_rows == 0:
+        return remaining
+    if filtered.num_rows > remaining:
+        filtered = filtered.slice(0, remaining)
+    rows.extend(decode_arrow_table_rows(filtered, columns))
+    return remaining - filtered.num_rows
+
+
 def _read_parquet_page(
     path: Path,
     columns: Sequence[Mapping[str, Any]],
@@ -317,30 +355,41 @@ def _read_parquet_page(
     limit: int,
 ) -> list[dict[str, Any]]:
     pf = pq.ParquetFile(path)
-    if pf.metadata.num_rows == 0:
+    if pf.metadata is None or pf.metadata.num_rows == 0:
         return []
-    collected: list[pa.Table] = []
-    remaining = limit
+    names = pf.schema_arrow.names
+    try:
+        ord_index = names.index(ORD_COLUMN)
+    except ValueError:
+        ord_index = 0
+    candidates: list[int] = []
     for rg_idx in range(pf.num_row_groups):
         rg_meta = pf.metadata.row_group(rg_idx)
-        ord_stats = rg_meta.column(0).statistics
-        if ord_stats is not None and ord_stats.has_min_max:
-            if ord_stats.max is not None and int(ord_stats.max) <= after_ord:
+        stats = rg_meta.column(ord_index).statistics
+        if stats is not None and stats.has_min_max:
+            if stats.max is not None and int(stats.max) <= after_ord:
                 continue
-        rg_table = pf.read_row_group(rg_idx)
-        filtered = rg_table.filter(pc.greater(rg_table[ORD_COLUMN], after_ord))
-        if filtered.num_rows == 0:
+        candidates.append(rg_idx)
+    if not candidates:
+        return []
+    rows: list[dict[str, Any]] = []
+    remaining = limit
+    for batch in pf.iter_batches(
+        batch_size=_page_batch_size(limit),
+        row_groups=candidates,
+    ):
+        if batch.num_rows == 0:
             continue
-        if filtered.num_rows > remaining:
-            filtered = filtered.slice(0, remaining)
-        collected.append(filtered)
-        remaining -= filtered.num_rows
+        remaining = _extend_page(
+            rows,
+            pa.Table.from_batches([batch]),
+            columns,
+            after_ord=after_ord,
+            remaining=remaining,
+        )
         if remaining <= 0:
             break
-    if not collected:
-        return []
-    combined = pa.concat_tables(collected) if len(collected) > 1 else collected[0]
-    return decode_arrow_table_rows(combined, columns)
+    return rows
 
 
 def _read_arrow_ipc_page(
@@ -350,7 +399,7 @@ def _read_arrow_ipc_page(
     after_ord: int,
     limit: int,
 ) -> list[dict[str, Any]]:
-    collected: list[pa.Table] = []
+    rows: list[dict[str, Any]] = []
     remaining = limit
     with ipc.open_stream(path) as reader:
         for batch in reader:
@@ -359,17 +408,13 @@ def _read_arrow_ipc_page(
             ord_col = batch[ORD_COLUMN]
             if int(ord_col[-1].as_py()) <= after_ord:
                 continue
-            table = pa.Table.from_batches([batch])
-            filtered = table.filter(pc.greater(table[ORD_COLUMN], after_ord))
-            if filtered.num_rows == 0:
-                continue
-            if filtered.num_rows > remaining:
-                filtered = filtered.slice(0, remaining)
-            collected.append(filtered)
-            remaining -= filtered.num_rows
+            remaining = _extend_page(
+                rows,
+                pa.Table.from_batches([batch]),
+                columns,
+                after_ord=after_ord,
+                remaining=remaining,
+            )
             if remaining <= 0:
                 break
-    if not collected:
-        return []
-    combined = pa.concat_tables(collected) if len(collected) > 1 else collected[0]
-    return decode_arrow_table_rows(combined, columns)
+    return rows

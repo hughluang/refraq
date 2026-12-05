@@ -6,7 +6,7 @@ from typing import Any, Mapping
 
 from backend.channel.dataset_bindings import (
     DATASETS_CONFIG_SCHEMA,
-    prepare_entity_dataset_sql,
+    bind_entity_query,
     resolve_dataset_records,
     validate_dataset_bindings,
 )
@@ -88,7 +88,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             error_message="autocommit must be a boolean",
         )
     statement_text = str(statement)
-    prepare_conn = None
+    prepare = None
     if config.get("datasets"):
         if config["source"].get("kind") != "entity":
             return NodeResult(
@@ -96,12 +96,18 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 error_code="CHANNEL_NODE_CONFIG_INVALID",
                 error_message="datasets is supported only when source is entity",
             )
+        if autocommit:
+            return NodeResult(
+                status="failed",
+                error_code="CHANNEL_NODE_CONFIG_INVALID",
+                error_message="datasets cannot be used when autocommit is true",
+            )
         records, error = resolve_dataset_records(config.get("datasets"), hooks)
         if error is not None:
             return error
         try:
-            statement_text, prepare_conn = prepare_entity_dataset_sql(
-                statement_text, records
+            bound = bind_entity_query(
+                statement_text, records, user_params=params, autocommit=autocommit
             )
         except ValueError as exc:
             return NodeResult(
@@ -109,14 +115,17 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
                 error_code="CHANNEL_NODE_CONFIG_INVALID",
                 error_message=str(exc),
             )
+        statement_text = bound.sql
+        params = None if bound.params is None else list(bound.params)
+        prepare = bound.prepare
     try:
         extra: dict[str, Any] = {}
         if params is not None:
             extra["params"] = params
         if autocommit:
             extra["autocommit"] = True
-        if prepare_conn is not None:
-            extra["prepare_conn"] = prepare_conn
+        if prepare is not None:
+            extra["prepare"] = prepare
         output = run_channel_sql(
             statement_text,
             source=config["source"],

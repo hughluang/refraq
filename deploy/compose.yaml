@@ -88,6 +88,7 @@ services:
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD}
       REFRAQ_BROWSER_FACING_HOST: ${REFRAQ_BROWSER_FACING_HOST:-}
       CHANNEL_DATASET_STORAGE_URI: file:///var/lib/refraq/datasets
+      MIMALLOC_PURGE_DELAY: "0"
     volumes:
       - refraq_datasets:/var/lib/refraq/datasets
     depends_on:
@@ -124,6 +125,7 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/2
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
       CHANNEL_DATASET_STORAGE_URI: file:///var/lib/refraq/datasets
+      MIMALLOC_PURGE_DELAY: "0"
     volumes:
       - refraq_datasets:/var/lib/refraq/datasets
     depends_on:

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.exc import DBAPIError
 
 from backend.channel.change_range import (
     ChangeRangeError,
-    land_change_range,
+    iter_change_range_chunks,
     open_change_range,
     propose_change_range,
 )
@@ -38,7 +38,6 @@ from backend.entity.history.service import (
     CHANGES_DATASET_COLUMNS,
     CHANGES_DATASET_NET_COLUMNS,
     ChangesDatasetShape,
-    IncrementalDatasetResult,
     normalize_dataset_columns,
 )
 
@@ -174,7 +173,6 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     selected_names = tuple(spec.name for spec in specs)
     session = hooks.checkpoints
     deadline = time.monotonic() + timeout_sec
-    outcomes: list[IncrementalDatasetResult] = []
 
     def before_page() -> int:
         if hooks.cancelled():
@@ -193,30 +191,21 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             session,
             ignore_checkpoints=hooks.ignore_checkpoints,
         )
-
-        def load(
-            relation: str, on_size: Callable[[int], None]
-        ) -> tuple[int, int]:
-            landed = land_change_range(
-                opened,
-                relation,
-                limit=limit,
-                columns=selected_names,
-                shape=shape,
-                sources=sources,
-                page_size=_PAGE,
-                before_page=before_page,
-                on_page_size=on_size,
-            )
-            outcomes.append(landed)
-            return landed.row_count, landed.size_bytes
-
-        record = DatasetRegistry(get_dataset_store()).create_with_loader(
+        stream = iter_change_range_chunks(
+            opened,
+            limit=limit,
+            columns=selected_names,
+            shape=shape,
+            sources=sources,
+            page_size=_PAGE,
+            before_page=before_page,
+        )
+        record = DatasetRegistry(get_dataset_store()).create_from_chunks(
             job_id=hooks.run_id,
             node_id=node_id,
             seq=_execution_seq(node, hooks),
             columns=specs,
-            load=load,
+            chunks=stream.chunks,
         )
     except _LoadHalted as halted:
         if halted.kind == "timeout":
@@ -233,8 +222,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     except Exception as exc:  # noqa: BLE001
         return _failed("CHANNEL_NODE_FAILED", str(exc))
 
-    outcome = outcomes[0]
-    propose_change_range(session, opened, outcome.progress)
+    propose_change_range(session, opened, stream.progress)
     reference = dataset_reference(
         dataset_id=record.id,
         columns=record.columns,
@@ -245,7 +233,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
         output={
             "dataset": reference,
             "count": record.row_count,
-            "has_more": outcome.has_more,
+            "has_more": stream.has_more,
         },
     )
 

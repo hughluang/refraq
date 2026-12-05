@@ -1575,8 +1575,11 @@ def test_incremental_sql_plans_have_no_nested_loop_self_joins(fresh_datasets) ->
 
 
 def test_shape_net_folds_across_pages_matching_read_changes(fresh_datasets) -> None:
-    from backend.entity.history.service import materialize_incremental_dataset
-    from backend.entity.datasets import physical_relation
+    from backend.entity.history.service import (
+        CHANGES_DATASET_NET_COLUMNS,
+        iter_incremental_dataset_chunks,
+        normalize_dataset_columns,
+    )
 
     engine = get_entity_engine()
     entity_id, table = _arm(engine)
@@ -1594,15 +1597,30 @@ def test_shape_net_folds_across_pages_matching_read_changes(fresh_datasets) -> N
 
     bound = capture_bound(entity_id)
 
+    def _dataset_tables() -> int:
+        with engine.connect() as conn:
+            return int(
+                conn.execute(
+                    text(
+                        """
+                        SELECT count(*) FROM pg_class c
+                        JOIN pg_namespace n ON n.oid = c.relnamespace
+                        WHERE n.nspname = 'channel_dataset'
+                          AND c.relkind = 'r'
+                          AND c.relname LIKE 'ds_%'
+                        """
+                    )
+                ).scalar_one()
+            )
+
+    before = _dataset_tables()
     for want_cols in (
         ["first_sequence", "last_sequence", "operation", "physical_table", "business_key"],
         None,
     ):
-        ds_id = f"test_net_{uuid.uuid4().hex[:12]}"
-        relation = physical_relation(ds_id)
-        result = materialize_incremental_dataset(
+        names = normalize_dataset_columns(want_cols, shape="net")
+        stream = iter_incremental_dataset_chunks(
             entity_id,
-            relation,
             after=None,
             bound=bound,
             limit=100,
@@ -1610,20 +1628,19 @@ def test_shape_net_folds_across_pages_matching_read_changes(fresh_datasets) -> N
             shape="net",
             page_size=2,
         )
-        assert not result.has_more
-        with engine.connect() as conn:
-            rows = [
-                dict(r)
-                for r in conn.execute(text(f"SELECT * FROM {relation} ORDER BY _ord")).mappings()
-            ]
-        by_bk = {r["business_key"]: r for r in rows}
+        flat = [row for chunk in stream.chunks for row in chunk]
+        assert not stream.has_more
+        rows = [dict(zip(names, row, strict=True)) for row in flat]
+        by_bk = {row["business_key"]: row for row in rows}
         assert set(by_bk.keys()) == {"NET1", "NET3"}
         assert by_bk["NET1"]["operation"] == "insert"
         assert by_bk["NET1"]["first_sequence"] < by_bk["NET1"]["last_sequence"]
         assert by_bk["NET3"]["operation"] == "insert"
         if want_cols is None:
+            assert names == CHANGES_DATASET_NET_COLUMNS
             assert by_bk["NET1"]["after"]["values"]["qty"] == 10
             assert by_bk["NET3"]["before"]["state"] == "absent"
+    assert _dataset_tables() == before
 
 
 def test_shape_net_fails_when_business_key_is_masked(fresh_datasets) -> None:

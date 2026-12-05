@@ -402,26 +402,12 @@ Walkthrough against that realm (Management Console on `http://127.0.0.1:3000`):
 
 ## 11. Channel Dataset External Storage
 
-`CHANNEL_DATASET_STORAGE_URI` configures the external storage root for **Data Channel** intermediate datasets (Parquet `.parquet` and streaming `DatasetBuffer` Arrow IPC `.arrows` files).
+`CHANNEL_DATASET_STORAGE_URI` configures the external storage root for **Data Channel** intermediate datasets. The running adapter is a shared POSIX volume (`file://` only). `api` and `worker` must mount the same path; Compose uses the named volume `refraq_datasets` at `file:///var/lib/refraq/datasets`. A multi-host deployment needs that path on shared storage. Object-storage URIs are rejected until a second adapter exists.
 
 | Variable | Default / Example | Notes |
 | --- | --- | --- |
-| `CHANNEL_DATASET_STORAGE_URI` | `file://<system-temp>/refraq-datasets` (Compose: `file:///var/lib/refraq/datasets`) | Must be shared between `api` and `worker` processes (shared named volume `refraq_datasets` in Compose, or `s3://<bucket>/<prefix>` for multi-host deployments) |
+| `CHANNEL_DATASET_STORAGE_URI` | `file://<system-temp>/refraq-datasets` (Compose: `file:///var/lib/refraq/datasets`) | Shared by `api` and `worker`. `file://` only. |
+| `MIMALLOC_PURGE_DELAY` | `0` on Compose `api` and `worker` | PyArrow's default allocator caches freed pages. `0` returns idle pages to the OS so a container memory limit is not tripped by cached RSS. |
 
-Objects are laid out under `<root>/YYYY-MM-DD/<root_job_id>/<dataset_id>.{parquet,arrows}` so expired or discarded runs can be swept by run prefix.
-
-For `s3://` deployments, configure an S3 / MinIO Bucket Lifecycle expiration rule as a hard safety net above the configured `channel_dataset_retention_days` / `channel_dataset_success_retention_hours` ceiling (for example, `Expiration = max_retention_days + 1`):
-
-```json
-{
-  "Rules": [
-    {
-      "ID": "refraq-channel-datasets-ttl",
-      "Status": "Enabled",
-      "Filter": { "Prefix": "datasets/" },
-      "Expiration": { "Days": 31 }
-    }
-  ]
-}
-```
+Files are laid out under `<root>/YYYY-MM-DD/<root_job_id>/<dataset_id>.{parquet,arrows}`. Registry expiry deletes them. A file left behind after a crash is removed by the orphan sweep once it is older than the grace period and no loading or ready row references it.
 
