@@ -15,7 +15,7 @@ from backend.domains.api import (
 )
 from backend.entity.access.membership import (
     person_of,
-    read_shape_names,
+    read_shape_names_batch,
     readable_entity_ids,
 )
 from backend.entity.access.scope import ReadScope
@@ -226,6 +226,7 @@ def list_readable_entities(
         [entity.domain_id for entity in page if entity.domain_id]
     )
     sources = store.membership_sources(frozenset(page_ids))
+    shapes = read_shape_names_batch(page_ids, scope)
 
     items: list[dict[str, Any]] = []
     for entity in page:
@@ -235,7 +236,7 @@ def list_readable_entities(
         title_attr: str | None = None
         if version is not None:
             head_attrs = published_attributes(version)
-            shape = read_shape_names(entity.id, scope)
+            shape = shapes.get(entity.id)
             visible_attrs = [
                 attr for attr in head_attrs if shape is None or attr.name in shape
             ]
@@ -281,7 +282,7 @@ def readable_inbound_references(
     if not visible:
         return []
     sources = store.membership_sources(visible)
-    shapes: dict[str, set[str] | None] = {}
+    shapes = read_shape_names_batch(tuple(visible), scope)
     attr_displays: dict[tuple[str, str], str | None] = {}
     for ref_id in visible:
         pair = sources.get(ref_id)
@@ -295,9 +296,7 @@ def readable_inbound_references(
         referrer = row["entity_id"]
         if referrer not in visible:
             continue
-        if referrer not in shapes:
-            shapes[referrer] = read_shape_names(referrer, scope)
-        names = shapes[referrer]
+        names = shapes.get(referrer)
         if names is not None and row["attribute"] not in names:
             continue
         pair = sources.get(referrer)

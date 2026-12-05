@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
 from pgvector.sqlalchemy import VECTOR
-from sqlalchemy import ForeignKey, Integer, String, delete
+from sqlalchemy import ForeignKey, Integer, String, bindparam, delete, select, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.admin.model_services import embed_texts, get_embedding_runtime
@@ -26,6 +27,7 @@ from backend.tags.api import (
     bind_tag_rename_listener,
     list_subject_ids,
     read_assignment,
+    read_assignments_batch,
 )
 
 logger = logging.getLogger(__name__)
@@ -151,6 +153,150 @@ def current_projection(entity_id: str) -> EntityProjection | None:
         )
 
 
+def current_projections(
+    entity_ids: Sequence[str], *, generation: int
+) -> dict[str, EntityProjection]:
+    """Current, definition-fresh projections for ``entity_ids`` in O(1) DB round-trips."""
+    ids = tuple(dict.fromkeys(entity_ids))
+    if not ids:
+        return {}
+    if not _sql_backend():
+        raw = {
+            eid: proj
+            for eid in ids
+            if (proj := _rows.get(eid)) is not None
+            and proj.generation == generation
+            and proj.processing_contract == CURRENT_PROCESSING_CONTRACT
+        }
+    else:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(EntityEmbeddingRow).where(
+                    EntityEmbeddingRow.entity_id.in_(ids),
+                    EntityEmbeddingRow.generation == generation,
+                    EntityEmbeddingRow.processing_contract == CURRENT_PROCESSING_CONTRACT,
+                )
+            ).all()
+            raw = {
+                row.entity_id: EntityProjection(
+                    entity_id=row.entity_id,
+                    head_version_id=row.head_version_id,
+                    content_hash=row.content_hash,
+                    generation=int(row.generation),
+                    processing_contract=row.processing_contract,
+                    embedding=tuple(float(item) for item in row.embedding),
+                )
+                for row in rows
+            }
+    if not raw:
+        return {}
+    store = get_entity_store()
+    head_ids = store.serving_head_ids(frozenset(raw))
+    head_matched = {
+        eid: proj
+        for eid, proj in raw.items()
+        if proj.head_version_id == head_ids.get(eid)
+    }
+    if not head_matched:
+        return {}
+    sources = store.membership_sources(frozenset(head_matched))
+    assignments = read_assignments_batch(
+        kind=KIND_ENTITY, subject_ids=list(head_matched)
+    )
+    current: dict[str, EntityProjection] = {}
+    for eid, proj in head_matched.items():
+        pair = sources.get(eid)
+        if pair is None:
+            continue
+        entity = pair[0]
+        assignment = assignments.get(eid)
+        tag_names = tuple(tag.name for tag in assignment.tags) if assignment else ()
+        expected_hash = _digest(
+            definition_text(
+                table_name=entity.table_name,
+                name=entity.name,
+                description=entity.description,
+                tag_names=tag_names,
+            )
+        )
+        if proj.content_hash == expected_hash:
+            current[eid] = proj
+    return current
+
+
+def _cosine(
+    left: Sequence[float], right: Sequence[float]
+) -> float | None:
+    if not left or not right or len(left) != len(right):
+        return None
+    dot = 0.0
+    left_norm = 0.0
+    right_norm = 0.0
+    for one, other in zip(left, right, strict=True):
+        dot += one * other
+        left_norm += one * one
+        right_norm += other * other
+    if left_norm <= 0.0 or right_norm <= 0.0:
+        return None
+    score = dot / (math.sqrt(left_norm) * math.sqrt(right_norm))
+    if not math.isfinite(score):
+        return None
+    return score
+
+
+def _vector_literal(values: Sequence[float]) -> str:
+    return "[" + ",".join(repr(float(item)) for item in values) + "]"
+
+
+def rank_projections(
+    projections: Mapping[str, EntityProjection],
+    query: Sequence[float],
+    *,
+    limit: int,
+    table_names: Mapping[str, str],
+) -> list[tuple[str, float]]:
+    """Rank ``projections`` by cosine similarity to ``query`` with deterministic tie-break."""
+    scored: list[tuple[str, float]] = []
+    generation: int | None = None
+    for eid, proj in projections.items():
+        score = _cosine(query, proj.embedding)
+        if score is None:
+            continue
+        if generation is None:
+            generation = proj.generation
+        scored.append((eid, score))
+    if not scored or generation is None:
+        return []
+    if _sql_backend():
+        stmt = text(
+            """
+            SELECT e.entity_id,
+                   (1 - (e.embedding <=> CAST(:q AS vector))) AS score
+            FROM entity_embeddings AS e
+            JOIN business_entities AS b ON b.id = e.entity_id
+            WHERE e.entity_id IN :entity_ids
+              AND e.generation = :generation
+              AND e.processing_contract = :contract
+              AND e.embedding_dim = :dim
+            ORDER BY e.embedding <=> CAST(:q AS vector), b.table_name COLLATE "C"
+            LIMIT :k
+            """
+        ).bindparams(bindparam("entity_ids", expanding=True))
+        params = {
+            "entity_ids": [eid for eid, _score in scored],
+            "q": _vector_literal(query),
+            "generation": generation,
+            "contract": CURRENT_PROCESSING_CONTRACT,
+            "dim": len(query),
+            "k": limit,
+        }
+        with session_scope() as session:
+            rows = session.execute(stmt, params).all()
+        return [(str(entity_id), float(score)) for entity_id, score in rows]
+    scored.sort(key=lambda item: (-item[1], table_names.get(item[0], "")))
+    return scored[:limit]
+
+
 def _save(record: EntityProjection) -> None:
     if not _sql_backend():
         _rows[record.entity_id] = record
@@ -228,8 +374,9 @@ def serving_entity_ids() -> list[str]:
 
     found = [
         entity.id
-        for entity in get_entity_store().list_all_entities()
-        if _serving_head_id(entity.id) is not None
+        for entity in get_entity_store().list_entity_candidates(
+            q=None, statuses=frozenset({"serving"}), subject_ids=None
+        )
     ]
     found.sort()
     return found

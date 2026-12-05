@@ -103,6 +103,8 @@ class EntityStore(Protocol):
         self, entity_ids: frozenset[str]
     ) -> dict[str, tuple[BusinessEntityRecord, EntityVersionRecord | None]]: ...
 
+    def serving_head_ids(self, entity_ids: frozenset[str]) -> dict[str, str]: ...
+
     def get_entity(self, entity_id: str) -> BusinessEntityRecord | None: ...
 
     def get_entity_by_table_name(
@@ -383,6 +385,24 @@ class MemoryEntityStore:
                 for entity_id, entity in self._entities.items()
                 if entity_id in entity_ids
             }
+
+    def serving_head_ids(self, entity_ids: frozenset[str]) -> dict[str, str]:
+        if not entity_ids:
+            return {}
+        with self._lock:
+            published: dict[str, EntityVersionRecord] = {}
+            for version in self._versions.values():
+                if version.entity_id not in entity_ids:
+                    continue
+                if version.publish_status != PUBLISHED:
+                    continue
+                entity = self._entities.get(version.entity_id)
+                if entity is None or entity.deprecated_at is not None:
+                    continue
+                current = published.get(version.entity_id)
+                if current is None or version.version > current.version:
+                    published[version.entity_id] = version
+            return {entity_id: version.id for entity_id, version in published.items()}
 
     def get_entity(self, entity_id: str) -> BusinessEntityRecord | None:
         with self._lock:
@@ -946,21 +966,47 @@ class SqlEntityStore:
                 select(BusinessEntityRow).where(BusinessEntityRow.id.in_(entity_ids))
             ).all()
             versions = session.scalars(
-                select(EntityVersionRow).where(
+                select(EntityVersionRow)
+                .where(
                     EntityVersionRow.entity_id.in_(entity_ids),
                     EntityVersionRow.publish_status == PUBLISHED,
                 )
+                .distinct(EntityVersionRow.entity_id)
+                .order_by(
+                    EntityVersionRow.entity_id,
+                    EntityVersionRow.version.desc(),
+                    EntityVersionRow.id.desc(),
+                )
             ).all()
-            published: dict[str, EntityVersionRecord] = {}
-            for row in versions:
-                version = _version_from_row(row)
-                current = published.get(version.entity_id)
-                if current is None or version.version > current.version:
-                    published[version.entity_id] = version
+            published = {row.entity_id: _version_from_row(row) for row in versions}
             return {
                 row.id: (_entity_from_row(row), published.get(row.id))
                 for row in entities
             }
+
+    def serving_head_ids(self, entity_ids: frozenset[str]) -> dict[str, str]:
+        if not entity_ids:
+            return {}
+        with session_scope() as session:
+            rows = session.execute(
+                select(EntityVersionRow.entity_id, EntityVersionRow.id)
+                .join(
+                    BusinessEntityRow,
+                    BusinessEntityRow.id == EntityVersionRow.entity_id,
+                )
+                .where(
+                    EntityVersionRow.entity_id.in_(entity_ids),
+                    BusinessEntityRow.deprecated_at.is_(None),
+                    EntityVersionRow.publish_status == PUBLISHED,
+                )
+                .distinct(EntityVersionRow.entity_id)
+                .order_by(
+                    EntityVersionRow.entity_id,
+                    EntityVersionRow.version.desc(),
+                    EntityVersionRow.id.desc(),
+                )
+            ).all()
+            return {str(entity_id): str(version_id) for entity_id, version_id in rows}
 
     def get_entity(self, entity_id: str) -> BusinessEntityRecord | None:
         with session_scope() as session:

@@ -365,3 +365,102 @@ def test_entity_detail_and_versions_compile_once_without_population(
     assert versions.json()["total"] == 2
     assert calls == [(target_id, 1)]
 
+
+def test_subject_can_read_matches_compile_decisions_and_skips_ungranted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+    from backend.entity.access import compiler, membership as mem_mod
+    from backend.entity.access.facts import (
+        AttrFact,
+        GrantSpec,
+        Level,
+        Narrow,
+        Person,
+        ProfileSpec,
+        RestrictionSpec,
+    )
+
+    now = utc_now()
+    person = Person(user_id="u1", role_id="r1", group_ids=("g1",))
+    attrs = (AttrFact(attribute_id="a1", name="sku", type="string"),)
+    ladders = {"a1": (Level("clear", "clear"),)}
+    profiles = (
+        ProfileSpec(id="p_ok", key="ok", columns=(("a1", "clear"),)),
+        ProfileSpec(id="p_broken", key="broken", columns=(("a_missing", "clear"),)),
+    )
+    cases = [
+        # (grants, restrictions, narrow)
+        ((), (), None),
+        (
+            (GrantSpec("g_user", "user", "u1", "p_ok", None, frozenset({"read"}), "active", None),),
+            (),
+            None,
+        ),
+        (
+            (GrantSpec("g_role", "role", "r1", "p_ok", None, frozenset({"read"}), "active", None),),
+            (),
+            Narrow("user"),
+        ),
+        (
+            (GrantSpec("g_exp", "user", "u1", "p_ok", None, frozenset({"read"}), "active", now - timedelta(seconds=1)),),
+            (),
+            None,
+        ),
+        (
+            (GrantSpec("g_brk", "user", "u1", "p_broken", None, frozenset({"read"}), "active", None),),
+            (),
+            None,
+        ),
+        (
+            (GrantSpec("g_ok", "user", "u1", "p_ok", None, frozenset({"read"}), "active", None),),
+            (RestrictionSpec("res_brk", "all", (), None, ("a_missing",), (), frozenset({"read"})),),
+            None,
+        ),
+        (
+            (
+                GrantSpec("g_1", "user", "u1", "p_ok", None, frozenset({"read"}), "active", None),
+                GrantSpec("g_2", "group", "g1", "p_ok", None, frozenset({"read"}), "active", None),
+            ),
+            (),
+            None,
+        ),
+    ]
+    for grants, restrictions, narrow in cases:
+        policy = compiler.Policy(
+            entity_id="ent_1",
+            table_name="t1",
+            revision=1,
+            source_sql='entity_data."t1"',
+            head_version_id="ver_1",
+            attributes=attrs,
+            ladders=ladders,
+            profiles=profiles,
+            grants=grants,
+            restrictions=restrictions,
+            people=(),
+            subject_attrs={},
+            subject_values={},
+            cap=1,
+            existing_combos=frozenset(),
+            now=now,
+        )
+        compiled = compiler.compile_decisions(policy)
+        expected = bool(
+            compiler.subject_outcome(
+                compiled, policy, person, action="read", narrow=narrow
+            ).grant_ids
+        )
+        assert compiler.subject_can_read(policy, person, narrow=narrow) is expected
+
+    # Verify readable_entity_ids skips compile_decisions and skips loading
+    # membership_sources/membership_facts when no grants match.
+    def _forbid_compile(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("readable_entity_ids must not call compile_decisions")
+
+    monkeypatch.setattr(mem_mod, "compile_decisions", _forbid_compile)
+    assert (
+        readable_entity_ids(["ent_missing_1", "ent_missing_2"], ReadScope(person=person, narrow=None))
+        == frozenset()
+    )
+
