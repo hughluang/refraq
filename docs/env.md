@@ -318,8 +318,8 @@ The optional deployer-supplied backend settings `REFRAQ_MIRROR_TARGET`, `REFRAQ_
 - `REFRAQ_BROWSER_FACING_PROTO` (optional; forwarded to web; default `http`)
 - `REFRAQ_BROWSER_FACING_HOST` (optional; forwarded to web and API; browser-facing Console host or `host:port`)
 - `REFRAQ_API_UPSTREAM` (web build argument and web runtime environment; both use the internal API origin `http://api:8000` on a site)
-- `REFRAQ_MCP_UPSTREAM` (web runtime; site value `http://mcp:8001`; not a public origin)
-- `REFRAQ_ENTITY_MCP_UPSTREAM` (web runtime; site value `http://entity-mcp:8002`; not a public origin)
+- `REFRAQ_MCP_UPSTREAM` (web and api runtime; site value `http://mcp:8001`; not a public origin; api uses it for internal `/readyz` liveness probing)
+- `REFRAQ_ENTITY_MCP_UPSTREAM` (web and api runtime; site value `http://entity-mcp:8002`; not a public origin; api uses it for internal `/readyz` liveness probing)
 - `ENTITY_SIGNER_PASSWORD` (Compose interpolation for `refraq_signer`; not read by the process. The process and bootstrap read `ENTITY_SIGNER_DATABASE_URL`)
 - `REFRAQ_MONITOR_PASSWORD` (required Compose interpolation for role `refraq_monitor`; URL-safe characters only, no `@ : / % ? #`; `${REFRAQ_MONITOR_PASSWORD:?set REFRAQ_MONITOR_PASSWORD}` refuses the Postgres collector and the monitor-role one-shot when unset)
 
