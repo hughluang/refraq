@@ -95,11 +95,17 @@ class Settings(BaseSettings):
     refraq_api_port: int = Field(default=8000, validation_alias="REFRAQ_API_PORT")
     refraq_mcp_host: str = Field(default="127.0.0.1", validation_alias="REFRAQ_MCP_HOST")
     refraq_mcp_port: int = Field(default=8001, validation_alias="REFRAQ_MCP_PORT")
+    refraq_mcp_upstream: str | None = Field(
+        default=None, validation_alias="REFRAQ_MCP_UPSTREAM"
+    )
     refraq_entity_mcp_host: str = Field(
         default="127.0.0.1", validation_alias="REFRAQ_ENTITY_MCP_HOST"
     )
     refraq_entity_mcp_port: int = Field(
         default=8002, validation_alias="REFRAQ_ENTITY_MCP_PORT"
+    )
+    refraq_entity_mcp_upstream: str | None = Field(
+        default=None, validation_alias="REFRAQ_ENTITY_MCP_UPSTREAM"
     )
     store_backend: StoreBackend = Field(
         default="persistent",
