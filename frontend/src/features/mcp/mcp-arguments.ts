@@ -1,6 +1,4 @@
-export type McpArgumentIssue =
-  | { kind: "empty" }
-  | { kind: "json"; reason: string }
+export type McpSchemaIssue =
   | { kind: "type"; path: string; expected: string }
   | { kind: "enum"; path: string; values: string }
   | { kind: "required"; path: string }
@@ -12,6 +10,11 @@ export type McpArgumentIssue =
   | { kind: "minItems"; path: string; limit: number }
   | { kind: "maxItems"; path: string; limit: number }
   | { kind: "pattern"; path: string; pattern: string };
+
+export type McpArgumentIssue =
+  | { kind: "empty" }
+  | { kind: "json"; reason: string }
+  | McpSchemaIssue;
 
 export type McpArgumentCheck =
   | { ok: true; value: unknown }
@@ -60,7 +63,7 @@ function isNullSchema(schema: unknown): boolean {
   return Array.isArray(schema.type) && schema.type.length === 1 && schema.type[0] === "null";
 }
 
-function issueRank(issue: McpArgumentIssue): number {
+function issueRank(issue: McpSchemaIssue): number {
   const depth = issue.path.split(".").length;
   if (issue.kind === "type" || issue.kind === "enum") return depth;
   return depth + 20;
@@ -87,7 +90,7 @@ function checkSchema(
   path: string,
   defs: Record<string, unknown>,
   seen: Set<string>,
-): McpArgumentIssue | null {
+): McpSchemaIssue | null {
   if (!isRecord(schema)) return null;
 
   if (typeof schema.$ref === "string") {
@@ -103,7 +106,7 @@ function checkSchema(
   }
 
   if (Array.isArray(schema.anyOf)) {
-    let best: McpArgumentIssue | null = null;
+    let best: McpSchemaIssue | null = null;
     let bestScore = -1;
     let sawTypedBranch = false;
     for (const branch of schema.anyOf) {
