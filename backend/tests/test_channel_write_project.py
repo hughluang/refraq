@@ -197,9 +197,9 @@ def test_dataset_mapping_renames_columns_and_keeps_ord(monkeypatch) -> None:
     store.save(record)
     seen: dict = {}
 
-    def chunks(relation: str, **kwargs):
+    def chunks(dataset, **kwargs):
         del kwargs
-        assert relation == record.relation
+        assert dataset.relation == record.relation
         yield [(4, {"product_code": "a", "name": "n"})]
 
     def write_rows(entity_id, **kwargs):
@@ -209,7 +209,9 @@ def test_dataset_mapping_renames_columns_and_keeps_ord(monkeypatch) -> None:
 
     monkeypatch.setattr("backend.channel.nodes.write.entity.get_dataset_store", lambda: store)
     monkeypatch.setattr("backend.channel.nodes.write.entity.head_target", lambda entity_id: _target())
-    monkeypatch.setattr("backend.channel.nodes.write.entity.iter_dataset_chunks", chunks)
+    monkeypatch.setattr(
+        "backend.channel.nodes.write.entity.iter_dataset_record_chunks", chunks
+    )
     monkeypatch.setattr("backend.channel.nodes.write.entity.write_rows", write_rows)
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
@@ -242,8 +244,8 @@ def test_dataset_missing_mapped_key_uses_the_row_ord(monkeypatch) -> None:
     store.save(record)
     seen: dict = {}
 
-    def chunks(relation: str, **kwargs):
-        del relation, kwargs
+    def chunks(record, **kwargs):
+        del record, kwargs
         yield [(4, {"product_code": "a"})]
         yield [(9, {"other": 1})]
 
@@ -254,7 +256,9 @@ def test_dataset_missing_mapped_key_uses_the_row_ord(monkeypatch) -> None:
 
     monkeypatch.setattr("backend.channel.nodes.write.entity.get_dataset_store", lambda: store)
     monkeypatch.setattr("backend.channel.nodes.write.entity.head_target", lambda entity_id: _target())
-    monkeypatch.setattr("backend.channel.nodes.write.entity.iter_dataset_chunks", chunks)
+    monkeypatch.setattr(
+        "backend.channel.nodes.write.entity.iter_dataset_record_chunks", chunks
+    )
     monkeypatch.setattr("backend.channel.nodes.write.entity.write_rows", write_rows)
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
@@ -313,8 +317,8 @@ def test_unreadable_dataset_fails_and_does_not_write(
         store.save(_record(dataset_id, **overrides))
     seen: dict = {}
 
-    def chunks(relation: str, **kwargs):
-        del relation, kwargs
+    def chunks(record, **kwargs):
+        del record, kwargs
         raise AssertionError("dataset rows were read")
 
     def write_rows(entity_id, **kwargs):
@@ -324,7 +328,9 @@ def test_unreadable_dataset_fails_and_does_not_write(
 
     monkeypatch.setattr("backend.channel.nodes.write.entity.get_dataset_store", lambda: store)
     monkeypatch.setattr("backend.channel.nodes.write.entity.head_target", lambda entity_id: _target())
-    monkeypatch.setattr("backend.channel.nodes.write.entity.iter_dataset_chunks", chunks)
+    monkeypatch.setattr(
+        "backend.channel.nodes.write.entity.iter_dataset_record_chunks", chunks
+    )
     monkeypatch.setattr("backend.channel.nodes.write.entity.write_rows", write_rows)
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",

@@ -2427,6 +2427,8 @@ def test_channel_reader_reads_site_capacity_without_settings_read() -> None:
     assert response.json() == {
         "used_bytes": 0,
         "ceiling_bytes": 107374182400,
+        "active_count": 0,
+        "ceiling_count": 5000,
     }
 
 
@@ -2777,11 +2779,7 @@ def test_channel_datasets_keeps_rows_when_the_channel_or_run_is_gone(
     from backend.channel.run_store import ChannelRunRecord
 
     reset_dataset_store()
-    created = client.post(
-        "/channels", json={"name": "Order sync", "description": None}
-    )
-    assert created.status_code == 201, created.text
-    channel_id = created.json()["channel"]["id"]
+    channel_id = "chn_missing"
     kept = datetime(2026, 11, 4, 1, 12, tzinfo=timezone.utc)
     store = get_dataset_store()
     runs = get_run_store()
@@ -2856,8 +2854,6 @@ def test_channel_datasets_keeps_rows_when_the_channel_or_run_is_gone(
             expires_at=kept,
         )
     )
-    deleted = client.delete(f"/channels/{channel_id}")
-    assert deleted.status_code == 204, deleted.text
     runs.delete_run("job_gone")
 
     response = client.get("/channel-datasets")
@@ -2874,6 +2870,91 @@ def test_channel_datasets_keeps_rows_when_the_channel_or_run_is_gone(
     assert by_id["ds_gone"]["channel_id"] is None
     assert by_id["ds_gone"]["channel_name"] == ""
     assert by_id["ds_gone"]["node_name"] == "n_query"
+
+
+def test_channel_datasets_are_dropped_when_the_channel_is_deleted(
+    client: TestClient,
+) -> None:
+    from datetime import datetime, timezone
+
+    from backend.channel.dataset_registry import get_dataset_store, reset_dataset_store
+    from backend.channel.run_store import ChannelRunRecord
+
+    reset_dataset_store()
+    kept = datetime(2026, 11, 4, 1, 12, tzinfo=timezone.utc)
+    created = client.post(
+        "/channels", json={"name": "Order sync", "description": None}
+    )
+    assert created.status_code == 201, created.text
+    channel_id = created.json()["channel"]["id"]
+    other = client.post(
+        "/channels", json={"name": "Other sync", "description": None}
+    )
+    assert other.status_code == 201, other.text
+    other_id = other.json()["channel"]["id"]
+    store = get_dataset_store()
+    runs = get_run_store()
+
+    def insert(job_id: str, owner: str) -> None:
+        runs.insert_run(
+            ChannelRunRecord(
+                job_id=job_id,
+                channel_id=owner,
+                target="published",
+                version=1,
+                draft_revision=None,
+                graph={"nodes": [{"id": "n_query", "name": "Query orders"}], "edges": []},
+                trigger_node_id="n_query",
+                ignore_checkpoints=False,
+                outcome=None,
+                failed_node_id=None,
+                skipped_node_ids=[],
+                created_at=kept,
+            )
+        )
+
+    insert("job_deleted", channel_id)
+    insert("job_kept", other_id)
+    store.save(
+        _usage_row(
+            "ds_deleted",
+            job_id="job_deleted",
+            node_id="n_query",
+            status="ready",
+            size_bytes=40,
+            row_count=3,
+            created_at=kept,
+            expires_at=kept,
+        )
+    )
+    store.save(
+        _usage_row(
+            "ds_kept",
+            job_id="job_kept",
+            node_id="n_query",
+            status="ready",
+            size_bytes=10,
+            row_count=1,
+            created_at=kept,
+            expires_at=kept,
+        )
+    )
+
+    deleted = client.delete(f"/channels/{channel_id}")
+    assert deleted.status_code == 204, deleted.text
+    dropped = store.get("ds_deleted")
+    assert dropped is not None
+    assert dropped.status == "dropped"
+    kept_row = store.get("ds_kept")
+    assert kept_row is not None
+    assert kept_row.status == "ready"
+
+    response = client.get("/channel-datasets")
+    assert response.status_code == 200, response.text
+    by_id = {item["id"]: item for item in response.json()["items"]}
+    assert set(by_id) == {"ds_kept"}
+    assert by_id["ds_kept"]["channel_id"] == other_id
+    assert by_id["ds_kept"]["channel_name"] == "Other sync"
 
 
 def test_channel_datasets_read_does_not_change_rows(client: TestClient) -> None:
@@ -3074,7 +3155,7 @@ def _usage_row(
         job_id=job_id,
         node_id=node_id,
         seq=7,
-        relation=f"channel_dataset.{dataset_id}",
+        relation=None,
         columns=[{"name": "n", "type": "int8"}],
         row_count=row_count,
         size_bytes=size_bytes,

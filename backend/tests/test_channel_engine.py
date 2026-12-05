@@ -1450,8 +1450,8 @@ def test_batch_read_hands_each_round_one_page_and_stores_only_the_totals(monkeyp
     }
     trace: list[tuple[str, int]] = []
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation
+    def page(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record
         assert limit == 2
         trace.append(("page", after_ord))
         return [dict(row) for row in pages[after_ord]]
@@ -1477,8 +1477,11 @@ def test_batch_read_hands_each_round_one_page_and_stores_only_the_totals(monkeyp
 
     store.used_bytes = used_bytes  # type: ignore[method-assign]
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_keyset_page", page)
-    monkeypatch.setattr(batch_read, "any_row_exists", lambda relation: True)
+    monkeypatch.setattr(batch_read, "read_dataset_page", page)
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.any_row_exists",
+        lambda relation: True,
+    )
 
     seen: list[dict] = []
 
@@ -1552,10 +1555,9 @@ def _plant_dataset(
             )
         )
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_keyset_page", page)
+    monkeypatch.setattr(batch_read, "read_dataset_page", page)
     monkeypatch.setattr(
-        batch_read,
-        "any_row_exists",
+        "backend.channel.dataset_registry.any_row_exists",
         exists if exists is not None else (lambda relation: True),
     )
 
@@ -1581,8 +1583,8 @@ def test_batch_read_empty_dataset_skips_the_body_and_still_runs_done(monkeypatch
         calls["exists"] += 1
         return True
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation, after_ord, limit
+    def page(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record, after_ord, limit
         calls["page"] += 1
         return []
 
@@ -1619,7 +1621,7 @@ def test_batch_read_stop_names_the_failed_batch_and_skips_done(monkeypatch) -> N
         monkeypatch,
         batch_read,
         row_count=2,
-        page=lambda relation, *, after_ord, limit: [{"_ord": after_ord + 1, "n": after_ord}],
+        page=lambda record, *, after_ord, limit: [{"_ord": after_ord + 1, "n": after_ord}],
     )
     node = _batch_node(batch_size=1)
 
@@ -1655,8 +1657,8 @@ def test_batch_read_and_for_nest_in_either_direction(monkeypatch) -> None:
 
     for_type = importlib.import_module("backend.channel.nodes.volume.for").NODE_TYPE
 
-    def one_row(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation, limit
+    def one_row(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record, limit
         return [{"_ord": after_ord + 1, "n": after_ord + 1}]
 
     _plant_dataset(monkeypatch, batch_read, row_count=1, page=one_row)
@@ -1733,7 +1735,7 @@ def test_batch_read_continue_and_error_output_follow_the_body(monkeypatch) -> No
         monkeypatch,
         batch_read,
         row_count=2,
-        page=lambda relation, *, after_ord, limit: [{"_ord": after_ord + 1, "n": after_ord}],
+        page=lambda record, *, after_ord, limit: [{"_ord": after_ord + 1, "n": after_ord}],
     )
 
     def run(node: dict, hooks: EngineHooks) -> NodeResult:
@@ -1802,8 +1804,8 @@ def test_batch_read_converts_json_values_like_sql_read(monkeypatch) -> None:
 
     seen = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation, after_ord, limit
+    def page(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record, after_ord, limit
         return [{"_ord": 1, "amount": Decimal("1.50"), "seen": seen}]
 
     _plant_dataset(monkeypatch, batch_read, row_count=1, page=page)
@@ -1835,8 +1837,8 @@ def test_batch_read_fails_before_the_body_when_the_dataset_is_unusable(monkeypat
     past = datetime(2000, 1, 1, tzinfo=timezone.utc)
     pages = {"n": 0}
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation, after_ord, limit
+    def page(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record, after_ord, limit
         pages["n"] += 1
         return []
 
@@ -1945,8 +1947,8 @@ def test_batch_read_stores_a_preview_of_a_successful_body_and_the_full_failed_bo
             error_message="bad row",
         )
 
-    def page(relation: str, *, after_ord: int, limit: int) -> list[dict]:
-        del relation, after_ord, limit
+    def page(record, *, after_ord: int, limit: int) -> list[dict]:
+        del record, after_ord, limit
         return [{"_ord": 1, "n": 1}]
 
     user = UserRecord(

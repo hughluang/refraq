@@ -21,6 +21,7 @@ from backend.channel.dataset_registry import (
 )
 from backend.channel.nodes import list_node_types
 from backend.channel.nodes.spec import NodeType
+from backend.channel.parameters import channel_dataset_max_active_count
 from backend.channel.schemas.channels import (
     ChannelBulkDomainRequest,
     ChannelBulkDomainResponse,
@@ -327,8 +328,6 @@ def http_get_dataset_capacity(
     user: UserRecord = Depends(require_permission("channel:read")),
 ) -> DatasetCapacityResponse:
     del user
-    from backend.channel.parameters import channel_dataset_max_active_count
-
     store = get_dataset_store()
     return DatasetCapacityResponse(
         used_bytes=store.used_bytes(),
