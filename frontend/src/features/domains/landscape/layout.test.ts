@@ -9,7 +9,7 @@ function entity(id: string, domainId: string | null): Asset {
 }
 
 function reference(source: string, target: string): Edge {
-  return { id: JSON.stringify([source, "reference", target]), source, target, kind: "reference", attributes: ["Location"] };
+  return { id: JSON.stringify([source, "reference", target]), source, target, kind: "reference" };
 }
 
 describe("Domain Landscape atlas layout", () => {

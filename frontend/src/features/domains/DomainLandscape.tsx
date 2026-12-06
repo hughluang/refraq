@@ -21,7 +21,7 @@ import { fetchDomainLandscape } from "./api";
 import { DomainIcon } from "./DomainIcon";
 import styles from "./DomainLandscape.module.css";
 import { LandscapeMap } from "./landscape/LandscapeMap";
-import type { Edge, LandscapeCopy, LandscapeData } from "./landscape/types";
+import type { LandscapeCopy, LandscapeData } from "./landscape/types";
 import type { DomainLandscapeResponse, DomainTreeResponse } from "./types";
 
 type Props = {
@@ -39,9 +39,11 @@ function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): Land
   return {
     domains: domains.map(({ parent_id, ...domain }) => ({ ...domain, parentId: parent_id })),
     assets: assets.map(({ domain_id, ...asset }) => ({ ...asset, domainId: domain_id })),
-    edges: edges.map((edge) => ({
-      ...edge,
-      id: JSON.stringify([edge.source, edge.kind, edge.target]),
+    edges: edges.map(({ source, target, kind }) => ({
+      id: JSON.stringify([source, kind, target]),
+      source,
+      target,
+      kind,
     })),
   };
 }
@@ -117,13 +119,7 @@ function DomainLandscapeView({
 }: Omit<Props, "treeSnapshot"> & { data: LandscapeData }) {
   const t = useTranslate();
   const locale = useGetLocale()() ?? "en-US";
-  const [{ assetId: selectedId, edge: selectedEdge }, setSelection] = useState<{
-    assetId: string | null;
-    edge: Edge | null;
-  }>({
-    assetId: null,
-    edge: null,
-  });
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [crossOnly, setCrossOnly] = useState(false);
   const [focusRevision, setFocusRevision] = useState(0);
@@ -137,12 +133,6 @@ function DomainLandscapeView({
     kind: {
       entity: t("domains.landscape.kindEntity"),
       channel: t("domains.landscape.kindChannel"),
-    },
-    verb: {
-      read: t("domains.graph.roleRead"),
-      write: t("domains.graph.roleWrite"),
-      reference: t("domains.graph.legendReference"),
-      call: t("domains.landscape.call"),
     },
     uncategorized: t("domains.uncategorized"),
     loading: t("domains.landscape.arranging"),
@@ -159,7 +149,6 @@ function DomainLandscapeView({
     closeInspector: t("domains.landscape.closeInspector"),
     relationSummary: t("domains.landscape.relationSummary"),
     crossRelationSummary: t("domains.landscape.crossRelationSummary"),
-    referenceFields: t("domains.landscape.referenceFields"),
   }), [t]);
 
   const { assets, domains, edges } = data;
@@ -168,7 +157,7 @@ function DomainLandscapeView({
   const format = useMemo(() => new Intl.NumberFormat(locale), [locale]);
 
   // Compute root domain id per asset for cross-domain filtering
-  const { crossEdgeCount, crossAssetIds, crossEdgeIds } = useMemo(() => {
+  const { crossEdgeCount, crossAssetIds } = useMemo(() => {
     const rootOfDomain = (domainId: string | null): string | null => {
       if (!domainId || !domainsById.has(domainId)) return null;
       let cur = domainsById.get(domainId)!;
@@ -192,7 +181,7 @@ function DomainLandscapeView({
         cAssets.add(edge.target);
       }
     }
-    return { crossEdgeCount: cEdges.size, crossAssetIds: cAssets, crossEdgeIds: cEdges };
+    return { crossEdgeCount: cEdges.size, crossAssetIds: cAssets };
   }, [assets, domainsById, edges]);
 
   const searchIndex = useMemo(() => {
@@ -247,27 +236,15 @@ function DomainLandscapeView({
   );
 
   const selectAsset = useCallback((id: string | null) => {
-    setSelection({ assetId: id, edge: null });
+    setSelectedId(id);
     setFocusRevision((revision) => revision + 1);
-  }, []);
-
-  const selectEdge = useCallback((edge: Edge | null) => {
-    setSelection({ assetId: null, edge });
-    if (edge) setFocusRevision((revision) => revision + 1);
   }, []);
 
   const toggleCrossOnly = () => {
     const next = !crossOnly;
     setCrossOnly(next);
     if (next) {
-      setSelection((prev) => {
-        const assetOutside = prev.assetId !== null && !crossAssetIds.has(prev.assetId);
-        const edgeOutside = prev.edge !== null && !crossEdgeIds.has(prev.edge.id);
-        if (assetOutside || edgeOutside) {
-          return { assetId: null, edge: null };
-        }
-        return prev;
-      });
+      setSelectedId((prev) => (prev !== null && !crossAssetIds.has(prev) ? null : prev));
     }
   };
 
@@ -337,10 +314,8 @@ function DomainLandscapeView({
           copy={copy}
           crossOnly={crossOnly}
           selectedId={selectedId}
-          selectedEdge={selectedEdge}
           focusRevision={focusRevision}
           onSelect={selectAsset}
-          onSelectEdge={selectEdge}
           onOpenDomain={onSelectDomain}
           onOpenUncategorized={onSelectUncategorized}
         />

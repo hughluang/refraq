@@ -17,7 +17,6 @@ export type Edge = {
   source: string;
   target: string;
   kind: "reference" | "read" | "write" | "call";
-  attributes: string[];
 };
 
 export type LandscapeData = {
@@ -33,7 +32,6 @@ export type LandscapeCopy = {
   fitView: string;
   controls: string;
   kind: Record<Asset["kind"], string>;
-  verb: Record<Edge["kind"], string>;
   uncategorized: string;
   loading: string;
   loadError: string;
@@ -49,5 +47,4 @@ export type LandscapeCopy = {
   closeInspector: string;
   relationSummary: string;
   crossRelationSummary: string;
-  referenceFields: string;
 };
