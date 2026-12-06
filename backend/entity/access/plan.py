@@ -32,7 +32,8 @@ from backend.entity.access.records import (
 )
 from backend.entity.access.store import get_access_store
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
-from backend.entity.lifecycle import PUBLISHED
+from backend.entity.lifecycle import latest_published_of
+from backend.entity.state import derive_entity_state
 from backend.entity.parameters import max_profile_combinations
 from backend.entity.records import (
     AttributeRecord,
@@ -123,8 +124,11 @@ def load_head(entity_id: str) -> Head:
     if entity is None:
         raise EntityNotFound()
     versions = get_entity_store().list_all_versions(entity_id)
-    published = [item for item in versions if item.publish_status == PUBLISHED]
-    version = max(published, key=lambda item: item.version) if published else None
+    # The serving head is the live table. A deprecated Entity keeps its last
+    # published shape so access can still name ENTITY_DEPRECATED.
+    version = derive_entity_state(entity, versions).metadata_head
+    if version is None:
+        version = latest_published_of(versions)
     return head_from(entity, version)
 
 

@@ -11,7 +11,7 @@ from backend.entity.change_log import SOURCE_USER
 from backend.entity.access.compiler import predicate_depends_on_row
 from backend.entity.access.enforce import (
     DataAccess,
-    begin_data,
+    open_data_access,
     read_context,
     read_view,
     require_write_grant,
@@ -20,7 +20,7 @@ from backend.entity.access.enforce import (
     write_locator_target,
 )
 from backend.entity.access.membership import readable_entity_ids
-from backend.entity.access.records import OUTCOME_OK
+from backend.entity.access.records import MutationDelta
 from backend.entity.access.scope import ReadScope
 from backend.entity.data.capabilities import ROW_WRITE_LIMIT, upsert_key_for
 from backend.entity.data.discovery import (
@@ -82,8 +82,10 @@ def schema_for(
     *,
     truncate_codes: bool = True,
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="read", for_write=False)
-    try:
+    with open_data_access(
+        table_name, user, body, verb="schema", action="read", for_write=False
+    ) as session:
+        access = session.access
         unknown = set(body) - {"narrow"}
         if unknown:
             raise EntityRequestInvalid(
@@ -106,18 +108,21 @@ def schema_for(
             access.target.entity.id,
             ReadScope(person=access.person, narrow=access.narrow),
         )
-        access.log(row_count=None, outcome_code=OUTCOME_OK, verb="schema")
         return schema
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="schema")
-        raise
 
 
 def dictionary_codes_for(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="read", for_write=False)
-    try:
+    with open_data_access(
+        table_name,
+        user,
+        body,
+        verb="dictionary-codes",
+        action="read",
+        for_write=False,
+    ) as session:
+        access = session.access
         unknown = set(body) - {"attribute", "query_text", "limit", "offset", "narrow"}
         if unknown:
             raise EntityRequestInvalid(
@@ -179,27 +184,22 @@ def dictionary_codes_for(
                 )
             ]
         page_items = codes[offset : offset + limit]
-        access.log(
-            row_count=len(page_items),
-            outcome_code=OUTCOME_OK,
-            verb="dictionary-codes",
-        )
+        session.set_row_count(len(page_items))
         return {
             "items": page_items,
             "total": len(codes),
             "limit": limit,
             "offset": offset,
         }
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="dictionary-codes")
-        raise
 
 
 def create_row(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    try:
+    with open_data_access(
+        table_name, user, body, verb="create", action="write", for_write=True
+    ) as session:
+        access = session.access
         _forbid_keys(body, allowed={"values"}, verb="create")
         values_raw = _require_object(body.get("values"), "values")
         encoded = encode_inbound_map(values_raw, access.target, partial=False)
@@ -210,40 +210,39 @@ def create_row(
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             row_id = data_sql.insert_row(conn, access.target, encoded)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="create")
+        session.record_mutation(MutationDelta(inserted=1))
         return row
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="create")
-        raise
 
 
 def create_many_rows(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> list[dict[str, Any]]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    target = access.target
-    _forbid_keys(body, allowed={"items"}, verb="create-many")
-    items = body.get("items")
-    if not isinstance(items, list):
-        raise EntityRequestInvalid("items must be an array")
-    if not items or len(items) > ROW_WRITE_LIMIT:
-        raise EntityRequestInvalid(
-            f"items length must be between 1 and {ROW_WRITE_LIMIT}"
-        )
-    encoded_items: list[dict[str, Any]] = []
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise EntityRequestInvalid(f"items[{index}] must be an object")
-        if set(item.keys()) != {"values"}:
+    with open_data_access(
+        table_name, user, body, verb="create-many", action="write", for_write=True
+    ) as session:
+        access = session.access
+        target = access.target
+        _forbid_keys(body, allowed={"items"}, verb="create-many")
+        items = body.get("items")
+        if not isinstance(items, list):
+            raise EntityRequestInvalid("items must be an array")
+        if not items or len(items) > ROW_WRITE_LIMIT:
             raise EntityRequestInvalid(
-                f"items[{index}] must be an object with only values"
+                f"items length must be between 1 and {ROW_WRITE_LIMIT}"
             )
-        values_raw = _require_object(item.get("values"), f"items[{index}].values")
-        encoded_items.append(
-            encode_inbound_map(values_raw, target, partial=False)
-        )
-    _reject_batch_unique_dups(target, encoded_items)
-    try:
+        encoded_items: list[dict[str, Any]] = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise EntityRequestInvalid(f"items[{index}] must be an object")
+            if set(item.keys()) != {"values"}:
+                raise EntityRequestInvalid(
+                    f"items[{index}] must be an object with only values"
+                )
+            values_raw = _require_object(item.get("values"), f"items[{index}].values")
+            encoded_items.append(
+                encode_inbound_map(values_raw, target, partial=False)
+            )
+        _reject_batch_unique_dups(target, encoded_items)
         written = set().union(*(set(item) for item in encoded_items))
         require_write_grant(
             access, written=written, before=[], after=encoded_items
@@ -254,11 +253,8 @@ def create_many_rows(
                 data_sql.insert_row(conn, target, values) for values in encoded_items
             ]
         rows = _present(access, row_ids)
-        access.log(row_count=len(rows), outcome_code=OUTCOME_OK, verb="create-many")
+        session.record_mutation(MutationDelta(inserted=len(rows)))
         return rows
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="create-many")
-        raise
 
 
 def get_row(
@@ -270,8 +266,10 @@ def get_row(
 def get_row_response(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="read", for_write=False)
-    try:
+    with open_data_access(
+        table_name, user, body, verb="get", action="read", for_write=False
+    ) as session:
+        access = session.access
         column, value = _locator(
             body, access.target, verb="get", extra={"resolve_references"}
         )
@@ -284,32 +282,31 @@ def get_row_response(
                 value,
                 withheld_field=access.outcome.withheld_field,
             )
-        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="get")
+        session.set_row_count(1)
         response: dict[str, Any] = {"row": row}
         if resolve_refs:
             response["references"] = resolve_references_for_rows(access, [row])
         return response
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="get")
-        raise
 
 
 def update_row(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    target = access.target
-    if "filters" in body:
-        raise EntityRequestInvalid("update must not include filters")
-    column, value = _locator(
-        body, write_locator_target(access), verb="update", extra={"values"}
-    )
-    values_raw = _require_object(body.get("values"), "values")
-    if not values_raw:
-        raise EntityRowInvalid("values must not be empty")
-    _reject_business_key_write(values_raw, target)
-    encoded = encode_inbound_map(values_raw, target, partial=True)
-    try:
+    with open_data_access(
+        table_name, user, body, verb="update", action="write", for_write=True
+    ) as session:
+        access = session.access
+        target = access.target
+        if "filters" in body:
+            raise EntityRequestInvalid("update must not include filters")
+        column, value = _locator(
+            body, write_locator_target(access), verb="update", extra={"values"}
+        )
+        values_raw = _require_object(body.get("values"), "values")
+        if not values_raw:
+            raise EntityRowInvalid("values must not be empty")
+        _reject_business_key_write(values_raw, target)
+        encoded = encode_inbound_map(values_raw, target, partial=True)
         with data_sql.entity_connection() as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             pre, driver = data_sql.select_stored_row(
@@ -322,19 +319,22 @@ def update_row(
                 access, written=set(encoded), before=[pre], after=[post]
             )
             row_id = int(pre["row_id"])
-            if _assignment_differs(target, driver, encoded):
+            changed = _assignment_differs(target, driver, encoded)
+            if changed:
                 data_sql.update_ids(conn, target, [row_id], encoded)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="update")
+        if changed:
+            session.record_mutation(MutationDelta(updated=1))
+        else:
+            session.record_mutation(MutationDelta())
         return row
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="update")
-        raise
 
 
 def delete_row(table_name: str, body: dict[str, Any], user: UserRecord) -> None:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    try:
+    with open_data_access(
+        table_name, user, body, verb="delete", action="write", for_write=True
+    ) as session:
+        access = session.access
         column, value = _locator(body, write_locator_target(access), verb="delete")
         with data_sql.entity_connection() as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
@@ -345,18 +345,17 @@ def delete_row(table_name: str, body: dict[str, Any], user: UserRecord) -> None:
                 access, written=set(), before=[pre], after=[]
             )
             data_sql.delete_ids(conn, access.target, [int(pre["row_id"])])
-        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="delete")
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="delete")
-        raise
+        session.record_mutation(MutationDelta(deleted=1))
 
 
 def query_rows(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="read", for_write=False)
-    target = access.target
-    try:
+    with open_data_access(
+        table_name, user, body, verb="query", action="read", for_write=False
+    ) as session:
+        access = session.access
+        target = access.target
         if "cursor" in body:
             raise EntityRequestInvalid("cursor is not supported")
         if "keys" in body:
@@ -400,7 +399,7 @@ def query_rows(
                     limit=limit,
                     after_row_id=after,
                 )
-            access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="query")
+            session.set_row_count(len(items))
             response: dict[str, Any] = {
                 "items": items,
                 "limit": limit,
@@ -424,7 +423,7 @@ def query_rows(
                 include_total=include_total,
                 sort=sort,
             )
-        access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="query")
+        session.set_row_count(len(items))
         offset_response: dict[str, Any] = {
             "items": items,
             "total": total,
@@ -436,17 +435,16 @@ def query_rows(
                 access, items, fields=fields
             )
         return offset_response
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="query")
-        raise
 
 
 def update_where_rows(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    target = access.target
-    try:
+    with open_data_access(
+        table_name, user, body, verb="update-where", action="write", for_write=True
+    ) as session:
+        access = session.access
+        target = access.target
         _forbid_keys(body, allowed={"filters", "set"}, verb="update-where")
         set_raw = _require_object(body.get("set"), "set")
         if not set_raw:
@@ -480,19 +478,18 @@ def update_where_rows(
                 if changed_ids
                 else 0
             )
-        access.log(row_count=affected, outcome_code=OUTCOME_OK, verb="update-where")
+        session.record_mutation(MutationDelta(updated=affected))
         return {"affected": affected}
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="update-where")
-        raise
 
 
 def delete_where_rows(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> dict[str, Any]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    target = access.target
-    try:
+    with open_data_access(
+        table_name, user, body, verb="delete-where", action="write", for_write=True
+    ) as session:
+        access = session.access
+        target = access.target
         _forbid_keys(body, allowed={"filters"}, verb="delete-where")
         compiled = compile_filters(
             body.get("filters"), write_locator_target(access), require_leaf=True
@@ -508,26 +505,25 @@ def delete_where_rows(
             affected = data_sql.delete_ids(
                 conn, target, [int(row["row_id"]) for row in visible]
             )
-        access.log(row_count=affected, outcome_code=OUTCOME_OK, verb="delete-where")
+        session.record_mutation(MutationDelta(deleted=affected))
         return {"affected": affected}
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="delete-where")
-        raise
 
 
 def upsert_one(
     table_name: str, body: dict[str, Any], user: UserRecord
 ) -> tuple[dict[str, Any], bool]:
-    access = begin_data(table_name, user, body, action="write", for_write=True)
-    target = access.target
-    try:
+    with open_data_access(
+        table_name, user, body, verb="upsert", action="write", for_write=True
+    ) as session:
+        access = session.access
+        target = access.target
         row_id, created = _upsert_body(access, target, body)
         row = _present(access, [row_id])[0]
-        access.log(row_count=1, outcome_code=OUTCOME_OK, verb="upsert")
+        if created:
+            session.record_mutation(MutationDelta(inserted=1))
+        else:
+            session.record_mutation(MutationDelta(updated=1))
         return row, created
-    except Exception as exc:
-        access.log(row_count=None, outcome_code=_code(exc), verb="upsert")
-        raise
 
 
 def _upsert_body(
@@ -753,11 +749,6 @@ def _reject_business_key_write(values: dict[str, Any], target: HeadTarget) -> No
         raise EntityRowInvalid(
             f"Attribute '{marked.name}' is the business key and cannot be changed"
         )
-
-
-def _code(exc: Exception) -> str:
-    code = getattr(exc, "code", None)
-    return code if isinstance(code, str) else "error"
 
 
 def _visible_reference_targets(access: DataAccess) -> frozenset[str]:

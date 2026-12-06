@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
 from backend.admin.user_store import UserRecord
@@ -35,7 +39,12 @@ from backend.entity.access.facts import GrantSpec, Narrow, Person
 from backend.entity.access.scope import ReadScope, resolve_scope
 from backend.entity.ids import new_access_log_id
 from backend.entity.access.plan import Head, load_head, load_policy
-from backend.entity.access.records import AccessLogRecord
+from backend.entity.access.records import (
+    OUTCOME_OK,
+    AccessLogRecord,
+    MutationDelta,
+    infer_surface,
+)
 from backend.entity.access.service import _ensure_generated, _person, view_ready
 from backend.entity.access.store import get_access_store
 from backend.entity.ddl import ENTITY_ACCESS_SCHEMA, qualified_table
@@ -46,8 +55,12 @@ from backend.entity.store import get_entity_store
 
 __all__ = [
     "DataAccess",
+    "SqlAccessSession",
     "append_sql_log",
     "begin_data",
+    "bind_access_surface",
+    "open_data_access",
+    "open_sql_access",
     "read_context",
     "read_contexts",
     "read_view",
@@ -75,10 +88,17 @@ class DataAccess:
     action: str
     started: float
 
-    def log(self, *, row_count: int | None, outcome_code: str, verb: str) -> None:
+    def log(
+        self,
+        *,
+        row_count: int | None,
+        outcome_code: str,
+        verb: str,
+    ) -> None:
         elapsed = int((time.perf_counter() - self.started) * 1000)
         view_name = self.outcome.shape.view_name if self.outcome.shape is not None else None
         narrowing = None if self.narrow is None else {"type": self.narrow.kind, "id": self.narrow.id}
+        chosen = _access_surface.get() or infer_surface(verb)
         get_access_store().append_log(
             AccessLogRecord(
                 id=new_access_log_id(),
@@ -98,6 +118,7 @@ class DataAccess:
                 duration_ms=elapsed,
                 sql_sha256=None,
                 statement_summary=None,
+                surface=chosen,
             )
         )
 
@@ -140,8 +161,142 @@ def append_sql_log(
             duration_ms=duration_ms,
             sql_sha256=sql_sha256,
             statement_summary=statement_summary[:_SQL_SUMMARY_CHARS],
+            surface=_access_surface.get() or "entity_mcp",
         )
     )
+
+
+_access_surface: ContextVar[str | None] = ContextVar("entity_access_surface", default=None)
+
+
+def bind_access_surface(surface: str) -> object:
+    """Bind the surface for every log written on this context until reset."""
+    return _access_surface.set(surface)
+
+
+def reset_access_surface(token: object) -> None:
+    _access_surface.reset(token)  # type: ignore[arg-type]
+
+
+@dataclass
+class DataAccessSession:
+    """One data call. ``record_mutation`` is the only row-count input for writes."""
+
+    access: DataAccess
+    row_count: int | None = None
+
+    def record_mutation(self, delta: MutationDelta) -> None:
+        self.row_count = delta.mutated_rows
+
+    def set_row_count(self, row_count: int | None) -> None:
+        self.row_count = row_count
+
+
+@contextmanager
+def open_data_access(
+    table_name: str,
+    user: UserRecord,
+    body: dict,
+    *,
+    verb: str,
+    action: str,
+    for_write: bool,
+) -> Iterator[DataAccessSession]:
+    """After visibility and the base grant, exactly one log is written."""
+    access = begin_data(
+        table_name, user, body, action=action, for_write=for_write, verb=verb
+    )
+    session = DataAccessSession(access=access)
+    try:
+        yield session
+        access.log(row_count=session.row_count, outcome_code=OUTCOME_OK, verb=verb)
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        access.log(
+            row_count=None,
+            outcome_code=code if isinstance(code, str) else "error",
+            verb=verb,
+        )
+        raise
+
+
+@dataclass
+class SqlAccessSession:
+    """One SQL execution. A suppressed exit writes no access log."""
+
+    row_count: int | None = None
+    outcome_code: str = OUTCOME_OK
+    suppress: bool = False
+
+    def fail(self, code: str) -> None:
+        self.outcome_code = code
+
+    def suppress_log(self) -> None:
+        self.suppress = True
+
+
+@contextmanager
+def open_sql_access(
+    decisions: Sequence[DataAccess],
+    user: UserRecord,
+    *,
+    pat_id: str | None,
+    request_id: str | None,
+    submitted_sql: str,
+) -> Iterator[SqlAccessSession]:
+    """After the SQL read decision, exit writes one sql log per Entity."""
+    started = time.perf_counter()
+    session = SqlAccessSession()
+    try:
+        yield session
+    except Exception as exc:
+        if not session.suppress and session.outcome_code == OUTCOME_OK:
+            code = getattr(exc, "code", None)
+            session.outcome_code = code if isinstance(code, str) else "error"
+        raise
+    finally:
+        if not session.suppress:
+            _write_sql_logs(
+                decisions,
+                user,
+                pat_id=pat_id,
+                request_id=request_id,
+                submitted_sql=submitted_sql,
+                row_count=session.row_count,
+                outcome_code=session.outcome_code,
+                started=started,
+            )
+
+
+def _write_sql_logs(
+    decisions: Sequence[DataAccess],
+    user: UserRecord,
+    *,
+    pat_id: str | None,
+    request_id: str | None,
+    submitted_sql: str,
+    row_count: int | None,
+    outcome_code: str,
+    started: float,
+) -> None:
+    elapsed = int((time.perf_counter() - started) * 1000)
+    digest = hashlib.sha256(submitted_sql.encode("utf-8")).hexdigest()
+    for access in decisions:
+        shape = access.outcome.shape
+        append_sql_log(
+            user_id=user.id,
+            request_id=request_id,
+            pat_id=pat_id,
+            entity_id=access.target.entity.id,
+            effective_grant_ids=list(access.outcome.grant_ids),
+            view_name=shape.view_name if shape is not None else None,
+            policy_revision=int(access.revision),
+            row_count=row_count,
+            outcome_code=outcome_code,
+            duration_ms=elapsed,
+            sql_sha256=digest,
+            statement_summary=submitted_sql,
+        )
 
 
 def begin_data(
@@ -151,6 +306,7 @@ def begin_data(
     *,
     action: str,
     for_write: bool,
+    verb: str | None = None,
 ) -> DataAccess:
     """Visibility, then configuration, then lifecycle, then narrow."""
     started = time.perf_counter()
@@ -172,7 +328,7 @@ def begin_data(
     try:
         _ensure_generated(head, base, revision, user_id=user.id)
     except EntityAccessPending:
-        _log_pending(user, entity.id, base, revision, action, started)
+        _log_pending(user, entity.id, base, revision, verb or action, started)
         raise
     target = resolve_head(table_name, for_write=for_write)
     narrow = _read_scope(body, person, action=action).narrow
@@ -186,7 +342,7 @@ def begin_data(
     try:
         _ensure_generated(head, outcome, revision, user_id=user.id)
     except EntityAccessPending:
-        _log_pending(user, entity.id, outcome, revision, action, started)
+        _log_pending(user, entity.id, outcome, revision, verb or action, started)
         raise
     names = shape_names(outcome)
     shaped = tuple(attr for attr in target.attributes if attr.name in names)
@@ -573,5 +729,6 @@ def _log_pending(
             duration_ms=int((time.perf_counter() - started) * 1000),
             sql_sha256=None,
             statement_summary=None,
+            surface=_access_surface.get() or infer_surface(verb),
         )
     )

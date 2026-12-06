@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -123,10 +123,14 @@ def test_internal_read_keeps_its_own_probe_limit(monkeypatch, count) -> None:
     target = _target()
     access = SimpleNamespace(
         target=replace(target, attributes=()), outcome=SimpleNamespace(shape=_shape(_grant(None))),
-        log=lambda **kwargs: None,
     )
+
+    @contextmanager
+    def _open(*_args, **_kwargs):
+        yield SimpleNamespace(access=access, set_row_count=lambda _count: None)
+
     monkeypatch.setattr(rows, "get_entity_store", lambda: SimpleNamespace(get_entity=lambda id: target.entity))
-    monkeypatch.setattr(rows, "begin_data", lambda *args, **kwargs: access)
+    monkeypatch.setattr(rows, "open_data_access", _open)
     monkeypatch.setattr(rows, "read_context", lambda access: None)
     class Result:
         def all(self):

@@ -21,6 +21,7 @@ from backend.admin.service_health import (
     purge_expired_service_events,
 )
 from backend.channel.tasks import seal_dataset_expiry, settle_orphaned_subchannel_runs
+from backend.entity.monitoring.volume import run_entity_volume_snapshot
 from backend.entity.tasks import (
     ACCESS_LOG_SCHEDULE_KEY,
     CHANGE_LOG_SCHEDULE_KEY,
@@ -29,10 +30,10 @@ from backend.entity.tasks import (
     VOLUME_SNAPSHOT_TASK_NAME,
     purge_expired_access_logs,
     purge_expired_change_logs,
-    run_entity_volume_snapshot,
 )
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
 from backend.worker.due import consume_due_tick
+from backend.worker.duties import execute_system_duty, register_duty_effect
 from backend.worker.models import REAPER_SCHEDULE_KEY
 from backend.worker.parameters import NOTIFICATION_SCHEDULE_KEY, NOTIFICATION_TASK_NAME
 from backend.worker.schedules import get_schedule_store
@@ -65,11 +66,7 @@ def deliver_notifications() -> dict[str, str | int]:
     return {"status": "processed", "processed": count}
 
 
-@shared_task(name="backend.worker.tasks.reap_stuck_jobs")
-def reap_stuck_jobs() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(REAPER_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _reap_stuck_jobs() -> dict[str, int]:
     running_ids = [item.id for item in get_job_store().list(status="running")[0]]
     count = reap_stuck_running_jobs()
     for job_id in running_ids:
@@ -78,41 +75,55 @@ def reap_stuck_jobs() -> dict[str, int]:
     return {"reaped": count}
 
 
-@shared_task(name="backend.worker.tasks.purge_access_logs")
-def purge_access_logs() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(ACCESS_LOG_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_access_logs() -> dict[str, int]:
     return {"deleted": purge_expired_access_logs()}
 
 
-@shared_task(name=CHANGE_LOG_TASK_NAME)
-def purge_change_logs() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(CHANGE_LOG_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_change_logs() -> dict[str, int]:
     return {"deleted": purge_expired_change_logs()}
 
 
-@shared_task(name=SERVICE_EVENT_TASK_NAME)
-def purge_service_events() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(SERVICE_EVENT_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_service_events() -> dict[str, int]:
     return {"deleted": purge_expired_service_events()}
 
 
-@shared_task(name=CALL_USAGE_TASK_NAME)
-def purge_call_usage() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(CALL_USAGE_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_call_usage() -> dict[str, int]:
     return {"deleted": purge_expired_call_usage()}
 
 
+register_duty_effect(REAPER_SCHEDULE_KEY, _reap_stuck_jobs)
+register_duty_effect(ACCESS_LOG_SCHEDULE_KEY, _purge_access_logs)
+register_duty_effect(CHANGE_LOG_SCHEDULE_KEY, _purge_change_logs)
+register_duty_effect(SERVICE_EVENT_SCHEDULE_KEY, _purge_service_events)
+register_duty_effect(CALL_USAGE_SCHEDULE_KEY, _purge_call_usage)
+register_duty_effect(VOLUME_SNAPSHOT_SCHEDULE_KEY, run_entity_volume_snapshot)
+
+
+@shared_task(name="backend.worker.tasks.reap_stuck_jobs")
+def reap_stuck_jobs() -> dict[str, object]:
+    return execute_system_duty(REAPER_SCHEDULE_KEY)
+
+
+@shared_task(name="backend.worker.tasks.purge_access_logs")
+def purge_access_logs() -> dict[str, object]:
+    return execute_system_duty(ACCESS_LOG_SCHEDULE_KEY)
+
+
+@shared_task(name=CHANGE_LOG_TASK_NAME)
+def purge_change_logs() -> dict[str, object]:
+    return execute_system_duty(CHANGE_LOG_SCHEDULE_KEY)
+
+
+@shared_task(name=SERVICE_EVENT_TASK_NAME)
+def purge_service_events() -> dict[str, object]:
+    return execute_system_duty(SERVICE_EVENT_SCHEDULE_KEY)
+
+
+@shared_task(name=CALL_USAGE_TASK_NAME)
+def purge_call_usage() -> dict[str, object]:
+    return execute_system_duty(CALL_USAGE_SCHEDULE_KEY)
+
+
 @shared_task(name=VOLUME_SNAPSHOT_TASK_NAME)
-def snapshot_entity_volumes() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(VOLUME_SNAPSHOT_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
-    return run_entity_volume_snapshot()
+def snapshot_entity_volumes() -> dict[str, object]:
+    return execute_system_duty(VOLUME_SNAPSHOT_SCHEDULE_KEY)

@@ -42,21 +42,13 @@ from backend.entity.access.records import (
     ProfileRecord,
     RestrictionRecord,
     SqlDigestCount,
+    WRITE_VERBS,
+    infer_surface,
 )
 
-_WRITE_VERBS = frozenset(
-    {"channel-write", "create", "create-many", "update", "update-where", "upsert"}
-)
-_READ_VERBS = frozenset({"schema", "get", "query", "resolve", "dictionary-codes"})
-_CHANNEL_VERBS = frozenset({"channel-read", "channel-write"})
 
-
-def _surface_of_verb(verb: str) -> str:
-    if verb == "sql":
-        return "entity_mcp"
-    if verb in _CHANNEL_VERBS:
-        return "channel"
-    return "api"
+def _stored_surface(surface: str, verb: str) -> str:
+    return surface or infer_surface(verb)
 
 
 def _p95_int(values: list[int]) -> int | None:
@@ -173,10 +165,6 @@ class AccessStore(Protocol):
     ) -> tuple[list[AccessLogRecord], int]: ...
 
     def get_log(self, log_id: str) -> AccessLogRecord | None: ...
-
-    def serving_health_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> tuple[set[str], list[AccessLogRecord]]: ...
 
 
 class MemoryAccessStore:
@@ -355,6 +343,8 @@ class MemoryAccessStore:
                 self._bindings[(record.entity_id, record.shape_key)] = record
 
     def append_log(self, record: AccessLogRecord) -> None:
+        if not record.surface:
+            record.surface = infer_surface(record.verb)
         with self._lock:
             self._logs.append(record)
 
@@ -372,27 +362,6 @@ class MemoryAccessStore:
             removed = len(self._logs) - len(kept)
             self._logs = kept
             return removed
-
-    def serving_health_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> tuple[set[str], list[AccessLogRecord]]:
-        wanted = set(entity_ids)
-        if not wanted:
-            return set(), []
-        with self._lock:
-            pending: set[str] = set()
-            for eid in wanted:
-                if self._revision.get(eid, 0) > self._views_revision.get(eid, 0):
-                    pending.add(eid)
-            for (eid, _shape), binding in self._bindings.items():
-                if eid in wanted and binding.status != "ready":
-                    pending.add(eid)
-            logs = [
-                item
-                for item in self._logs
-                if item.entity_id in wanted and item.created_at >= since
-            ]
-            return pending, logs
 
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
         wanted = set(entity_ids)
@@ -426,7 +395,11 @@ class MemoryAccessStore:
             all_matching = [item for item in self._logs if item.entity_id in wanted]
             last_write: dict[str, datetime] = {}
             for item in all_matching:
-                if item.verb in _WRITE_VERBS and item.outcome_code == OUTCOME_OK:
+                if (
+                    item.verb in WRITE_VERBS
+                    and item.outcome_code == OUTCOME_OK
+                    and int(item.row_count or 0) > 0
+                ):
                     prev = last_write.get(item.entity_id)
                     if prev is None or item.created_at > prev:
                         last_write[item.entity_id] = item.created_at
@@ -441,7 +414,12 @@ class MemoryAccessStore:
         hourly_map: dict[tuple[datetime, str], list[int]] = {}
 
         for item in window_logs:
-            ck = (item.entity_id, item.verb, item.outcome_code)
+            ck = (
+                item.entity_id,
+                item.verb,
+                item.outcome_code,
+                _stored_surface(item.surface, item.verb),
+            )
             ce = counts_map.get(ck)
             rc = int(item.row_count or 0)
             if ce is None:
@@ -459,7 +437,7 @@ class MemoryAccessStore:
             is_err = 0 if item.outcome_code == OUTCOME_OK else 1
             ak = (item.user_id, item.pat_id)
             ae = actors_map.get(ak)
-            rows_r = rc if item.verb not in _WRITE_VERBS else 0
+            rows_r = rc if item.verb not in WRITE_VERBS else 0
             if ae is None:
                 actors_map[ak] = [1, is_err, rows_r]
             else:
@@ -487,7 +465,7 @@ class MemoryAccessStore:
                         se[4] += 1
 
             hour = item.created_at.replace(minute=0, second=0, microsecond=0)
-            hk = (hour, _surface_of_verb(item.verb))
+            hk = (hour, _stored_surface(item.surface, item.verb))
             he = hourly_map.get(hk)
             if he is None:
                 hourly_map[hk] = [1, is_err]
@@ -503,6 +481,7 @@ class MemoryAccessStore:
                 count=v[0],
                 row_sum=v[1],
                 last_at=v[2],
+                surface=k[3],
             )
             for k, v in counts_map.items()
         )
@@ -972,41 +951,6 @@ class SqlAccessStore:
 
         return self._run(write)
 
-    def serving_health_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> tuple[set[str], list[AccessLogRecord]]:
-        wanted = list(dict.fromkeys(entity_ids))
-        if not wanted:
-            return set(), []
-
-        def read(session: Session) -> tuple[set[str], list[AccessLogRecord]]:
-            pending: set[str] = set()
-            rev_rows = session.scalars(
-                select(PolicyRevisionRow).where(
-                    PolicyRevisionRow.entity_id.in_(wanted),
-                    PolicyRevisionRow.revision > PolicyRevisionRow.views_revision,
-                )
-            ).all()
-            pending.update(row.entity_id for row in rev_rows)
-
-            bind_rows = session.scalars(
-                select(ProfileViewBindingRow.entity_id).where(
-                    ProfileViewBindingRow.entity_id.in_(wanted),
-                    ProfileViewBindingRow.status != "ready",
-                )
-            ).all()
-            pending.update(bind_rows)
-
-            log_rows = session.scalars(
-                select(EntityAccessLogRow).where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                )
-            ).all()
-            return pending, [_log(row) for row in log_rows]
-
-        return self._run(read)
-
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
         wanted = list(dict.fromkeys(entity_ids))
         if not wanted:
@@ -1053,6 +997,7 @@ class SqlAccessStore:
                     EntityAccessLogRow.entity_id,
                     EntityAccessLogRow.verb,
                     EntityAccessLogRow.outcome_code,
+                    EntityAccessLogRow.surface,
                     func.count().label("cnt"),
                     func.coalesce(func.sum(EntityAccessLogRow.row_count), 0).label("row_sum"),
                     func.max(EntityAccessLogRow.created_at).label("last_at"),
@@ -1065,6 +1010,7 @@ class SqlAccessStore:
                     EntityAccessLogRow.entity_id,
                     EntityAccessLogRow.verb,
                     EntityAccessLogRow.outcome_code,
+                    EntityAccessLogRow.surface,
                 )
             ).all()
             counts = tuple(
@@ -1075,6 +1021,7 @@ class SqlAccessStore:
                     count=int(r.cnt),
                     row_sum=int(r.row_sum or 0),
                     last_at=r.last_at,
+                    surface=r.surface,
                 )
                 for r in count_rows
             )
@@ -1119,8 +1066,9 @@ class SqlAccessStore:
                 )
                 .where(
                     EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.verb.in_(tuple(_WRITE_VERBS)),
+                    EntityAccessLogRow.verb.in_(tuple(WRITE_VERBS)),
                     EntityAccessLogRow.outcome_code == OUTCOME_OK,
+                    EntityAccessLogRow.row_count > 0,
                 )
                 .group_by(EntityAccessLogRow.entity_id)
             ).all()
@@ -1132,7 +1080,7 @@ class SqlAccessStore:
 
             err_expr = case((EntityAccessLogRow.outcome_code == OUTCOME_OK, 0), else_=1)
             read_rows_expr = case(
-                (EntityAccessLogRow.verb.in_(tuple(_WRITE_VERBS)), 0),
+                (EntityAccessLogRow.verb.in_(tuple(WRITE_VERBS)), 0),
                 else_=func.coalesce(EntityAccessLogRow.row_count, 0),
             )
             actor_rows = session.execute(
@@ -1193,11 +1141,7 @@ class SqlAccessStore:
             )
 
             hour_col = func.date_trunc("hour", EntityAccessLogRow.created_at).label("hr")
-            surf_col = case(
-                (EntityAccessLogRow.verb == "sql", "entity_mcp"),
-                (EntityAccessLogRow.verb.in_(tuple(_CHANNEL_VERBS)), "channel"),
-                else_="api",
-            ).label("surf")
+            surf_col = EntityAccessLogRow.surface.label("surf")
             hourly_rows = session.execute(
                 select(
                     hour_col,
@@ -1485,6 +1429,7 @@ def _log(row: EntityAccessLogRow) -> AccessLogRecord:
         duration_ms=row.duration_ms,
         sql_sha256=row.sql_sha256,
         statement_summary=row.statement_summary,
+        surface=row.surface or infer_surface(row.verb),
     )
 
 
@@ -1507,6 +1452,7 @@ def _log_row(record: AccessLogRecord) -> EntityAccessLogRow:
         duration_ms=record.duration_ms,
         sql_sha256=record.sql_sha256,
         statement_summary=record.statement_summary,
+        surface=_stored_surface(record.surface, record.verb),
     )
 
 

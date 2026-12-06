@@ -147,7 +147,11 @@ A config key that belongs to another type, an unknown config key, or a top-level
   "alignment": {
     "table_present": false,
     "latest_job_id": null,
-    "latest_job_status": null
+    "latest_job_status": null,
+    "change_log_policy_pending": false,
+    "retry_action": null,
+    "is_serving_head": false,
+    "can_drop_table": false
   },
   "change_log_enabled": false,
   "change_log_retention_days": null,
@@ -160,7 +164,7 @@ A config key that belongs to another type, an unknown config key, or a top-level
 
 `publish_status` is stored: `unpublished` | `publishing` | `published`. Create and open-version start `unpublished`. Publish is the only transition to `publishing` and then `published`. A failed publish Job returns the version to `unpublished` only when the failure happens before the version is stored `published`. A change-log policy failure after that leaves the version `published` (§5.5).
 
-`change_log_enabled` is a boolean. It defaults to `false`. `change_log_retention_days` is `null` for never-expire, otherwise a whole number of days of at least 1. Both are the version's draft. `change_log_policy` is not a response field.
+`change_log_enabled` is a boolean. It defaults to `false`. `change_log_retention_days` is `null` for never-expire, otherwise a whole number of days of at least 1. Both are the version's draft. The stored `change_log_policy` string is not a response field. Alignment exposes whether that step is still pending.
 
 `table_name` on a version is the physical table of that version, derived and never stored: `null` when `table_present` is false; otherwise the composed physical name. That name is the Entity stem, `__v`, the version number with no zero-padding, `__`, and the version id (16 lowercase hexadecimal digits, no prefix). Example: `material__v1__0123456789abcdef`. The application keeps the name within 63 characters by shortening the stem from the right when the suffix would not fit, and the suffix stays whole. When the stem is shortened, publish writes `COMMENT ON TABLE` set to the full stem. When the stem fits, publish writes no comment. An `encv_` prefix is not a version id and is not a physical table name. The Entity `table_name` is a view of the latest published version that still has a table. Publish creates the physical table, replaces that view, then stores `published`. The view may already select the new table before `published` is stored. A superseded version is not a product write target.
 
@@ -171,6 +175,10 @@ A config key that belongs to another type, an unknown config key, or a top-level
 | `table_present` | The snapshot is non-empty (the table exists) |
 | `latest_job_id` | Latest `entity_reconcile` Job for this version, or `null` |
 | `latest_job_status` | That Job's `status`, or `null` |
+| `change_log_policy_pending` | The version is `published` and its change-log policy step is still `pending` |
+| `retry_action` | `retry_change_log_policy` when that step can be retried with publish; `publish` when the current draft's latest Job `failed`; otherwise `null` |
+| `is_serving_head` | This version is the latest published version that still has a table, and the Entity is not deprecated |
+| `can_drop_table` | A physical table exists and it is not the live head of a non-deprecated Entity |
 
 `publish_status` is the product lifecycle. `table_present` is a derived fact used for drop. A version list item may omit `attributes` and send `attribute_count` instead. Version detail always includes `attributes`. List items and detail both include `change_log_enabled` and `change_log_retention_days`.
 
@@ -193,7 +201,11 @@ A config key that belongs to another type, an unknown config key, or a top-level
     "alignment": {
       "table_present": false,
       "latest_job_id": null,
-      "latest_job_status": null
+      "latest_job_status": null,
+      "change_log_policy_pending": false,
+      "retry_action": null,
+      "is_serving_head": false,
+      "can_drop_table": false
     }
   },
   "created_at": "2026-09-10T04:00:00Z",
@@ -730,7 +742,7 @@ The worker opens the entity owner pool for publish, drop, and view regeneration 
 
 ### 6.1 `POST /entities/{id}/versions/{version_id}/drop-table`
 
-Permitted on a published version that is not the metadata head, or on the head after the Entity is deprecated. Dropping the head, in one entity-database transaction, drops every Profile View in `entity_access` that selects that physical table, then the stem view, then the table. Each view is dropped by name, without `CASCADE`. After that transaction commits, the Entity's profile-view bindings are cleared. Dropping the table still in service — the metadata head while the Entity is not deprecated — is `422 ENTITY_TABLE_IN_SERVICE`. Opening a newer unpublished version does not take that table out of service.
+Permitted on a published version that is not the metadata head, or on the head after the Entity is deprecated. Dropping the head, in one entity-database transaction, drops every Profile View in `entity_access` that selects that physical table, then the stem view, then the table. Each view is dropped by name, without `CASCADE`. After that transaction commits, the Entity's profile-view bindings are cleared. Dropping the table still in service — the metadata head while the Entity is not deprecated — is `422 ENTITY_TABLE_IN_SERVICE`. Dropping that head while a Data Channel references the Entity is `409 ENTITY_IN_USE`. An empty superseded table stays droppable. Deleting a never-published Entity that a Data Channel references is also `409 ENTITY_IN_USE`. Opening a newer unpublished version does not take that table out of service.
 
 Enqueue is idempotent with the same in-flight rule as publish (`200` returns the in-flight Job). A version whose snapshot is already empty is `200` `{ "job": null, "version": { … } }`.
 
@@ -778,6 +790,7 @@ Kernel codes (`REQUEST_INVALID`, `AUTH_UNAUTHENTICATED`, and the other codes in 
 | `ENTITY_REFERENCED` | 409 | Deprecate, delete of a never-published definition, or a save or publish that changes the **Business Key** (removed, moved, type, or `string` `max_length`), while a current version (including this entity's own) has an **Entity Reference** aimed at this entity |
 | `ENTITY_VERSION_SUPERSEDED` | 422 | Save or publish targeted a superseded version |
 | `ENTITY_TABLE_IN_SERVICE` | 422 | Table drop targeted the table still in service: the metadata head of an Entity that is not deprecated. Opening a newer unpublished version does not take that table out of service |
+| `ENTITY_IN_USE` | 409 | A Data Channel references the Entity. Applies to deleting a never-published Entity and to dropping its live head |
 
 Job-terminal codes (successful GET of a failed Job; not Problem Details on the enqueue when the Job was minted):
 

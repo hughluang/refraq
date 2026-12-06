@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
@@ -24,6 +25,8 @@ from backend.entity.ddl import (
 )
 from backend.entity.entity_db import get_entity_engine
 from backend.entity.records import AttributeRecord
+
+logger = logging.getLogger(__name__)
 
 _PG_CONN: ContextVar[object | None] = ContextVar("entity_pg_ddl_conn", default=None)
 
@@ -72,12 +75,18 @@ class EntityTablePort(Protocol):
 
     def ddl_transaction(self) -> Iterator[None]: ...
 
+    def probe_ready(self) -> bool: ...
+
+    def estimate_table_rows(self, schema: str, tables: Sequence[str]) -> dict[str, int]: ...
+
 
 class RecordingEntityTablePort:
     def __init__(self) -> None:
         self.statements: list[str] = []
         self._tables: dict[tuple[str, str], dict[str, AttributeRecord]] = {}
         self._views: dict[tuple[str, str], str] = {}
+        self._row_counts: dict[tuple[str, str], int] = {}
+        self._analyzed: dict[tuple[str, str], bool] = {}
         self._lock = threading.RLock()
 
     def table_exists(self, schema: str, table: str) -> bool:
@@ -87,15 +96,27 @@ class RecordingEntityTablePort:
     def drop_table(self, schema: str, table: str) -> None:
         sql = f"DROP TABLE {qualified_table(schema, table)}"
         with self._lock:
+            self._refuse_occupied(schema, table)
             self.statements.append(sql)
-            self._tables.pop((schema, table), None)
+            self._forget_table(schema, table)
 
     def drop_head(self, schema: str, table: str, view: str) -> None:
         with self._lock:
+            self._refuse_occupied(schema, table)
             self.statements.append(drop_view_sql(schema, view))
             self._views.pop((schema, view), None)
             self.statements.append(f"DROP TABLE {qualified_table(schema, table)}")
-            self._tables.pop((schema, table), None)
+            self._forget_table(schema, table)
+
+    def _refuse_occupied(self, schema: str, table: str) -> None:
+        if self._row_counts.get((schema, table), 0) > 0:
+            raise EntityTableHasRows(qualified_table(schema, table))
+
+    def _forget_table(self, schema: str, table: str) -> None:
+        key = (schema, table)
+        self._tables.pop(key, None)
+        self._row_counts.pop(key, None)
+        self._analyzed.pop(key, None)
 
     def create_physical_table(
         self,
@@ -112,7 +133,10 @@ class RecordingEntityTablePort:
             if comment is not None:
                 statements.append(comment_table_sql(schema, table, comment))
             self.statements.extend(statements)
-            self._tables[(schema, table)] = {attr.name: attr for attr in attributes}
+            key = (schema, table)
+            self._tables[key] = {attr.name: attr for attr in attributes}
+            self._row_counts[key] = 0
+            self._analyzed[key] = False
 
     def swap_stem_view(
         self,
@@ -144,7 +168,31 @@ class RecordingEntityTablePort:
             if (schema, table) not in self._tables:
                 return
             self.statements.append(f"DROP TABLE {qualified_table(schema, table)}")
-            self._tables.pop((schema, table), None)
+            self._forget_table(schema, table)
+
+    def seed_table_rows(
+        self, schema: str, table: str, count: int, *, analyzed: bool = False
+    ) -> None:
+        """Test mutator. The relation must already exist as a physical table."""
+        key = (schema, table)
+        with self._lock:
+            if key not in self._tables:
+                raise KeyError(table)
+            self._row_counts[key] = count
+            self._analyzed[key] = analyzed
+
+    def probe_ready(self) -> bool:
+        return True
+
+    def estimate_table_rows(self, schema: str, tables: Sequence[str]) -> dict[str, int]:
+        out: dict[str, int] = {}
+        with self._lock:
+            for table in tables:
+                key = (schema, table)
+                if key not in self._tables or not self._analyzed.get(key, False):
+                    continue
+                out[table] = self._row_counts.get(key, 0)
+        return out
 
     def execute_ddl(self, statements: list[str]) -> None:
         with self._lock:
@@ -157,6 +205,8 @@ class RecordingEntityTablePort:
             tables = copy.deepcopy(self._tables)
             views = copy.deepcopy(self._views)
             statements = list(self.statements)
+            counts = dict(self._row_counts)
+            analyzed = dict(self._analyzed)
             try:
                 yield
             except Exception:
@@ -165,6 +215,10 @@ class RecordingEntityTablePort:
                 self._views.clear()
                 self._views.update(views)
                 self.statements[:] = statements
+                self._row_counts.clear()
+                self._row_counts.update(counts)
+                self._analyzed.clear()
+                self._analyzed.update(analyzed)
                 raise
 
 
@@ -279,6 +333,30 @@ class PostgresEntityTablePort:
                 return
             _drop_empty_table(conn, q)
 
+    def probe_ready(self) -> bool:
+        try:
+            with get_entity_engine().connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def estimate_table_rows(self, schema: str, tables: Sequence[str]) -> dict[str, int]:
+        """Owner-pool reltuples. Unanalyzed tables are ANALYZE'd, then reread.
+
+        Missing relations and estimates that stay negative are omitted.
+        """
+        names = list(dict.fromkeys(tables))
+        if not names:
+            return {}
+        engine = get_entity_engine()
+        found = _reltuples(engine, schema, names)
+        pending = [name for name, est in found.items() if est < 0]
+        if pending:
+            _analyze_tables(engine, schema, pending)
+            found = _reltuples(engine, schema, names)
+        return {name: int(est) for name, est in found.items() if est >= 0}
+
 
 def _lock_and_assert_empty(conn: object, qualified: str) -> None:
     """Hold the table exclusively, then read emptiness on that same snapshot.
@@ -360,6 +438,58 @@ def _view_base_table(conn: object, schema: str, view: str) -> str | None:
     if name is None:
         return None
     return str(name)
+
+
+def _reltuples(engine: object, schema: str, names: Sequence[str]) -> dict[str, float]:
+    wanted = set(names)
+    with engine.connect() as conn:  # type: ignore[attr-defined]
+        rows = conn.execute(
+            text(
+                "SELECT c.relname, c.reltuples "
+                "FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE n.nspname = :schema AND c.relkind = 'r'"
+            ),
+            {"schema": schema},
+        ).fetchall()
+    return {str(name): float(est) for name, est in rows if str(name) in wanted}
+
+
+def _analyze_tables(engine: object, schema: str, names: Sequence[str]) -> None:
+    """Sampling ANALYZE on the owner connection. A timeout skips that table."""
+    raw = engine.raw_connection()  # type: ignore[attr-defined]
+    prev_autocommit = raw.autocommit
+    try:
+        raw.autocommit = True
+        cursor = raw.cursor()
+        try:
+            cursor.execute("SET lock_timeout = '2s'")
+            cursor.execute("SET statement_timeout = '15s'")
+            for name in names:
+                try:
+                    cursor.execute(f"ANALYZE {qualified_table(schema, name)}")
+                except Exception:
+                    logger.warning(
+                        "entity table analyze skipped schema=%s table=%s",
+                        schema,
+                        name,
+                        exc_info=True,
+                    )
+                    continue
+        finally:
+            try:
+                cursor.execute("RESET lock_timeout")
+                cursor.execute("RESET statement_timeout")
+            except Exception:  # noqa: BLE001
+                raw.invalidate()
+            finally:
+                cursor.close()
+    finally:
+        try:
+            raw.autocommit = prev_autocommit
+        except Exception:  # noqa: BLE001
+            pass
+        raw.close()
 
 
 class EntityTableHasRows(Exception):

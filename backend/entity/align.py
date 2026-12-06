@@ -109,6 +109,13 @@ def _drop(job_id: str, version_id: str) -> dict[str, str]:
     if is_head and not is_deprecated(entity):
         refusal = EntityTableInService()
         return _fail(job_id, refusal.code, refusal.message)
+    from backend.entity.channel_links import guard_entity_disposal
+    from backend.entity.errors import EntityInUse
+
+    try:
+        guard_entity_disposal(entity, versions, mode="drop", version_id=version.id)
+    except EntityInUse as exc:
+        return _fail(job_id, exc.code, exc.message)
     schema = ENTITY_DATA_SCHEMA
     table = physical_table_name(version, entity.table_name)
     if table is None:

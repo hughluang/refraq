@@ -598,6 +598,17 @@ export function EntityRecord(props: Props) {
   ) : null;
   const lifecycleActions = header.lifecycle ? (
       <Group gap="xs" wrap="nowrap" aria-label={t("entities.actions.lifecycle")}>
+        {entity?.current_version?.alignment.change_log_policy_pending ? (
+          <Button
+            size="sm"
+            color="yellow"
+            variant="light"
+            loading={busy}
+            onClick={() => void confirmPublish()}
+          >
+            {t("entities.versions.retryPolicy")}
+          </Button>
+        ) : null}
         {header.publish ? (
           <CanAccess resource={ModuleId.entities} action={ModuleAction.edit}>
             {header.publishFilled ? (
@@ -889,6 +900,7 @@ export function EntityRecord(props: Props) {
                 notifyError(err, t("entities.versions.view.failed"))
               }
               onDrop={(version) => dropConfirm.open(version)}
+              onRetryPolicy={() => void confirmPublish()}
             />
           )
         }

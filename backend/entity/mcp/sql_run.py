@@ -7,8 +7,6 @@ with no parameters.
 
 from __future__ import annotations
 
-import hashlib
-import time
 from typing import Any
 
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -17,10 +15,9 @@ from backend.admin.user_store import UserRecord
 from backend.core.db import map_platform_db_error
 from backend.core.errors import AppError, PlatformCapacityExceeded
 from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
-from backend.entity.access.enforce import _signing_ring, append_sql_log
+from backend.entity.access.enforce import _signing_ring, open_sql_access
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
-from backend.entity.access.records import OUTCOME_OK
 from backend.entity.entity_db import get_entity_reader_engine
 from backend.entity.errors import EntitySqlFailed, EntitySqlTimeout
 from backend.entity.mcp.sql_encode import encode_sql_value
@@ -59,22 +56,32 @@ def run_entity_sql(
     limit = cap if max_rows is None else min(cap, max(1, int(max_rows)))
     ttl_sec = max(CONTEXT_TTL_SEC, timeout_sec + 30)
     token = _sign(prepared, user, request_id or "", ttl_sec)
-    started = time.perf_counter()
-    try:
-        presented = _execute(prepared, token, limit, timeout_sec)
-    except AppError as exc:
-        if exc.code not in _SKIP_AUDIT:
-            _audit(prepared, user, pat_id, request_id, exc.code, None, started)
-        raise
-    except Exception as exc:
-        mapped = _map_execution_error(exc, prepared)
-        if mapped is None:
+    with open_sql_access(
+        prepared.decisions,
+        user,
+        pat_id=pat_id,
+        request_id=request_id,
+        submitted_sql=prepared.submitted_sql,
+    ) as session:
+        try:
+            presented = _execute(prepared, token, limit, timeout_sec)
+        except AppError as exc:
+            if exc.code in _SKIP_AUDIT:
+                session.suppress_log()
+            else:
+                session.fail(exc.code)
             raise
-        if mapped.code not in _SKIP_AUDIT:
-            _audit(prepared, user, pat_id, request_id, mapped.code, None, started)
-        raise mapped from exc
-    _audit(prepared, user, pat_id, request_id, OUTCOME_OK, presented["row_count"], started)
-    return presented
+        except Exception as exc:
+            mapped = _map_execution_error(exc, prepared)
+            if mapped is None or mapped.code in _SKIP_AUDIT:
+                session.suppress_log()
+                if mapped is None:
+                    raise
+            else:
+                session.fail(mapped.code)
+            raise mapped from exc
+        session.row_count = presented["row_count"]
+        return presented
 
 
 def _sign(
@@ -287,35 +294,6 @@ def _column_oid(column: Any) -> int | None:
     if code is None:
         return None
     return int(code)
-
-
-def _audit(
-    prepared: PreparedSql,
-    user: UserRecord,
-    pat_id: str | None,
-    request_id: str | None,
-    outcome_code: str,
-    row_count: int | None,
-    started: float,
-) -> None:
-    elapsed = int((time.perf_counter() - started) * 1000)
-    digest = hashlib.sha256(prepared.submitted_sql.encode("utf-8")).hexdigest()
-    for access in prepared.decisions:
-        shape = access.outcome.shape
-        append_sql_log(
-            user_id=user.id,
-            request_id=request_id,
-            pat_id=pat_id,
-            entity_id=access.target.entity.id,
-            effective_grant_ids=list(access.outcome.grant_ids),
-            view_name=shape.view_name if shape is not None else None,
-            policy_revision=int(access.revision),
-            row_count=row_count,
-            outcome_code=outcome_code,
-            duration_ms=elapsed,
-            sql_sha256=digest,
-            statement_summary=prepared.submitted_sql,
-        )
 
 
 def _map_execution_error(exc: BaseException, prepared: PreparedSql) -> Any:

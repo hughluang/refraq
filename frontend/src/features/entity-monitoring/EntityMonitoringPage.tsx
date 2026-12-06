@@ -201,6 +201,12 @@ export function EntityMonitoringPage() {
                         tone: fleet.unhealthy_count > 0 ? "danger" : "neutral",
                       },
                       {
+                        id: "unknown",
+                        label: t("entityMonitoring.status.unknown"),
+                        value: fleet.unknown_count,
+                        tone: "neutral",
+                      },
+                      {
                         id: "slo",
                         label: t("entityMonitoring.metric.slo"),
                         value:
@@ -220,7 +226,8 @@ export function EntityMonitoringPage() {
                 <SimpleGrid cols={{ base: 2, sm: 3, md: 6 }} spacing="sm">
                   {fleet.pillar_summary.map((ps) => {
                     const selected = pillarFilter === ps.pillar;
-                    const hasIssue = ps.unhealthy_count > 0 || ps.attention_count > 0;
+                    const issueCount =
+                      ps.unhealthy_count + ps.attention_count + ps.unknown_count;
                     return (
                       <Paper
                         key={ps.pillar}
@@ -249,13 +256,12 @@ export function EntityMonitoringPage() {
                                 ? pillarColor("unhealthy")
                                 : ps.attention_count > 0
                                   ? pillarColor("attention")
-                                  : hasIssue
+                                  : ps.unknown_count > 0
                                     ? pillarColor("unknown")
                                     : pillarColor("healthy")
                             }
                           >
-                            {ps.unhealthy_count + ps.attention_count}{" "}
-                            {t("entityMonitoring.metric.issues")}
+                            {issueCount} {t("entityMonitoring.metric.issues")}
                           </Badge>
                         </Group>
                       </Paper>

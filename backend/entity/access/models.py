@@ -131,3 +131,4 @@ class EntityAccessLogRow(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sql_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     statement_summary: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    surface: Mapped[str] = mapped_column(String(16), nullable=False, default="data_api")

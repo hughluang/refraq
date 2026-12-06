@@ -7,6 +7,7 @@ from backend.entity.monitoring.types import (
     PillarReading,
     PillarStatus,
 )
+from backend.entity.state import fold_pillar_health, health_from_status, status_of
 
 # Service pillar
 SERVICE_ERROR_RATE_UNHEALTHY = 0.05
@@ -34,30 +35,15 @@ MCP_ADMISSION_CODES = frozenset(
     }
 )
 
-_STATUS_RANK: dict[PillarStatus, int] = {
-    "unhealthy": 3,
-    "attention": 2,
-    "unknown": 1,
-    "healthy": 0,
-}
-
-
 def worst_status(readings: list[PillarReading] | tuple[PillarReading, ...]) -> PillarStatus:
-    best: PillarStatus = "healthy"
-    best_rank = 0
-    saw_known = False
-    for r in readings:
-        if r.pillar == "lineage":
-            continue
-        if r.status != "unknown":
-            saw_known = True
-        rank = _STATUS_RANK[r.status]
-        if rank > best_rank:
-            best_rank = rank
-            best = r.status
-    if not saw_known and best == "healthy":
-        return "unknown"
-    return best
+    """Worst known scored pillar. Unknown is missing evidence and does not outrank healthy."""
+    folded = fold_pillar_health(
+        health_from_status(item.status, item.reason_code)
+        for item in readings
+        if item.pillar != "lineage"
+    )
+    status, _reason = status_of(folded)
+    return status  # type: ignore[return-value]
 
 
 def redact_consumer(

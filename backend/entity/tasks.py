@@ -41,12 +41,6 @@ VOLUME_SNAPSHOT_SCHEDULE_KEY = "system:entity-volume-snapshot"
 VOLUME_SNAPSHOT_TASK_NAME = "backend.worker.tasks.snapshot_entity_volumes"
 
 
-def run_entity_volume_snapshot() -> dict[str, int]:
-    from backend.entity.monitoring.volume import run_entity_volume_snapshot as _run
-
-    return _run()
-
-
 def purge_expired_access_logs() -> int:
     """Delete access-log rows older than the retention parameter."""
     cutoff = utc_now() - timedelta(days=access_log_retention_days())

@@ -249,8 +249,14 @@ class RefraqEntityMcp(MCPServer):
     async def call_tool(
         self, name: str, arguments: dict[str, Any] | None = None, context: Any = None
     ) -> CallToolResult:
+        from backend.entity.access.enforce import (
+            bind_access_surface,
+            reset_access_surface,
+        )
+
         reset_mcp_outcome()
         started = time.perf_counter()
+        surface_token = bind_access_surface("entity_mcp")
         try:
             text = await _execute(name, arguments or {})
         except ToolError as exc:
@@ -263,6 +269,8 @@ class RefraqEntityMcp(MCPServer):
                 message=str(exc),
             )
             raise
+        finally:
+            reset_access_surface(surface_token)
         elapsed = max(0.0, time.perf_counter() - started)
         code, message = current_mcp_outcome()
         record_mcp_tool_result(
