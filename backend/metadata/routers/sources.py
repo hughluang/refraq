@@ -134,7 +134,7 @@ def get_access_schema(
     _: UserRecord = Depends(require_permission("sources:read")),
 ) -> AccessSchemaResponse:
     schema = get_connector_spec(engine)
-    return AccessSchemaResponse(engine=engine, schema=schema)
+    return AccessSchemaResponse(engine=engine, access_schema=schema)
 
 
 @router.post("/sources", response_model=SourceResponse, status_code=201)
