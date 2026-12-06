@@ -6,7 +6,7 @@ from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.worker.schemas.schedules import ScheduleOut
 from backend.metadata.capture.configuration import CaptureCredential, SnapshotWindow
@@ -50,8 +50,10 @@ class SourceAccessResponse(BaseModel):
 
 
 class AccessSchemaResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     engine: str
-    schema: dict[str, Any]
+    access_schema: dict[str, Any] = Field(alias="schema")
 
 
 class CreateSourceRequest(BaseModel):
@@ -130,8 +132,12 @@ class CaptureCheckTable(BaseModel):
 
 
 class CaptureCheckCauseSnippets(BaseModel):
-    permission: list[CaptureCheckSnippet] = []
-    schema: list[CaptureCheckSnippet] = []
+    model_config = ConfigDict(populate_by_name=True)
+
+    permission: list[CaptureCheckSnippet] = Field(default_factory=list)
+    schema_snippets: list[CaptureCheckSnippet] = Field(
+        default_factory=list, alias="schema"
+    )
 
 
 class CaptureCheckTables(BaseModel):
@@ -139,7 +145,9 @@ class CaptureCheckTables(BaseModel):
     truncated: bool
     limit: int
     items: list[CaptureCheckTable]
-    cause_snippets: CaptureCheckCauseSnippets = CaptureCheckCauseSnippets()
+    cause_snippets: CaptureCheckCauseSnippets = Field(
+        default_factory=CaptureCheckCauseSnippets
+    )
 
 
 class CaptureCheckStage(BaseModel):
