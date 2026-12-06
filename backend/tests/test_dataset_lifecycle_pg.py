@@ -804,3 +804,189 @@ def test_delete_channel_drops_active_datasets(entity_lifecycle: None) -> None:
     assert stored is not None
     assert stored.status == "dropped"
     assert _storage_exists(ds) is False
+
+
+def _retention_row(
+    dataset_id: str,
+    *,
+    status: str,
+    created_at: datetime,
+    job_id: str,
+    expires_at: datetime | None = None,
+) -> DatasetRecord:
+    return DatasetRecord(
+        id=dataset_id,
+        job_id=job_id,
+        node_id="nd_read",
+        seq=1,
+        relation=None,
+        columns=[],
+        row_count=0,
+        size_bytes=1,
+        status=status,
+        created_at=created_at,
+        expires_at=expires_at,
+    )
+
+
+def test_memory_delete_dropped_before_keeps_live_and_recent_rows() -> None:
+    from backend.channel.dataset_registry import MemoryDatasetStore
+
+    store = MemoryDatasetStore()
+    cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    older = cutoff - timedelta(seconds=1)
+    store.save(_retention_row("d_old_drop", status="dropped", created_at=older, job_id="job_mem"))
+    store.save(_retention_row("d_edge_drop", status="dropped", created_at=cutoff, job_id="job_mem"))
+    store.save(_retention_row("d_old_ready", status="ready", created_at=older, job_id="job_mem"))
+    store.save(
+        _retention_row("d_old_loading", status="loading", created_at=older, job_id="job_mem")
+    )
+
+    assert store.delete_dropped_before(cutoff) == 1
+    assert store.get("d_old_drop") is None
+    assert store.get("d_edge_drop") is not None
+    assert store.get("d_old_ready") is not None
+    assert store.get("d_old_loading") is not None
+
+
+def test_sql_delete_dropped_before_keeps_live_and_recent_rows(sql_platform: list[str]) -> None:
+    from backend.core.db import session_scope
+    from sqlalchemy import delete
+
+    from backend.channel.models import ChannelDatasetRow
+
+    job_id = "job_drop_sql_keep"
+    sql_platform.append(job_id)
+    cutoff = datetime(1900, 1, 2, tzinfo=timezone.utc)
+    older = datetime(1900, 1, 1, tzinfo=timezone.utc)
+    store = get_dataset_store()
+    store.save(_retention_row("d_sql_old_drop", status="dropped", created_at=older, job_id=job_id))
+    store.save(_retention_row("d_sql_edge_drop", status="dropped", created_at=cutoff, job_id=job_id))
+    store.save(_retention_row("d_sql_old_ready", status="ready", created_at=older, job_id=job_id))
+    store.save(
+        _retention_row("d_sql_old_loading", status="loading", created_at=older, job_id=job_id)
+    )
+
+    try:
+        assert store.delete_dropped_before(cutoff) == 1
+        assert store.get("d_sql_old_drop") is None
+        assert store.get("d_sql_edge_drop") is not None
+        assert store.get("d_sql_old_ready") is not None
+        assert store.get("d_sql_old_loading") is not None
+    finally:
+        with session_scope() as session:
+            session.execute(delete(ChannelDatasetRow).where(ChannelDatasetRow.job_id == job_id))
+
+
+def test_purge_deletes_dropped_registry_rows_older_than_run_retention(
+    entity_lifecycle: None,
+) -> None:
+    from backend.channel.tasks import purge_expired_run_records
+
+    job_id = "job_purge_dropped"
+    older = _FINISHED - timedelta(days=31)
+    boundary = _FINISHED - timedelta(days=30)
+    future = _FINISHED + timedelta(days=2)
+    store = get_dataset_store()
+    store.save(_retention_row("d_purge_old", status="dropped", created_at=older, job_id=job_id))
+    store.save(
+        _retention_row("d_purge_edge", status="dropped", created_at=boundary, job_id=job_id)
+    )
+    store.save(
+        _retention_row(
+            "d_purge_ready",
+            status="ready",
+            created_at=older,
+            job_id=job_id,
+            expires_at=future,
+        )
+    )
+    store.save(
+        _retention_row(
+            "d_purge_loading",
+            status="loading",
+            created_at=older,
+            job_id=job_id,
+            expires_at=future,
+        )
+    )
+
+    purge_expired_run_records()
+
+    assert store.get("d_purge_old") is None
+    edge = store.get("d_purge_edge")
+    ready = store.get("d_purge_ready")
+    loading = store.get("d_purge_loading")
+    assert edge is not None and edge.status == "dropped"
+    assert ready is not None and ready.status == "ready"
+    assert loading is not None and loading.status == "loading"
+
+
+def test_channel_datasets_partial_indexes_serve_store_queries(sql_platform: list[str]) -> None:
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+
+    from backend.core.db import get_engine
+
+    with get_engine().connect() as conn:
+        rows = conn.execute(
+            text(
+                """
+                SELECT indexname, indexdef
+                FROM pg_indexes
+                WHERE schemaname = 'public' AND tablename = 'channel_datasets'
+                """
+            )
+        ).all()
+    by_name = {str(name): str(definition) for name, definition in rows}
+    assert "size_bytes DESC" in by_name["ix_channel_datasets_active_size"]
+    assert "WHERE" in by_name["ix_channel_datasets_active_size"]
+    assert "loading" in by_name["ix_channel_datasets_active_size"]
+    assert "ready" in by_name["ix_channel_datasets_active_size"]
+    assert "WHERE" in by_name["ix_channel_datasets_active_expires_at"]
+    assert "expires_at" in by_name["ix_channel_datasets_active_expires_at"]
+    assert "dropped" in by_name["ix_channel_datasets_dropped_created_at"]
+    assert "created_at" in by_name["ix_channel_datasets_dropped_created_at"]
+
+    captured: list[object] = []
+
+    def _capture(state: object) -> None:
+        captured.append(state.statement)  # type: ignore[attr-defined]
+
+    event.listen(Session, "do_orm_execute", _capture)
+    store = get_dataset_store()
+    far_past = datetime(1899, 1, 1, tzinfo=timezone.utc)
+    calls = {
+        "used_bytes": store.used_bytes,
+        "active_count": store.active_count,
+        "list_expired": lambda: store.list_expired(_FINISHED),
+        "unsealed_job_ids": store.unsealed_job_ids,
+        "delete_dropped_before": lambda: store.delete_dropped_before(far_past),
+    }
+    expected_index = {
+        "used_bytes": "ix_channel_datasets_active_size",
+        "active_count": "ix_channel_datasets_active_size",
+        "list_expired": "ix_channel_datasets_active_expires_at",
+        "unsealed_job_ids": "ix_channel_datasets_active_expires_at",
+        "delete_dropped_before": "ix_channel_datasets_dropped_created_at",
+    }
+    engine = get_engine()
+    try:
+        for name, call in calls.items():
+            captured.clear()
+            call()
+            assert captured, name
+            sql = str(
+                captured[-1].compile(  # type: ignore[attr-defined]
+                    engine, compile_kwargs={"literal_binds": True}
+                )
+            )
+            with engine.begin() as conn:
+                conn.execute(text("SET LOCAL enable_seqscan = off"))
+                plan = "\n".join(
+                    conn.execute(text("EXPLAIN " + sql)).scalars().all()
+                )
+            assert expected_index[name] in plan, plan
+            assert "Seq Scan" not in plan, plan
+    finally:
+        event.remove(Session, "do_orm_execute", _capture)
