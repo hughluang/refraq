@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { layoutAtlas } from "./atlasLayout";
+import { ATLAS_HEIGHT, ATLAS_WIDTH, layoutAtlas } from "./atlasLayout";
 import { LandscapeMap } from "./LandscapeMap";
 import type { LandscapeCopy, LandscapeData } from "./types";
 
@@ -34,6 +34,21 @@ beforeAll(() => {
       removeListener: vi.fn(),
     })),
   });
+
+  // Provide deterministic 1:1 atlas stage bounds in jsdom for spatial picking
+  Element.prototype.getBoundingClientRect = function () {
+    return {
+      left: 0,
+      top: 0,
+      width: ATLAS_WIDTH,
+      height: ATLAS_HEIGHT,
+      right: ATLAS_WIDTH,
+      bottom: ATLAS_HEIGHT,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+  };
 });
 
 const copy: LandscapeCopy = {
@@ -84,13 +99,14 @@ afterEach(() => {
   cleanup();
 });
 
-describe("LandscapeMap SVG Atlas", () => {
-  it("renders domain contours, asset glyphs, bridge callout, and supports in-place perspective + trail navigation", () => {
+describe("LandscapeMap GPU Atlas", () => {
+  it("renders canvas + overlay, picks nodes via spatial index, and supports trail navigation", () => {
     const onSelect = vi.fn();
     const onOpenDomain = vi.fn();
     const onOpenUncategorized = vi.fn();
+    const expectedLayout = layoutAtlas(sampleData.domains, sampleData.assets, sampleData.edges);
 
-    const { rerender } = render(
+    const { container, rerender } = render(
       wrap(
         <LandscapeMap
           {...sampleData}
@@ -105,24 +121,27 @@ describe("LandscapeMap SVG Atlas", () => {
       ),
     );
 
-    const svg = screen.getByRole("img", { name: "Domain landscape" });
-    expect(svg.querySelectorAll(".atlas-domains path").length).toBe(2);
-    expect(svg.querySelectorAll("[data-asset-id='ent-order']").length).toBeGreaterThanOrEqual(1);
-    expect(svg.querySelectorAll(".atlas-curves polygon").length).toBe(0);
-    expect(svg.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
+    const canvas = screen.getByRole("img", { name: "Domain landscape" });
+    expect(canvas.tagName).toBe("CANVAS");
+    expect(container.querySelector("[data-landscape-map]")?.getAttribute("data-gpu")).toBe("no");
+    expect(container.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
 
-    fireEvent.pointerEnter(svg.querySelector("g[data-asset-id='ent-invoice']")!);
-    expect(svg.querySelector("text[data-asset-id='ent-invoice']")?.textContent).toBe("Invoice");
+    // Hover Invoice on canvas via spatial picking
+    const invoicePt = expectedLayout.points.get("ent-invoice")!;
+    fireEvent.pointerMove(canvas, { clientX: invoicePt.x, clientY: invoicePt.y });
+    expect(container.querySelector("text[data-asset-id='ent-invoice']")?.textContent).toBe("Invoice");
 
-    fireEvent.pointerLeave(svg.querySelector("g[data-asset-id='ent-invoice']")!);
-    expect(svg.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
+    // Leave stage clears hover label
+    fireEvent.pointerLeave(canvas.parentElement!);
+    expect(container.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
 
-    // Click root domain title to open domain
-    fireEvent.click(svg.querySelector("[data-domain-label='dom-sales']")!);
+    // Click root domain title in overlay to open domain
+    fireEvent.click(container.querySelector("[data-domain-label='dom-sales']")!);
     expect(onOpenDomain).toHaveBeenCalledWith("dom-sales");
 
-    // Click an asset node
-    fireEvent.click(svg.querySelector("g[data-asset-id='ent-order']")!);
+    // Click Order asset node on canvas
+    const orderPt = expectedLayout.points.get("ent-order")!;
+    fireEvent.click(canvas, { clientX: orderPt.x, clientY: orderPt.y });
     expect(onSelect).toHaveBeenCalledWith("ent-order");
 
     // Re-render with selectedId = "ent-order"
@@ -144,12 +163,11 @@ describe("LandscapeMap SVG Atlas", () => {
     const inspector = screen.getByRole("complementary", { name: "Order" });
     expect(within(inspector).getByText("Customer order")).toBeTruthy();
     expect(within(inspector).getByRole("link", { name: /Open details/ }).getAttribute("href")).toBe("/console/entities/ent-order");
-    expect(within(inspector).queryByRole("button", { name: "All" })).toBeNull();
 
-    // Highlighted neighborhood names are shown directly on the map and clickable
-    const syncLabel = svg.querySelector("text[data-asset-id='ch-sync']");
+    // Highlighted neighborhood names are shown in the overlay and clickable
+    const syncLabel = container.querySelector("text[data-asset-id='ch-sync']");
     expect(syncLabel?.textContent).toBe("Order Sync");
-    expect(svg.querySelector("text[data-asset-id='ent-invoice']")?.textContent).toBe("Invoice");
+    expect(container.querySelector("text[data-asset-id='ent-invoice']")?.textContent).toBe("Invoice");
     fireEvent.click(syncLabel!);
     expect(onSelect).toHaveBeenCalledWith("ch-sync");
 
@@ -173,8 +191,11 @@ describe("LandscapeMap SVG Atlas", () => {
     expect(onSelect).toHaveBeenLastCalledWith("ent-order");
   });
 
-  it("renders relation curves without click targets and hides assets outside the cross-domain filter", () => {
-    render(
+  it("ignores pointer picks for assets filtered out by crossOnly", () => {
+    const onSelect = vi.fn();
+    const expectedLayout = layoutAtlas(sampleData.domains, sampleData.assets, sampleData.edges);
+
+    const { container } = render(
       wrap(
         <LandscapeMap
           {...sampleData}
@@ -182,18 +203,19 @@ describe("LandscapeMap SVG Atlas", () => {
           crossOnly={true}
           focusRevision={0}
           selectedId={null}
-          onSelect={vi.fn()}
+          onSelect={onSelect}
           onOpenDomain={vi.fn()}
           onOpenUncategorized={vi.fn()}
         />,
       ),
     );
 
-    const svg = screen.getByRole("img", { name: "Domain landscape" });
-    const invoiceNode = svg.querySelector("g[data-asset-id='ent-invoice']");
-    expect(invoiceNode?.className.baseVal).toContain("outOfView");
-    expect(svg.querySelectorAll(".atlas-curves path").length).toBeGreaterThan(0);
-    expect(svg.querySelector("[class*='edgeHit']")).toBeNull();
-    expect(svg.querySelector(".atlas-curves [role='button']")).toBeNull();
+    const canvas = screen.getByRole("img", { name: "Domain landscape" });
+    const invoicePt = expectedLayout.points.get("ent-invoice")!;
+    fireEvent.pointerMove(canvas, { clientX: invoicePt.x, clientY: invoicePt.y });
+    expect(container.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
+
+    fireEvent.click(canvas, { clientX: invoicePt.x, clientY: invoicePt.y });
+    expect(onSelect).not.toHaveBeenCalled();
   });
 });

@@ -12,9 +12,7 @@
   --atlas-picked: var(--mantine-primary-color-light);
   --atlas-edge-ui: var(--refraq-tone-neutral-border, var(--mantine-color-default-border));
   --atlas-panel: var(--mantine-color-body);
-  --atlas-serif: "Songti SC", "Noto Serif CJK SC", Georgia, serif;
-  --atlas-sans: var(--mantine-font-family, "PingFang SC", "Microsoft YaHei", sans-serif);
-  --atlas-number: Georgia, "Times New Roman", serif;
+  --atlas-sans: var(--mantine-font-family);
   --atlas-root-wash: 0.085;
   --atlas-domain-wash: 0.065;
   --atlas-curve-alpha: 0.92;
@@ -48,11 +46,10 @@
   flex: 1 1 auto;
   width: 100%;
   min-height: 0;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--atlas-rule) var(--atlas-ground);
-  touch-action: pan-x pan-y;
-  display: flex;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
 }
 
 .stage:focus-visible {
@@ -60,116 +57,39 @@
   outline-offset: -2px;
 }
 
-.stage.isZoomed {
-  overscroll-behavior: contain;
-  cursor: grab;
-}
-
 .stage.isDragging,
 .stage.isDragging * {
   cursor: grabbing !important;
 }
 
-.sheet {
-  position: relative;
+.canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
-  margin: auto;
-  flex: none;
+  height: 100%;
+  user-select: none;
 }
 
-.atlas {
+.overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.labelSvg {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  overflow: visible;
   user-select: none;
   font-synthesis: none;
 }
 
-/* Interactive network layers & Depth-of-field focus transitions */
-.network :is(.assetNode, .domainLabelTarget) {
-  cursor: pointer;
-}
-
-.businessDomain {
-  pointer-events: fill;
-  transition: opacity 320ms ease, stroke-width 240ms ease, stroke-opacity 240ms ease;
-}
-
-.businessDomain.isAncestorDomain {
-  stroke: var(--atlas-active) !important;
-  stroke-opacity: 0.56 !important;
-  stroke-width: 1.75 !important;
-}
-
-.businessDomain.isCurrentDomain {
-  stroke: var(--atlas-active) !important;
-  stroke-opacity: 0.98 !important;
-  stroke-width: 2.9 !important;
-}
-
-.assetNode {
-  transition: opacity 320ms ease, filter 320ms ease;
-}
-
-.assetNode:focus,
-.assetNode:focus-visible {
-  outline: none;
-}
-
-.assetNode .keyRing {
-  display: none;
-  stroke: var(--atlas-active);
-  stroke-width: 1.8;
-  fill: none;
-  pointer-events: none;
-}
-
-.assetNode:focus-visible:not([aria-pressed="true"]):not(.isHovered) .keyRing {
-  display: inline;
-}
-
-.assetNode.isHovered {
-  opacity: 1 !important;
-  filter: none !important;
-}
-
-.edgeGroup {
-  pointer-events: none;
-  transition: opacity 320ms ease, filter 320ms ease;
-}
-
-.edgePath {
-  fill: none;
-  pointer-events: none;
-  transition: stroke-opacity 240ms ease, stroke-width 240ms ease;
-}
-
-.outOfView {
-  opacity: 0.025 !important;
-  pointer-events: none !important;
-}
-
-.outOfView * {
-  pointer-events: none !important;
-}
-
-.dimmed {
-  opacity: 0.11 !important;
-  filter: blur(1.4px);
-}
-
-.edgeGroup.dimmed {
-  opacity: 0.032 !important;
-  filter: blur(0.9px);
-}
-
-.edgeGroup.primary .edgePath {
-  stroke-opacity: 0.98 !important;
-  stroke-width: 2.1 !important;
-}
-
-.network[data-active="yes"] .overviewDetail {
+.overlay[data-active="yes"] .overviewDetail {
   opacity: 0.16;
   filter: blur(1.1px);
   transition: opacity 320ms ease, filter 320ms ease;
@@ -180,6 +100,7 @@
 }
 
 .overviewDetail .domainLabelTarget {
+  cursor: pointer;
   pointer-events: all;
 }
 
@@ -192,42 +113,7 @@
   pointer-events: none;
 }
 
-.nodeFocus {
-  stroke: var(--atlas-active);
-  stroke-width: 1.8;
-  fill: none;
-  pointer-events: none;
-}
-
-.flow {
-  pointer-events: none;
-}
-
-.flow path {
-  fill: none;
-  stroke: var(--atlas-active);
-  stroke-width: 2.1;
-  stroke-linecap: round;
-  stroke-dasharray: 0.09 0.91;
-  animation: atlasTravel 3.2s linear infinite;
-}
-
-@keyframes atlasTravel {
-  from {
-    stroke-dashoffset: 0;
-  }
-  to {
-    stroke-dashoffset: -1;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .flow {
-    display: none;
-  }
-  .assetNode,
-  .edgeGroup,
-  .businessDomain,
   .overviewDetail {
     transition: none;
   }
@@ -377,7 +263,7 @@
 .inspectName {
   margin: 0;
   overflow-wrap: anywhere;
-  font: 700 17px/1.3 var(--atlas-serif);
+  font: 600 17px/1.3 var(--mantine-font-family);
 }
 
 .inspectName:focus {
