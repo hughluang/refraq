@@ -16,7 +16,7 @@ export type AtlasRegion = {
   name: string;
   rootId: string | null;
   depth: number;
-  path: string;
+  contour: Point[];
   label: Point;
 };
 
@@ -97,10 +97,22 @@ function splineSpans(controls: Point[]) {
   return pairs.map(([a, b], i) => [knots[i], a, b, knots[(i + 1) % n]] as const);
 }
 
-export function domainSplinePath(controls: Point[]): string {
+export function domainSplineContour(controls: Point[], samplesPerSpan = 8): Point[] {
   const spans = splineSpans(controls);
-  const xy = (p: Point) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`;
-  return `M${xy(spans[0][0])}${spans.map(([, a, b, end]) => `C${[a, b, end].map(xy).join(" ")}`).join("")}Z`;
+  const contour: Point[] = [];
+  for (const [p0, p1, p2, p3] of spans) {
+    for (let i = 0; i < samplesPerSpan; i++) {
+      const t = i / samplesPerSpan;
+      const u = 1 - t;
+      const uu = u * u;
+      const tt = t * t;
+      contour.push({
+        x: uu * u * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + tt * t * p3.x,
+        y: uu * u * p0.y + 3 * uu * t * p1.y + 3 * u * tt * p2.y + tt * t * p3.y,
+      });
+    }
+  }
+  return contour;
 }
 
 function clipPoly(poly: Point[], nx: number, ny: number, limit: number): Point[] {
@@ -556,7 +568,7 @@ export function layoutAtlas(
         name: dom.name,
         rootId: dom.rootId,
         depth: dom.depth,
-        path: domainSplinePath(dom.boundary),
+        contour: domainSplineContour(dom.boundary),
         label,
       });
     }

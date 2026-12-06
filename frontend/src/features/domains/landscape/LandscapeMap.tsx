@@ -23,9 +23,13 @@ import {
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { ATLAS_HEIGHT, ATLAS_WIDTH, type AtlasLayoutResult, type AtlasRegion } from "./atlasLayout";
 import { buildRootAtlasPalettes } from "./domainColors";
+import { AtlasEngine } from "./engine/AtlasEngine";
+import { readAtlasThemeTokens } from "./engine/color";
+import type { AtlasCameraSnapshot, Box, EdgeCurveData } from "./engine/types";
 import { relationLanes } from "./relationLanes";
 import type { Asset, Domain, Edge, LandscapeCopy, LandscapeData } from "./types";
 import { useLandscapeLayout } from "./useLandscapeLayout";
+import { variation } from "./variation";
 import styles from "./LandscapeMap.module.css";
 
 type MapProps = LandscapeData & {
@@ -38,22 +42,10 @@ type MapProps = LandscapeData & {
   onOpenUncategorized: () => void;
 };
 
-type Box = { left: number; right: number; top: number; bottom: number };
-
 const ZOOM_LEVELS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 6];
 const AUTO_FIT_MIN_ZOOM = ZOOM_LEVELS[0];
 const AUTO_FIT_MAX_ZOOM = 3;
 const AUTO_FIT_VIEWPORT_FILL = 0.8;
-
-function variation(id: string, channel: string): number {
-  let value = 2166136261;
-  const str = `${id}/${channel}`;
-  for (let i = 0; i < str.length; i++) {
-    value = Math.imul(value ^ str.charCodeAt(i), 16777619);
-  }
-  value = Math.imul(value ^ (value >>> 16), 0x45d9f3b);
-  return ((value ^ (value >>> 16)) >>> 0) / 4294967296;
-}
 
 function overlapArea(a: Box, b: Box): number {
   const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
@@ -148,7 +140,7 @@ function cubicBox(
   return { left, right, top, bottom };
 }
 
-function buildEdgeCurve(
+function buildEdgeCurveData(
   from: { x: number; y: number },
   to: { x: number; y: number },
   edge: Edge,
@@ -161,15 +153,13 @@ function buildEdgeCurve(
   const length = Math.hypot(dx, dy);
 
   if (length < 1e-4) {
-    // Self-loop
     const r = targetRadius + 14 + Math.abs(lane) * 10;
     const dir = lane < 0 ? -1 : 1;
     const p0 = { x: from.x, y: from.y - targetRadius * 0.7 };
     const c1 = { x: from.x - r * 1.4, y: from.y - r * 1.8 * dir };
     const c2 = { x: from.x + r * 1.4, y: from.y - r * 1.8 * dir };
     const p3 = { x: from.x + 2, y: from.y - targetRadius * 0.7 };
-    const d = `M ${p0.x.toFixed(2)},${p0.y.toFixed(2)} C ${c1.x.toFixed(2)},${c1.y.toFixed(2)} ${c2.x.toFixed(2)},${c2.y.toFixed(2)} ${p3.x.toFixed(2)},${p3.y.toFixed(2)}`;
-    return { d, bounds: cubicBox(p0, c1, c2, p3) };
+    return { p0, c1, c2, p3, bounds: cubicBox(p0, c1, c2, p3) };
   }
 
   const sign = isCross
@@ -187,8 +177,7 @@ function buildEdgeCurve(
 
   const c1 = pt(0.38, turn * 0.66);
   const c2 = pt(0.73, turn);
-  const d = `M${from.x.toFixed(2)},${from.y.toFixed(2)}C${c1.x.toFixed(2)},${c1.y.toFixed(2)} ${c2.x.toFixed(2)},${c2.y.toFixed(2)} ${to.x.toFixed(2)},${to.y.toFixed(2)}`;
-  return { d, bounds: cubicBox(from, c1, c2, to) };
+  return { p0: from, c1, c2, p3: to, bounds: cubicBox(from, c1, c2, to) };
 }
 
 export function LandscapeMap(props: MapProps) {
@@ -229,11 +218,15 @@ function AtlasScene({
   const scheme = useComputedColorScheme("light");
   const reducedMotion = useReducedMotion(false, { getInitialValueInEffect: false });
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const engineRef = useRef<AtlasEngine | null>(null);
   const inspectNameRef = useRef<HTMLHeadingElement>(null);
 
   const [zoom, setZoomState] = useState(1);
+  const [gpuAvailable, setGpuAvailable] = useState(true);
   const zoomRef = useRef(1);
   zoomRef.current = zoom;
 
@@ -249,22 +242,16 @@ function AtlasScene({
     id: number;
     x: number;
     y: number;
-    left: number;
-    top: number;
+    lastX: number;
+    lastY: number;
     moved: boolean;
   } | null>(null);
   const skipClickRef = useRef(false);
   const pinchRef = useRef<{
     distance: number;
     zoom: number;
-    anchor: { x: number; y: number };
   } | null>(null);
-  const cameraAnimRef = useRef<number>(0);
-  const preFocusCameraRef = useRef<{
-    zoom: number;
-    cx: number;
-    cy: number;
-  } | null>(null);
+  const preFocusCameraRef = useRef<AtlasCameraSnapshot | null>(null);
   const prevSelectionKeyRef = useRef<string | null>(null);
   const prevFocusRevisionRef = useRef<number>(focusRevision);
 
@@ -352,23 +339,25 @@ function AtlasScene({
     return null;
   }, [pinnedNeighborhood, spotlightNodeId, outboundOf, inboundOf, permittedEdge]);
 
-  // Precompute rendered curves and node colors
-  const renderedEdges = useMemo(() => {
-    return edges.map(edge => {
-      const from = layout.points.get(edge.source);
-      const to = layout.points.get(edge.target);
-      const targetGlyph = layout.glyphs.get(edge.target);
-      if (!from || !to || !targetGlyph) return null;
-      const isCross = layout.crossEdgeIds.has(edge.id);
-      const lane = laneByEdge.get(edge)!;
-      const { d, bounds } = buildEdgeCurve(from, to, edge, lane, isCross, targetGlyph.symbolRadius);
-      const rootId = layout.assetRootDomain.get(edge.source) ?? null;
-      const palette = palettes.get(rootId) ?? palettes.get(null)!;
-      const toneIdx = Math.floor(variation(edge.source, "tint") * 5);
-      const stroke = isCross ? "var(--atlas-active)" : palette.tones[toneIdx];
-      const baseAlpha = isCross ? 0.56 : 0.24 + variation(edge.id, "size") * 0.22;
-      return { edge, d, bounds, isCross, stroke, baseAlpha };
-    }).filter((x): x is NonNullable<typeof x> => Boolean(x));
+  // Precompute edge curves & metadata for GPU surface
+  const renderedEdges = useMemo<EdgeCurveData[]>(() => {
+    return edges
+      .map(edge => {
+        const from = layout.points.get(edge.source);
+        const to = layout.points.get(edge.target);
+        const targetGlyph = layout.glyphs.get(edge.target);
+        if (!from || !to || !targetGlyph) return null;
+        const isCross = layout.crossEdgeIds.has(edge.id);
+        const lane = laneByEdge.get(edge)!;
+        const curve = buildEdgeCurveData(from, to, edge, lane, isCross, targetGlyph.symbolRadius);
+        const rootId = layout.assetRootDomain.get(edge.source) ?? null;
+        const palette = palettes.get(rootId) ?? palettes.get(null)!;
+        const toneIdx = Math.floor(variation(edge.source, "tint") * 5);
+        const stroke = palette.tones[toneIdx];
+        const baseAlpha = isCross ? 0.56 : 0.24 + variation(edge.id, "size") * 0.22;
+        return { edge, ...curve, isCross, stroke, baseAlpha };
+      })
+      .filter((x): x is EdgeCurveData => Boolean(x));
   }, [edges, layout, laneByEdge, palettes]);
 
   const renderedEdgeById = useMemo(
@@ -453,7 +442,7 @@ function AtlasScene({
     };
   }, [pinnedNeighborhood, layout.points, layout.glyphs, activeNodeId, renderedEdgeById, selectionLabels]);
 
-  // Domain highlight classes for currently selected asset
+  // Domain highlight state for currently selected asset
   const { currentDomainId, ancestorDomainIds } = useMemo(() => {
     const targetId = activeNodeId;
     if (!targetId) return { currentDomainId: null as string | null, ancestorDomainIds: new Set<string>() };
@@ -467,97 +456,86 @@ function AtlasScene({
     return { currentDomainId: curId, ancestorDomainIds: ancestors };
   }, [activeNodeId, assetById, domainPathOf]);
 
-  // Apply zoom anchored at viewport coordinates
-  const applyZoom = useCallback(
-    (nextZoom: number, point?: { x: number; y: number }, anchor?: { x: number; y: number }) => {
-      const stage = stageRef.current;
-      const sheet = sheetRef.current;
-      const clamped = Math.min(ZOOM_LEVELS[ZOOM_LEVELS.length - 1], Math.max(ZOOM_LEVELS[0], nextZoom));
-      if (!stage || !sheet) {
-        setZoomState(clamped);
-        return;
-      }
-      const stageRect = stage.getBoundingClientRect();
-      const targetPoint = point ?? {
-        x: stageRect.left + stage.clientWidth / 2,
-        y: stageRect.top + stage.clientHeight / 2,
-      };
-      const sheetRectBefore = sheet.getBoundingClientRect();
-      const targetAnchor = anchor ?? {
-        x: sheetRectBefore.width ? (targetPoint.x - sheetRectBefore.left) / sheetRectBefore.width : 0.5,
-        y: sheetRectBefore.height ? (targetPoint.y - sheetRectBefore.top) / sheetRectBefore.height : 0.5,
-      };
+  // Initialize AtlasEngine once on mount
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
 
-      sheet.style.width = `${100 * clamped}%`;
-      setZoomState(clamped);
-      zoomRef.current = clamped;
+    const engine = new AtlasEngine({
+      canvas,
+      overlayEl: overlayRef.current,
+      onZoomChange: nextZoom => {
+        zoomRef.current = nextZoom;
+        setZoomState(nextZoom);
+      },
+      onGpuChange: setGpuAvailable,
+    });
+    engineRef.current = engine;
+    setGpuAvailable(engine.hasGpu);
 
-      const sheetRectAfter = sheet.getBoundingClientRect();
-      stage.scrollLeft += sheetRectAfter.left + targetAnchor.x * sheetRectAfter.width - targetPoint.x;
-      stage.scrollTop += sheetRectAfter.top + targetAnchor.y * sheetRectAfter.height - targetPoint.y;
-    },
-    [],
-  );
+    const syncSize = () => {
+      const rect = stage.getBoundingClientRect();
+      engine.setViewport(rect.width, rect.height, window.devicePixelRatio || 1);
+    };
+    syncSize();
 
-  // Smooth camera transition to focus point or back to home
-  const animateCameraTo = useCallback(
-    (targetZoom: number, targetAnchorX: number, targetAnchorY: number) => {
-      cancelAnimationFrame(cameraAnimRef.current);
-      const stage = stageRef.current;
-      const sheet = sheetRef.current;
-      if (!stage || !sheet) return;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncSize);
+      ro.observe(stage);
+    }
 
-      if (reducedMotion) {
-        sheet.style.width = `${100 * targetZoom}%`;
-        setZoomState(targetZoom);
-        zoomRef.current = targetZoom;
-        const rect = sheet.getBoundingClientRect();
-        const sRect = stage.getBoundingClientRect();
-        stage.scrollLeft += rect.left + targetAnchorX * rect.width - (sRect.left + stage.clientWidth / 2);
-        stage.scrollTop += rect.top + targetAnchorY * rect.height - (sRect.top + stage.clientHeight / 2);
-        return;
-      }
+    return () => {
+      ro?.disconnect();
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
 
-      const startZoom = zoomRef.current;
-      const sRect = stage.getBoundingClientRect();
-      const startSheetRect = sheet.getBoundingClientRect();
-      const startCenterX = startSheetRect.width
-        ? (sRect.left + stage.clientWidth / 2 - startSheetRect.left) / startSheetRect.width
-        : 0.5;
-      const startCenterY = startSheetRect.height
-        ? (sRect.top + stage.clientHeight / 2 - startSheetRect.top) / startSheetRect.height
-        : 0.5;
+  // Push scene to AtlasEngine when layout, theme, or reducedMotion changes
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setOverlayElement(overlayRef.current);
+    const themeTokens = readAtlasThemeTokens(rootRef.current, scheme);
+    engine.setScene({
+      layout,
+      assets,
+      edges: renderedEdges,
+      palettes,
+      themeTokens,
+      reducedMotion,
+    });
+  }, [layout, assets, renderedEdges, palettes, scheme, reducedMotion]);
 
-      const started = performance.now();
-      const duration = 360;
-
-      function step(now: number) {
-        const t = Math.min(1, (now - started) / duration);
-        const eased = 1 - (1 - t) ** 3;
-        const z = startZoom + (targetZoom - startZoom) * eased;
-        const ax = startCenterX + (targetAnchorX - startCenterX) * eased;
-        const ay = startCenterY + (targetAnchorY - startCenterY) * eased;
-        const st = stageRef.current;
-        const sh = sheetRef.current;
-        if (!st || !sh) return;
-        sh.style.width = `${100 * z}%`;
-        setZoomState(z);
-        zoomRef.current = z;
-        const shRect = sh.getBoundingClientRect();
-        const stRect = st.getBoundingClientRect();
-        st.scrollLeft += shRect.left + ax * shRect.width - (stRect.left + st.clientWidth / 2);
-        st.scrollTop += shRect.top + ay * shRect.height - (stRect.top + st.clientHeight / 2);
-        if (t < 1) {
-          cameraAnimRef.current = requestAnimationFrame(step);
-        } else {
-          cameraAnimRef.current = 0;
-        }
-      }
-
-      cameraAnimRef.current = requestAnimationFrame(step);
-    },
-    [reducedMotion],
-  );
+  // Push highlight flags to AtlasEngine (O(N) texture update, zero geometry rebuild)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setHighlight({
+      visibleAssetIds: crossOnly ? layout.crossAssetIds : null,
+      litAssetIds: activeNeighborhood?.litNodes ?? null,
+      hoveredAssetId: hoveredNodeId,
+      spotlightAssetId: spotlightNodeId,
+      hoveredDomainKey: hoveredDomainId,
+      currentDomainId,
+      ancestorDomainIds,
+      visibleEdgeIds: crossOnly ? layout.crossEdgeIds : null,
+      primaryEdgeIds: activeNeighborhood?.primaryEdges ?? null,
+      hasActiveNeighborhood: Boolean(activeNeighborhood),
+    });
+  }, [
+    crossOnly,
+    layout.crossAssetIds,
+    layout.crossEdgeIds,
+    activeNeighborhood,
+    hoveredNodeId,
+    spotlightNodeId,
+    hoveredDomainId,
+    currentDomainId,
+    ancestorDomainIds,
+  ]);
 
   // Depth-of-field camera focus: fit highlighted nodes, curves, and labels cleanly into view
   useEffect(() => {
@@ -567,88 +545,72 @@ function AtlasScene({
     prevSelectionKeyRef.current = selectionKey;
     prevFocusRevisionRef.current = focusRevision;
 
-    const stage = stageRef.current;
-    const sheet = sheetRef.current;
-    if (!stage || !sheet) return;
+    const engine = engineRef.current;
+    if (!engine) return;
 
     if (!selectionKey) {
       setInspectTrail([]);
       if (wasFocused && preFocusCameraRef.current) {
         const cam = preFocusCameraRef.current;
         preFocusCameraRef.current = null;
-        animateCameraTo(cam.zoom, cam.cx, cam.cy);
+        engine.restoreCamera(cam, true);
       }
       return;
     }
 
     if (!wasFocused) {
-      const sRect = stage.getBoundingClientRect();
-      const shRect = sheet.getBoundingClientRect();
-      preFocusCameraRef.current = {
-        zoom: zoomRef.current,
-        cx: shRect.width ? (sRect.left + stage.clientWidth / 2 - shRect.left) / shRect.width : 0.5,
-        cy: shRect.height ? (sRect.top + stage.clientHeight / 2 - shRect.top) / shRect.height : 0.5,
-      };
+      preFocusCameraRef.current = engine.getCameraSnapshot();
     }
 
     if (selectionBounds) {
-      const boxW = Math.max(1, selectionBounds.right - selectionBounds.left);
-      const boxH = Math.max(1, selectionBounds.bottom - selectionBounds.top);
       const anchorX = (selectionBounds.left + selectionBounds.right) / 2 / ATLAS_WIDTH;
-      const anchorY = (selectionBounds.top + selectionBounds.bottom) / 2 / ATLAS_HEIGHT;
       setPanelAtLeft(anchorX > 0.55);
-
-      let targetZoom = 1.55;
-      if (stage.clientWidth > 0 && stage.clientHeight > 0) {
-        const pxPerUnit = stage.clientWidth / ATLAS_WIDTH;
-        const zoomX = (stage.clientWidth * AUTO_FIT_VIEWPORT_FILL) / (boxW * pxPerUnit);
-        const zoomY = (stage.clientHeight * AUTO_FIT_VIEWPORT_FILL) / (boxH * pxPerUnit);
-        targetZoom = Math.min(AUTO_FIT_MAX_ZOOM, Math.max(AUTO_FIT_MIN_ZOOM, Math.min(zoomX, zoomY)));
-      }
-      animateCameraTo(targetZoom, anchorX, anchorY);
+      engine.focusBox(
+        selectionBounds,
+        AUTO_FIT_MIN_ZOOM,
+        AUTO_FIT_MAX_ZOOM,
+        AUTO_FIT_VIEWPORT_FILL,
+        true,
+      );
     }
-  }, [activeNodeId, focusRevision, selectionBounds, animateCameraTo]);
+  }, [activeNodeId, focusRevision, selectionBounds]);
 
-  useEffect(() => {
-    return () => cancelAnimationFrame(cameraAnimRef.current);
+  const stepZoom = useCallback((direction: 1 | -1) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const current = zoomRef.current;
+    const next =
+      direction > 0
+        ? ZOOM_LEVELS.find(level => level > current + 0.0001)
+        : [...ZOOM_LEVELS].reverse().find(level => level < current - 0.0001);
+    if (next !== undefined) engine.setZoom(next);
   }, []);
-
-  const stepZoom = useCallback(
-    (direction: 1 | -1) => {
-      const current = zoomRef.current;
-      const next =
-        direction > 0
-          ? ZOOM_LEVELS.find(level => level > current + 0.0001)
-          : [...ZOOM_LEVELS].reverse().find(level => level < current - 0.0001);
-      if (next !== undefined) applyZoom(next);
-    },
-    [applyZoom],
-  );
 
   const resetToFit = useCallback(() => {
     preFocusCameraRef.current = null;
     if (activeNodeId) {
       onSelect(null);
     }
-    animateCameraTo(1, 0.5, 0.5);
-  }, [activeNodeId, onSelect, animateCameraTo]);
+    engineRef.current?.fitView(true);
+  }, [activeNodeId, onSelect]);
 
   // Wheel zoom anchored at pointer
   useEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     function onWheel(event: WheelEvent) {
-      if (!event.deltaY) return;
+      const engine = engineRef.current;
+      if (!engine || !event.deltaY) return;
       const deltaUnit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage!.clientHeight : 1;
       const delta = Math.max(-320, Math.min(320, event.deltaY * deltaUnit));
       if (zoomRef.current <= ZOOM_LEVELS[0] + 0.001 && delta > 0 && !event.ctrlKey) return;
       event.preventDefault();
       const factor = Math.exp(-delta * (event.ctrlKey ? 0.009 : 0.0025));
-      applyZoom(zoomRef.current * factor, { x: event.clientX, y: event.clientY });
+      engine.zoomBy(factor, { x: event.clientX, y: event.clientY });
     }
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
-  }, [applyZoom]);
+  }, []);
 
   // Global drag tracking
   useEffect(() => {
@@ -659,20 +621,20 @@ function AtlasScene({
         return;
       }
       if (event.pointerId !== drag.id) return;
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) <= 4) return;
+      const totalDx = event.clientX - drag.x;
+      const totalDy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(totalDx, totalDy) <= 4) return;
       if (!drag.moved) {
         drag.moved = true;
         setIsDragging(true);
         setHoveredNodeId(null);
         setHoveredDomainId(null);
       }
-      const stage = stageRef.current;
-      if (stage) {
-        stage.scrollLeft = drag.left - dx;
-        stage.scrollTop = drag.top - dy;
-      }
+      const stepDx = event.clientX - drag.lastX;
+      const stepDy = event.clientY - drag.lastY;
+      drag.lastX = event.clientX;
+      drag.lastY = event.clientY;
+      engineRef.current?.panBy(stepDx, stepDy);
     }
     function finishDrag(event: PointerEvent) {
       if (dragRef.current?.id !== event.pointerId) return;
@@ -696,47 +658,59 @@ function AtlasScene({
   }, []);
 
   const handleStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (zoomRef.current <= 1 || event.pointerType === "touch" || event.button !== 0) return;
-    const stage = stageRef.current;
-    if (!stage) return;
+    if (event.pointerType === "touch" || event.button !== 0) return;
     dragRef.current = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      left: stage.scrollLeft,
-      top: stage.scrollTop,
+      lastX: event.clientX,
+      lastY: event.clientY,
       moved: false,
     };
   };
 
+  const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isDragging || dragRef.current?.moved) return;
+    const target = event.target as Element | null;
+    if (target?.closest("[data-domain-label]")) {
+      setHoveredNodeId(null);
+      return;
+    }
+    const hit = engineRef.current?.hitTest(event.clientX, event.clientY) ?? null;
+    if (hit?.kind === "asset") {
+      setHoveredNodeId(hit.id);
+      setHoveredDomainId(null);
+    } else if (hit?.kind === "domain") {
+      setHoveredNodeId(null);
+      setHoveredDomainId(hit.key);
+    } else {
+      setHoveredNodeId(null);
+      setHoveredDomainId(null);
+    }
+  };
+
   const handleTouchStartEnd = (event: ReactTouchEvent<HTMLDivElement>) => {
-    if (event.touches.length < 2 || !sheetRef.current) {
+    if (event.touches.length < 2) {
       pinchRef.current = null;
       return;
     }
     const [a, b] = [event.touches[0], event.touches[1]];
-    const cx = (a.clientX + b.clientX) / 2;
-    const cy = (a.clientY + b.clientY) / 2;
     const dist = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
-    const rect = sheetRef.current.getBoundingClientRect();
     pinchRef.current = {
       distance: dist,
       zoom: zoomRef.current,
-      anchor: {
-        x: rect.width ? (cx - rect.left) / rect.width : 0.5,
-        y: rect.height ? (cy - rect.top) / rect.height : 0.5,
-      },
     };
   };
 
   const handleTouchMove = (event: ReactTouchEvent<HTMLDivElement>) => {
     const pinch = pinchRef.current;
-    if (!pinch || event.touches.length < 2) return;
+    const engine = engineRef.current;
+    if (!pinch || !engine || event.touches.length < 2) return;
     const [a, b] = [event.touches[0], event.touches[1]];
     const cx = (a.clientX + b.clientX) / 2;
     const cy = (a.clientY + b.clientY) / 2;
     const dist = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
-    applyZoom((pinch.zoom * dist) / pinch.distance, { x: cx, y: cy }, pinch.anchor);
+    engine.setZoom((pinch.zoom * dist) / pinch.distance, { x: cx, y: cy });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -760,36 +734,47 @@ function AtlasScene({
     }
   };
 
-  // Click delegation on SVG canvas
-  const handleSvgClick = (event: ReactMouseEvent<SVGSVGElement>) => {
+  const selectAsset = useCallback(
+    (id: string) => {
+      if (!permittedAsset(id)) return;
+      if (id === activeNodeId) {
+        onSelect(null);
+      } else {
+        if (activeNodeId) {
+          setInspectTrail(prev => [...prev, activeNodeId]);
+        }
+        onSelect(id);
+      }
+    },
+    [activeNodeId, onSelect, permittedAsset],
+  );
+
+  // Unified click handler: overlay labels first, then spatial GPU/CPU hit-test on canvas
+  const handleStageClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (skipClickRef.current) {
       skipClickRef.current = false;
       return;
     }
     const target = event.target as Element;
-    const labelTarget = target.closest<SVGElement>("[data-domain-label]");
+    const labelTarget = target.closest<Element>("[data-domain-label]");
     if (labelTarget) {
       const domId = labelTarget.getAttribute("data-domain-label");
       if (domId === "__uncategorized__") onOpenUncategorized();
       else if (domId) onOpenDomain(domId);
       return;
     }
-    const nodeTarget = target.closest<SVGElement>("[data-asset-id]");
-    if (nodeTarget) {
-      const id = nodeTarget.getAttribute("data-asset-id");
-      if (id && permittedAsset(id)) {
-        if (id === activeNodeId) {
-          onSelect(null);
-        } else {
-          if (activeNodeId) {
-            setInspectTrail(prev => [...prev, activeNodeId]);
-          }
-          onSelect(id);
-        }
-      }
+    const assetLabelTarget = target.closest<Element>("[data-asset-id]");
+    if (assetLabelTarget) {
+      const id = assetLabelTarget.getAttribute("data-asset-id");
+      if (id) selectAsset(id);
       return;
     }
-    // Clicking blank background or domain region clears active perspective
+
+    const hit = engineRef.current?.hitTest(event.clientX, event.clientY) ?? null;
+    if (hit?.kind === "asset") {
+      selectAsset(hit.id);
+      return;
+    }
     if (activeNodeId) {
       onSelect(null);
     }
@@ -916,14 +901,21 @@ function AtlasScene({
   }
 
   return (
-    <div className={styles.atlasRoot} data-landscape-map="">
+    <div
+      ref={rootRef}
+      className={styles.atlasRoot}
+      data-landscape-map=""
+      data-gpu={gpuAvailable ? "yes" : "no"}
+    >
       <div
         ref={stageRef}
-        className={`${styles.stage} ${zoom > 1 ? styles.isZoomed : ""} ${isDragging ? styles.isDragging : ""}`}
+        className={`${styles.stage} ${isDragging ? styles.isDragging : ""}`}
         role="region"
         aria-label={copy.graphTitle}
         tabIndex={0}
         onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onClick={handleStageClick}
         onTouchStart={handleTouchStartEnd}
         onTouchEnd={handleTouchStartEnd}
         onTouchCancel={() => {
@@ -936,237 +928,86 @@ function AtlasScene({
           setHoveredDomainId(null);
         }}
       >
-        <div ref={sheetRef} className={styles.sheet} style={{ width: `${100 * zoom}%` }}>
+        <canvas
+          ref={canvasRef}
+          className={styles.canvas}
+          role="img"
+          aria-label={copy.graphTitle}
+        />
+
+        {/* Matrix-synchronized typography & A11y label overlay */}
+        <div
+          ref={overlayRef}
+          className={styles.overlay}
+          data-active={activeNeighborhood ? "yes" : "no"}
+          style={{ width: ATLAS_WIDTH, height: ATLAS_HEIGHT }}
+        >
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            className={styles.atlas}
+            className={styles.labelSvg}
             viewBox={`0 0 ${ATLAS_WIDTH} ${ATLAS_HEIGHT}`}
-            role="img"
-            aria-label={copy.graphTitle}
-            onClick={handleSvgClick}
+            aria-hidden={false}
           >
-            <g
-              className={styles.network}
-              data-active={activeNeighborhood ? "yes" : "no"}
-            >
-              {/* Layer 1: Nested smooth B-spline domain territories */}
-              <g className="atlas-domains">
-                {layout.regions.map(region => {
-                  const key = region.id ?? "__uncategorized__";
-                  const palette = palettes.get(region.rootId) ?? palettes.get(null)!;
-                  const isCurrent = region.id !== null && region.id === currentDomainId;
-                  const isAncestor = region.id !== null && ancestorDomainIds.has(region.id);
-                  const domLabel = region.id === null ? copy.uncategorized : region.name;
-                  return (
-                    <path
-                      key={key}
-                      className={`${styles.businessDomain} ${isCurrent ? styles.isCurrentDomain : ""} ${isAncestor ? styles.isAncestorDomain : ""}`}
-                      data-domain-id={key}
-                      aria-label={domLabel}
-                      d={region.path}
-                      fill={palette.field}
-                      stroke={palette.field}
-                      fillOpacity={region.depth === 0 ? "var(--atlas-root-wash)" : "var(--atlas-domain-wash)"}
-                      strokeOpacity={region.depth === 0 ? 0.38 : 0.48}
-                      strokeWidth={region.depth === 0 ? 1.25 : 1}
-                      strokeLinejoin="round"
-                      onPointerEnter={() => {
-                        if (!isDragging) setHoveredDomainId(key);
-                      }}
-                      onPointerLeave={() => {
-                        setHoveredDomainId(prev => (prev === key ? null : prev));
-                      }}
-                    />
-                  );
-                })}
-              </g>
-
-              {/* Layer 2: Organic Bezier relation curves + active flow pulses */}
-              <g className="atlas-curves">
-                {renderedEdges.map(({ edge, d, isCross, stroke, baseAlpha }) => {
-                  const visible = permittedEdge(edge.id);
-                  const isPrimary = activeNeighborhood?.primaryEdges.has(edge.id) ?? false;
-                  const isDimmed = Boolean(activeNeighborhood) && visible && !isPrimary;
-                  const cls = [
-                    styles.edgeGroup,
-                    !visible ? styles.outOfView : "",
-                    isDimmed ? styles.dimmed : "",
-                    isPrimary ? styles.primary : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
-                  return (
-                    <g key={edge.id} className={cls}>
-                      <path
-                        className={styles.edgePath}
-                        d={d}
-                        stroke={stroke}
-                        strokeWidth={isCross ? 1.45 : 1.05}
-                        strokeOpacity={baseAlpha}
-                      />
-                    </g>
-                  );
-                })}
-                {!reducedMotion && activeNeighborhood && (
-                  <g className={styles.flow} aria-hidden="true">
-                    {renderedEdges
-                      .filter(({ edge }) => activeNeighborhood.primaryEdges.has(edge.id))
-                      .map(({ edge, d }, index) => (
-                        <path
-                          key={edge.id}
-                          d={d}
-                          pathLength={1}
-                          style={{ animationDelay: `${(-index * 0.33).toFixed(2)}s` }}
-                        />
-                      ))}
-                  </g>
-                )}
-              </g>
-
-              {/* Layer 3: Entity (double-ring circle) & Channel (diamond) glyphs */}
-              <g className="atlas-nodes">
-                {assets.map(asset => {
-                  const pos = layout.points.get(asset.id);
-                  const glyph = layout.glyphs.get(asset.id);
-                  if (!pos || !glyph) return null;
-                  const visible = permittedAsset(asset.id);
-                  const lit = activeNeighborhood ? activeNeighborhood.litNodes.has(asset.id) : true;
-                  const isDimmed = Boolean(activeNeighborhood) && visible && !lit;
-                  const isHovered = hoveredNodeId === asset.id;
-                  const rootId = layout.assetRootDomain.get(asset.id) ?? null;
-                  const palette = palettes.get(rootId) ?? palettes.get(null)!;
-                  const isBridge = asset.id === layout.bridgeId;
-                  const tone = isBridge
-                    ? "var(--atlas-active)"
-                    : palette.tones[Math.floor(variation(asset.id, "tint") * 5)];
-                  const r = glyph.symbolRadius;
-                  const cls = [
-                    styles.assetNode,
-                    !visible ? styles.outOfView : "",
-                    isDimmed ? styles.dimmed : "",
-                    isHovered ? styles.isHovered : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ");
-
-                  return (
-                    <g
-                      key={asset.id}
-                      className={cls}
-                      data-asset-id={asset.id}
-                      role="button"
-                      tabIndex={visible ? 0 : -1}
-                      aria-label={`${asset.name} · ${copy.kind[asset.kind]}`}
-                      aria-pressed={activeNodeId === asset.id}
-                      onPointerEnter={() => {
-                        if (!isDragging && visible) {
-                          setHoveredNodeId(asset.id);
-                          setHoveredDomainId(null);
-                        }
-                      }}
-                      onPointerLeave={() => {
-                        setHoveredNodeId(prev => (prev === asset.id ? null : prev));
-                      }}
-                    >
-                      <circle cx={pos.x} cy={pos.y} r={Math.max(9, r + 4)} fill="transparent" />
-                      <circle className={styles.keyRing} cx={pos.x} cy={pos.y} r={r + 6.5} />
-                      {glyph.crossCount > 0 && (
-                        <circle
-                          cx={pos.x}
-                          cy={pos.y}
-                          r={r + 4.2}
-                          fill="none"
-                          stroke="var(--atlas-active)"
-                          strokeWidth={isBridge ? 1.75 : 0.95}
-                          strokeOpacity={0.95}
-                        />
-                      )}
-                      {asset.kind === "entity" ? (
-                        <>
-                          <circle
-                            cx={pos.x}
-                            cy={pos.y}
-                            r={r + 1.4}
-                            fill="var(--atlas-ground)"
-                            stroke={tone}
-                            strokeWidth={0.9}
-                          />
-                          <circle cx={pos.x} cy={pos.y} r={Math.max(2, r - 1)} fill={tone} />
-                          <circle cx={pos.x} cy={pos.y} r={Math.max(1.2, r * 0.28)} fill="var(--atlas-ground)" />
-                        </>
-                      ) : (
-                        <>
-                          <polygon
-                            points={`${pos.x},${pos.y - (r + 1.8)} ${pos.x + (r + 1.8)},${pos.y} ${pos.x},${pos.y + (r + 1.8)} ${pos.x - (r + 1.8)},${pos.y}`}
-                            fill="var(--atlas-ground)"
-                            stroke={tone}
-                            strokeWidth={0.9}
-                          />
-                          <polygon
-                            points={`${pos.x},${pos.y - Math.max(2, r - 0.8)} ${pos.x + Math.max(2, r - 0.8)},${pos.y} ${pos.x},${pos.y + Math.max(2, r - 0.8)} ${pos.x - Math.max(2, r - 0.8)},${pos.y}`}
-                            fill={tone}
-                          />
-                        </>
-                      )}
-                    </g>
-                  );
-                })}
-              </g>
-
-              {/* Layer 4: Domain titles and the bridge callout. Asset names stay hidden until hover. */}
-              <g className={styles.overviewDetail}>
-                {rootRegions.map((region: AtlasRegion) => {
-                  const key = region.id ?? "__uncategorized__";
-                  const palette = palettes.get(region.rootId) ?? palettes.get(null)!;
-                  const label = region.id === null ? copy.uncategorized : region.name;
-                  return (
-                    <g
-                      key={key}
-                      className={styles.domainLabelTarget}
-                      data-domain-label={key}
-                      role="button"
-                      tabIndex={0}
-                      aria-label={label}
-                      transform={`translate(${region.label.x.toFixed(2)} ${region.label.y.toFixed(2)})`}
-                    >
-                      <text
-                        x={0}
-                        y={0}
-                        textAnchor="middle"
-                        fontFamily="var(--atlas-serif)"
-                        fontSize={22}
-                        fontWeight={700}
-                        fill={palette.ink}
-                        stroke="var(--atlas-ground)"
-                        strokeWidth={4}
-                        paintOrder="stroke"
-                        strokeLinejoin="round"
-                      >
-                        {label}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {bridgeCallout && (
+            <g className={styles.overviewDetail}>
+              {rootRegions.map((region: AtlasRegion) => {
+                const key = region.id ?? "__uncategorized__";
+                const palette = palettes.get(region.rootId) ?? palettes.get(null)!;
+                const label = region.id === null ? copy.uncategorized : region.name;
+                return (
                   <g
+                    key={key}
                     className={styles.domainLabelTarget}
-                    data-asset-id={bridgeCallout.asset.id}
-                    transform={`translate(${bridgeCallout.x.toFixed(2)} ${bridgeCallout.y.toFixed(2)})`}
+                    data-domain-label={key}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={label}
+                    transform={`translate(${region.label.x.toFixed(2)} ${region.label.y.toFixed(2)})`}
+                    onKeyDown={e => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        if (key === "__uncategorized__") onOpenUncategorized();
+                        else onOpenDomain(key);
+                      }
+                    }}
                   >
-                    <path
-                      d={bridgeCallout.flipRight ? "M12,-20l14,-34h16" : "M-12,-20l-14,-34h-16"}
-                      stroke="var(--atlas-active)"
-                      fill="none"
-                      strokeWidth={1.1}
-                    />
+                    <text
+                      x={0}
+                      y={0}
+                      textAnchor="middle"
+                      fontFamily="var(--mantine-font-family)"
+                      fontSize={22}
+                      fontWeight={600}
+                      fill={palette.ink}
+                      stroke="var(--atlas-ground)"
+                      strokeWidth={4}
+                      paintOrder="stroke"
+                      strokeLinejoin="round"
+                    >
+                      {label}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {bridgeCallout && (
+                <g
+                  className={styles.domainLabelTarget}
+                  data-asset-id={bridgeCallout.asset.id}
+                  transform={`translate(${bridgeCallout.x.toFixed(2)} ${bridgeCallout.y.toFixed(2)})`}
+                >
+                  <path
+                    d={bridgeCallout.flipRight ? "M12,-20l14,-34h16" : "M-12,-20l-14,-34h-16"}
+                    stroke="var(--atlas-active)"
+                    fill="none"
+                    strokeWidth={1.1}
+                  />
                     <text
                       x={bridgeCallout.flipRight ? 46 : -46}
                       y={-52}
                       textAnchor={bridgeCallout.flipRight ? "start" : "end"}
-                      fontFamily="var(--atlas-serif)"
-                      fontSize={21}
-                      fontWeight={700}
+                      fontFamily="var(--mantine-font-family)"
+                      fontSize={20}
+                      fontWeight={600}
                       fill="var(--atlas-ink)"
                       stroke="var(--atlas-ground)"
                       strokeWidth={3.8}
@@ -1179,73 +1020,63 @@ function AtlasScene({
                       x={bridgeCallout.flipRight ? 46 : -46}
                       y={-28}
                       textAnchor={bridgeCallout.flipRight ? "start" : "end"}
-                      fontFamily="var(--atlas-number)"
-                      fontSize={16}
+                      fontFamily="var(--mantine-font-family)"
+                      fontSize={15}
+                      fontWeight={500}
+                      style={{ fontVariantNumeric: "tabular-nums" }}
                       fill="var(--atlas-active)"
                       stroke="var(--atlas-ground)"
                       strokeWidth={3.2}
                       paintOrder="stroke"
                       strokeLinejoin="round"
                     >
-                      {`${bridgeCallout.crossCount} / ${bridgeCallout.crossTotal} ${copy.crossDomainBridgeUnit}`}
-                    </text>
-                  </g>
-                )}
-
-              </g>
-
-              {selectionLabels.map(lbl => (
-                <text
-                  key={lbl.id}
-                  className={styles.selectionLabel}
-                  data-asset-id={lbl.id}
-                  x={lbl.x}
-                  y={lbl.y}
-                  textAnchor="middle"
-                  fill={lbl.color}
-                  fontSize={ASSET_LABEL_FONT}
-                  fontWeight={lbl.id === activeNodeId ? 600 : 400}
-                  fontFamily="var(--atlas-sans)"
-                  letterSpacing={0.12}
-                  paintOrder="stroke"
-                  stroke="var(--atlas-ground)"
-                  strokeWidth={3.8}
-                  strokeLinejoin="round"
-                >
-                  {lbl.name}
-                </text>
-              ))}
-
-              {hoverLabel && (
-                <text
-                  className={styles.assetHoverLabel}
-                  data-asset-id={hoverLabel.id}
-                  x={hoverLabel.x}
-                  y={hoverLabel.y}
-                  textAnchor="middle"
-                  fill={hoverLabel.color}
-                  fontSize={ASSET_LABEL_FONT}
-                  fontFamily="var(--atlas-sans)"
-                  letterSpacing={0.12}
-                  paintOrder="stroke"
-                  stroke="var(--atlas-ground)"
-                  strokeWidth={3.8}
-                  strokeLinejoin="round"
-                >
-                  {hoverLabel.name}
-                </text>
-              )}
-
-              {/* Layer 5: Active node focus ring */}
-              {spotlightNodeId && layout.points.get(spotlightNodeId) && layout.glyphs.get(spotlightNodeId) && (
-                <circle
-                  className={styles.nodeFocus}
-                  cx={layout.points.get(spotlightNodeId)!.x}
-                  cy={layout.points.get(spotlightNodeId)!.y}
-                  r={layout.glyphs.get(spotlightNodeId)!.symbolRadius + 6.5}
-                />
+                    {`${bridgeCallout.crossCount} / ${bridgeCallout.crossTotal} ${copy.crossDomainBridgeUnit}`}
+                  </text>
+                </g>
               )}
             </g>
+
+            {selectionLabels.map(lbl => (
+              <text
+                key={lbl.id}
+                className={styles.selectionLabel}
+                data-asset-id={lbl.id}
+                x={lbl.x}
+                y={lbl.y}
+                textAnchor="middle"
+                fill={lbl.color}
+                fontSize={ASSET_LABEL_FONT}
+                fontWeight={lbl.id === activeNodeId ? 600 : 400}
+                fontFamily="var(--mantine-font-family)"
+                letterSpacing={0.12}
+                paintOrder="stroke"
+                stroke="var(--atlas-ground)"
+                strokeWidth={3.8}
+                strokeLinejoin="round"
+              >
+                {lbl.name}
+              </text>
+            ))}
+
+            {hoverLabel && (
+              <text
+                className={styles.assetHoverLabel}
+                data-asset-id={hoverLabel.id}
+                x={hoverLabel.x}
+                y={hoverLabel.y}
+                textAnchor="middle"
+                fill={hoverLabel.color}
+                fontSize={ASSET_LABEL_FONT}
+                fontFamily="var(--mantine-font-family)"
+                letterSpacing={0.12}
+                paintOrder="stroke"
+                stroke="var(--atlas-ground)"
+                strokeWidth={3.8}
+                strokeLinejoin="round"
+              >
+                {hoverLabel.name}
+              </text>
+            )}
           </svg>
         </div>
       </div>

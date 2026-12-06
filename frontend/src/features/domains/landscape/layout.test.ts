@@ -25,8 +25,7 @@ describe("Domain Landscape atlas layout", () => {
     expect([...layout.points.keys()].sort()).toEqual(["store", "supplier"]);
     expect(new Set(layout.regions.map(region => region.id))).toEqual(new Set([null, "root", "child"]));
     for (const region of layout.regions) {
-      expect(region.path.startsWith("M")).toBe(true);
-      expect(region.path.endsWith("Z")).toBe(true);
+      expect(region.contour.length).toBeGreaterThanOrEqual(3);
     }
   });
 
