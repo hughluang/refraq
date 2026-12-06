@@ -7,7 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { layoutAtlas } from "./atlasLayout";
 import { LandscapeMap } from "./LandscapeMap";
-import type { Edge, LandscapeCopy, LandscapeData } from "./types";
+import type { LandscapeCopy, LandscapeData } from "./types";
 
 vi.mock("./useLandscapeLayout", () => ({
   useLandscapeLayout: (data: LandscapeData) => ({
@@ -43,7 +43,6 @@ const copy: LandscapeCopy = {
   fitView: "Fit view",
   controls: "Graph controls",
   kind: { entity: "Business Entity", channel: "Data Channel" },
-  verb: { read: "read", write: "write", reference: "reference", call: "call" },
   uncategorized: "Uncategorized",
   loading: "Arranging",
   loadError: "Failed",
@@ -59,7 +58,6 @@ const copy: LandscapeCopy = {
   closeInspector: "Close inspector",
   relationSummary: "{{total}} relations",
   crossRelationSummary: "{{total}} relations · {{cross}} cross-domain",
-  referenceFields: "Reference attributes",
 };
 
 const sampleData: LandscapeData = {
@@ -73,8 +71,8 @@ const sampleData: LandscapeData = {
     { id: "ent-invoice", name: "Invoice", description: null, kind: "entity", domainId: "dom-sales" },
   ],
   edges: [
-    { id: '["ent-order","reference","ent-invoice"]', source: "ent-order", target: "ent-invoice", kind: "reference", attributes: ["InvoiceId"] },
-    { id: '["ch-sync","write","ent-order"]', source: "ch-sync", target: "ent-order", kind: "write", attributes: [] },
+    { id: '["ent-order","reference","ent-invoice"]', source: "ent-order", target: "ent-invoice", kind: "reference" },
+    { id: '["ch-sync","write","ent-order"]', source: "ch-sync", target: "ent-order", kind: "write" },
   ],
 };
 
@@ -89,7 +87,6 @@ afterEach(() => {
 describe("LandscapeMap SVG Atlas", () => {
   it("renders domain contours, asset glyphs, bridge callout, and supports in-place perspective + trail navigation", () => {
     const onSelect = vi.fn();
-    const onSelectEdge = vi.fn();
     const onOpenDomain = vi.fn();
     const onOpenUncategorized = vi.fn();
 
@@ -101,9 +98,7 @@ describe("LandscapeMap SVG Atlas", () => {
           crossOnly={false}
           focusRevision={0}
           selectedId={null}
-          selectedEdge={null}
           onSelect={onSelect}
-          onSelectEdge={onSelectEdge}
           onOpenDomain={onOpenDomain}
           onOpenUncategorized={onOpenUncategorized}
         />,
@@ -139,9 +134,7 @@ describe("LandscapeMap SVG Atlas", () => {
           crossOnly={false}
           focusRevision={1}
           selectedId="ent-order"
-          selectedEdge={null}
           onSelect={onSelect}
-          onSelectEdge={onSelectEdge}
           onOpenDomain={onOpenDomain}
           onOpenUncategorized={onOpenUncategorized}
         />,
@@ -169,9 +162,7 @@ describe("LandscapeMap SVG Atlas", () => {
           crossOnly={false}
           focusRevision={2}
           selectedId="ch-sync"
-          selectedEdge={null}
           onSelect={onSelect}
-          onSelectEdge={onSelectEdge}
           onOpenDomain={onOpenDomain}
           onOpenUncategorized={onOpenUncategorized}
         />,
@@ -182,55 +173,27 @@ describe("LandscapeMap SVG Atlas", () => {
     expect(onSelect).toHaveBeenLastCalledWith("ent-order");
   });
 
-  it("inspects edge attributes and filters cross-domain relations", () => {
-    const edge: Edge = sampleData.edges[0];
-    const onSelect = vi.fn();
-    const onSelectEdge = vi.fn();
-
+  it("renders relation curves without click targets and hides assets outside the cross-domain filter", () => {
     render(
       wrap(
         <LandscapeMap
           {...sampleData}
           copy={copy}
           crossOnly={true}
-          focusRevision={1}
+          focusRevision={0}
           selectedId={null}
-          selectedEdge={edge}
-          onSelect={onSelect}
-          onSelectEdge={onSelectEdge}
+          onSelect={vi.fn()}
           onOpenDomain={vi.fn()}
           onOpenUncategorized={vi.fn()}
         />,
       ),
     );
 
-    const inspector = screen.getByRole("complementary", { name: "reference" });
-    expect(within(inspector).getByText("InvoiceId")).toBeTruthy();
-
-    // Non-cross-domain asset (ent-invoice) should be out-of-view when crossOnly=true
     const svg = screen.getByRole("img", { name: "Domain landscape" });
     const invoiceNode = svg.querySelector("g[data-asset-id='ent-invoice']");
     expect(invoiceNode?.className.baseVal).toContain("outOfView");
-  });
-
-  it("names a cross-domain edge inspector with the cross-domain relation label", () => {
-    render(
-      wrap(
-        <LandscapeMap
-          {...sampleData}
-          copy={copy}
-          crossOnly={false}
-          focusRevision={1}
-          selectedId={null}
-          selectedEdge={sampleData.edges[1]}
-          onSelect={vi.fn()}
-          onSelectEdge={vi.fn()}
-          onOpenDomain={vi.fn()}
-          onOpenUncategorized={vi.fn()}
-        />,
-      ),
-    );
-
-    expect(screen.getByRole("complementary", { name: "Cross-domain relation" })).toBeTruthy();
+    expect(svg.querySelectorAll(".atlas-curves path").length).toBeGreaterThan(0);
+    expect(svg.querySelector("[class*='edgeHit']")).toBeNull();
+    expect(svg.querySelector(".atlas-curves [role='button']")).toBeNull();
   });
 });

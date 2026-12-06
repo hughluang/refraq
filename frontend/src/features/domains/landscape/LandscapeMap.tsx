@@ -33,9 +33,7 @@ type MapProps = LandscapeData & {
   crossOnly: boolean;
   focusRevision: number;
   selectedId: string | null;
-  selectedEdge: Edge | null;
   onSelect: (id: string | null) => void;
-  onSelectEdge: (edge: Edge | null) => void;
   onOpenDomain: (id: string) => void;
   onOpenUncategorized: () => void;
 };
@@ -224,9 +222,7 @@ function AtlasScene({
   crossOnly,
   focusRevision,
   selectedId,
-  selectedEdge,
   onSelect,
-  onSelectEdge,
   onOpenDomain,
   onOpenUncategorized,
 }: MapProps & { layout: AtlasLayoutResult }) {
@@ -315,8 +311,7 @@ function AtlasScene({
 
   // Active inspection target: pinned selection takes priority over hover for spotlighting
   const activeNodeId = selectedId && assetById.has(selectedId) ? selectedId : null;
-  const activeEdge = !activeNodeId && selectedEdge ? selectedEdge : null;
-  const spotlightNodeId = activeNodeId ?? (!activeEdge ? hoveredNodeId : null);
+  const spotlightNodeId = activeNodeId ?? hoveredNodeId;
 
   const pinnedNeighborhood = useMemo(() => {
     if (activeNodeId) {
@@ -334,14 +329,8 @@ function AtlasScene({
       }
       return { litNodes, primaryEdges };
     }
-    if (activeEdge) {
-      return {
-        litNodes: new Set<string>([activeEdge.source, activeEdge.target]),
-        primaryEdges: new Set<string>([activeEdge.id]),
-      };
-    }
     return null;
-  }, [activeNodeId, activeEdge, outboundOf, inboundOf, permittedEdge]);
+  }, [activeNodeId, outboundOf, inboundOf, permittedEdge]);
 
   const activeNeighborhood = useMemo(() => {
     if (pinnedNeighborhood) return pinnedNeighborhood;
@@ -572,7 +561,7 @@ function AtlasScene({
 
   // Depth-of-field camera focus: fit highlighted nodes, curves, and labels cleanly into view
   useEffect(() => {
-    const selectionKey = activeNodeId ? `n:${activeNodeId}` : activeEdge ? `e:${activeEdge.id}` : null;
+    const selectionKey = activeNodeId ? `n:${activeNodeId}` : null;
     if (selectionKey === prevSelectionKeyRef.current && focusRevision === prevFocusRevisionRef.current) return;
     const wasFocused = prevSelectionKeyRef.current !== null;
     prevSelectionKeyRef.current = selectionKey;
@@ -618,7 +607,7 @@ function AtlasScene({
       }
       animateCameraTo(targetZoom, anchorX, anchorY);
     }
-  }, [activeNodeId, activeEdge, focusRevision, selectionBounds, animateCameraTo]);
+  }, [activeNodeId, focusRevision, selectionBounds, animateCameraTo]);
 
   useEffect(() => {
     return () => cancelAnimationFrame(cameraAnimRef.current);
@@ -638,12 +627,11 @@ function AtlasScene({
 
   const resetToFit = useCallback(() => {
     preFocusCameraRef.current = null;
-    if (activeNodeId || activeEdge) {
+    if (activeNodeId) {
       onSelect(null);
-      onSelectEdge(null);
     }
     animateCameraTo(1, 0.5, 0.5);
-  }, [activeNodeId, activeEdge, onSelect, onSelectEdge, animateCameraTo]);
+  }, [activeNodeId, onSelect, animateCameraTo]);
 
   // Wheel zoom anchored at pointer
   useEffect(() => {
@@ -753,10 +741,9 @@ function AtlasScene({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
-      if (activeNodeId || activeEdge) {
+      if (activeNodeId) {
         event.preventDefault();
         onSelect(null);
-        onSelectEdge(null);
       }
       return;
     }
@@ -797,26 +784,14 @@ function AtlasScene({
           if (activeNodeId) {
             setInspectTrail(prev => [...prev, activeNodeId]);
           }
-          onSelectEdge(null);
           onSelect(id);
         }
       }
       return;
     }
-    const edgeTarget = target.closest<SVGElement>("[data-edge-id]");
-    if (edgeTarget) {
-      const id = edgeTarget.getAttribute("data-edge-id");
-      const found = edges.find(e => e.id === id);
-      if (found && permittedEdge(found.id)) {
-        onSelect(null);
-        onSelectEdge(activeEdge?.id === found.id ? null : found);
-      }
-      return;
-    }
     // Clicking blank background or domain region clears active perspective
-    if (activeNodeId || activeEdge) {
+    if (activeNodeId) {
       onSelect(null);
-      onSelectEdge(null);
     }
   };
 
@@ -1021,15 +996,7 @@ function AtlasScene({
                     .filter(Boolean)
                     .join(" ");
                   return (
-                    <g
-                      key={edge.id}
-                      className={cls}
-                      data-edge-id={edge.id}
-                      role="button"
-                      tabIndex={visible ? 0 : -1}
-                      aria-label={`${assetById.get(edge.source)?.name ?? ""} ${copy.verb[edge.kind]} ${assetById.get(edge.target)?.name ?? ""}`}
-                    >
-                      <path className={styles.edgeHit} d={d} />
+                    <g key={edge.id} className={cls}>
                       <path
                         className={styles.edgePath}
                         d={d}
@@ -1364,73 +1331,6 @@ function AtlasScene({
             <ArrowRightIcon size={13} aria-hidden />
           </ConsoleLink>
         </aside>
-      ) : activeEdge ? (
-        <aside
-          className={`${styles.readout} ${panelAtLeft ? styles.atLeft : ""}`}
-          aria-label={
-            layout.crossEdgeIds.has(activeEdge.id)
-              ? copy.crossDomainRelation
-              : copy.verb[activeEdge.kind]
-          }
-        >
-          <header className={styles.inspectHead}>
-            <div className={styles.inspectTitleWrap}>
-              <p className={styles.inspectKind}>
-                {layout.crossEdgeIds.has(activeEdge.id)
-                  ? copy.crossDomainRelation
-                  : copy.verb[activeEdge.kind]}
-              </p>
-              <h2 ref={inspectNameRef} className={styles.inspectName} tabIndex={-1}>
-                {copy.verb[activeEdge.kind]}
-              </h2>
-            </div>
-            <button
-              type="button"
-              className={styles.inspectIconBtn}
-              aria-label={copy.closeInspector}
-              title={copy.closeInspector}
-              onClick={() => onSelectEdge(null)}
-            >
-              <CloseIcon size={16} aria-hidden />
-            </button>
-          </header>
-
-          <div className={styles.edgeEnds}>
-            <button
-              type="button"
-              className={styles.edgeEndBtn}
-              onClick={() => {
-                onSelectEdge(null);
-                onSelect(activeEdge.source);
-              }}
-            >
-              <span>{assetById.get(activeEdge.source)?.name}</span>
-              <ArrowRightIcon size={14} aria-hidden />
-            </button>
-            <button
-              type="button"
-              className={styles.edgeEndBtn}
-              onClick={() => {
-                onSelectEdge(null);
-                onSelect(activeEdge.target);
-              }}
-            >
-              <span>{assetById.get(activeEdge.target)?.name}</span>
-              <ArrowRightIcon size={14} aria-hidden />
-            </button>
-          </div>
-
-          {activeEdge.attributes.length > 0 && (
-            <>
-              <p className={styles.edgeAttrsTitle}>{copy.referenceFields}</p>
-              <ul className={styles.edgeAttrsList}>
-                {activeEdge.attributes.map((attr, idx) => (
-                  <li key={idx}>{attr}</li>
-                ))}
-              </ul>
-            </>
-          )}
-        </aside>
       ) : null}
 
       {/* Cursor Tooltip */}
@@ -1529,7 +1429,7 @@ function AtlasScene({
             className={styles.zoomBtn}
             aria-label={copy.fitView}
             title={copy.fitView}
-            disabled={Math.abs(zoom - 1) < 0.001 && !activeNodeId && !activeEdge}
+            disabled={Math.abs(zoom - 1) < 0.001 && !activeNodeId}
             onClick={resetToFit}
           >
             <FitViewIcon size={14} aria-hidden />

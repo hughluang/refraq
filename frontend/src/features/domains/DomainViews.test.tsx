@@ -120,16 +120,10 @@ vi.mock("@/components/layout/PageChrome", () => ({
 
 vi.mock("@/features/domains/api", () => apiMocks);
 vi.mock("@/features/domains/landscape/LandscapeMap", () => ({
-  LandscapeMap: ({ assets, edges, selectedId, selectedEdge, crossOnly, onSelectEdge, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
+  LandscapeMap: ({ assets, selectedId, crossOnly, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
     <div data-cross-only={String(crossOnly)}>
       <output aria-label="Focused asset">{assets.find(({ id }) => id === selectedId)?.name}</output>
-      {edges.map((edge) => <button key={edge.id} onClick={() => onSelectEdge(edge)}>{edge.kind}</button>)}
       <button onClick={onOpenUncategorized}>Open uncategorized from map</button>
-      {selectedEdge && (
-        <aside aria-label="Relation details">
-          {selectedEdge.attributes.map((attr, idx) => <span key={idx}>{attr}</span>)}
-        </aside>
-      )}
     </div>
   ),
 }));
@@ -446,7 +440,7 @@ const landscapeFixture: DomainLandscapeResponse = {
 };
 
 describe("DomainLandscape", () => {
-  it("searches uncategorized objects, inspects reference fields, and clears stale selection", async () => {
+  it("searches uncategorized objects and clears stale selection", async () => {
     apiMocks.fetchDomainLandscape.mockResolvedValueOnce(landscapeFixture).mockResolvedValueOnce({
       ...landscapeFixture,
       assets: [landscapeFixture.assets[1]],
@@ -464,16 +458,11 @@ describe("DomainLandscape", () => {
     fireEvent.change(search, { target: { value: "Order" } });
     fireEvent.click(await screen.findByRole("option", { name: /Order/ }));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Order");
-    fireEvent.click(screen.getByRole("button", { name: "reference" }));
-    const details = within(screen.getByRole("complementary", { name: "Relation details" }));
-    expect(details.getByText("Buyer")).toBeTruthy();
-    expect(details.getByText("Recipient")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Open uncategorized from map" }));
     expect(onSelectUncategorized).toHaveBeenCalledOnce();
 
     rerender(<DomainLandscape treeSnapshot={sampleTree} onSelectDomain={onSelectDomain} onSelectUncategorized={onSelectUncategorized} />);
     expect((await screen.findByLabelText("Focused asset")).textContent).toBe("");
-    expect(screen.queryByRole("complementary")).toBeNull();
   });
 
   it("clears a selection that falls outside the cross-domain filter", async () => {
@@ -508,17 +497,6 @@ describe("DomainLandscape", () => {
     fireEvent.click(filter);
     expect(filter.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText("Focused asset").textContent).toBe("");
-
-    fireEvent.click(filter);
-    fireEvent.click(screen.getByRole("button", { name: "reference" }));
-    expect(screen.getByRole("complementary", { name: "Relation details" })).toBeTruthy();
-    fireEvent.click(filter);
-    expect(screen.queryByRole("complementary")).toBeNull();
-
-    fireEvent.click(filter);
-    fireEvent.click(screen.getByRole("button", { name: "write" }));
-    fireEvent.click(filter);
-    expect(screen.getByRole("complementary", { name: "Relation details" })).toBeTruthy();
 
     fireEvent.click(filter);
     fireEvent.focus(search);

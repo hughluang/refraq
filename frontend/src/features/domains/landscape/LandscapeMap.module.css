@@ -87,7 +87,7 @@
 }
 
 /* Interactive network layers & Depth-of-field focus transitions */
-.network :is(.assetNode, .edgeGroup, .domainLabelTarget) {
+.network :is(.assetNode, .domainLabelTarget) {
   cursor: pointer;
 }
 
@@ -135,14 +135,8 @@
 }
 
 .edgeGroup {
+  pointer-events: none;
   transition: opacity 320ms ease, filter 320ms ease;
-}
-
-.edgeHit {
-  fill: none;
-  stroke: transparent;
-  stroke-width: 14;
-  pointer-events: stroke;
 }
 
 .edgePath {
@@ -477,48 +471,6 @@
 .inspectOpenAsset:hover {
   background: var(--atlas-hover);
   border-color: var(--atlas-active);
-}
-
-.edgeEnds {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 6px 0 10px;
-}
-
-.edgeEndBtn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--atlas-edge-ui);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--atlas-ink);
-  font-size: 13px;
-  text-align: start;
-  cursor: pointer;
-}
-
-.edgeEndBtn:hover {
-  background: var(--atlas-hover);
-  border-color: var(--atlas-active);
-}
-
-.edgeAttrsTitle {
-  margin: 4px 0 4px;
-  font-size: 12px;
-  color: var(--atlas-soft);
-}
-
-.edgeAttrsList {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 12px;
-  color: var(--atlas-ink);
-  overflow-y: auto;
 }
 
 @media (max-width: 700px) {
