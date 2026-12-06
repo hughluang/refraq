@@ -48,7 +48,6 @@ from backend.entity.monitoring import (
     assess_fleet,
     viewer_for,
 )
-from backend.entity.monitoring.volume import VolumeSnapshotRecord, get_volume_store
 from backend.entity.records import AttributeRecord
 from backend.entity.service import create_entity
 from backend.main import app
@@ -281,16 +280,6 @@ def test_freshness_and_volume_pillars_via_ports() -> None:
     assert admin_user is not None
 
     eid = _create_sample_entity(admin_id, "Shipments")
-    vol_store = get_volume_store()
-    today = utc_now().date()
-    records = [
-        VolumeSnapshotRecord(
-            entity_id=eid, day=today - timedelta(days=d), row_estimate=1000
-        )
-        for d in range(1, 5)
-    ]
-    records.append(VolumeSnapshotRecord(entity_id=eid, day=today, row_estimate=100))
-    vol_store.upsert_many(records)
 
     class _FakeLinks:
         def links_for_entities(self, entity_ids, *, user):  # type: ignore[no-untyped-def]
@@ -309,8 +298,8 @@ def test_freshness_and_volume_pillars_via_ports() -> None:
     bind_channel_link_port(_FakeLinks())
     try:
         detail = assess_entity(viewer_for(admin_user), eid, window="24h")
-        assert detail.pillars["volume"].status == "unhealthy"
-        assert detail.pillars["volume"].reason_code == "VOLUME_DROP"
+        assert detail.pillars["volume"].status == "unknown"
+        assert detail.pillars["volume"].reason_code == "NO_VOLUME_SNAPSHOT"
         assert detail.pillars["freshness"].status == "unhealthy"
         assert detail.pillars["freshness"].reason_code == "NEVER_WRITTEN"
     finally:
@@ -330,7 +319,8 @@ def test_http_monitoring_and_access_logs_rbac() -> None:
             pat_id=None,
             request_id="req_http_1",
             entity_id=eid,
-            verb="read",
+            verb="query",
+            surface="data_api",
             effective_grant_ids=["g1"],
             narrowing=None,
             view_name="v_payments",
@@ -383,7 +373,8 @@ def test_http_monitoring_and_access_logs_rbac() -> None:
             pat_id=None,
             request_id="req_http_old",
             entity_id=eid,
-            verb="read",
+            verb="query",
+            surface="data_api",
             effective_grant_ids=["g1"],
             narrowing=None,
             view_name=None,

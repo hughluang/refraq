@@ -243,6 +243,14 @@ class EntityVersionIdConflict(Exception):
     """The version id primary key is already taken."""
 
 
+class EntityInUse(AppError):
+    code = "ENTITY_IN_USE"
+    http_status = 409
+
+    def _default_message(self) -> str:
+        return "A Data Channel still references this Business Entity"
+
+
 class EntityTableNameDup(AppError):
     code = "ENTITY_TABLE_NAME_DUP"
     http_status = 409

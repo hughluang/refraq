@@ -22,7 +22,6 @@ from backend.worker.cron import (
     parse_cron_fields,
     validate_schedule_timezone,
 )
-from backend.jobs.parameters import job_lost_detection_sec
 from backend.worker.errors import (
     ScheduleCadenceInvalid,
     ScheduleNotFound,
@@ -31,33 +30,6 @@ from backend.worker.errors import (
     ScheduleSystemImmutable,
     ScheduleUndeletable,
 )
-from backend.channel.parameters import (
-    DEDUP_INTERVAL_SECONDS,
-    DEDUP_SCHEDULE_KEY,
-    DEDUP_TASK_NAME,
-    REJECTION_INTERVAL_SECONDS,
-    REJECTION_SCHEDULE_KEY,
-    REJECTION_TASK_NAME,
-    RUN_RECORD_INTERVAL_SECONDS,
-    RUN_RECORD_SCHEDULE_KEY,
-    RUN_RECORD_TASK_NAME,
-)
-from backend.admin.service_health import (
-    CALL_USAGE_SCHEDULE_KEY,
-    CALL_USAGE_TASK_NAME,
-    SERVICE_EVENT_SCHEDULE_KEY,
-    SERVICE_EVENT_TASK_NAME,
-)
-from backend.entity.tasks import (
-    ACCESS_LOG_SCHEDULE_KEY,
-    ACCESS_LOG_TASK_NAME,
-    CHANGE_LOG_INTERVAL_SECONDS,
-    CHANGE_LOG_SCHEDULE_KEY,
-    CHANGE_LOG_TASK_NAME,
-    VOLUME_SNAPSHOT_SCHEDULE_KEY,
-    VOLUME_SNAPSHOT_TASK_NAME,
-)
-from backend.worker.models import REAPER_SCHEDULE_KEY, REAPER_TASK_NAME
 from backend.worker.parameters import NOTIFICATION_SCHEDULE_KEY, NOTIFICATION_TASK_NAME
 from backend.worker.schemas.schedules import ScheduleOut, ScheduleRecentJobOut
 from backend.worker.schedules import ScheduledTaskRecord, get_schedule_store
@@ -86,64 +58,16 @@ def current_schedule_timezone() -> str:
 
 
 def ensure_system_schedules() -> None:
-    """Idempotent seed for platform Scheduled Tasks (reaper).
+    """Idempotent seed for platform Scheduled Tasks.
 
-    Interval follows the declared lost-detection tolerance; an existing row is aligned.
+    The reaper interval follows the declared lost-detection tolerance.
     """
+    from backend.worker.duties import seed_system_duties
+
     store = get_schedule_store()
-    _ensure_notification_schedule(store, utc_now())
-    interval = job_lost_detection_sec()
-    existing = store.get_by_key(REAPER_SCHEDULE_KEY)
     now = utc_now()
-    if existing is None:
-        store.upsert(
-            ScheduledTaskRecord(
-                id=f"sched_{uuid.uuid4().hex[:12]}",
-                key=REAPER_SCHEDULE_KEY,
-                name="Reap stuck jobs",
-                enabled=True,
-                interval_seconds=interval,
-                cron=None,
-                commitment_timezone=current_schedule_timezone(),
-                task_name=REAPER_TASK_NAME,
-                args_json=[],
-                kwargs_json={},
-                hidden=True,
-                locked=True,
-                undeletable=True,
-                store_only=True,
-                owner_ref=None,
-                last_run_at=now,
-                next_run_at=now,
-                created_at=now,
-                updated_at=now,
-            )
-        )
-        _ensure_access_log_schedule(store, now)
-        _ensure_change_log_schedule(store, now)
-        _ensure_run_record_schedule(store, now)
-        _ensure_inbound_rejection_schedule(store, now)
-        _ensure_inbound_dedup_schedule(store, now)
-        _ensure_service_event_schedule(store, now)
-        _ensure_call_usage_schedule(store, now)
-        _ensure_volume_snapshot_schedule(store, now)
-        return
-    if existing.interval_seconds != interval:
-        store.upsert(
-            replace(
-                existing,
-                interval_seconds=interval,
-                updated_at=now,
-            )
-        )
-    _ensure_access_log_schedule(store, now)
-    _ensure_change_log_schedule(store, now)
-    _ensure_run_record_schedule(store, now)
-    _ensure_inbound_rejection_schedule(store, now)
-    _ensure_inbound_dedup_schedule(store, now)
-    _ensure_service_event_schedule(store, now)
-    _ensure_call_usage_schedule(store, now)
-    _ensure_volume_snapshot_schedule(store, now)
+    _ensure_notification_schedule(store, now)
+    seed_system_duties(store, now)
 
 
 def _ensure_notification_schedule(store: object, now: datetime) -> None:
@@ -177,245 +101,6 @@ def _ensure_notification_schedule(store: object, now: datetime) -> None:
         last_run_at=now, next_run_at=now, created_at=now, updated_at=now,
     ))
 
-
-def _ensure_service_event_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(SERVICE_EVENT_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=SERVICE_EVENT_SCHEDULE_KEY,
-            name="Purge service events",
-            enabled=True,
-            interval_seconds=86400,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=SERVICE_EVENT_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_volume_snapshot_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(VOLUME_SNAPSHOT_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=VOLUME_SNAPSHOT_SCHEDULE_KEY,
-            name="Snapshot entity volumes",
-            enabled=True,
-            interval_seconds=86400,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=VOLUME_SNAPSHOT_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_call_usage_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(CALL_USAGE_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=CALL_USAGE_SCHEDULE_KEY,
-            name="Purge call usage",
-            enabled=True,
-            interval_seconds=86400,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=CALL_USAGE_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_access_log_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(ACCESS_LOG_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=ACCESS_LOG_SCHEDULE_KEY,
-            name="Purge Entity access logs",
-            enabled=True,
-            interval_seconds=86400,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=ACCESS_LOG_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_change_log_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(CHANGE_LOG_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=CHANGE_LOG_SCHEDULE_KEY,
-            name="Purge Entity change logs",
-            enabled=True,
-            interval_seconds=CHANGE_LOG_INTERVAL_SECONDS,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=CHANGE_LOG_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_run_record_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(RUN_RECORD_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=RUN_RECORD_SCHEDULE_KEY,
-            name="Purge channel run records",
-            enabled=True,
-            interval_seconds=RUN_RECORD_INTERVAL_SECONDS,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=RUN_RECORD_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_inbound_dedup_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(DEDUP_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=DEDUP_SCHEDULE_KEY,
-            name="Purge inbound dedup",
-            enabled=True,
-            interval_seconds=DEDUP_INTERVAL_SECONDS,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=DEDUP_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
-
-
-def _ensure_inbound_rejection_schedule(store: object, now: datetime) -> None:
-    schedule_store = store
-    existing = schedule_store.get_by_key(REJECTION_SCHEDULE_KEY)
-    if existing is not None:
-        return
-    schedule_store.upsert(
-        ScheduledTaskRecord(
-            id=f"sched_{uuid.uuid4().hex[:12]}",
-            key=REJECTION_SCHEDULE_KEY,
-            name="Purge inbound rejections",
-            enabled=True,
-            interval_seconds=REJECTION_INTERVAL_SECONDS,
-            cron=None,
-            commitment_timezone=current_schedule_timezone(),
-            task_name=REJECTION_TASK_NAME,
-            args_json=[],
-            kwargs_json={},
-            hidden=True,
-            locked=True,
-            undeletable=True,
-            store_only=True,
-            owner_ref=None,
-            last_run_at=now,
-            next_run_at=now,
-            created_at=now,
-            updated_at=now,
-        )
-    )
 
 
 def validate_cron(text: str, *, start_at: datetime | None = None) -> None:

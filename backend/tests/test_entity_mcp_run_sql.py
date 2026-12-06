@@ -358,7 +358,7 @@ def test_database_error_hides_bound_sql_and_relation_names(
 
     monkeypatch.setattr("backend.entity.mcp.sql_run._execute", _execute)
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.append_sql_log",
+        "backend.entity.access.enforce.append_sql_log",
         lambda **kwargs: logs.append(kwargs),
     )
     with pytest.raises(EntitySqlFailed) as raised:
@@ -412,7 +412,7 @@ def test_pool_timeout_writes_no_sql_log(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("backend.entity.mcp.sql_run.entity_query_max_rows", lambda: 100)
     monkeypatch.setattr("backend.entity.mcp.sql_run._sign", lambda *args, **kwargs: "tok")
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.append_sql_log",
+        "backend.entity.access.enforce.append_sql_log",
         lambda **kwargs: logs.append(kwargs),
     )
 
@@ -751,7 +751,7 @@ def _run_prepared(
         "backend.entity.mcp.sql_run._sign", lambda *args, **kwargs: "signed-token"
     )
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.append_sql_log", lambda **kwargs: None
+        "backend.entity.access.enforce.append_sql_log", lambda **kwargs: None
     )
     monkeypatch.setattr(
         "backend.entity.mcp.sql_run.get_entity_reader_engine",

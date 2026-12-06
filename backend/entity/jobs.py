@@ -68,6 +68,9 @@ def enqueue_drop(
     latest = latest_published_of(versions)
     if occupies_live_table(version, latest) and not is_deprecated(entity):
         raise EntityTableInService()
+    from backend.entity.channel_links import guard_entity_disposal
+
+    guard_entity_disposal(entity, versions, mode="drop", version_id=version.id)
     physical = physical_table_name(version, entity.table_name)
     presented = version_out(
         version,

@@ -35,6 +35,7 @@ type Props = {
   onOpenJob: (jobId: string | null) => void;
   onViewError: (err: unknown) => void;
   onDrop: (version: EntityVersion) => void;
+  onRetryPolicy?: (version: EntityVersion) => void;
 };
 
 function isMetadataHead(versions: EntityVersion[], version: EntityVersion): boolean {
@@ -55,6 +56,9 @@ function canDropVersion(
   version: EntityVersion,
   versions: EntityVersion[],
 ): boolean {
+  if (typeof version.alignment.can_drop_table === "boolean") {
+    return version.alignment.can_drop_table;
+  }
   if (!version.alignment.table_present || !version.table_name) {
     return false;
   }
@@ -73,6 +77,7 @@ export function EntityVersionsTab({
   onOpenJob,
   onViewError,
   onDrop,
+  onRetryPolicy,
 }: Props) {
   const t = useTranslate();
   const [viewingId, setViewingId] = useState<string | null>(null);
@@ -122,6 +127,18 @@ export function EntityVersionsTab({
               disabledReason: viewingId === version.id ? t("common.loading") : undefined,
             },
           ];
+          if (
+            onRetryPolicy &&
+            version.alignment.retry_action === "retry_change_log_policy"
+          ) {
+            verbs.push({
+              key: "retry",
+              label: t("entities.versions.retryPolicy"),
+              onClick: () => onRetryPolicy(version),
+              safety: "immediate",
+              disabledReason: busy ? t("common.loading") : undefined,
+            });
+          }
           if (canDropTable && canDropVersion(entity, version, versions)) {
             verbs.push({
               key: "drop",
@@ -150,7 +167,14 @@ export function EntityVersionsTab({
                 </Text>
               </Table.Td>
               <Table.Td>
-                <PublishStatusBadge publishStatus={version.publish_status} />
+                <Group gap="xs">
+                  <PublishStatusBadge publishStatus={version.publish_status} />
+                  {version.alignment.change_log_policy_pending ? (
+                    <Badge variant="light" color="yellow" tt="none">
+                      {t("entities.versions.policyPending")}
+                    </Badge>
+                  ) : null}
+                </Group>
               </Table.Td>
               <Table.Td>{version.attribute_count}</Table.Td>
               <Table.Td>

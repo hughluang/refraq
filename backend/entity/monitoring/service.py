@@ -12,16 +12,20 @@ from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import apply_offset_page
 from backend.core.time import format_instant, utc_now
-from backend.entity.access.records import OUTCOME_OK, LogVerbOutcomeCount
+from backend.entity.access.records import (
+    OUTCOME_OK,
+    WRITE_VERBS,
+    LogVerbOutcomeCount,
+    infer_surface,
+)
 from backend.entity.access.store import get_access_store
 from backend.entity.channel_links import read_channel_links
 from backend.entity.embed_jobs.index_state import get_entity_index_store
-from backend.entity.entity_db import get_entity_engine
+from backend.entity.table_port import get_entity_table_port
 from backend.entity.errors import EntityNotFound
-from backend.entity.lifecycle import entity_list_status
 from backend.entity.liveness import read_entity_mcp_liveness
 from backend.entity.mcp.catalog import TOOLS_LIST_TTL_MS
-from backend.entity.monitoring.pillars import ALL_PILLAR_READERS, PillarContext
+from backend.entity.monitoring.pillars import PILLAR_NAMES, PillarContext, evaluate_pillars
 from backend.entity.monitoring.policy import (
     MCP_ADMISSION_CODES,
     MCP_SQL_INVALID_RATIO_ATTENTION,
@@ -55,13 +59,9 @@ from backend.entity.monitoring.types import (
 from backend.entity.monitoring.volume import get_volume_store
 from backend.entity.service import _sees_every_definition, _visible_ids
 from backend.entity.store import get_entity_store
+from backend.jobs.store import get_job_store
 from backend.tags.api import KIND_ENTITY, read_assignments_batch
 
-_API_READ_VERBS = frozenset({"schema", "get", "query", "resolve", "dictionary-codes"})
-_API_WRITE_VERBS = frozenset(
-    {"create", "create-many", "update", "update-where", "delete", "delete-where", "upsert"}
-)
-_CHANNEL_VERBS = frozenset({"channel-read", "channel-write"})
 _ENTITY_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
 _SEVERITY_ORDER: dict[PillarStatus, int] = {
     "unhealthy": 0,
@@ -95,18 +95,6 @@ def _window_delta(window: Window) -> timedelta:
     if window == "24h":
         return timedelta(hours=24)
     return timedelta(hours=1)
-
-
-def _probe_entity_db_ready() -> bool:
-    from backend.core.config import get_settings
-
-    if get_settings().store_backend == "memory":
-        return True
-    try:
-        with get_entity_engine().connect():
-            return True
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def viewer_for(user: UserRecord) -> Viewer:
@@ -161,9 +149,8 @@ def _build_context(
                         (ent.id, ent.name)
                     )
 
-    acc = get_access_store()
-    pending_views = acc.pending_view_entity_ids(entity_ids)
-    log_facts = acc.aggregate_log_facts(entity_ids, since)
+    pending_views = get_access_store().pending_view_entity_ids(entity_ids)
+    log_facts = get_access_store().aggregate_log_facts(entity_ids, since)
     channel_links = read_channel_links(entity_ids, user=user)
     volumes = get_volume_store().list_for_entities(entity_ids, since_day=since_day)
     volumes_by: dict[str, list[Any]] = {}
@@ -185,18 +172,24 @@ def _build_context(
         volumes_by_entity=volumes_by,
         inbound_refs_by_entity=inbound_refs,
         counts_by_entity=counts_by,
+        reconcile_jobs=_reconcile_job_statuses(versions_by),
     )
 
 
-def _evaluate_pillars(ctx: PillarContext) -> dict[str, dict[PillarName, PillarReading]]:
-    per_entity: dict[str, dict[PillarName, PillarReading]] = {
-        ent.id: {} for ent in ctx.entities
-    }
-    for reader in ALL_PILLAR_READERS:
-        readings = reader.read(ctx)
-        for eid, reading in readings.items():
-            per_entity[eid][reader.name] = reading
-    return per_entity
+def _reconcile_job_statuses(versions_by: dict[str, list[Any]]) -> dict[str, str]:
+    job_ids: list[str] = []
+    for versions in versions_by.values():
+        for version in versions:
+            job_id = getattr(version, "latest_reconcile_job_id", None)
+            if job_id:
+                job_ids.append(job_id)
+    store = get_job_store()
+    statuses: dict[str, str] = {}
+    for job_id in dict.fromkeys(job_ids):
+        job = store.get(job_id)
+        if job is not None:
+            statuses[job_id] = job.status
+    return statuses
 
 
 def _label_text(lbl: object, fallback: str | None) -> str | None:
@@ -248,7 +241,7 @@ def assess_fleet(
     flt = filters or FleetFilters()
     entity_ids = sorted(viewer.visible_entity_ids)
     ctx = _build_context(entity_ids, window=window, user=user)
-    per_entity = _evaluate_pillars(ctx)
+    per_entity = evaluate_pillars(ctx)
 
     serving_count = 0
     not_serving_count = 0
@@ -256,16 +249,15 @@ def assess_fleet(
     views_pending_count = 0
 
     for ent in ctx.entities:
-        versions = ctx.versions_by_entity.get(ent.id, [])
-        cur = ctx.current_by_entity.get(ent.id)
-        lstatus = entity_list_status(ent, versions)
-        if lstatus == "serving":
+        structure = per_entity[ent.id]["structure"]
+        lifecycle = structure.detail.get("lifecycle")
+        if lifecycle == "serving":
             serving_count += 1
-        elif lstatus == "not_serving":
+        elif lifecycle == "not_serving":
             not_serving_count += 1
-        if cur is not None and cur.publish_status == "failed":
+        if structure.detail.get("publish_failed"):
             publish_failed_count += 1
-        if ent.id in ctx.pending_view_ids and cur is not None and cur.publish_status == "published":
+        if structure.detail.get("views_pending"):
             views_pending_count += 1
 
     # Traffic totals across all visible entities
@@ -276,13 +268,14 @@ def assess_fleet(
     error_count = 0
     access_pending_rejects = 0
     for c in ctx.log_facts.counts:
-        if c.verb == "sql":
+        surf = c.surface or infer_surface(c.verb)
+        if surf == "entity_mcp":
             mcp_call_count += c.count
-        elif c.verb in _CHANNEL_VERBS:
+        elif surf == "channel":
             channel_io_count += c.count
-        elif c.verb in _API_WRITE_VERBS:
+        elif c.verb in WRITE_VERBS:
             api_write_count += c.count
-        elif c.verb in _API_READ_VERBS:
+        else:
             api_read_count += c.count
         if c.outcome_code != OUTCOME_OK:
             error_count += c.count
@@ -291,10 +284,10 @@ def assess_fleet(
 
     # Pillar summary across visible entities
     pillar_summary: list[PillarIssueSummary] = []
-    for reader in ALL_PILLAR_READERS:
+    for name in PILLAR_NAMES:
         h_cnt = a_cnt = u_cnt = k_cnt = 0
         for ent in ctx.entities:
-            st = per_entity[ent.id][reader.name].status
+            st = per_entity[ent.id][name].status
             if st == "healthy":
                 h_cnt += 1
             elif st == "attention":
@@ -305,7 +298,7 @@ def assess_fleet(
                 k_cnt += 1
         pillar_summary.append(
             PillarIssueSummary(
-                pillar=reader.name,
+                pillar=name,
                 healthy_count=h_cnt,
                 attention_count=a_cnt,
                 unhealthy_count=u_cnt,
@@ -344,7 +337,7 @@ def assess_fleet(
             target_status = readings[flt.pillar].status
             if flt.status and target_status != flt.status:
                 continue
-            if not flt.status and target_status not in ("unhealthy", "attention"):
+            if not flt.status and target_status == "healthy":
                 continue
         elif flt.status and overall != flt.status:
             continue
@@ -395,7 +388,7 @@ def assess_fleet(
         unhealthy_count=unhealthy_cnt,
         unknown_count=unknown_cnt,
         slo_attainment=slo_attainment,
-        entity_db_ready=_probe_entity_db_ready(),
+        entity_db_ready=get_entity_table_port().probe_ready(),
         entity_mcp_status=liveness.probe_status,
         entity_mcp_inconsistent=liveness.inconsistent,
         entity_mcp_probe_target=liveness.probe_target,
@@ -433,7 +426,7 @@ def assess_entity(
     if not ctx.entities:
         raise EntityNotFound(f"Business Entity {entity_id!r} not found")
     ent = ctx.entities[0]
-    readings = _evaluate_pillars(ctx)[entity_id]
+    readings = evaluate_pillars(ctx)[entity_id]
     overall = worst_status(list(readings.values()))
 
     ecounts = ctx.counts_by_entity.get(entity_id, [])
@@ -443,11 +436,7 @@ def assess_entity(
     surf_map: dict[str, list[int]] = {}
     code_map: dict[str, int] = {}
     for c in ecounts:
-        surf = (
-            "entity_mcp"
-            if c.verb == "sql"
-            else ("channel" if c.verb in _CHANNEL_VERBS else "api")
-        )
+        surf = c.surface or infer_surface(c.verb)
         se = surf_map.setdefault(surf, [0, 0])
         se[0] += c.count
         if c.outcome_code != OUTCOME_OK:

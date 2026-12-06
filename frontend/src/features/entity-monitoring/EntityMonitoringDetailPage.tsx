@@ -172,6 +172,17 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                           {r.reason_code}
                         </Text>
                       ) : null}
+                      {canAccessManage &&
+                      r.evidence?.kind === "access_logs" &&
+                      r.evidence.entity_id ? (
+                        <Text size="xs" mt={4}>
+                          <ConsoleLink
+                            href={`/console/entity-monitoring?tab=logs&entity_id=${encodeURIComponent(r.evidence.entity_id)}`}
+                          >
+                            {t("entityMonitoring.evidence.accessLogs")}
+                          </ConsoleLink>
+                        </Text>
+                      ) : null}
                     </Paper>
                   );
                 })}

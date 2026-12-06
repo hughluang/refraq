@@ -21,12 +21,12 @@ from backend.entity.access.enforce import (
     _clear_names,
     _grant,
     _restriction_applies,
-    begin_data,
+    open_data_access,
     read_context,
     require_write_grant,
 )
 from backend.entity.access.errors import EntityAccessWriteDenied
-from backend.entity.access.records import OUTCOME_OK
+from backend.entity.access.records import MutationDelta
 from backend.entity.attribute_type import resolve
 from backend.entity.data import sql as data_sql
 from backend.entity.data.filters import compile_filters
@@ -93,31 +93,34 @@ def read_rows(
     entity = get_entity_store().get_entity(entity_id)
     if entity is None:
         raise EntityNotFound()
-    access = begin_data(entity.table_name, user, {}, action="read", for_write=False)
-    target = access.target
-    filter_tree = dict(filters) if filters is not None else None
-    compiled = compile_filters(filter_tree, target, coerce_exact_numeric=True)
-    row_sort = resolve_sort({"sort": dict(sort)} if sort is not None else {}, target)
-    fields = ["row_id", *[attr.name for attr in target.attributes]]
-    ctx = read_context(access)
-    with data_sql.entity_read_connection(
-        ctx, statement_timeout_ms=statement_timeout_ms
-    ) as conn:
-        items, total = data_sql.query_offset(
-            conn,
-            target,
-            fields=fields,
-            compiled=compiled,
-            row_dependent=predicate_depends_on_row(access.outcome.shape),
-            limit=limit + 1,
-            offset=0,
-            include_total=True,
-            sort=row_sort,
-        )
-    if len(items) > limit:
-        raise EntityRowLimitExceeded(f"Read returned more than {limit} rows")
-    access.log(row_count=len(items), outcome_code=OUTCOME_OK, verb="channel-read")
-    return items, int(total or len(items))
+    with open_data_access(
+        entity.table_name, user, {}, verb="channel-read", action="read", for_write=False
+    ) as session:
+        access = session.access
+        target = access.target
+        filter_tree = dict(filters) if filters is not None else None
+        compiled = compile_filters(filter_tree, target, coerce_exact_numeric=True)
+        row_sort = resolve_sort({"sort": dict(sort)} if sort is not None else {}, target)
+        fields = ["row_id", *[attr.name for attr in target.attributes]]
+        ctx = read_context(access)
+        with data_sql.entity_read_connection(
+            ctx, statement_timeout_ms=statement_timeout_ms
+        ) as conn:
+            items, total = data_sql.query_offset(
+                conn,
+                target,
+                fields=fields,
+                compiled=compiled,
+                row_dependent=predicate_depends_on_row(access.outcome.shape),
+                limit=limit + 1,
+                offset=0,
+                include_total=True,
+                sort=row_sort,
+            )
+        if len(items) > limit:
+            raise EntityRowLimitExceeded(f"Read returned more than {limit} rows")
+        session.set_row_count(len(items))
+        return items, int(total or len(items))
 
 
 def write_rows(
@@ -145,43 +148,45 @@ def write_rows(
     entity = get_entity_store().get_entity(entity_id)
     if entity is None:
         raise EntityNotFound()
-    access = begin_data(entity.table_name, user, {}, action="write", for_write=True)
-    target = access.target
-    key_name = _match_key_name(target, match_key)
-    chunks = _iter_chunks(rows)
-    first: Sequence[Mapping[str, Any]] | None = None
-    for chunk in chunks:
-        if chunk:
-            first = chunk
-            break
-    if first is None:
-        if mode != "replace":
-            return RowWriteResult(0, 0, 0, 0, 0)
+    with open_data_access(
+        entity.table_name,
+        user,
+        {},
+        verb="channel-write",
+        action="write",
+        for_write=True,
+    ) as session:
+        access = session.access
+        target = access.target
+        key_name = _match_key_name(target, match_key)
+        chunks = _iter_chunks(rows)
+        first: Sequence[Mapping[str, Any]] | None = None
+        for chunk in chunks:
+            if chunk:
+                first = chunk
+                break
+        if first is None:
+            if mode != "replace":
+                session.record_mutation(MutationDelta())
+                return RowWriteResult(0, 0, 0, 0, 0)
+            budget = pulse or _deadline_pulse(
+                300_000 if statement_timeout_ms is None else statement_timeout_ms
+            )
+            with data_sql.entity_connection() as conn:
+                if channel_run_id is not None:
+                    data_sql.set_change_log_actor(
+                        conn, SOURCE_CHANNEL_RUN, channel_run_id
+                    )
+                deleted = _clear_in_transaction(conn, budget, access, target, key_name)
+            session.record_mutation(MutationDelta(deleted=deleted))
+            return RowWriteResult(0, 0, 0, deleted, 0)
         budget = pulse or _deadline_pulse(
             300_000 if statement_timeout_ms is None else statement_timeout_ms
         )
-        try:
-            with data_sql.entity_connection() as conn:
-                if channel_run_id is not None:
-                    data_sql.set_change_log_actor(conn, SOURCE_CHANNEL_RUN, channel_run_id)
-                deleted = _clear_in_transaction(conn, budget, access, target, key_name)
-            access.log(row_count=0, outcome_code=OUTCOME_OK, verb="channel-write")
-            return RowWriteResult(0, 0, 0, deleted, 0)
-        except Exception as exc:
-            access.log(
-                row_count=None,
-                outcome_code=getattr(exc, "code", "error"),
-                verb="channel-write",
-            )
-            raise
-    budget = pulse or _deadline_pulse(
-        300_000 if statement_timeout_ms is None else statement_timeout_ms
-    )
-    try:
         with data_sql.entity_connection() as conn:
             if channel_run_id is not None:
                 data_sql.set_change_log_actor(conn, SOURCE_CHANNEL_RUN, channel_run_id)
-            result, row_count = _write_in_transaction(
+            result = _write_in_transaction(
                 conn,
                 access,
                 target,
@@ -190,15 +195,14 @@ def write_rows(
                 _chain(first, chunks),
                 budget,
             )
-        access.log(row_count=row_count, outcome_code=OUTCOME_OK, verb="channel-write")
-        return result
-    except Exception as exc:
-        access.log(
-            row_count=None,
-            outcome_code=getattr(exc, "code", "error"),
-            verb="channel-write",
+        session.record_mutation(
+            MutationDelta(
+                inserted=result.inserted,
+                updated=result.updated,
+                deleted=result.deleted,
+            )
         )
-        raise
+        return result
 
 
 def _match_key_name(target: HeadTarget, match_key: str | None) -> str:
@@ -303,7 +307,7 @@ def _write_in_transaction(
     key_name: str,
     chunks: Iterator[Sequence[Mapping[str, Any]]],
     pulse: Callable[[], int],
-) -> tuple[RowWriteResult, int]:
+) -> RowWriteResult:
     columns = [attr.name for attr in target.attributes]
     _tick(conn, pulse)
     stage = data_sql.create_write_stage(
@@ -362,7 +366,7 @@ def _write_in_transaction(
     )
     _tick(conn, pulse)
     data_sql.drop_write_stage(conn, stage)
-    return RowWriteResult(inserted, updated, unchanged, deleted, unmatched), total
+    return RowWriteResult(inserted, updated, unchanged, deleted, unmatched)
 
 
 def _stage_type(attr: Any, target: HeadTarget) -> str:

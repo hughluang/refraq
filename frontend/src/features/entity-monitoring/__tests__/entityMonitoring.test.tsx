@@ -129,11 +129,11 @@ const sampleFleet: FleetMonitoringResponse = {
       p95_duration_ms: 120,
       pillars: {
         service: mkReading("service", "unhealthy", "HIGH_ERROR_RATE"),
-        freshness: mkReading("freshness", "unknown", "NO_WRITE_EXPECTATION"),
+        freshness: mkReading("freshness", "unknown", "NEVER_WRITTEN"),
         volume: mkReading("volume", "healthy"),
         structure: mkReading("structure", "healthy"),
         quality: mkReading("quality", "healthy"),
-        lineage: mkReading("lineage", "unknown"),
+        lineage: mkReading("lineage", "unknown", "NO_LINEAGE"),
       },
     },
   ],
@@ -265,10 +265,13 @@ describe("entity-monitoring", () => {
     expect(screen.queryByText("entityMonitoring.tab.logs")).toBeNull();
     expect(screen.getByText("entityMonitoring.tab.mcp")).toBeTruthy();
 
-    fireEvent.click(screen.getAllByText("entityMonitoring.pillar.service")[0]);
+    fireEvent.click(screen.getAllByText("entityMonitoring.pillar.freshness")[0]);
     await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ pillar: "freshness" }),
+      );
     });
+    expect(screen.getByText("Orders")).toBeTruthy();
   });
 
   it("renders detail page and hides access logs tab without entity:access_manage", async () => {

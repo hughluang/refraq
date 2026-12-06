@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from backend.entity.attribute_type import resolve
-from backend.entity.lifecycle import latest_published_of
+from backend.entity.state import derive_entity_state
 from backend.entity.store import EntityReferenceAttr, get_entity_store
 from backend.entity.table_name import published_attributes
 
@@ -41,9 +41,10 @@ class EntityHeadShape:
 def get_entity_head(entity_id: str) -> EntityHeadShape | None:
     """Return the latest published head, or None when the entity has no head."""
     store = get_entity_store()
-    if store.get_entity(entity_id) is None:
+    entity = store.get_entity(entity_id)
+    if entity is None:
         return None
-    version = latest_published_of(store.list_all_versions(entity_id))
+    version = derive_entity_state(entity, store.list_all_versions(entity_id)).metadata_head
     if version is None:
         return None
     attributes = []

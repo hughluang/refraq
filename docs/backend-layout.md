@@ -217,6 +217,7 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 | `backend.worker.parameters` | `assemble_system_parameters` (composition collects every package's published spec list and occupies seeds), Beat in-code constants, and the reaper interval derived from lost-detection |
 | `backend.worker.api` | Schedule seam policy (`schedule_out` mechanism fields only — no Source / structure shape — cadence / NotFound / locked and undeletable, `ensure_system_schedules`, schedule timezone read `current_schedule_timezone`); not a store re-export |
 | `backend.worker.due` | Due-tick consumption helpers (commitment → mint decision); used by domain Beat tasks |
+| `backend.worker.duties` | System-duty lease runner (`execute_system_duty`) for store-only platform schedules |
 | `backend.worker.schedules` | Store port (`ScheduledTaskRecord`, get/list/upsert; `upsert` / `list` accept an optional SQLAlchemy session so a caller can join an existing transaction) used by the API seam and domain facades |
 | `backend.worker.errors` | Mechanism Scheduled Task errors |
 | `backend.worker.schemas.*` | Scheduled Task response shapes (shared with domain facades) |

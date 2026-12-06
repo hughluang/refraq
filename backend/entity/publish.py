@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
@@ -334,6 +337,16 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         rollback_status(version)
         return _fail(job_id, code, summary)
     drop_entity_projection(entity.id)
+    try:
+        from backend.entity.monitoring.volume import seed_initial_volume_snapshot
+
+        seed_initial_volume_snapshot(entity.id)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "initial volume snapshot seed failed entity_id=%s",
+            entity.id,
+            exc_info=True,
+        )
     if change_log_on_entity_database():
         failed = _apply_pending_policy(job_id, entity, version)
         if failed is not None:

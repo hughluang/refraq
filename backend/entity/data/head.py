@@ -12,7 +12,8 @@ from backend.entity.errors import (
     EntityNotServing,
     EntityPublishing,
 )
-from backend.entity.lifecycle import PUBLISHING, is_deprecated, latest_published_of
+from backend.entity.lifecycle import PUBLISHING, is_deprecated
+from backend.entity.state import derive_entity_state
 from backend.entity.table_name import physical_table_name, table_present
 from backend.entity.records import (
     AttributeRecord,
@@ -53,7 +54,7 @@ def resolve_head(table_name: str, *, for_write: bool) -> HeadTarget:
     publishing = any(item.publish_status == PUBLISHING for item in versions)
     if for_write and publishing:
         raise EntityPublishing()
-    head = latest_published_of(versions)
+    head = derive_entity_state(entity, versions).metadata_head
     if head is None or not table_present(head):
         raise EntityNotServing()
     physical = cast(str, physical_table_name(head, entity.table_name))

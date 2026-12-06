@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 __all__ = [
     "AccessLogRecord",
@@ -23,6 +23,40 @@ __all__ = [
 ]
 
 OUTCOME_OK = "ok"
+AccessSurface = Literal["data_api", "entity_mcp", "channel", "console"]
+WRITE_VERBS = frozenset(
+    {
+        "channel-write",
+        "create",
+        "create-many",
+        "update",
+        "update-where",
+        "upsert",
+        "delete",
+        "delete-where",
+    }
+)
+
+
+def infer_surface(verb: str) -> AccessSurface:
+    if verb == "sql":
+        return "entity_mcp"
+    if verb in {"channel-read", "channel-write"}:
+        return "channel"
+    if verb == "preview":
+        return "console"
+    return "data_api"
+
+
+@dataclass(frozen=True, slots=True)
+class MutationDelta:
+    inserted: int = 0
+    updated: int = 0
+    deleted: int = 0
+
+    @property
+    def mutated_rows(self) -> int:
+        return self.inserted + self.updated + self.deleted
 
 
 @dataclass
@@ -118,6 +152,7 @@ class AccessLogRecord:
     duration_ms: int | None = None
     sql_sha256: str | None = None
     statement_summary: str | None = None
+    surface: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +163,7 @@ class LogVerbOutcomeCount:
     count: int
     row_sum: int
     last_at: datetime | None
+    surface: str = ""
 
 
 @dataclass(frozen=True, slots=True)

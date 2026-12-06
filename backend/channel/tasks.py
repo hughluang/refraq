@@ -31,8 +31,7 @@ from backend.channel.stats import maintain_channel_stats
 from backend.core.time import utc_now
 from backend.jobs.store import TERMINAL, get_job_store, mark_cancelled, mark_failed
 from backend.jobs.supervise import supervise
-from backend.worker.due import consume_due_tick
-from backend.worker.schedules import get_schedule_store
+from backend.worker.duties import execute_system_duty, register_duty_effect
 
 logger = logging.getLogger(__name__)
 
@@ -123,12 +122,13 @@ def purge_expired_run_records() -> int:
     return deleted
 
 
-@shared_task(name=RUN_RECORD_TASK_NAME)
-def purge_run_records() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(RUN_RECORD_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_run_records() -> dict[str, int]:
     return {"deleted": purge_expired_run_records()}
+
+
+@shared_task(name=RUN_RECORD_TASK_NAME)
+def purge_run_records() -> dict[str, object]:
+    return execute_system_duty(RUN_RECORD_SCHEDULE_KEY)
 
 
 def purge_expired_inbound_rejections() -> int:
@@ -137,21 +137,28 @@ def purge_expired_inbound_rejections() -> int:
     return get_inbound_rejection_store().delete_received_before(cutoff)
 
 
-@shared_task(name=REJECTION_TASK_NAME)
-def purge_inbound_rejections() -> dict[str, int]:
-    record = get_schedule_store().get_by_key(REJECTION_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
+def _purge_inbound_rejections() -> dict[str, int]:
     return {"deleted": purge_expired_inbound_rejections()}
 
 
-@shared_task(name=DEDUP_TASK_NAME)
-def purge_inbound_dedup() -> dict[str, int]:
+@shared_task(name=REJECTION_TASK_NAME)
+def purge_inbound_rejections() -> dict[str, object]:
+    return execute_system_duty(REJECTION_SCHEDULE_KEY)
+
+
+def _purge_inbound_dedup() -> dict[str, int]:
     """Delete dedup records whose window has elapsed.
 
     The window is stored on the record. Run-keeping settings do not apply.
     """
-    record = get_schedule_store().get_by_key(DEDUP_SCHEDULE_KEY)
-    if record is not None:
-        consume_due_tick(record.id)
     return {"deleted": get_inbound_dedup_store().delete_expired(utc_now())}
+
+
+@shared_task(name=DEDUP_TASK_NAME)
+def purge_inbound_dedup() -> dict[str, object]:
+    return execute_system_duty(DEDUP_SCHEDULE_KEY)
+
+
+register_duty_effect(RUN_RECORD_SCHEDULE_KEY, _purge_run_records)
+register_duty_effect(REJECTION_SCHEDULE_KEY, _purge_inbound_rejections)
+register_duty_effect(DEDUP_SCHEDULE_KEY, _purge_inbound_dedup)

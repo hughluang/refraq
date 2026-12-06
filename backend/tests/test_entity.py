@@ -80,6 +80,10 @@ def test_create_list_get_and_empty_snapshot(client: TestClient) -> None:
         "table_present": False,
         "latest_job_id": None,
         "latest_job_status": None,
+        "change_log_policy_pending": False,
+        "retry_action": None,
+        "is_serving_head": False,
+        "can_drop_table": False,
     }
 
     listed = client.get("/entities")

@@ -72,6 +72,12 @@ def create_mcp_http_app() -> Starlette:
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         apply_http_runtime()
+        from backend.entity.channel_links import (
+            NullEntityChannelLinks,
+            bind_channel_link_port,
+        )
+
+        bind_channel_link_port(NullEntityChannelLinks())
         bind_call_observers([observe_service_event, observe_call_usage])
         open_entity_reader_pool_when_persistent()
         async with loop_heartbeat():

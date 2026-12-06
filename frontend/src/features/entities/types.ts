@@ -92,6 +92,10 @@ export type Alignment = {
   table_present: boolean;
   latest_job_id: string | null;
   latest_job_status: string | null;
+  change_log_policy_pending?: boolean;
+  retry_action?: "publish" | "retry_change_log_policy" | null;
+  is_serving_head?: boolean;
+  can_drop_table?: boolean;
 };
 
 export type PublishStatus = "unpublished" | "publishing" | "published";

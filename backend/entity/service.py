@@ -49,6 +49,7 @@ from backend.entity.channel_links import (
     read_channel_links,
 )
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
+from backend.entity.state import derive_entity_state
 from backend.entity.lifecycle import (
     PUBLISHED,
     UNPUBLISHED,
@@ -157,14 +158,30 @@ def require_version(entity_id: str, version_id: str) -> EntityVersionRecord:
     return version
 
 
-def alignment_state(version: EntityVersionRecord) -> dict[str, Any]:
-    job_id = version.latest_reconcile_job_id
-    job = get_job_store().get(job_id) if job_id else None
-    return {
-        "table_present": table_present(version),
-        "latest_job_id": version.latest_reconcile_job_id,
-        "latest_job_status": job.status if job is not None else None,
-    }
+def _reconcile_statuses(versions: Sequence[EntityVersionRecord]) -> dict[str, str]:
+    store = get_job_store()
+    statuses: dict[str, str] = {}
+    for version in versions:
+        job_id = version.latest_reconcile_job_id
+        if not job_id or job_id in statuses:
+            continue
+        job = store.get(job_id)
+        if job is not None:
+            statuses[job_id] = job.status
+    return statuses
+
+
+def alignment_state(
+    version: EntityVersionRecord, *, entity: BusinessEntityRecord | None = None
+) -> dict[str, Any]:
+    owner = entity or get_entity_store().get_entity(version.entity_id)
+    if owner is None:
+        raise EntityNotFound()
+    loaded = get_entity_store().list_all_versions(owner.id)
+    row = derive_entity_state(
+        owner, loaded, reconcile_jobs=_reconcile_statuses(loaded)
+    ).alignments[version.id]
+    return row.as_http()
 
 
 def _project_entity(
@@ -191,7 +208,7 @@ def _project_entity(
     if current is not None:
         if see_physical:
             physical = physical_table_name(current, entity.table_name)
-        alignment = alignment_state(current)
+        alignment = alignment_state(current, entity=entity)
     inbound = None
     if include_inbound:
         inbound = _visible_inbound(entity.id, user)
@@ -293,7 +310,7 @@ def _project_version(
         physical_table=(
             physical_table_name(version, entity.table_name) if see_physical else None
         ),
-        alignment=alignment_state(version),
+        alignment=alignment_state(version, entity=entity),
         attribute_names=None if visible_names is None else frozenset(visible_names),
     )
 
@@ -1323,6 +1340,13 @@ def delete_entity(
 ) -> None:
     entity = require_entity(entity_id)
     _assert_never_published(entity_id)
+    from backend.entity.channel_links import guard_entity_disposal
+
+    guard_entity_disposal(
+        entity,
+        get_entity_store().list_all_versions(entity.id),
+        mode="delete",
+    )
     if inbound_references_for(get_entity_store(), entity.id):
         raise EntityReferenced()
 

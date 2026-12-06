@@ -62,6 +62,7 @@ class DatabaseScheduler(Scheduler):
                 continue
             schedule = CommitmentSchedule(record.next_run_at)
             kwargs = dict(record.kwargs_json)
+            kwargs.pop("_duty_failures", None)
             # System rows keep store-only consume (no Job); do not inject due_at.
             if not record.store_only:
                 kwargs["due_at"] = format_instant(

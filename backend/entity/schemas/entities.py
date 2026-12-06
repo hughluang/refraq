@@ -157,6 +157,10 @@ class AlignmentOut(BaseModel):
     table_present: bool
     latest_job_id: str | None = None
     latest_job_status: str | None = None
+    change_log_policy_pending: bool = False
+    retry_action: str | None = None
+    is_serving_head: bool = False
+    can_drop_table: bool = False
 
 
 class CurrentVersionOut(BaseModel):

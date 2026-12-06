@@ -138,6 +138,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "worker.schedules",
             "worker.app",
             "worker.tasks",
+            "worker.duties",
         }
     ),
 }

@@ -5,16 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from backend.admin.user_store import UserRecord
-from backend.core.pagination import PageBounds
 from backend.domains.api import DomainRef, read_domain_refs_batch
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
 from backend.entity.data.discovery import readable_inbound_references
-from backend.entity.data.service import schema_for
-from backend.entity.errors import EntityRequestInvalid
+from backend.entity.data.service import dictionary_codes_for, schema_for
 from backend.entity.store import get_entity_store
 
-_CODE_PAGE = PageBounds(default_limit=50, max_limit=200)
 _ATTRIBUTE_KEYS = (
     "name",
     "display_name",
@@ -54,26 +51,25 @@ def dictionary_codes(
     offset: int | None,
 ) -> dict[str, Any]:
     """Offset Page of one visible dictionary attribute's head-snapshot codes."""
-    schema = schema_for(table_name, {}, user, truncate_codes=False)
-    found = next(
-        (item for item in schema["attributes"] if item["name"] == attribute),
-        None,
-    )
-    if found is None:
-        raise EntityRequestInvalid(f"Attribute '{attribute}' was not found")
-    if found.get("type") != "dictionary":
-        raise EntityRequestInvalid(f"Attribute '{attribute}' is not a dictionary")
-    codes = [_active_code(item) for item in found.get("codes") or []]
-    needle = query_text.casefold() if query_text else ""
-    if needle:
-        codes = [item for item in codes if _matches(item, needle)]
-    lim = _CODE_PAGE.clamp(limit)
-    off = max(0, int(offset or 0))
+    body: dict[str, Any] = {"attribute": attribute}
+    if query_text is not None:
+        body["query_text"] = query_text
+    if limit is None:
+        body["limit"] = 50
+    elif isinstance(limit, bool) or not isinstance(limit, int):
+        body["limit"] = limit
+    else:
+        body["limit"] = max(1, min(200, limit))
+    if offset is None:
+        body["offset"] = 0
+    elif isinstance(offset, bool) or not isinstance(offset, int):
+        body["offset"] = offset
+    else:
+        body["offset"] = max(0, offset)
+    page = dictionary_codes_for(table_name, body, user)
     return {
-        "items": codes[off : off + lim],
-        "total": len(codes),
-        "limit": lim,
-        "offset": off,
+        **page,
+        "items": [_active_code(item) for item in page["items"]],
     }
 
 
@@ -171,9 +167,3 @@ def _inbound(entity_id: str, user: UserRecord) -> list[dict[str, str]]:
         )
     ]
 
-
-def _matches(item: dict[str, Any], needle: str) -> bool:
-    if needle in str(item["code"]).casefold():
-        return True
-    label = item.get("label")
-    return isinstance(label, str) and needle in label.casefold()

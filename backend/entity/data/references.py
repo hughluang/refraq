@@ -67,7 +67,6 @@ def visible_target_titles_for(
 ) -> dict[str, str | None]:
     """Return target ``title_attribute`` per readable target id, hidden-column filtered."""
     store = get_entity_store()
-    access_store = get_access_store()
     titles: dict[str, str | None] = {}
     for attr in target.attributes:
         if attr.type != "reference" or not attr.target_entity_id:
@@ -87,7 +86,7 @@ def visible_target_titles_for(
             )
             continue
         head = load_head(entity.id)
-        revision = access_store.revision(entity.id)
+        revision = get_access_store().revision(entity.id)
         policy = load_policy(head, revision, people=(scope.person,))
         compiled = compile_policy(policy)
         outcome = subject_outcome(
