@@ -2,12 +2,19 @@
 const apiUpstream =
   process.env.REFRAQ_API_UPSTREAM || "http://127.0.0.1:8000";
 
+const extraDevOrigins = (process.env.REFRAQ_DEV_ORIGINS ?? "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
+
 const nextConfig = {
   output: "standalone",
   reactStrictMode: true,
   // Dev HMR is origin-locked; biztest/curl often use 127.0.0.1 while `next dev`
   // prints localhost — allow both so client hydration is not left half-broken.
-  allowedDevOrigins: ["127.0.0.1", "localhost"],
+  // REFRAQ_DEV_ORIGINS adds this machine's LAN address without changing the
+  // default loopback bind.
+  allowedDevOrigins: ["127.0.0.1", "localhost", ...extraDevOrigins],
   experimental: {
     useTypeScriptCli: true,
     // Next 16 turns this on by default. On this machine the dev cache grows
