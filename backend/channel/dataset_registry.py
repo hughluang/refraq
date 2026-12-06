@@ -18,12 +18,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.sql.elements import TextClause
 
 from backend.channel.dataset_storage import DatasetStorage, get_dataset_storage
 from backend.channel.dataset_storage.types import column_metadata_from_specs
 from backend.channel.errors import TemporalTargetIncompatible
-from backend.channel.models import ChannelDatasetRow
+from backend.channel.models import (
+    CHANNEL_DATASET_ACTIVE_PREDICATE_SQL,
+    CHANNEL_DATASET_DROPPED_PREDICATE_SQL,
+    ChannelDatasetRow,
+)
 from backend.channel.parameters import (
     channel_dataset_max_active_count,
     channel_dataset_max_total_gb,
@@ -71,6 +76,17 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 _CAPACITY_STATUSES = frozenset({"loading", "ready"})
+
+
+def _active_status_sql() -> TextClause:
+    """Fresh clause so each statement can inline the partial-index predicate."""
+    return text(CHANNEL_DATASET_ACTIVE_PREDICATE_SQL)
+
+
+def _dropped_status_sql() -> TextClause:
+    return text(CHANNEL_DATASET_DROPPED_PREDICATE_SQL)
+
+
 # pg_total_relation_size is bytes. One gigabyte of the capacity parameter is 2**30 bytes.
 _BYTES_PER_GB = 1024**3
 
@@ -266,6 +282,18 @@ class MemoryDatasetStore:
                 if record.status in _CAPACITY_STATUSES and record.storage_uri is not None
             }
 
+    def delete_dropped_before(self, cutoff: datetime) -> int:
+        """Delete ``dropped`` rows created before ``cutoff``. Returns the count."""
+        with self._lock:
+            stale = [
+                dataset_id
+                for dataset_id, record in self._rows.items()
+                if record.status == "dropped" and record.created_at < cutoff
+            ]
+            for dataset_id in stale:
+                del self._rows[dataset_id]
+            return len(stale)
+
 
 class SqlDatasetStore:
     """Platform-database registry rows."""
@@ -287,7 +315,7 @@ class SqlDatasetStore:
         with session_scope() as session:
             value = session.scalar(
                 select(func.coalesce(func.sum(ChannelDatasetRow.size_bytes), 0)).where(
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES))
+                    _active_status_sql()
                 )
             )
             return int(value)
@@ -297,7 +325,7 @@ class SqlDatasetStore:
             value = session.scalar(
                 select(func.count())
                 .select_from(ChannelDatasetRow)
-                .where(ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)))
+                .where(_active_status_sql())
             )
             return int(value or 0)
 
@@ -317,8 +345,8 @@ class SqlDatasetStore:
             rows = session.scalars(
                 select(ChannelDatasetRow.root_job_id)
                 .where(
+                    _active_status_sql(),
                     ChannelDatasetRow.expires_at.is_(None),
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
                 )
                 .distinct()
             ).all()
@@ -328,8 +356,8 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow).where(
+                    _active_status_sql(),
                     ChannelDatasetRow.expires_at.is_(None),
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
                 )
             ).all()
             return [_from_row(row) for row in rows]
@@ -349,14 +377,15 @@ class SqlDatasetStore:
 
     def page_active(self, *, limit: int, offset: int) -> tuple[list[DatasetRecord], int]:
         """Loading and ready rows, largest first. ``total`` is a count, not a full load."""
-        predicate = ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES))
         with session_scope() as session:
             total = session.scalar(
-                select(func.count()).select_from(ChannelDatasetRow).where(predicate)
+                select(func.count())
+                .select_from(ChannelDatasetRow)
+                .where(_active_status_sql())
             )
             rows = session.scalars(
                 select(ChannelDatasetRow)
-                .where(predicate)
+                .where(_active_status_sql())
                 .order_by(
                     ChannelDatasetRow.size_bytes.desc(),
                     ChannelDatasetRow.created_at.desc(),
@@ -371,9 +400,9 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow).where(
+                    _active_status_sql(),
                     ChannelDatasetRow.expires_at.is_not(None),
                     ChannelDatasetRow.expires_at <= now,
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
                 )
             ).all()
             return [_from_row(row) for row in rows]
@@ -382,7 +411,7 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow.relation).where(
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                    _active_status_sql(),
                     ChannelDatasetRow.relation.is_not(None),
                 )
             ).all()
@@ -392,11 +421,22 @@ class SqlDatasetStore:
         with session_scope() as session:
             rows = session.scalars(
                 select(ChannelDatasetRow.storage_uri).where(
-                    ChannelDatasetRow.status.in_(tuple(_CAPACITY_STATUSES)),
+                    _active_status_sql(),
                     ChannelDatasetRow.storage_uri.is_not(None),
                 )
             ).all()
             return {str(uri) for uri in rows if uri is not None}
+
+    def delete_dropped_before(self, cutoff: datetime) -> int:
+        """Delete ``dropped`` rows created before ``cutoff``. Returns the count."""
+        with session_scope() as session:
+            result = session.execute(
+                delete(ChannelDatasetRow).where(
+                    _dropped_status_sql(),
+                    ChannelDatasetRow.created_at < cutoff,
+                )
+            )
+            return int(result.rowcount or 0)
 
 
 def _to_row(record: DatasetRecord) -> ChannelDatasetRow:

@@ -14,6 +14,8 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    desc,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -374,6 +376,12 @@ class ChannelContainerRoundRow(Base):
     step_totals: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
 
 
+# Shared with SqlDatasetStore so a partial index predicate and its queries
+# cannot drift. Alembic 0120 snapshots the same text.
+CHANNEL_DATASET_ACTIVE_PREDICATE_SQL = "status IN ('loading', 'ready')"
+CHANNEL_DATASET_DROPPED_PREDICATE_SQL = "status = 'dropped'"
+
+
 class ChannelDatasetRow(Base):
     """Registry fact for one run-scoped dataset table.
 
@@ -383,6 +391,26 @@ class ChannelDatasetRow(Base):
     """
 
     __tablename__ = "channel_datasets"
+    __table_args__ = (
+        Index("ix_channel_datasets_job_id", "job_id"),
+        Index(
+            "ix_channel_datasets_active_size",
+            desc("size_bytes"),
+            desc("created_at"),
+            desc("id"),
+            postgresql_where=text(CHANNEL_DATASET_ACTIVE_PREDICATE_SQL),
+        ),
+        Index(
+            "ix_channel_datasets_active_expires_at",
+            "expires_at",
+            postgresql_where=text(CHANNEL_DATASET_ACTIVE_PREDICATE_SQL),
+        ),
+        Index(
+            "ix_channel_datasets_dropped_created_at",
+            "created_at",
+            postgresql_where=text(CHANNEL_DATASET_DROPPED_PREDICATE_SQL),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     job_id: Mapped[str] = mapped_column(String(64), nullable=False)

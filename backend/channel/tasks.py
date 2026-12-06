@@ -11,6 +11,7 @@ from backend.channel.dataset_registry import (
     drop_datasets_for_due_runs,
     drop_expired_datasets,
     drop_orphan_dataset_tables,
+    get_dataset_store,
     seal_dataset_expiry,
     seal_unsealed_terminal_datasets,
 )
@@ -109,6 +110,7 @@ def purge_expired_run_records() -> int:
     tables that are due, and drop tables owned by runs about to be deleted.
     Node executions go with the run. Jobs stay. ``ds_*`` tables with no
     loading or ready registry row are dropped after the run records.
+    ``dropped`` registry rows older than the same retention are deleted last.
     """
     maintain_channel_stats()
     runs = get_run_store()
@@ -119,6 +121,7 @@ def purge_expired_run_records() -> int:
     drop_datasets_for_due_runs(cutoff)
     deleted = runs.delete_expired_terminal_runs(cutoff)
     drop_orphan_dataset_tables()
+    get_dataset_store().delete_dropped_before(cutoff)
     return deleted
 
 
