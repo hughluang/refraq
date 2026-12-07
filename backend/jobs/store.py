@@ -89,6 +89,28 @@ def _dispatch_terminal_observers(
                 "terminal observer failed for %s job %s", record.kind, record.id
             )
 
+
+def _invoke_admission_terminal_hook(
+    record: JobRecord, session: Session | None
+) -> None:
+    """Replenish admission slots when the row is terminal.
+
+    Kind observers run only after this call changes status. This hook also
+    runs when a concurrent writer already terminalized the row, because a
+    lost compare-and-swap must still wake waiting jobs. Replenish is idempotent.
+    """
+    if _admission_terminal_hook is None:
+        return
+    try:
+        _admission_terminal_hook(record, session)
+    except Exception:
+        logger.exception(
+            "admission terminal hook failed for %s job %s",
+            record.kind,
+            record.id,
+        )
+
+
 ERROR_WORKER_LOST = "JOB_WORKER_LOST"
 ERROR_RUNNING_TIMEOUT = "JOB_RUNNING_TIMEOUT"
 UNKNOWN_WORKER_ID = "celery@unknown"
@@ -334,38 +356,38 @@ class MemoryJobStore:
     ) -> JobRecord | None:
         """Atomically terminalize if status is in from_statuses. 0 rows → return current.
 
-        Observers run only when this call changes the status. A passed session is
-        forwarded; there is no SQL transaction to join on the memory adapter.
+        Observers run only when this call changes the status. The admission hook
+        also runs when the row is already terminal, so a lost compare-and-swap
+        still replenishes waiting jobs. Hooks run after the store lock is
+        released. A passed session is forwarded; there is no SQL transaction to
+        join on the memory adapter.
         """
         transitioned: JobRecord | None = None
+        current: JobRecord | None = None
         with self._lock:
             record = self._by_id.get(job_id)
             if record is None:
                 return None
             if record.status not in from_statuses:
-                return record
-            record.status = to_status
-            record.finished_at = utc_now()
-            if to_status == "failed":
-                record.error_code = error_code
-                record.error_summary = error_summary
-            if to_status == "succeeded":
-                record.result = dict(result) if result is not None else None
-            self._by_id[job_id] = record
-            transitioned = record
-        _dispatch_terminal_observers(
-            transitioned, session, isolate_errors=session is None
-        )
-        if _admission_terminal_hook is not None:
-            try:
-                _admission_terminal_hook(transitioned, session)
-            except Exception:
-                logger.exception(
-                    "admission terminal hook failed for %s job %s",
-                    transitioned.kind,
-                    transitioned.id,
-                )
-        return transitioned
+                current = record
+            else:
+                record.status = to_status
+                record.finished_at = utc_now()
+                if to_status == "failed":
+                    record.error_code = error_code
+                    record.error_summary = error_summary
+                if to_status == "succeeded":
+                    record.result = dict(result) if result is not None else None
+                self._by_id[job_id] = record
+                transitioned = record
+        target = transitioned if transitioned is not None else current
+        if transitioned is not None:
+            _dispatch_terminal_observers(
+                transitioned, session, isolate_errors=session is None
+            )
+        if target is not None and target.status in TERMINAL:
+            _invoke_admission_terminal_hook(target, session)
+        return target
 
 
 class SqlJobStore:
@@ -780,22 +802,16 @@ class SqlJobStore:
         row = session.get(JobRow, job_id)
         if row is None:
             return None
-        if changed:
-            session.refresh(row)
+        # Reload even when this UPDATE matched nothing, so a concurrent
+        # terminalization already in the identity map is visible.
+        session.refresh(row)
         record = _row_to_job(row)
         if changed and record.status == to_status:
             _dispatch_terminal_observers(
                 record, session, isolate_errors=isolate_errors
             )
-            if _admission_terminal_hook is not None:
-                try:
-                    _admission_terminal_hook(record, session)
-                except Exception:
-                    logger.exception(
-                        "admission terminal hook failed for %s job %s",
-                        record.kind,
-                        record.id,
-                    )
+        if record.status in TERMINAL:
+            _invoke_admission_terminal_hook(record, session)
         return record
 
 
