@@ -14,11 +14,8 @@ from backend.channel.dataset_registry import (
     DatasetColumnSpec,
     DatasetRegistry,
     SqlDatasetStore,
-    drop_expired_datasets,
-    iter_dataset_record_chunks,
-    read_dataset_page,
+    get_dataset_store,
     reset_dataset_store,
-    seal_dataset_expiry,
 )
 from backend.channel.dataset_storage import (
     get_dataset_storage,
@@ -273,9 +270,9 @@ def test_dataset_buffer_500_appends_single_file_paging_and_compaction(
     assert files_in_run_dir == [ipc_path]
 
     # Keyset paging across the single .arrows file
-    page1 = read_dataset_page(buf, after_ord=0, limit=200)
-    page2 = read_dataset_page(buf, after_ord=200, limit=200)
-    page3 = read_dataset_page(buf, after_ord=400, limit=200)
+    page1 = DatasetRegistry(get_dataset_store()).read_page(buf, after_ord=0, limit=200)
+    page2 = DatasetRegistry(get_dataset_store()).read_page(buf, after_ord=200, limit=200)
+    page3 = DatasetRegistry(get_dataset_store()).read_page(buf, after_ord=400, limit=200)
     all_rows = page1 + page2 + page3
     assert len(all_rows) == 500
     assert [row["_ord"] for row in all_rows] == list(range(1, 501))
@@ -283,7 +280,7 @@ def test_dataset_buffer_500_appends_single_file_paging_and_compaction(
 
     # Sealing the terminal job compacts .arrows -> .parquet
     mark_succeeded(job.id, result={"schema": "channel_run.v1"})
-    seal_dataset_expiry(job.id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job.id)
 
     sealed = SqlDatasetStore().get(buf.id)
     assert sealed is not None
@@ -295,7 +292,7 @@ def test_dataset_buffer_500_appends_single_file_paging_and_compaction(
     assert pq_path.exists()
     assert list(pq_path.parent.iterdir()) == [pq_path]
 
-    sealed_rows = read_dataset_page(sealed, after_ord=0, limit=500)
+    sealed_rows = DatasetRegistry(get_dataset_store()).read_page(sealed, after_ord=0, limit=500)
     assert sealed_rows == all_rows
 
 
@@ -429,12 +426,12 @@ def test_dual_read_and_purge_legacy_pg_unlogged_and_external_parquet(
     store.save(legacy_rec)
 
     # Both are readable through unified helpers
-    assert [r["v"] for r in read_dataset_page(pq_rec, after_ord=0, limit=10)] == [100, 200]
-    assert [r["v"] for r in read_dataset_page(legacy_rec, after_ord=0, limit=10)] == [300, 400]
-    assert [list(c) for c in iter_dataset_record_chunks(pq_rec, chunk_size=100)] == [
+    assert [r["v"] for r in DatasetRegistry(get_dataset_store()).read_page(pq_rec, after_ord=0, limit=10)] == [100, 200]
+    assert [r["v"] for r in DatasetRegistry(get_dataset_store()).read_page(legacy_rec, after_ord=0, limit=10)] == [300, 400]
+    assert [list(c) for c in DatasetRegistry(get_dataset_store()).iter_chunks(pq_rec, chunk_size=100)] == [
         [(1, {"v": 100}), (2, {"v": 200})]
     ]
-    assert [list(c) for c in iter_dataset_record_chunks(legacy_rec, chunk_size=100)] == [
+    assert [list(c) for c in DatasetRegistry(get_dataset_store()).iter_chunks(legacy_rec, chunk_size=100)] == [
         [(1, {"v": 300}), (2, {"v": 400})]
     ]
 
@@ -442,7 +439,7 @@ def test_dual_read_and_purge_legacy_pg_unlogged_and_external_parquet(
     pq_rec.expires_at = now - timedelta(minutes=5)
     store.save(pq_rec)
 
-    drop_expired_datasets(now=now)
+    DatasetRegistry(get_dataset_store()).drop_expired(now)
 
     assert store.get(pq_rec.id).status == "dropped"
     assert store.get(legacy_rec.id).status == "dropped"

@@ -7,14 +7,7 @@ from datetime import timedelta
 
 from celery import shared_task
 
-from backend.channel.dataset_registry import (
-    drop_datasets_for_due_runs,
-    drop_expired_datasets,
-    drop_orphan_dataset_tables,
-    get_dataset_store,
-    seal_dataset_expiry,
-    seal_unsealed_terminal_datasets,
-)
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.inbound_dedup import get_inbound_dedup_store
 from backend.channel.inbound_rejections import get_inbound_rejection_store
 from backend.channel.parameters import (
@@ -35,6 +28,11 @@ from backend.jobs.supervise import supervise
 from backend.worker.duties import execute_system_duty, register_duty_effect
 
 logger = logging.getLogger(__name__)
+
+
+def seal_dataset_expiry(job_id: str) -> None:
+    """Write ``expires_at`` once for datasets owned by ``job_id``."""
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
 
 
 @shared_task(name="backend.channel.tasks.run_job")
@@ -106,23 +104,20 @@ def _release_settled_inbound_dedup(job_id: str, status: object) -> None:
 def purge_expired_run_records() -> int:
     """Delete terminal channel run records older than the retention parameter.
 
-    First seal any still-null dataset whose job is terminal, drop dataset
-    tables that are due, and drop tables owned by runs about to be deleted.
-    Node executions go with the run. Jobs stay. ``ds_*`` tables with no
-    loading or ready registry row are dropped after the run records.
-    ``dropped`` registry rows older than the same retention are deleted last.
+    Dataset retention is one registry call: seal, drop due payloads, drop
+    payloads owned by runs about to be deleted, delete the run records, then
+    drop orphan files and old dropped rows. Node executions go with the run.
+    Jobs stay.
     """
     maintain_channel_stats()
     runs = get_run_store()
-    seal_unsealed_terminal_datasets()
     now = utc_now()
-    drop_expired_datasets(now)
     cutoff = now - timedelta(days=channel_run_record_retention_days())
-    drop_datasets_for_due_runs(cutoff)
-    deleted = runs.delete_expired_terminal_runs(cutoff)
-    drop_orphan_dataset_tables()
-    get_dataset_store().delete_dropped_before(cutoff)
-    return deleted
+    return DatasetRegistry(get_dataset_store()).purge_for_run_retention(
+        now=now,
+        cutoff=cutoff,
+        delete_runs=runs.delete_expired_terminal_runs,
+    )
 
 
 def _purge_run_records() -> dict[str, int]:

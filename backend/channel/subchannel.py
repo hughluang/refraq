@@ -11,10 +11,9 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA
-from backend.channel.dataset_registry import dataset_belongs_to_run, get_dataset_store
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.nodes.spec import SubchannelContract
 from backend.channel.store import ChannelRecord, get_channel_store
-from backend.core.time import utc_now
 
 __all__ = [
     "MAX_SUBCHANNEL_CALL_DEPTH",
@@ -196,7 +195,6 @@ def validate_and_resolve_subchannel_input(
                 }
             )
     resolved: dict[str, Any] = {}
-    now = utc_now()
     for param in params:
         if param.name not in raw_input:
             if param.required:
@@ -232,14 +230,12 @@ def validate_and_resolve_subchannel_input(
             continue
         if param.value_type == "dataset":
             dataset_id = str(value["dataset_id"])
-            record = get_dataset_store().get(dataset_id)
-            reason: str | None = None
-            if record is None or record.status != "ready":
-                reason = "not_found"
-            elif record.expires_at is not None and record.expires_at <= now:
-                reason = "expired"
-            elif not dataset_belongs_to_run(record, run_id):
-                reason = "foreign_run"
+            _record, reason = DatasetRegistry(get_dataset_store()).resolve_available(
+                dataset_id,
+                run_id=run_id,
+                check_lost=False,
+                ownership_first=False,
+            )
             if reason is not None:
                 details.append(
                     {

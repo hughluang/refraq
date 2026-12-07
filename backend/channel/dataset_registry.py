@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.sql.elements import TextClause
 
-from backend.channel.dataset_storage import DatasetStorage, get_dataset_storage
+from backend.channel.dataset_storage import LocalFileDatasetStorage, get_dataset_storage
 from backend.channel.dataset_storage.types import column_metadata_from_specs
 from backend.channel.errors import TemporalTargetIncompatible
 from backend.channel.models import (
@@ -45,13 +45,9 @@ from backend.entity.datasets import (
     append_chunks,
     append_from_dataset,
     column_types,
-    copy_chunks,
-    create_empty_table,
-    create_table_from_query,
     drop_relation,
     iter_dataset_chunks,
     list_dataset_relations,
-    physical_relation,
     read_keyset_page,
     stream_query_rows,
 )
@@ -66,11 +62,8 @@ __all__ = [
     "SqlDatasetStore",
     "dataset_belongs_to_run",
     "get_dataset_store",
-    "iter_dataset_record_chunks",
     "postgres_relation",
-    "read_dataset_page",
     "reset_dataset_store",
-    "seal_dataset_expiry",
 ]
 
 logger = logging.getLogger(__name__)
@@ -503,7 +496,7 @@ class DatasetRegistry:
     def __init__(
         self,
         store: MemoryDatasetStore | SqlDatasetStore,
-        storage: DatasetStorage | None = None,
+        storage: LocalFileDatasetStorage | None = None,
     ) -> None:
         self._store = store
         self._storage = storage if storage is not None else get_dataset_storage()
@@ -517,6 +510,7 @@ class DatasetRegistry:
         query: str,
         prepare: Callable[[Any], None] | None = None,
         params: Sequence[Any] | None = None,
+        timeout_sec: int | None = None,
     ) -> DatasetRecord:
         record = self._begin(
             job_id=job_id, node_id=node_id, seq=seq, storage_kind="parquet"
@@ -532,8 +526,11 @@ class DatasetRegistry:
 
         close_fn: Callable[[], None] | None = None
         try:
+            timeout_ms = (
+                None if timeout_sec is None else max(1, int(timeout_sec)) * 1000
+            )
             raw_columns, chunks, close_fn = stream_query_rows(
-                query, prepare=prepare, params=params
+                query, prepare=prepare, params=params, timeout_ms=timeout_ms
             )
             columns = [_declared_format_column(col) for col in raw_columns]
             row_count, size = storage.write_chunks(
@@ -588,13 +585,92 @@ class DatasetRegistry:
         record = self._require(dataset_id)
         if record.row_count <= 0:
             return False
-        if record.storage_kind == "pg_unlogged":
-            if not record.relation:
-                return True
-            return not any_row_exists(record.relation)
+        relation = postgres_relation(record)
+        if relation is not None:
+            return not any_row_exists(relation)
         if not record.storage_uri:
             return True
         return not self._storage.any_row_exists(record.storage_uri)
+
+    def resolve_available(
+        self,
+        dataset_id: str,
+        *,
+        run_id: str,
+        check_lost: bool = True,
+        dropped_is_expired: bool = False,
+        ownership_first: bool = True,
+    ) -> tuple[DatasetRecord | None, str | None]:
+        """Return a ready dataset for ``run_id``, or ``(None, reason)``.
+
+        The default order is ownership, then expiry, then status, then a lost
+        payload. ``ownership_first`` false checks status, then expiry, then
+        ownership, which is how a sub-channel input reports the same row.
+        ``dropped_is_expired`` reports a dropped row as expired. Batch Read
+        does that. Other readers report it as not found.
+        """
+        record = self._store.get(dataset_id)
+        if not ownership_first:
+            if record is None or record.status != "ready":
+                return None, "not_found"
+            if record.expires_at is not None and record.expires_at <= utc_now():
+                return None, "expired"
+            if not dataset_belongs_to_run(record, run_id):
+                return None, "foreign_run"
+            if check_lost and self.is_lost(dataset_id):
+                return None, "lost"
+            return record, None
+        if record is None:
+            return None, "not_found"
+        if not dataset_belongs_to_run(record, run_id):
+            return None, "foreign_run"
+        if dropped_is_expired and record.status == "dropped":
+            return None, "expired"
+        if record.expires_at is not None and record.expires_at <= utc_now():
+            return None, "expired"
+        if record.status != "ready":
+            return None, "not_found"
+        if check_lost and self.is_lost(dataset_id):
+            return None, "lost"
+        return record, None
+
+    def read_page(
+        self, record: DatasetRecord, *, after_ord: int, limit: int
+    ) -> list[dict[str, Any]]:
+        """Read a keyset page from a legacy table or an external file."""
+        relation = postgres_relation(record)
+        if relation is not None:
+            return read_keyset_page(relation, after_ord=after_ord, limit=limit)
+        if not record.storage_uri:
+            return []
+        return self._storage.read_page(
+            record.storage_uri,
+            record.columns,
+            after_ord=after_ord,
+            limit=limit,
+        )
+
+    def iter_chunks(
+        self,
+        record: DatasetRecord,
+        *,
+        chunk_size: int,
+        timeout_ms: int | None = None,
+    ) -> Iterator[list[tuple[int, dict[str, Any]]]]:
+        """Stream chunks in ``_ord`` order from a legacy table or an external file."""
+        relation = postgres_relation(record)
+        if relation is not None:
+            yield from iter_dataset_chunks(
+                relation, chunk_size=chunk_size, timeout_ms=timeout_ms
+            )
+            return
+        if not record.storage_uri:
+            return
+        yield from self._storage.iter_chunks(
+            record.storage_uri,
+            record.columns,
+            chunk_size=chunk_size,
+        )
 
     def get_or_create_empty_buffer(
         self,
@@ -648,11 +724,13 @@ class DatasetRegistry:
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
 
-        if target.storage_kind == "pg_unlogged" and target.relation and source.relation:
+        target_relation = postgres_relation(target)
+        source_relation = postgres_relation(source)
+        if target_relation is not None and source_relation is not None:
             try:
                 row_count, size = append_from_dataset(
-                    target.relation,
-                    source.relation,
+                    target_relation,
+                    source_relation,
                     on_size=on_size,
                 )
             except Exception:
@@ -673,7 +751,7 @@ class DatasetRegistry:
         assert target.storage_uri is not None
 
         def _source_chunks() -> Iterator[list[tuple[Any, ...]]]:
-            for page in iter_dataset_record_chunks(source, chunk_size=5000):
+            for page in self.iter_chunks(source, chunk_size=5000):
                 yield [
                     tuple(row_dict.get(name) for name in col_names)
                     for _ord, row_dict in page
@@ -719,10 +797,11 @@ class DatasetRegistry:
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
 
-        if target.storage_kind == "pg_unlogged" and target.relation:
+        target_relation = postgres_relation(target)
+        if target_relation is not None:
             try:
                 row_count, size = append_chunks(
-                    target.relation,
+                    target_relation,
                     [_pg_column(column) for column in columns],
                     _reject_temporal_values(columns, chunks),
                     on_chunk_size=on_chunk,
@@ -730,7 +809,7 @@ class DatasetRegistry:
                 stored_columns = (
                     target.columns
                     if target.columns
-                    else _with_normalized_types(column_types(target.relation), columns)
+                    else _with_normalized_types(column_types(target_relation), columns)
                 )
             except Exception:
                 target.size_bytes = prior_size
@@ -774,11 +853,7 @@ class DatasetRegistry:
         run = get_run_store().get_run(job_id)
         root_job_id = run.root_job_id if run is not None else job_id
         now = utc_now()
-        relation: str | None = None
-        storage_uri: str | None = None
-        if storage_kind == "pg_unlogged":
-            relation = physical_relation(dataset_id)
-        elif storage_kind == "arrow_ipc":
+        if storage_kind == "arrow_ipc":
             storage_uri = self._storage.buffer_uri(
                 created_at=now,
                 root_job_id=root_job_id,
@@ -796,7 +871,7 @@ class DatasetRegistry:
             root_job_id=root_job_id,
             node_id=node_id,
             seq=seq,
-            relation=relation,
+            relation=None,
             storage_kind=storage_kind,
             storage_uri=storage_uri,
             columns=[],
@@ -809,14 +884,31 @@ class DatasetRegistry:
         self._store.save(record)
         return record
 
-    def _drop_failed(self, record: DatasetRecord) -> None:
-        if record.storage_kind == "pg_unlogged":
-            if record.relation:
-                drop_relation(record.relation)
-        elif record.storage_uri:
+    def _delete_payload(self, record: DatasetRecord) -> None:
+        relation = postgres_relation(record)
+        if relation is not None:
+            drop_relation(relation)
+            return
+        if record.storage_uri:
             self._storage.delete(record.storage_uri)
+
+    def _drop_failed(self, record: DatasetRecord) -> None:
+        self._delete_payload(record)
         record.status = "dropped"
         self._store.save(record)
+
+    def _mark_dropped(self, record: DatasetRecord) -> None:
+        """Mark the row dropped, then delete the payload.
+
+        The registry row moves first so a failed delete can be retried from
+        the dropped row instead of leaving a ready claim on a missing file.
+        """
+        record.status = "dropped"
+        self._store.save(record)
+        try:
+            self._delete_payload(record)
+        except Exception:
+            logger.exception("dataset drop failed id=%s", record.id)
 
     def _ready(
         self,
@@ -844,6 +936,181 @@ class DatasetRegistry:
         if record is None:
             raise KeyError(dataset_id)
         return record
+
+    def seal_expiry(self, job_id: str) -> None:
+        """Write ``expires_at`` once, anchored on the root job's ``finished_at``.
+
+        A succeeded run whose target is not ``draft`` uses success retention hours.
+        Zero hours is due at ``finished_at``. Every other terminal run, including
+        every draft, uses retention days. An existing timestamp is left alone.
+        A non-terminal job, or a child sub-run whose root is separate, is left null.
+        """
+        run = get_run_store().get_run(job_id)
+        if run is not None and run.root_job_id != job_id:
+            return
+        job = get_job_store().get(job_id)
+        if job is None or job.status not in TERMINAL or job.finished_at is None:
+            return
+        target = run.target if run is not None else None
+        expires_at = _expiry_for_job(job.status, target, job.finished_at)
+        self._store.seal_null_expiry(job_id, expires_at)
+        self._compact_arrow_ipc(job_id)
+        _evict_buffer_ids(self._touched_job_ids([job_id]))
+
+    def _compact_arrow_ipc(self, root_job_id: str) -> None:
+        """Compact finished Arrow IPC buffers under ``root_job_id`` into Parquet.
+
+        The registry row is updated before the old buffer file is deleted.
+        """
+        for record in self._store.list_for_jobs([root_job_id]):
+            if record.status != "ready" or record.storage_kind != "arrow_ipc":
+                continue
+            if record.row_count <= 0 or not record.storage_uri:
+                continue
+            old_uri = record.storage_uri
+            try:
+                new_uri, new_size = self._storage.compact(old_uri)
+            except Exception:
+                logger.exception("arrow_ipc compaction failed id=%s", record.id)
+                continue
+            record.storage_kind = "parquet"
+            record.storage_uri = new_uri
+            record.size_bytes = new_size
+            try:
+                self._store.save(record)
+            except Exception:
+                logger.exception(
+                    "arrow_ipc compaction registry save failed id=%s", record.id
+                )
+                continue
+            try:
+                self._storage.delete(old_uri)
+            except Exception:
+                logger.warning(
+                    "arrow ipc delete after compact failed id=%s",
+                    record.id,
+                    exc_info=True,
+                )
+
+    def seal_unsealed_terminal(self) -> None:
+        """Seal any still-null active row whose job is terminal or deleted."""
+        for job_id in self._store.unsealed_job_ids():
+            self.seal_expiry(job_id)
+        jobs = get_job_store()
+        runs = get_run_store()
+        for record in self._store.list_unsealed_active():
+            if record.root_job_id and jobs.get(record.root_job_id) is not None:
+                continue
+            child_job = jobs.get(record.job_id)
+            if child_job is not None:
+                if child_job.status in TERMINAL and child_job.finished_at is not None:
+                    child_run = runs.get_run(record.job_id)
+                    target = child_run.target if child_run is not None else None
+                    record.expires_at = _expiry_for_job(
+                        child_job.status, target, child_job.finished_at
+                    )
+                    self._store.save(record)
+                continue
+            record.expires_at = record.created_at + timedelta(
+                days=channel_dataset_retention_days()
+            )
+            self._store.save(record)
+
+    def drop_expired(self, now: datetime) -> None:
+        """Drop payloads whose ``expires_at`` is due.
+
+        A ``loading`` row stays while its job exists and is not terminal.
+        """
+        jobs = get_job_store()
+        for record in self._store.list_expired(now):
+            if record.status == "loading":
+                job = jobs.get(record.job_id)
+                if job is not None and job.status not in TERMINAL:
+                    continue
+            self._mark_dropped(record)
+
+    def drop_orphans(self, *, now: datetime | None = None) -> None:
+        """Drop ``ds_*`` tables and files with no loading or ready registry row."""
+        protected_relations = self._store.active_relations()
+        for relation in list_dataset_relations():
+            if relation in protected_relations:
+                continue
+            try:
+                drop_relation(relation)
+            except Exception:
+                logger.exception("orphan dataset drop failed relation=%s", relation)
+        moment = utc_now() if now is None else now
+        grace_before = moment - timedelta(hours=1)
+        protected_uris = self._store.active_uris()
+        for uri in self._storage.list_orphan_uris(protected_uris, grace_before=grace_before):
+            try:
+                self._storage.delete(uri)
+            except Exception:
+                logger.exception("orphan dataset file delete failed uri=%s", uri)
+
+    def drop_for_due_runs(self, cutoff: datetime) -> None:
+        """Drop payloads for runs the retention purge is about to delete."""
+        due = set(get_run_store().job_ids_due(cutoff))
+        if not due:
+            return
+        for record in self._store.list_for_jobs(tuple(due)):
+            if record.status not in _CAPACITY_STATUSES:
+                continue
+            self._mark_dropped(record)
+
+    def drop_for_jobs(self, job_ids: Sequence[str]) -> None:
+        """Drop payloads for runs the keeper is about to delete.
+
+        A child sub-run does not drop datasets while its root run still owns the
+        call tree. When a root run is discarded, datasets of already-deleted child
+        runs under that root go with it, while datasets of kept child runs remain
+        to be sealed at root completion.
+        """
+        runs = get_run_store()
+        roots: list[str] = []
+        for job_id in job_ids:
+            run = runs.get_run(job_id)
+            if run is not None and run.root_job_id != job_id:
+                continue
+            roots.append(job_id)
+        if not roots:
+            return
+        root_set = set(roots)
+        for record in self._store.list_for_jobs(roots):
+            if record.status not in _CAPACITY_STATUSES:
+                continue
+            if record.job_id in root_set or runs.get_run(record.job_id) is None:
+                self._mark_dropped(record)
+        _evict_buffer_ids(self._touched_job_ids(roots))
+
+    def purge_for_run_retention(
+        self,
+        *,
+        now: datetime,
+        cutoff: datetime,
+        delete_runs: Callable[[datetime], int],
+    ) -> int:
+        """Seal, drop due payloads, delete run rows, then drop leftovers.
+
+        ``delete_runs`` removes terminal run records older than ``cutoff`` and
+        returns how many it deleted. Dataset rows marked dropped are removed
+        after that, using the same cutoff.
+        """
+        self.seal_unsealed_terminal()
+        self.drop_expired(now)
+        self.drop_for_due_runs(cutoff)
+        deleted = delete_runs(cutoff)
+        self.drop_orphans(now=now)
+        self._store.delete_dropped_before(cutoff)
+        return int(deleted)
+
+    def _touched_job_ids(self, job_ids: Sequence[str]) -> set[str]:
+        found = set(job_ids)
+        for record in self._store.list_for_jobs(tuple(job_ids)):
+            found.add(record.job_id)
+            if record.root_job_id:
+                found.add(record.root_job_id)
+        return found
 
 
 def _declared_format_column(column: dict[str, str]) -> dict[str, Any]:
@@ -928,219 +1195,6 @@ def _expiry_for_job(status: str, target: str | None, finished_at: datetime) -> d
     return finished_at + timedelta(days=channel_dataset_retention_days())
 
 
-def seal_dataset_expiry(job_id: str) -> None:
-    """Write ``expires_at`` once, anchored on the root job's ``finished_at``.
-
-    A succeeded run whose target is not ``draft`` uses success retention hours.
-    Zero hours is due at ``finished_at``. Every other terminal run, including
-    every draft, uses retention days. An existing timestamp is left alone.
-    A non-terminal job, or a child sub-run whose root is separate, is left null.
-    """
-    run = get_run_store().get_run(job_id)
-    if run is not None and run.root_job_id != job_id:
-        return
-    job = get_job_store().get(job_id)
-    if job is None or job.status not in TERMINAL or job.finished_at is None:
-        return
-    target = run.target if run is not None else None
-    expires_at = _expiry_for_job(job.status, target, job.finished_at)
-    store = get_dataset_store()
-    store.seal_null_expiry(job_id, expires_at)
-    _compact_arrow_ipc_for_root(store, job_id)
-    _evict_buffer_ids(_job_ids_touching([job_id]))
-
-
-def _compact_arrow_ipc_for_root(
-    store: MemoryDatasetStore | SqlDatasetStore, root_job_id: str
-) -> None:
-    """Compact finished Arrow IPC buffers under ``root_job_id`` into Parquet.
-
-    The registry row is updated before the old buffer file is deleted.
-    """
-    storage = get_dataset_storage()
-    for record in store.list_for_jobs([root_job_id]):
-        if record.status != "ready" or record.storage_kind != "arrow_ipc":
-            continue
-        if record.row_count <= 0 or not record.storage_uri:
-            continue
-        old_uri = record.storage_uri
-        try:
-            new_uri, new_size = storage.compact(old_uri)
-        except Exception:
-            logger.exception("arrow_ipc compaction failed id=%s", record.id)
-            continue
-        record.storage_kind = "parquet"
-        record.storage_uri = new_uri
-        record.size_bytes = new_size
-        try:
-            store.save(record)
-        except Exception:
-            logger.exception("arrow_ipc compaction registry save failed id=%s", record.id)
-            continue
-        try:
-            storage.delete(old_uri)
-        except Exception:
-            logger.warning(
-                "arrow ipc delete after compact failed id=%s", record.id, exc_info=True
-            )
-
-
-def seal_unsealed_terminal_datasets() -> None:
-    """Safety net: seal any still-null active row whose job is terminal or deleted."""
-    store = get_dataset_store()
-    for job_id in store.unsealed_job_ids():
-        seal_dataset_expiry(job_id)
-    jobs = get_job_store()
-    runs = get_run_store()
-    for record in store.list_unsealed_active():
-        if record.root_job_id and jobs.get(record.root_job_id) is not None:
-            continue
-        child_job = jobs.get(record.job_id)
-        if child_job is not None:
-            if child_job.status in TERMINAL and child_job.finished_at is not None:
-                child_run = runs.get_run(record.job_id)
-                target = child_run.target if child_run is not None else None
-                record.expires_at = _expiry_for_job(
-                    child_job.status, target, child_job.finished_at
-                )
-                store.save(record)
-            continue
-        record.expires_at = record.created_at + timedelta(
-            days=channel_dataset_retention_days()
-        )
-        store.save(record)
-
-
-def drop_expired_datasets(now: datetime) -> None:
-    """Drop tables whose ``expires_at`` is due.
-
-    A ``loading`` row stays while its job exists and is not terminal.
-    """
-    jobs = get_job_store()
-    for record in get_dataset_store().list_expired(now):
-        if record.status == "loading":
-            job = jobs.get(record.job_id)
-            if job is not None and job.status not in TERMINAL:
-                continue
-        _drop_and_mark(record)
-
-
-def read_dataset_page(
-    record: DatasetRecord, *, after_ord: int, limit: int
-) -> list[dict[str, Any]]:
-    """Read a keyset page from either legacy PG UNLOGGED or external storage."""
-    if record.storage_kind == "pg_unlogged":
-        if not record.relation:
-            return []
-        return read_keyset_page(record.relation, after_ord=after_ord, limit=limit)
-    if not record.storage_uri:
-        return []
-    return get_dataset_storage().read_page(
-        record.storage_uri,
-        record.columns,
-        after_ord=after_ord,
-        limit=limit,
-    )
-
-
-def iter_dataset_record_chunks(
-    record: DatasetRecord,
-    *,
-    chunk_size: int,
-    timeout_ms: int | None = None,
-) -> Iterator[list[tuple[int, dict[str, Any]]]]:
-    """Stream chunks in ``_ord`` order from either legacy PG or external storage."""
-    if record.storage_kind == "pg_unlogged":
-        if not record.relation:
-            return
-        yield from iter_dataset_chunks(
-            record.relation, chunk_size=chunk_size, timeout_ms=timeout_ms
-        )
-        return
-    if not record.storage_uri:
-        return
-    yield from get_dataset_storage().iter_chunks(
-        record.storage_uri,
-        record.columns,
-        chunk_size=chunk_size,
-    )
-
-
-def drop_orphan_dataset_tables() -> None:
-    """Drop ``ds_*`` tables and external files that have no loading or ready registry row."""
-    store = get_dataset_store()
-    protected_relations = store.active_relations()
-    for relation in list_dataset_relations():
-        if relation in protected_relations:
-            continue
-        try:
-            drop_relation(relation)
-        except Exception:
-            logger.exception("orphan dataset drop failed relation=%s", relation)
-
-    storage = get_dataset_storage()
-    protected_uris = store.active_uris()
-    grace_before = utc_now() - timedelta(hours=1)
-    for uri in storage.list_orphan_uris(protected_uris, grace_before=grace_before):
-        try:
-            storage.delete(uri)
-        except Exception:
-            logger.exception("orphan dataset file delete failed uri=%s", uri)
-
-
-def drop_datasets_for_due_runs(cutoff: datetime) -> None:
-    """Drop physical tables for runs the retention purge is about to delete."""
-    due = set(get_run_store().job_ids_due(cutoff))
-    if not due:
-        return
-    for record in get_dataset_store().list_for_jobs(tuple(due)):
-        if record.status not in _CAPACITY_STATUSES:
-            continue
-        _drop_and_mark(record)
-
-
-def drop_datasets_for_jobs(job_ids: Sequence[str]) -> None:
-    """Drop physical tables for runs the keeper is about to delete.
-
-    A child sub-run does not drop datasets while its root run still owns the
-    call tree. When a root run is discarded, datasets of already-deleted child
-    runs under that root go with it, while datasets of kept child runs remain
-    to be sealed at root completion.
-    """
-    runs = get_run_store()
-    roots: list[str] = []
-    for job_id in job_ids:
-        run = runs.get_run(job_id)
-        if run is not None and run.root_job_id != job_id:
-            continue
-        roots.append(job_id)
-    if not roots:
-        return
-    root_set = set(roots)
-    for record in get_dataset_store().list_for_jobs(roots):
-        if record.status not in _CAPACITY_STATUSES:
-            continue
-        if record.job_id in root_set or runs.get_run(record.job_id) is None:
-            _drop_and_mark(record)
-    _evict_buffer_ids(_job_ids_touching(roots))
-
-
-def _drop_and_mark(record: DatasetRecord) -> None:
-    kind = record.storage_kind
-    relation = record.relation
-    uri = record.storage_uri
-    record.status = "dropped"
-    get_dataset_store().save(record)
-    try:
-        if kind == "pg_unlogged":
-            if relation:
-                drop_relation(relation)
-        elif uri:
-            get_dataset_storage().delete(uri)
-    except Exception:
-        logger.exception("dataset drop failed id=%s", record.id)
-
-
 _memory_datasets: MemoryDatasetStore | None = None
 _dataset_lock = threading.Lock()
 _buffer_ids: dict[tuple[str, str], str] = {}
@@ -1155,15 +1209,6 @@ def _get_buffer_id(job_id: str, name: str) -> str | None:
 def _set_buffer_id(job_id: str, name: str, dataset_id: str) -> None:
     with _buffer_lock:
         _buffer_ids[(job_id, name)] = dataset_id
-
-
-def _job_ids_touching(job_ids: Sequence[str]) -> set[str]:
-    found = set(job_ids)
-    for record in get_dataset_store().list_for_jobs(tuple(job_ids)):
-        found.add(record.job_id)
-        if record.root_job_id:
-            found.add(record.root_job_id)
-    return found
 
 
 def _evict_buffer_ids(job_ids: Iterable[str]) -> None:

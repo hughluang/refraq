@@ -266,10 +266,10 @@ def test_create_from_query_stops_at_capacity_before_a_table(
         lambda: 1,
     )
 
-    def forbid(relation: str, query: str) -> tuple[int, int]:
-        raise AssertionError(f"table create {relation} {query}")
+    def forbid(*_args, **_kwargs) -> tuple[int, int]:
+        raise AssertionError("streamed query")
 
-    monkeypatch.setattr("backend.channel.dataset_registry.create_table_from_query", forbid)
+    monkeypatch.setattr("backend.channel.dataset_registry.stream_query_rows", forbid)
     store = MemoryDatasetStore()
     store.save(_record("dplanted", status="ready", size_bytes=1024**3))
     registry = DatasetRegistry(store)
@@ -342,7 +342,6 @@ def test_ctas_round_trip_stores_rows_without_rls(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
     from pathlib import Path
-    from backend.channel.dataset_registry import read_dataset_page
     from backend.channel.dataset_storage import parse_storage_uri
 
     registry, _store = dataset_registry
@@ -388,7 +387,7 @@ def test_ctas_round_trip_stores_rows_without_rls(
         },
     ]
     assert "relation" not in reference
-    page = read_dataset_page(record, after_ord=0, limit=10)
+    page = registry.read_page(record, after_ord=0, limit=10)
     assert {(row["n"], row["label"]) for row in page} == {(1, "a"), (2, "b")}
     assert registry.is_lost(record.id) is False
     assert _dataset_table_exists() is False
@@ -398,8 +397,6 @@ def test_ctas_round_trip_stores_rows_without_rls(
 def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
-    from backend.channel.dataset_registry import read_dataset_page
-
     registry, _store = dataset_registry
     commented = registry.create_from_query(
         job_id="job_1",
@@ -409,7 +406,7 @@ def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
     )
     assert commented.status == "ready"
     assert commented.row_count == 1
-    assert read_dataset_page(commented, after_ord=0, limit=5)[0]["n"] == 1
+    assert registry.read_page(commented, after_ord=0, limit=5)[0]["n"] == 1
     doubled = registry.create_from_query(
         job_id="job_1",
         node_id="node_1",
@@ -417,15 +414,13 @@ def test_ctas_embeds_a_trailing_comment_and_extra_semicolons(
         query="SELECT 2 AS n;;",
     )
     assert doubled.row_count == 1
-    assert read_dataset_page(doubled, after_ord=0, limit=5)[0]["n"] == 2
+    assert registry.read_page(doubled, after_ord=0, limit=5)[0]["n"] == 2
 
 
 @pytest.mark.integration
 def test_keyset_page_continues_after_ord(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
-    from backend.channel.dataset_registry import read_dataset_page
-
     registry, _store = dataset_registry
     record = registry.create_from_query(
         job_id="job_1",
@@ -433,10 +428,10 @@ def test_keyset_page_continues_after_ord(
         seq=1,
         query="SELECT * FROM (VALUES (10), (20), (30)) AS t(n)",
     )
-    first = read_dataset_page(record, after_ord=0, limit=2)
+    first = registry.read_page(record, after_ord=0, limit=2)
     assert len(first) == 2
     assert first[0]["_ord"] < first[1]["_ord"]
-    second = read_dataset_page(record, after_ord=first[-1]["_ord"], limit=2)
+    second = registry.read_page(record, after_ord=first[-1]["_ord"], limit=2)
     assert [row["_ord"] for row in second] == [first[-1]["_ord"] + 1]
     assert {row["n"] for row in first + second} == {10, 20, 30}
 
@@ -563,12 +558,10 @@ def test_chunked_copy_round_trip_uses_normalized_types(
             "nullable": None,
         },
     ]
-    from backend.channel.dataset_registry import read_dataset_page
-
-    first = read_dataset_page(record, after_ord=0, limit=2)
+    first = registry.read_page(record, after_ord=0, limit=2)
     assert [row["_ord"] for row in first] == [1, 2]
     assert [row["n"] for row in first] == [1, 2]
-    second = read_dataset_page(record, after_ord=2, limit=2)
+    second = registry.read_page(record, after_ord=2, limit=2)
     assert [(row["_ord"], row["n"], row["label"]) for row in second] == [(3, 3, "c")]
     assert second[0]["amount"] == Decimal("3.25")
     assert registry.is_lost(record.id) is False
@@ -764,8 +757,6 @@ def sql_dataset_registry(monkeypatch: pytest.MonkeyPatch):
 def test_sql_registry_persists_a_ready_dataset_and_ignores_dropped_bytes(
     sql_dataset_registry: tuple[DatasetRegistry, SqlDatasetStore],
 ) -> None:
-    from backend.channel.dataset_registry import read_dataset_page
-
     registry, store = sql_dataset_registry
     store.save(_record("ddroppedsql", status="dropped", size_bytes=50_000))
     assert store.used_bytes() == 0
@@ -787,7 +778,7 @@ def test_sql_registry_persists_a_ready_dataset_and_ignores_dropped_bytes(
     assert loaded.size_bytes == record.size_bytes
     assert loaded.storage_uri == record.storage_uri
     assert store.used_bytes() == record.size_bytes
-    page = read_dataset_page(record, after_ord=0, limit=10)
+    page = registry.read_page(record, after_ord=0, limit=10)
     assert {(row["n"], row["label"]) for row in page} == {(1, "a"), (2, "b")}
 
 
@@ -796,7 +787,6 @@ def test_buffer_appends_assign_contiguous_ord_blocks(
     dataset_registry: tuple[DatasetRegistry, MemoryDatasetStore],
 ) -> None:
     from pathlib import Path
-    from backend.channel.dataset_registry import read_dataset_page
     from backend.channel.dataset_storage import parse_storage_uri
 
     registry, _store = dataset_registry
@@ -841,7 +831,7 @@ def test_buffer_appends_assign_contiguous_ord_blocks(
     assert buf.storage_uri is not None
     assert Path(parse_storage_uri(buf.storage_uri)[1]).exists()
 
-    rows = read_dataset_page(buf, after_ord=0, limit=10)
+    rows = registry.read_page(buf, after_ord=0, limit=10)
     assert [(row["_ord"], row["sku"], row["qty"]) for row in rows] == [
         (1, "A", 1),
         (2, "B", 2),

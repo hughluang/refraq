@@ -1714,10 +1714,10 @@ def test_review_regressions_supervised_claim_order_cancel_contract_and_reaper(
     t_call = next(x for x in t_execs if x["node_id"] == "nd_call")
     assert t_call["error_detail"]["error_code"] == "CHANNEL_RUN_TIMEOUT"
 
-    # 8. drop_datasets_for_due_runs drops unkept child datasets anchored to root_job_id;
+    # 8. drop_for_due_runs drops unkept child datasets anchored to root_job_id;
     #    run list omits caller/return_value while run detail includes them.
     from datetime import timedelta
-    from backend.channel.dataset_registry import DatasetRecord, drop_datasets_for_due_runs, get_dataset_store
+    from backend.channel.dataset_registry import DatasetRecord, DatasetRegistry, get_dataset_store
 
     due_root = create_queued_job(kind="channel_run", trigger_kind="user", input={})
     mark_failed(due_root.id, error_code="CHANNEL_NODE_FAILED", error_summary="boom")
@@ -1754,7 +1754,7 @@ def test_review_regressions_supervised_claim_order_cancel_contract_and_reaper(
             created_at=old_time,
         )
     )
-    drop_datasets_for_due_runs(now - timedelta(days=1))
+    DatasetRegistry(get_dataset_store()).drop_for_due_runs(now - timedelta(days=1))
     ds_after = get_dataset_store().get("ds_orphan_child_due")
     assert ds_after is not None and ds_after.status == "dropped"
 

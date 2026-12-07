@@ -778,7 +778,13 @@ def test_batch_round_stores_clipped_rows_and_the_body_reads_every_row(
         return [{"_ord": index + 1, "n": index} for index in range(120)]
 
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_dataset_page", page)
+    monkeypatch.setattr(
+        batch_read.DatasetRegistry,
+        "read_page",
+        lambda self, record, *, after_ord, limit: page(
+            record, after_ord=after_ord, limit=limit
+        ),
+    )
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
         lambda relation: True,

@@ -2521,12 +2521,10 @@ def test_capacity_returns_unclamped_overshoot_and_leaves_rows(
     assert dropped.status == "dropped"
     assert dropped.size_bytes == 3
 
-    def forbid(relation: str, query: str) -> tuple[int, int]:
-        raise AssertionError(f"table create {relation} {query}")
+    def forbid(*_args, **_kwargs) -> tuple[int, int]:
+        raise AssertionError("streamed query")
 
-    monkeypatch.setattr(
-        "backend.channel.dataset_registry.create_table_from_query", forbid
-    )
+    monkeypatch.setattr("backend.channel.dataset_registry.stream_query_rows", forbid)
     with pytest.raises(DatasetQuotaExceeded) as caught:
         DatasetRegistry(store).create_from_query(
             job_id="job_1",

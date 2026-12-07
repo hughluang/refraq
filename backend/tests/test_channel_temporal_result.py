@@ -445,9 +445,9 @@ def _plant(monkeypatch: pytest.MonkeyPatch, *, columns: list[dict], page: list[d
     )
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
     monkeypatch.setattr(
-        batch_read,
-        "read_dataset_page",
-        lambda record, *, after_ord, limit: page,
+        batch_read.DatasetRegistry,
+        "read_page",
+        lambda self, record, *, after_ord, limit: page,
     )
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
@@ -489,9 +489,9 @@ def _plant_rows(
     store.save(replace(record, job_id=job.id))
     monkeypatch.setattr(runs, "get_dataset_store", lambda: store)
     monkeypatch.setattr(
-        runs,
-        "read_dataset_page",
-        lambda record, *, after_ord, limit: page,
+        runs.DatasetRegistry,
+        "read_page",
+        lambda self, record, *, after_ord, limit: page,
     )
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",

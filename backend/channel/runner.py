@@ -10,7 +10,7 @@ from typing import Any
 
 from backend.admin.user_store import get_user_store
 from backend.channel import channel_run
-from backend.channel.dataset_registry import seal_dataset_expiry
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.locks import ChannelRunLock, try_acquire_channel_run_lock
 from backend.channel.nodes.spec import NodeResult
 from backend.channel import recovery
@@ -57,7 +57,7 @@ def run_channel_job(job_id: str) -> dict[str, str]:
     run = store.get_run(job_id)
     if run is None:
         mark_cancelled(job_id)
-        seal_dataset_expiry(job_id)
+        DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
         return {"status": "cancelled"}
     channel = get_channel_store().get(run.channel_id)
     if channel is None:
@@ -104,7 +104,7 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                 "outcome": "skipped",
             }
             done = mark_succeeded(job_id, result=result)
-            seal_dataset_expiry(job_id)
+            DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
             if done is not None and done.status == "succeeded":
                 recovery.settle_success(run)
             return {"status": done.status if done is not None else "missing"}
@@ -143,7 +143,7 @@ def run_channel_job(job_id: str) -> dict[str, str]:
         except SandboxFailed as exc:
             code, message = "CHANNEL_SANDBOX_FAILED", str(exc)
             failed = mark_failed(job_id, error_code=code, error_summary=message)
-            seal_dataset_expiry(job_id)
+            DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
             if failed is not None and failed.status == "failed":
                 recovery.settle_failure(
                     job=failed,
@@ -172,18 +172,18 @@ def run_channel_job(job_id: str) -> dict[str, str]:
                 "outcome": outcome.outcome,
             }
             done = mark_succeeded(job_id, result=result)
-            seal_dataset_expiry(job_id)
+            DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
             if done is not None and done.status == "succeeded":
                 recovery.settle_success(run)
             return {"status": done.status if done is not None else "missing"}
         if outcome.status == "cancelled":
             mark_cancelled(job_id)
-            seal_dataset_expiry(job_id)
+            DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
             return {"status": "cancelled"}
         code = outcome.error_code or "CHANNEL_NODE_FAILED"
         message = outcome.error_message or "Channel run failed"
         failed = mark_failed(job_id, error_code=code, error_summary=message)
-        seal_dataset_expiry(job_id)
+        DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
         if failed is not None and failed.status == "failed":
             recovery.settle_failure(
                 job=failed,
@@ -204,7 +204,7 @@ def _cancel(job_id: str, run: Any, node_id: str | None) -> None:
         get_run_store().update_run(run)
         append_job_log(job_id, level="warning", message=f"stopped at node {node_id}")
     mark_cancelled(job_id)
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
 
 
 def _resolve_graph(run: Any, job: Any) -> tuple[dict[str, Any] | None, int | None]:

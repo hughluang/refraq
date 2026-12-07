@@ -16,15 +16,12 @@ from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA
 from backend.channel.dataset_registry import (
     DatasetRecord,
     DatasetRegistry,
-    dataset_belongs_to_run,
     get_dataset_store,
-    iter_dataset_record_chunks,
     postgres_relation,
 )
 from backend.channel.dataset_storage.types import pg_type_for_column
 from backend.channel.node_support import render_field
 from backend.channel.nodes.spec import EngineHooks, NodeResult, Problem
-from backend.core.time import utc_now
 from backend.entity.datasets import ORD_COLUMN
 
 
@@ -150,17 +147,10 @@ def resolve_dataset_records(
         dataset_id = ref.get("dataset_id")
         if not isinstance(dataset_id, str) or dataset_id == "":
             return {}, _unavailable("not_found")
-        record = store.get(dataset_id)
-        if record is None:
-            return {}, _unavailable("not_found")
-        if not dataset_belongs_to_run(record, hooks.run_id):
-            return {}, _unavailable("foreign_run")
-        if record.expires_at is not None and record.expires_at <= utc_now():
-            return {}, _unavailable("expired")
-        if record.status != "ready":
-            return {}, _unavailable("not_found")
-        if registry.is_lost(dataset_id):
-            return {}, _unavailable("lost")
+        record, reason = registry.resolve_available(dataset_id, run_id=hooks.run_id)
+        if reason is not None:
+            return {}, _unavailable(reason)
+        assert record is not None
         records[alias] = record
     return records, None
 
@@ -323,7 +313,9 @@ def _small_dataset_cte_query(
     ord_vals: list[int] = []
     col_names = [str(col["name"]) for col in cols]
     col_arrays: list[list[Any]] = [[] for _ in cols]
-    for page in iter_dataset_record_chunks(record, chunk_size=SMALL_BINDING_MAX_ROWS):
+    for page in DatasetRegistry(get_dataset_store()).iter_chunks(
+        record, chunk_size=SMALL_BINDING_MAX_ROWS
+    ):
         for order, row_dict in page:
             ord_vals.append(order)
             for idx, name in enumerate(col_names):
@@ -391,7 +383,9 @@ def _create_and_copy_temp_table(
     raw = conn.connection.driver_connection
     with raw.cursor() as cursor:
         with cursor.copy(f"COPY {table_ref} ({copy_cols}) FROM STDIN") as copy:
-            for page in iter_dataset_record_chunks(record, chunk_size=5000):
+            for page in DatasetRegistry(get_dataset_store()).iter_chunks(
+                record, chunk_size=5000
+            ):
                 for order, row_dict in page:
                     values = [
                         _copy_cell(row_dict.get(col_names[idx]), cols[idx])

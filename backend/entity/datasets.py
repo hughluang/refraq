@@ -33,9 +33,7 @@ __all__ = [
     "append_chunks",
     "append_from_dataset",
     "column_types",
-    "copy_chunks",
     "copy_rows_on",
-    "create_empty_table",
     "create_net_stage_on",
     "create_table_from_query",
     "create_table_on",
@@ -100,18 +98,6 @@ def create_table_from_query(relation: str, query: str) -> tuple[int, int]:
         conn.exec_driver_sql(f"ANALYZE {relation}")
         size = _relation_size(conn, relation)
     return row_count, int(size)
-
-
-def create_empty_table(relation: str) -> tuple[int, int]:
-    """Create an empty UNLOGGED dataset table with only ``_ord``."""
-    _require_relation(relation)
-    ordinal = ident(ORD_COLUMN)
-    with get_entity_engine().begin() as conn:
-        conn.exec_driver_sql(
-            f"CREATE UNLOGGED TABLE {relation} ({ordinal} bigint PRIMARY KEY)"
-        )
-        size = _relation_size(conn, relation)
-    return 0, int(size)
 
 
 # Same trigger as PostgreSQL's default autovacuum analyze threshold.
@@ -352,32 +338,6 @@ def drop_relation_on(conn: Any, relation: str) -> None:
     conn.exec_driver_sql(f"DROP TABLE IF EXISTS {relation}")
 
 
-def copy_chunks(
-    relation: str,
-    columns: Sequence[tuple[str, str]],
-    chunks: Iterable[Sequence[Sequence[Any]]],
-    on_chunk_size: Callable[[int], None] | None = None,
-) -> tuple[int, int]:
-    """Create an UNLOGGED table and COPY each chunk. Returns row count and size.
-
-    ``on_chunk_size`` receives ``pg_total_relation_size`` after every chunk. If it
-    raises, the transaction rolls back and the table is gone.
-    """
-    with get_entity_engine().begin() as conn:
-        copy_columns = create_table_on(conn, relation, columns)
-        total = 0
-        for chunk in chunks:
-            rows = list(chunk)
-            if rows:
-                copy_rows_on(conn, relation, copy_columns, rows, start_ord=total + 1)
-                total += len(rows)
-            if on_chunk_size is not None:
-                on_chunk_size(_relation_size(conn, relation))
-        analyze_on(conn, relation)
-        size = _relation_size(conn, relation)
-    return total, size
-
-
 def column_types(relation: str) -> list[dict[str, str]]:
     """Column name and PostgreSQL type, excluding ``_ord``, in table order."""
     _require_relation(relation)
@@ -593,6 +553,7 @@ def stream_query_rows(
     chunk_size: int = 10_000,
     prepare: Callable[[Any], None] | None = None,
     params: Sequence[Any] | None = None,
+    timeout_ms: int | None = None,
 ) -> tuple[list[dict[str, str]], Iterator[list[tuple[Any, ...]]], Callable[[], None]]:
     """Run ``query`` and stream column metadata plus row chunks.
 
@@ -607,6 +568,9 @@ def stream_query_rows(
     ``CREATE TEMP TABLE`` after ``SET TRANSACTION READ ONLY``, so that
     transaction stays read-write and ``_one_select`` rejects writes in the
     statement text. Without ``prepare`` the transaction is read-only.
+    ``timeout_ms`` is the statement budget. It is applied before ``prepare``
+    so the temporary-table copy is bounded, and after read-only is set when
+    there is no ``prepare``.
     """
     conn = get_entity_engine().connect()
     transaction = conn.begin()
@@ -624,9 +588,13 @@ def stream_query_rows(
 
     try:
         if prepare is not None:
+            if timeout_ms is not None:
+                set_write_timeouts(conn, max(1, int(timeout_ms)))
             prepare(conn)
         else:
             conn.execute(text("SET TRANSACTION READ ONLY"))
+            if timeout_ms is not None:
+                set_write_timeouts(conn, max(1, int(timeout_ms)))
         body = _one_select(query)
         wrapped_sql = f"SELECT q.* FROM (\n{body}\n) AS q"
         conn.execute(

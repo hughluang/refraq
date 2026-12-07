@@ -199,11 +199,13 @@ def entity_db(monkeypatch: pytest.MonkeyPatch):
 
 
 def _page(dataset_id: str, *, after_ord: int, limit: int) -> list[dict]:
-    from backend.channel.dataset_registry import read_dataset_page
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     record = _record(dataset_id)
     assert record is not None
-    return read_dataset_page(record, after_ord=after_ord, limit=limit)
+    return DatasetRegistry(get_dataset_store()).read_page(
+        record, after_ord=after_ord, limit=limit
+    )
 
 
 def _record(dataset_id: str):
@@ -368,10 +370,10 @@ def test_dataset_query_fails_when_capacity_is_already_full(
         lambda: 1,
     )
 
-    def forbid(relation: str, query: str) -> tuple[int, int]:
-        raise AssertionError(f"created {relation} {query}")
+    def forbid(*_args, **_kwargs) -> tuple[int, int]:
+        raise AssertionError("streamed query")
 
-    monkeypatch.setattr("backend.channel.dataset_registry.create_table_from_query", forbid)
+    monkeypatch.setattr("backend.channel.dataset_registry.stream_query_rows", forbid)
     get_dataset_store().save(
         DatasetRecord(
             id="dplanted",

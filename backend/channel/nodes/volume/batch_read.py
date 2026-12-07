@@ -9,12 +9,7 @@ from typing import Any
 from sqlalchemy.exc import DBAPIError
 
 from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA
-from backend.channel.dataset_registry import (
-    DatasetRegistry,
-    dataset_belongs_to_run,
-    get_dataset_store,
-    read_dataset_page,
-)
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.item_limit import ITEM_LIMIT
 from backend.channel.node_support import render_field
 from backend.channel.nodes.spec import (
@@ -31,7 +26,6 @@ from backend.channel.nodes.spec import (
 from backend.channel.sql_read import _db_message, jsonable_cell
 from backend.channel.template import schema_at_path
 from backend.channel.values import dataset_row_schema, temporal_kinds_by_name
-from backend.core.time import utc_now
 from backend.entity.datasets import ORD_COLUMN
 
 __all__ = ["NODE_TYPE"]
@@ -144,29 +138,20 @@ def _load_dataset(
     dataset_id = dataset.get("dataset_id")
     if not isinstance(dataset_id, str) or dataset_id == "":
         return None, _unavailable("not_found")
-    record = get_dataset_store().get(dataset_id)
-    if record is None:
-        return None, _unavailable("not_found")
-    if not dataset_belongs_to_run(record, run_id):
-        return None, _unavailable("foreign_run")
-    if record.status == "dropped" or (
-        record.expires_at is not None and record.expires_at <= utc_now()
-    ):
-        return None, _unavailable("expired")
-    if record.status != "ready":
-        return None, _unavailable("not_found")
-    if record.row_count <= 0:
-        return record, None
     try:
-        present = not DatasetRegistry(get_dataset_store()).is_lost(record.id)
+        record, reason = DatasetRegistry(get_dataset_store()).resolve_available(
+            dataset_id,
+            run_id=run_id,
+            dropped_is_expired=True,
+        )
     except DBAPIError as exc:
         return None, NodeResult(
             status="failed",
             error_code="CHANNEL_NODE_FAILED",
             error_message=_db_message(exc),
         )
-    if not present:
-        return None, _unavailable("lost")
+    if reason is not None or record is None:
+        return None, _unavailable(reason or "not_found")
     return record, None
 
 
@@ -180,7 +165,9 @@ def _rounds(
 ) -> Iterator[dict[str, Any]]:
     kinds = temporal_kinds_by_name(columns)
     for index in range(count):
-        page = read_dataset_page(record, after_ord=index * batch_size, limit=batch_size)
+        page = DatasetRegistry(get_dataset_store()).read_page(
+            record, after_ord=index * batch_size, limit=batch_size
+        )
         yield {
             "rows": [_json_row(row, kinds) for row in page],
             "index": index,
