@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -19,11 +19,9 @@ from backend.admin.subjects import (
     existing_user_ids,
     group_labels,
     subject_attributes,
-    user_group_ids,
     user_labels,
 )
 from backend.admin.system_parameters import resolve_int
-from backend.admin.user_store import get_user_store
 from backend.core.request_id import get_request_id
 from backend.core.time import format_instant, utc_now
 from backend.entity.access.compiler import (
@@ -58,8 +56,11 @@ from backend.entity.access.facts import (
 from backend.entity.access.scope import resolve_scope
 from backend.entity.access.jobs import (
     enqueue_view_job,
-    failed_recently,
     view_generation_state,
+)
+from backend.entity.access.readiness import (
+    _ensure_generated,
+    _person,
 )
 from backend.entity.access.plan import Head as _Head
 from backend.entity.access.plan import attribute_fact as _fact
@@ -112,11 +113,9 @@ __all__ = [
     "update_grant",
     "update_profile",
     "update_restriction",
-    "view_ready",
 ]
 
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
-_SYSTEM_RETRY_AFTER = timedelta(seconds=60)
 
 
 def summary(entity_id: str) -> dict[str, Any]:
@@ -825,45 +824,6 @@ def _commit(
             label=head.table_name,
         )
     return revision
-
-
-def _person(user_id: str) -> Person:
-    user = get_user_store().get_by_id(user_id)
-    if user is None:
-        raise EntityAccessInvalid(f"unknown user '{user_id}'")
-    return Person(user_id=user.id, role_id=user.role_id, group_ids=user_group_ids(user.id))
-
-
-def view_ready(head: _Head, outcome: Outcome, revision: int) -> bool:
-    """True when nothing is left to generate for this outcome at this revision."""
-    if outcome.shape is None or head.physical is None:
-        return True
-    store = get_access_store()
-    if store.views_revision(head.entity_id) != revision:
-        return False
-    return any(
-        item.shape_key == outcome.shape.shape_key
-        and item.policy_revision == revision
-        for item in store.bindings(head.entity_id)
-    )
-
-
-def _ensure_generated(
-    head: _Head, outcome: Outcome, revision: int, *, user_id: str
-) -> None:
-    if view_ready(head, outcome, revision):
-        return
-    if failed_recently(head.entity_id, now=utc_now(), within=_SYSTEM_RETRY_AFTER):
-        raise EntityAccessPending("access configuration generation failed; retrying later")
-    enqueue_view_job(
-        head.entity_id,
-        policy_revision=revision,
-        trigger_kind="system",
-        trigger_ref=user_id,
-        created_by=None,
-        label=head.table_name,
-    )
-    raise EntityAccessPending("access configuration generating")
 
 
 def _views(

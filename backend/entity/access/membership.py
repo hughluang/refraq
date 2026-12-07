@@ -32,6 +32,8 @@ from backend.entity.access.plan import (
     _reference_snapshots,
     _restriction_spec,
     head_from,
+    load_head,
+    load_policy,
     policy_for_membership,
 )
 from backend.entity.access.records import MembershipFacts
@@ -41,6 +43,7 @@ from backend.entity.parameters import max_profile_combinations
 from backend.entity.store import get_entity_store
 
 __all__ = [
+    "definition_read_names",
     "person_of",
     "read_shape_names_batch",
     "readable_entity_ids",
@@ -53,6 +56,23 @@ def person_of(user: UserRecord) -> Person:
         role_id=user.role_id,
         group_ids=user_group_ids(user.id),
     )
+
+
+def definition_read_names(entity_id: str, user: UserRecord) -> set[str] | None:
+    """Attribute names a definition reader may see, or None when the Entity is hidden.
+
+    An over-limit shape stays visible and contributes no names. This does not
+    generate Profile Views.
+    """
+    head = load_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    person = person_of(user)
+    policy = load_policy(head, revision, people=(person,))
+    compiled = compile_decisions(policy)
+    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+    if not outcome.grant_ids and not outcome.over_limit:
+        return None
+    return {column.attr.name for column in outcome.columns}
 
 
 def readable_entity_ids(

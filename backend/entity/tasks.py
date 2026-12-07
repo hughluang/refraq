@@ -11,7 +11,6 @@ from sqlalchemy import text
 
 from backend.core.time import utc_now
 from backend.entity.access.store import get_access_store
-from backend.entity.align import run_entity_table_job
 from backend.entity.change_log import (
     CHANGE_LOG_SCHEMA,
     ENTRY_TABLE,

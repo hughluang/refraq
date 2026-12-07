@@ -981,7 +981,7 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
     from backend.entity.access.compiler import compile_policy, subject_outcome
     from backend.entity.access.facts import Person
     from backend.entity.access.plan import load_head, load_policy
-    from backend.entity.access.service import view_ready
+    from backend.entity.access.readiness import view_ready
     from backend.entity.access.views import rebuild_entity_views
 
     rebuild_entity_views(entity_id)

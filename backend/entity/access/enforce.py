@@ -28,7 +28,6 @@ from backend.entity.access.compiler import (
     Outcome,
     Policy,
     Shape,
-    compile_decisions,
     compile_policy,
     is_current_exposure_script,
     predicate_depends_on_row,
@@ -42,6 +41,11 @@ from backend.entity.access.errors import (
 )
 from backend.entity.access.facts import GrantSpec, Narrow, Person
 from backend.entity.access.membership import person_of
+from backend.entity.access.readiness import (
+    _ensure_generated,
+    _person,
+    view_ready,
+)
 from backend.entity.access.scope import ReadScope, resolve_scope
 from backend.entity.ids import new_access_log_id
 from backend.entity.access.plan import Head, load_head, load_policy
@@ -77,7 +81,6 @@ __all__ = [
     "bind_access_surface",
     "covering_write_grants",
     "decide_sql_read",
-    "definition_read_names",
     "first_uncovered_write_column",
     "open_data_access",
     "open_sql_access",
@@ -439,23 +442,6 @@ def readable_head_attributes(
         return None
     names = shape_names(outcome)
     return tuple(item for item in head.attributes if item.name in names)
-
-
-def definition_read_names(entity_id: str, user: UserRecord) -> set[str] | None:
-    """Attribute names a definition reader may see, or None when the Entity is hidden.
-
-    An over-limit shape stays visible and contributes no names. This does not
-    generate Profile Views.
-    """
-    head = load_head(entity_id)
-    revision = get_access_store().revision(entity_id)
-    person = person_of(user)
-    policy = load_policy(head, revision, people=(person,))
-    compiled = compile_decisions(policy)
-    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
-    if not outcome.grant_ids and not outcome.over_limit:
-        return None
-    return {column.attr.name for column in outcome.columns}
 
 
 def _decide_access(
@@ -1115,12 +1101,3 @@ def _log_pending(
             surface=_access_surface.get() or infer_surface(verb),
         )
     )
-
-
-# Imported after ``definition_read_names`` is bound. ``access.service`` reaches
-# ``entity.jobs``, which reaches ``entity.service``, which imports this module.
-from backend.entity.access.service import (  # noqa: E402
-    _ensure_generated,
-    _person,
-    view_ready,
-)
