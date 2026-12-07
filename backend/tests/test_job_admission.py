@@ -26,6 +26,7 @@ from backend.jobs.store import (
     mark_cancelled,
     mark_failed,
     mark_succeeded,
+    register_terminal_observer,
     reset_job_store,
 )
 from backend.worker.app import celery_app
@@ -274,6 +275,119 @@ def test_stale_handoff_is_redelivered_by_sweep(
     count = sweep_admitted_jobs()
     assert count == 1
     assert delivered == [job.id, job.id]
+
+
+def test_lost_cas_on_already_terminal_still_replenishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A compare-and-swap that loses to an already-terminal row still frees the slot."""
+    monkeypatch.setenv("REFRAQ_CHANNEL_MAX_CONCURRENT_RUNS", "1")
+    monkeypatch.setenv("REFRAQ_CHANNEL_INTERACTIVE_RESERVE", "0")
+    delivered: list[str] = []
+    set_dispatcher(delivered.append)
+    observed: list[str] = []
+    watch = True
+
+    def _observe(record, _session) -> None:
+        if watch:
+            observed.append(record.id)
+
+    register_terminal_observer("channel_run", _observe)
+
+    ch = _create_channel("chn_race")
+    holder, _ = mint_on_demand_run(
+        channel_id=ch.id,
+        channel_name=ch.name,
+        target="draft",
+        ignore_checkpoints=False,
+        actor_id="usr_1",
+        trigger_node_id="nd_trig",
+        version=None,
+        draft_revision=1,
+        graph=ch.draft_graph,
+        stop_at_node_id=None,
+    )
+    parked, _ = mint_on_demand_run(
+        channel_id=ch.id,
+        channel_name=ch.name,
+        target="draft",
+        ignore_checkpoints=False,
+        actor_id="usr_2",
+        trigger_node_id="nd_trig",
+        version=None,
+        draft_revision=1,
+        graph=ch.draft_graph,
+        stop_at_node_id=None,
+    )
+    from backend.channel.channel_run import dispatch
+
+    dispatch(holder.id)
+    dispatch(parked.id)
+    assert delivered == [holder.id]
+    parked_stored = get_job_store().get(parked.id)
+    assert parked_stored is not None
+    assert parked_stored.dispatched_at is None
+
+    # Another writer already terminalized the holder without this process's hook.
+    holder_stored = get_job_store().get(holder.id)
+    assert holder_stored is not None
+    holder_stored.status = "succeeded"
+    holder_stored.finished_at = utc_now()
+
+    lost = mark_cancelled(holder.id)
+    watch = False
+    assert lost is not None
+    assert lost.status == "succeeded"
+    assert observed == []
+    assert delivered == [holder.id, parked.id]
+
+
+def test_cas_miss_on_non_terminal_does_not_replenish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A compare-and-swap that misses a still-queued job does not wake admission."""
+    monkeypatch.setenv("REFRAQ_CHANNEL_MAX_CONCURRENT_RUNS", "1")
+    monkeypatch.setenv("REFRAQ_CHANNEL_INTERACTIVE_RESERVE", "0")
+    delivered: list[str] = []
+    set_dispatcher(delivered.append)
+
+    from backend.jobs import store as job_store
+
+    hooked: list[str] = []
+    original = job_store._admission_terminal_hook
+
+    def _spy(record, session) -> None:
+        hooked.append(record.id)
+        if original is not None:
+            original(record, session)
+
+    job_store._admission_terminal_hook = _spy
+    try:
+        ch = _create_channel("chn_noop")
+        queued, _ = mint_on_demand_run(
+            channel_id=ch.id,
+            channel_name=ch.name,
+            target="draft",
+            ignore_checkpoints=False,
+            actor_id="usr_1",
+            trigger_node_id="nd_trig",
+            version=None,
+            draft_revision=1,
+            graph=ch.draft_graph,
+            stop_at_node_id=None,
+        )
+        from backend.channel.channel_run import dispatch
+
+        dispatch(queued.id)
+        assert delivered == [queued.id]
+        hooked.clear()
+
+        missed = mark_succeeded(queued.id, result={"outcome": "completed"})
+        assert missed is not None
+        assert missed.status == "queued"
+        assert hooked == []
+    finally:
+        job_store._admission_terminal_hook = original
 
 
 def test_worker_control_lane_and_prefetch_config() -> None:
