@@ -8,14 +8,13 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.ipc as ipc
 import pyarrow.parquet as pq
 
-from backend.channel.dataset_storage.base import DatasetStorage, parse_storage_uri
 from backend.channel.dataset_storage.types import (
     arrow_schema_for_columns,
     decode_arrow_table_rows,
@@ -23,7 +22,17 @@ from backend.channel.dataset_storage.types import (
 )
 from backend.entity.datasets import ORD_COLUMN
 
-__all__ = ["LocalFileDatasetStorage"]
+__all__ = ["LocalFileDatasetStorage", "parse_storage_uri"]
+
+
+def parse_storage_uri(uri: str) -> tuple[str, str]:
+    parsed = urlparse(uri)
+    if parsed.scheme == "file":
+        return "file", unquote(parsed.path)
+    raise ValueError(
+        f"Unsupported dataset storage URI scheme: {parsed.scheme!r}. "
+        "Channel datasets use a shared file:// volume."
+    )
 
 _PARQUET_ROW_GROUP_SIZE = 16_384
 _PAGE_BATCH_FLOOR = 1_024
@@ -32,9 +41,7 @@ _ARROW_IPC_EOS = b"\xff\xff\xff\xff\x00\x00\x00\x00"
 
 
 def _local_path(uri: str) -> Path:
-    scheme, path = parse_storage_uri(uri)
-    if scheme != "file":
-        raise ValueError(f"LocalFileDatasetStorage requires file:// URI, got {uri!r}")
+    _, path = parse_storage_uri(uri)
     return Path(path)
 
 
@@ -46,7 +53,7 @@ def _artifact_uri(base_uri: str, created_at: datetime, root_job_id: str, dataset
     return f"{base}/{day}/{safe_root}/{safe_id}{suffix}"
 
 
-class LocalFileDatasetStorage(DatasetStorage):
+class LocalFileDatasetStorage:
     """Stores dataset files under ``base_uri`` on a local or shared POSIX filesystem."""
 
     def __init__(self, base_uri: str) -> None:

@@ -329,11 +329,13 @@ def _occurred_at(conn: Connection, entity_id: str) -> list[datetime]:
 
 
 def _page(dataset_id: str, *, after_ord: int, limit: int) -> list[dict]:
-    from backend.channel.dataset_registry import get_dataset_store, read_dataset_page
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     record = get_dataset_store().get(dataset_id)
     assert record is not None
-    return read_dataset_page(record, after_ord=after_ord, limit=limit)
+    return DatasetRegistry(get_dataset_store()).read_page(
+        record, after_ord=after_ord, limit=limit
+    )
 
 
 def _rows(dataset_id: str, *, limit: int = 1000) -> list[dict]:

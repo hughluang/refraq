@@ -7,7 +7,7 @@ from typing import Any
 from backend.admin.user_store import get_user_store
 from backend.channel import channel_run
 from backend.channel.checkpoints import advance_from_run
-from backend.channel.dataset_registry import drop_datasets_for_jobs
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.run_store import get_run_store
 from backend.channel.store import get_channel_store
 from backend.core.time import format_instant, utc_now
@@ -112,7 +112,7 @@ def _discard_jobs(job_ids: list[str]) -> None:
     runs = get_run_store()
     jobs = get_job_store()
     for job_id in job_ids:
-        drop_datasets_for_jobs([job_id])
+        DatasetRegistry(get_dataset_store()).drop_for_jobs([job_id])
         runs.delete_run(job_id)
         jobs.delete(job_id)
 

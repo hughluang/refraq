@@ -12,7 +12,6 @@ from backend.channel.dataset_registry import (
     DatasetColumnSpec,
     DatasetQuotaExceeded,
     DatasetRegistry,
-    dataset_belongs_to_run,
     get_dataset_store,
 )
 from backend.channel.errors import TemporalTargetIncompatible
@@ -39,7 +38,6 @@ from backend.channel.nodes.volume.materialize import (
 )
 from backend.channel.values import LIST_OF_OBJECTS
 from backend.channel.variables import valid_name
-from backend.core.time import utc_now
 from backend.entity.datasets import ORD_COLUMN
 
 __all__ = ["NODE_TYPE"]
@@ -145,17 +143,9 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
         dataset_id = source.get("dataset_id")
         if not isinstance(dataset_id, str) or dataset_id == "":
             return _unavailable("not_found")
-        src_record = store.get(dataset_id)
-        if src_record is None:
-            return _unavailable("not_found")
-        if not dataset_belongs_to_run(src_record, hooks.run_id):
-            return _unavailable("foreign_run")
-        if src_record.expires_at is not None and src_record.expires_at <= utc_now():
-            return _unavailable("expired")
-        if src_record.status != "ready":
-            return _unavailable("not_found")
-        if registry.is_lost(dataset_id):
-            return _unavailable("lost")
+        _src_record, reason = registry.resolve_available(dataset_id, run_id=hooks.run_id)
+        if reason is not None:
+            return _unavailable(reason)
         record = registry.append_buffer_dataset(
             job_id=hooks.run_id,
             buffer_name=name,

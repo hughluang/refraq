@@ -1477,7 +1477,13 @@ def test_batch_read_hands_each_round_one_page_and_stores_only_the_totals(monkeyp
 
     store.used_bytes = used_bytes  # type: ignore[method-assign]
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_dataset_page", page)
+    monkeypatch.setattr(
+        batch_read.DatasetRegistry,
+        "read_page",
+        lambda self, record, *, after_ord, limit: page(
+            record, after_ord=after_ord, limit=limit
+        ),
+    )
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
         lambda relation: True,
@@ -1555,7 +1561,13 @@ def _plant_dataset(
             )
         )
     monkeypatch.setattr(batch_read, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(batch_read, "read_dataset_page", page)
+    monkeypatch.setattr(
+        batch_read.DatasetRegistry,
+        "read_page",
+        lambda self, record, *, after_ord, limit: page(
+            record, after_ord=after_ord, limit=limit
+        ),
+    )
     monkeypatch.setattr(
         "backend.channel.dataset_registry.any_row_exists",
         exists if exists is not None else (lambda relation: True),

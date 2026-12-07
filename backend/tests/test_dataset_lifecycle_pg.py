@@ -200,19 +200,19 @@ def _succeeded_job() -> str:
 
 
 def test_succeeded_published_run_seals_success_hours(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job_id = _succeeded_job()
     _insert_run(job_id, "published")
     _insert_dataset(job_id, "dsealpub")
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     stored = get_dataset_store().get("dsealpub")
     assert stored is not None
     assert stored.expires_at == _SUCCESS_EXPIRES
 
 
 def test_failed_run_seals_retention_days(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job = create_queued_job(
         kind="channel_run",
@@ -225,26 +225,26 @@ def test_failed_run_seals_retention_days(lifecycle: None) -> None:
     )
     _insert_run(job.id, "published")
     _insert_dataset(job.id, "dsealfail")
-    seal_dataset_expiry(job.id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job.id)
     stored = get_dataset_store().get("dsealfail")
     assert stored is not None
     assert stored.expires_at == _DAYS_EXPIRES
 
 
 def test_succeeded_draft_run_seals_retention_days(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job_id = _succeeded_job()
     _insert_run(job_id, "draft")
     _insert_dataset(job_id, "dsealdraft")
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     stored = get_dataset_store().get("dsealdraft")
     assert stored is not None
     assert stored.expires_at == _DAYS_EXPIRES
 
 
 def test_cancelled_run_seals_retention_days(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job = create_queued_job(
         kind="channel_run",
@@ -254,41 +254,41 @@ def test_cancelled_run_seals_retention_days(lifecycle: None) -> None:
     assert mark_cancelled(job.id) is not None
     _insert_run(job.id, "published")
     _insert_dataset(job.id, "dsealcancel")
-    seal_dataset_expiry(job.id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job.id)
     stored = get_dataset_store().get("dsealcancel")
     assert stored is not None
     assert stored.expires_at == _DAYS_EXPIRES
 
 
 def test_zero_success_hours_is_due_at_finished_at(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     set_parameter("channel_dataset_success_retention_hours", 0, actor_user_id=None)
     job_id = _succeeded_job()
     _insert_run(job_id, "published")
     _insert_dataset(job_id, "dsealzero")
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     stored = get_dataset_store().get("dsealzero")
     assert stored is not None
     assert stored.expires_at == _FINISHED
 
 
 def test_second_seal_keeps_the_timestamp_after_a_parameter_change(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job_id = _succeeded_job()
     _insert_run(job_id, "published")
     _insert_dataset(job_id, "dsealonce")
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     set_parameter("channel_dataset_success_retention_hours", 1, actor_user_id=None)
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     stored = get_dataset_store().get("dsealonce")
     assert stored is not None
     assert stored.expires_at == _SUCCESS_EXPIRES
 
 
 def test_non_terminal_run_stays_unsealed(lifecycle: None) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job = create_queued_job(
         kind="channel_run",
@@ -298,22 +298,22 @@ def test_non_terminal_run_stays_unsealed(lifecycle: None) -> None:
     assert claim_for_execution(job.id, claimed_by="test") is not None
     _insert_run(job.id, "published")
     _insert_dataset(job.id, "dsealrun")
-    seal_dataset_expiry(job.id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job.id)
     stored = get_dataset_store().get("dsealrun")
     assert stored is not None
     assert stored.expires_at is None
 
 
 def test_sql_registry_seals_success_hours_once(sql_platform: list[str]) -> None:
-    from backend.channel.dataset_registry import seal_dataset_expiry
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     job_id = _succeeded_job()
     sql_platform.append(job_id)
     # No channel run row: the target is not draft, so success hours apply.
     _insert_dataset(job_id, "dsealsql1")
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     set_parameter("channel_dataset_success_retention_hours", 1, actor_user_id=None)
-    seal_dataset_expiry(job_id)
+    DatasetRegistry(get_dataset_store()).seal_expiry(job_id)
     stored = get_dataset_store().get("dsealsql1")
     assert stored is not None
     assert stored.expires_at == _SUCCESS_EXPIRES
@@ -651,7 +651,7 @@ def test_purge_drops_orphan_dataset_tables_and_keeps_unrelated_ones(
 def test_seal_unsealed_terminal_datasets_handles_missing_root_and_skips_dropped(
     lifecycle: None,
 ) -> None:
-    from backend.channel.dataset_registry import seal_unsealed_terminal_datasets
+    from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 
     store = get_dataset_store()
     # Dropped row with null expiry should not prevent or be touched.
@@ -711,7 +711,7 @@ def test_seal_unsealed_terminal_datasets_handles_missing_root_and_skips_dropped(
     assert store.unsealed_job_ids() == ["job_gone_root", "job_discarded_root"] or set(
         store.unsealed_job_ids()
     ) == {"job_gone_root", "job_discarded_root"}
-    seal_unsealed_terminal_datasets()
+    DatasetRegistry(get_dataset_store()).seal_unsealed_terminal()
 
     dropped = store.get("ddrop1")
     assert dropped is not None

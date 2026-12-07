@@ -11,12 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.admin.deps import get_actor_token_id, require_permission
 from backend.admin.errors import AuthForbidden
 from backend.admin.user_store import UserRecord, get_user_store
-from backend.channel.dataset_registry import (
-    DatasetRegistry,
-    dataset_belongs_to_run,
-    get_dataset_store,
-    read_dataset_page,
-)
+from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.errors import (
     ChannelDatasetUnavailable,
     ChannelRequestInvalid,
@@ -39,7 +34,7 @@ from backend.channel.values import temporal_kinds_by_name
 from backend.channel.schemas.channels import GraphIn
 from backend.channel.template_preview import node_sample, preview_template
 from backend.core.pagination import PageParams, page_params
-from backend.core.time import Instant, format_instant, utc_now
+from backend.core.time import Instant, format_instant
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord, get_job_store
 
@@ -353,20 +348,11 @@ def http_dataset_rows(
 ) -> dict[str, Any]:
     """Page dataset rows. This read does not consult the capacity ceiling."""
     _require_run_payload(channel_id, job_id)
-    record = get_dataset_store().get(dataset_id)
-    if record is None:
-        raise ChannelDatasetUnavailable("not_found")
-    if not dataset_belongs_to_run(record, job_id):
-        raise ChannelDatasetUnavailable("foreign_run")
-    if record.expires_at is not None and record.expires_at <= utc_now():
-        raise ChannelDatasetUnavailable("expired")
-    if record.status != "ready":
-        raise ChannelDatasetUnavailable("not_found")
-    # Lost means the registry still counts rows and the table has none.
-    # EXISTS, not count(*).
-    if DatasetRegistry(get_dataset_store()).is_lost(dataset_id):
-        raise ChannelDatasetUnavailable("lost")
-    fetched = read_dataset_page(record, after_ord=after_ord, limit=limit + 1)
+    registry = DatasetRegistry(get_dataset_store())
+    record, reason = registry.resolve_available(dataset_id, run_id=job_id)
+    if reason is not None or record is None:
+        raise ChannelDatasetUnavailable(reason or "not_found")
+    fetched = registry.read_page(record, after_ord=after_ord, limit=limit + 1)
     kinds = temporal_kinds_by_name(record.columns)
     items = [_present_dataset_row(row, kinds) for row in fetched[:limit]]
     next_after_ord = int(items[-1]["_ord"]) if len(fetched) > limit else None

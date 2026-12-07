@@ -126,17 +126,16 @@ def test_engine_and_native_type_choose_the_temporal_kind(monkeypatch) -> None:
         ), native
 
 
-def test_extra_fractional_digits_fail_before_write(monkeypatch) -> None:
+def test_extra_fractional_digits_fail_before_write(tmp_path) -> None:
     from datetime import datetime, timezone
 
     from backend.channel.dataset_registry import DatasetColumnSpec, DatasetRegistry, MemoryDatasetStore
     from backend.channel.errors import TemporalTargetIncompatible
 
-    wrote: list[object] = []
-    _fake_copy(monkeypatch, wrote)
+    storage = _storage(tmp_path)
     value = datetime(2020, 1, 2, 3, 4, 5, 123400, tzinfo=timezone.utc)
     with pytest.raises(TemporalTargetIncompatible) as raised:
-        DatasetRegistry(MemoryDatasetStore()).create_from_chunks(
+        DatasetRegistry(MemoryDatasetStore(), storage=storage).create_from_chunks(
             job_id="job_1",
             node_id="node_1",
             seq=1,
@@ -151,7 +150,7 @@ def test_extra_fractional_digits_fail_before_write(monkeypatch) -> None:
             ],
             chunks=[[(value,)]],
         )
-    assert wrote == []
+    assert list(tmp_path.rglob("*.parquet")) == []
     assert raised.value.extra_members() == {
         "declaration": {
             "temporal_kind": "timestamp_with_time_zone",
@@ -162,15 +161,14 @@ def test_extra_fractional_digits_fail_before_write(monkeypatch) -> None:
     }
 
 
-def test_trailing_zeros_fit_the_declared_precision(monkeypatch) -> None:
+def test_trailing_zeros_fit_the_declared_precision(tmp_path) -> None:
     from datetime import datetime, timezone
 
     from backend.channel.dataset_registry import DatasetColumnSpec, DatasetRegistry, MemoryDatasetStore
 
-    wrote: list[object] = []
-    _fake_copy(monkeypatch, wrote)
+    storage = _storage(tmp_path)
     value = datetime(2020, 1, 2, 3, 4, 5, 123000, tzinfo=timezone.utc)
-    record = DatasetRegistry(MemoryDatasetStore()).create_from_chunks(
+    record = DatasetRegistry(MemoryDatasetStore(), storage=storage).create_from_chunks(
         job_id="job_1",
         node_id="node_1",
         seq=1,
@@ -186,27 +184,31 @@ def test_trailing_zeros_fit_the_declared_precision(monkeypatch) -> None:
         chunks=[[(value,)]],
     )
     assert record.status == "ready"
-    assert wrote == [[(value,)]]
+    page = storage.read_page(record.storage_uri, record.columns, after_ord=0, limit=10)
+    assert page == [{"_ord": 1, "ts": value}]
 
 
-def _fake_copy(monkeypatch, wrote: list[object]) -> None:
+def _storage(tmp_path):
+    from backend.channel.dataset_storage.local import LocalFileDatasetStorage
     from backend.worker.parameters import assemble_system_parameters
 
     assemble_system_parameters()
+    return LocalFileDatasetStorage(tmp_path.as_uri())
 
-    def copy_chunks(relation, columns, chunks, on_chunk_size=None):
-        del relation, columns, on_chunk_size
-        for chunk in chunks:
-            wrote.append(list(chunk))
-        return 1, 4
 
-    def column_types(relation):
-        del relation
-        return [{"name": "ts", "type": "timestamp(3) with time zone"}]
+def _stream_columns(columns):
+    def stream_query_rows(
+        query, *, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
+    ):
+        del query, chunk_size, prepare, params, timeout_ms
 
-    monkeypatch.setattr("backend.channel.dataset_registry.copy_chunks", copy_chunks)
-    monkeypatch.setattr("backend.channel.dataset_registry.column_types", column_types)
-    monkeypatch.setattr("backend.channel.dataset_registry.drop_relation", lambda _relation: None)
+        def _iter():
+            if False:
+                yield []
+
+        return columns, _iter(), lambda: None
+
+    return stream_query_rows
 
 
 def test_oracle_date_is_a_local_datetime(monkeypatch) -> None:
@@ -226,8 +228,20 @@ def _forbid_sql(monkeypatch) -> None:
     def sql(*_args, **_kwargs):
         raise AssertionError("sql")
 
-    monkeypatch.setattr("backend.channel.dataset_registry.copy_chunks", sql)
-    monkeypatch.setattr("backend.channel.dataset_registry.create_table_from_query", sql)
+    class _Storage:
+        def parquet_uri(self, **_kwargs):
+            raise AssertionError("sql")
+
+        def buffer_uri(self, **_kwargs):
+            raise AssertionError("sql")
+
+        def write_chunks(self, *_args, **_kwargs):
+            raise AssertionError("sql")
+
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.get_dataset_storage", lambda: _Storage()
+    )
+    monkeypatch.setattr("backend.channel.dataset_registry.stream_query_rows", sql)
     monkeypatch.setattr("backend.entity.datasets.get_entity_engine", sql)
 
 
@@ -352,28 +366,16 @@ def test_plain_timestamp_with_time_zone_stays_without_typmod(monkeypatch) -> Non
 
 
 def test_ctas_timestamp_reference_keeps_precision_without_a_source_engine(
-    monkeypatch,
+    monkeypatch, tmp_path
 ) -> None:
     from backend.channel.dataset_ref import dataset_reference
     from backend.channel.dataset_registry import DatasetRegistry, MemoryDatasetStore
-    from backend.worker.parameters import assemble_system_parameters
-
-    assemble_system_parameters()
-
-    def create_table_from_query(relation, query):
-        del relation, query
-        return 2, 16
-
-    def column_types(relation):
-        del relation
-        return [{"name": "ts", "type": "timestamp(3) without time zone"}]
 
     monkeypatch.setattr(
-        "backend.channel.dataset_registry.create_table_from_query",
-        create_table_from_query,
+        "backend.channel.dataset_registry.stream_query_rows",
+        _stream_columns([{"name": "ts", "type": "timestamp(3) without time zone"}]),
     )
-    monkeypatch.setattr("backend.channel.dataset_registry.column_types", column_types)
-    record = DatasetRegistry(MemoryDatasetStore()).create_from_query(
+    record = DatasetRegistry(MemoryDatasetStore(), storage=_storage(tmp_path)).create_from_query(
         job_id="job_1",
         node_id="node_1",
         seq=1,
@@ -394,15 +396,14 @@ def test_ctas_timestamp_reference_keeps_precision_without_a_source_engine(
     ]
 
 
-def test_unknown_precision_does_not_reject_a_fraction(monkeypatch) -> None:
+def test_unknown_precision_does_not_reject_a_fraction(tmp_path) -> None:
     from datetime import datetime, timezone
 
     from backend.channel.dataset_registry import DatasetColumnSpec, DatasetRegistry, MemoryDatasetStore
 
-    wrote: list[object] = []
-    _fake_copy(monkeypatch, wrote)
+    storage = _storage(tmp_path)
     value = datetime(2020, 1, 2, 3, 4, 5, 123456, tzinfo=timezone.utc)
-    record = DatasetRegistry(MemoryDatasetStore()).create_from_chunks(
+    record = DatasetRegistry(MemoryDatasetStore(), storage=storage).create_from_chunks(
         job_id="job_1",
         node_id="node_1",
         seq=1,
@@ -417,30 +418,19 @@ def test_unknown_precision_does_not_reject_a_fraction(monkeypatch) -> None:
         chunks=[[(value,)]],
     )
     assert record.status == "ready"
-    assert wrote == [[(value,)]]
+    page = storage.read_page(record.storage_uri, record.columns, after_ord=0, limit=10)
+    assert page == [{"_ord": 1, "ts": value}]
 
 
-def test_materialized_postgres_type_is_not_local_time_zone(monkeypatch) -> None:
+def test_materialized_postgres_type_is_not_local_time_zone(monkeypatch, tmp_path) -> None:
     from backend.channel.dataset_ref import dataset_reference
     from backend.channel.dataset_registry import DatasetRegistry, MemoryDatasetStore
-    from backend.worker.parameters import assemble_system_parameters
-
-    assemble_system_parameters()
-
-    def create_table_from_query(relation, query):
-        del relation, query
-        return 1, 4
-
-    def column_types(relation):
-        del relation
-        return [{"name": "ts", "type": "timestamp with local time zone"}]
 
     monkeypatch.setattr(
-        "backend.channel.dataset_registry.create_table_from_query",
-        create_table_from_query,
+        "backend.channel.dataset_registry.stream_query_rows",
+        _stream_columns([{"name": "ts", "type": "timestamp with local time zone"}]),
     )
-    monkeypatch.setattr("backend.channel.dataset_registry.column_types", column_types)
-    record = DatasetRegistry(MemoryDatasetStore()).create_from_query(
+    record = DatasetRegistry(MemoryDatasetStore(), storage=_storage(tmp_path)).create_from_query(
         job_id="job_1",
         node_id="node_1",
         seq=1,
@@ -520,6 +510,10 @@ def _load_source(
     engine: str = "postgresql",
     nullable: object = _UNSET,
 ):
+    import tempfile
+    from pathlib import Path
+
+    from backend.channel.dataset_storage.local import LocalFileDatasetStorage
     from backend.channel.nodes.volume.dataset_query import NODE_TYPE
     from backend.tests.channel_hooks_fake import FakeHooks
     from backend.worker.parameters import assemble_system_parameters
@@ -554,19 +548,18 @@ def _load_source(
         del engine, access
         return PreparedEngine(connector=_Connector(), endpoint=_endpoint())
 
-    def copy_chunks(relation, columns, chunks, on_chunk_size=None):
-        del relation, chunks, on_chunk_size
-        seen["columns"] = columns
-        return 1, 4
+    class _Spy(LocalFileDatasetStorage):
+        def write_chunks(self, uri, columns, chunks, *, on_chunk_size=None):
+            seen["columns"] = [(column["name"], column["type"]) for column in columns]
+            return super().write_chunks(
+                uri, columns, chunks, on_chunk_size=on_chunk_size
+            )
 
-    def column_types(relation):
-        del relation
-        physical = seen["columns"][0][1]
-        return [{"name": "ts", "type": physical}]
-
+    storage = _Spy(Path(tempfile.mkdtemp()).as_uri())
     monkeypatch.setattr("backend.metadata.source_statements.prepare", prepare)
-    monkeypatch.setattr("backend.channel.dataset_registry.copy_chunks", copy_chunks)
-    monkeypatch.setattr("backend.channel.dataset_registry.column_types", column_types)
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.get_dataset_storage", lambda: storage
+    )
     ensure_product_type_mappings()
     result = NODE_TYPE.execute(
         {

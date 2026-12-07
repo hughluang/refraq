@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any
 
-from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlglot import parse
 from sqlglot.errors import SqlglotError
 
-import backend.entity.datasets as entity_datasets
 from backend.channel.dataset_bindings import (
     DATASETS_CONFIG_SCHEMA,
     bind_entity_query,
@@ -64,15 +59,6 @@ _OUTPUT: dict[str, Any] = {
     },
 }
 
-# ``create_table_from_query`` opens its own owner connection. The listener sets
-# the configured wall clock on that transaction. ``get_entity_engine`` is the
-# engine that helper already uses.
-_TIMEOUT_MS: ContextVar[str | None] = ContextVar("dataset_query_timeout_ms", default=None)
-_ARMING: ContextVar[bool] = ContextVar("dataset_query_timeout_arming", default=False)
-_LISTENING: set[int] = set()
-_LISTENING_LOCK = threading.Lock()
-
-
 def _refine(
     config: Mapping[str, Any],
     upstream: Mapping[str, Any],
@@ -119,15 +105,15 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     bound = bind_entity_query(str(statement), records)
     timeout_sec = int(config.get("statement_timeout_sec", _DEFAULT_TIMEOUT_SEC))
     try:
-        with _wall_clock(timeout_sec):
-            record = DatasetRegistry(get_dataset_store()).create_from_query(
-                job_id=hooks.run_id,
-                node_id=str(node["id"]),
-                seq=_execution_seq(node, hooks),
-                query=bound.sql,
-                prepare=bound.prepare,
-                params=bound.params,
-            )
+        record = DatasetRegistry(get_dataset_store()).create_from_query(
+            job_id=hooks.run_id,
+            node_id=str(node["id"]),
+            seq=_execution_seq(node, hooks),
+            query=bound.sql,
+            prepare=bound.prepare,
+            params=bound.params,
+            timeout_sec=timeout_sec,
+        )
     except DatasetQuotaExceeded:
         return _quota_failed()
     except DBAPIError as exc:
@@ -269,45 +255,6 @@ def _exactly_one_postgres_statement(sql: str) -> bool:
     except SqlglotError:
         return False
     return len(statements) == 1
-
-
-def _arm_statement_timeout(conn: Any) -> None:
-    if _ARMING.get():
-        return
-    timeout_ms = _TIMEOUT_MS.get()
-    if timeout_ms is None:
-        return
-    token = _ARMING.set(True)
-    try:
-        conn.execute(
-            text("SELECT set_config('statement_timeout', :ms, true)"),
-            {"ms": timeout_ms},
-        )
-        conn.execute(
-            text("SELECT set_config('lock_timeout', :ms, true)"),
-            {"ms": timeout_ms},
-        )
-    finally:
-        _ARMING.reset(token)
-
-
-def _listen(engine: Any) -> None:
-    key = id(engine)
-    with _LISTENING_LOCK:
-        if key in _LISTENING:
-            return
-        event.listen(engine, "begin", _arm_statement_timeout)
-        _LISTENING.add(key)
-
-
-@contextmanager
-def _wall_clock(timeout_sec: int) -> Iterator[None]:
-    _listen(entity_datasets.get_entity_engine())
-    token = _TIMEOUT_MS.set(str(max(1, int(timeout_sec)) * 1000))
-    try:
-        yield
-    finally:
-        _TIMEOUT_MS.reset(token)
 
 
 def _succeeded(record: Any) -> NodeResult:

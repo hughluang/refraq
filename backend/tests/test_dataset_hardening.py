@@ -78,7 +78,7 @@ def test_small_bind_uses_parameters_for_recursive_dml(
         (2, {"note": "ok", "payload": None, "flag": 3}),
     ]
     monkeypatch.setattr(
-        "backend.channel.dataset_bindings.iter_dataset_record_chunks",
+        "backend.channel.dataset_registry.DatasetRegistry.iter_chunks",
         lambda *_args, **_kwargs: iter([page]),
     )
     sql = """
@@ -106,9 +106,7 @@ def test_small_bind_uses_parameters_for_recursive_dml(
     assert bound.sql.count("%s") == 6
 
 
-def test_compact_keeps_the_buffer_when_registry_save_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_compact_keeps_the_buffer_when_registry_save_fails(tmp_path: Path) -> None:
     import backend.channel.dataset_registry as registry
 
     storage = LocalFileDatasetStorage(tmp_path.as_uri())
@@ -130,9 +128,8 @@ def test_compact_keeps_the_buffer_when_registry_save_fails(
     )
     store = _SaveFailsOnParquet()
     store.save(record)
-    monkeypatch.setattr(registry, "get_dataset_storage", lambda: storage)
 
-    registry._compact_arrow_ipc_for_root(store, "job_compact")
+    registry.DatasetRegistry(store, storage=storage)._compact_arrow_ipc("job_compact")
 
     stored = store.get(record.id)
     assert stored is not None
@@ -143,7 +140,7 @@ def test_compact_keeps_the_buffer_when_registry_save_fails(
 
 
 def test_compact_switches_the_registry_row_before_deleting_the_buffer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     import backend.channel.dataset_registry as registry
 
@@ -175,9 +172,7 @@ def test_compact_switches_the_registry_row_before_deleting_the_buffer(
             row_count=1,
         )
     )
-    monkeypatch.setattr(registry, "get_dataset_storage", lambda: storage)
-
-    registry._compact_arrow_ipc_for_root(store, "job_compact")
+    registry.DatasetRegistry(store, storage=storage)._compact_arrow_ipc("job_compact")
 
     stored = store.get("ds_ipc")
     assert stored is not None
@@ -188,10 +183,8 @@ def test_compact_switches_the_registry_row_before_deleting_the_buffer(
     assert storage.read_page(stored.storage_uri, _COLUMNS, after_ord=0, limit=10)[0]["n"] == 1
 
 
-def test_drop_marks_the_row_before_deleting_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import backend.channel.dataset_registry as registry
+def test_drop_marks_the_row_before_deleting_the_file(tmp_path: Path) -> None:
+    from backend.channel.dataset_registry import DatasetRegistry
 
     store = MemoryDatasetStore()
 
@@ -211,10 +204,8 @@ def test_drop_marks_the_row_before_deleting_the_file(
         storage_uri=uri,
     )
     store.save(record)
-    monkeypatch.setattr(registry, "get_dataset_store", lambda: store)
-    monkeypatch.setattr(registry, "get_dataset_storage", lambda: storage)
 
-    registry._drop_and_mark(record)
+    DatasetRegistry(store, storage=storage)._mark_dropped(record)
 
     stored = store.get("ds_drop")
     assert stored is not None and stored.status == "dropped"
@@ -235,7 +226,6 @@ def test_seal_and_drop_release_buffer_ids(monkeypatch: pytest.MonkeyPatch) -> No
     )
     monkeypatch.setattr(registry, "channel_dataset_success_retention_hours", lambda: 24)
     run = SimpleNamespace(job_id=job_id, root_job_id=job_id, target="published")
-    monkeypatch.setattr(registry, "get_dataset_store", lambda: store)
     monkeypatch.setattr(
         registry,
         "get_job_store",
@@ -247,13 +237,209 @@ def test_seal_and_drop_release_buffer_ids(monkeypatch: pytest.MonkeyPatch) -> No
         lambda: SimpleNamespace(get_run=lambda wanted: run if wanted == job_id else None),
     )
     try:
-        registry.seal_dataset_expiry(job_id)
+        registry.DatasetRegistry(store).seal_expiry(job_id)
         assert registry._get_buffer_id(job_id, "main") is None
         assert registry._get_buffer_id("other", "main") == "ds_other"
 
         registry._set_buffer_id(job_id, "main", "ds_buf")
-        registry.drop_datasets_for_jobs([job_id])
+        registry.DatasetRegistry(store).drop_for_jobs([job_id])
         assert registry._get_buffer_id(job_id, "main") is None
         assert registry._get_buffer_id("other", "main") == "ds_other"
     finally:
         registry._evict_buffer_ids([job_id, "other"])
+
+
+def test_create_from_query_forwards_the_statement_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.channel.dataset_registry import DatasetRegistry
+    from backend.worker.parameters import assemble_system_parameters
+
+    seen: dict[str, object] = {}
+
+    def stream_query_rows(
+        query, *, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
+    ):
+        del chunk_size, prepare, params
+        seen["query"] = query
+        seen["timeout_ms"] = timeout_ms
+
+        def _iter():
+            if False:
+                yield []
+
+        return [{"name": "n", "type": "bigint"}], _iter(), lambda: None
+
+    assemble_system_parameters()
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.stream_query_rows", stream_query_rows
+    )
+    record = DatasetRegistry(
+        MemoryDatasetStore(), storage=LocalFileDatasetStorage(tmp_path.as_uri())
+    ).create_from_query(
+        job_id="job_bind",
+        node_id="n1",
+        seq=1,
+        query="SELECT 1 AS n",
+        timeout_sec=12,
+    )
+    assert seen == {"query": "SELECT 1 AS n", "timeout_ms": 12_000}
+    assert record.status == "ready"
+    assert record.columns[0]["normalized_type"] == "integer"
+
+
+def test_stream_query_rows_applies_timeout_around_read_only_and_prepare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.entity.datasets import stream_query_rows
+
+    events: list[object] = []
+
+    class _Cursor:
+        description = ()
+
+        def execute(self, *_args, **_kwargs) -> None:
+            events.append("cursor")
+
+        def fetchmany(self, _size: int):
+            return []
+
+        def close(self) -> None:
+            events.append("close-cursor")
+
+    class _Raw:
+        def cursor(self, name: str | None = None) -> _Cursor:
+            del name
+            return _Cursor()
+
+    class _Transaction:
+        def __init__(self) -> None:
+            self.is_active = True
+
+        def commit(self) -> None:
+            self.is_active = False
+
+        def rollback(self) -> None:
+            self.is_active = False
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.connection = SimpleNamespace(driver_connection=_Raw())
+
+        def begin(self) -> _Transaction:
+            return _Transaction()
+
+        def execute(self, statement, _params=None):
+            events.append(str(statement))
+            return SimpleNamespace(scalar_one=lambda: "text")
+
+        def close(self) -> None:
+            events.append("close")
+
+    class _Engine:
+        def connect(self) -> _Conn:
+            return _Conn()
+
+    monkeypatch.setattr("backend.entity.datasets.get_entity_engine", lambda: _Engine())
+    monkeypatch.setattr(
+        "backend.entity.datasets.set_write_timeouts",
+        lambda _conn, ms: events.append(("timeout", ms)),
+    )
+
+    def prepare(_conn) -> None:
+        events.append("prepare")
+
+    _columns, _chunks, close = stream_query_rows(
+        "SELECT 1 AS n", prepare=prepare, timeout_ms=2500
+    )
+    close()
+    assert events[:2] == [("timeout", 2500), "prepare"]
+
+    events.clear()
+    _columns, _chunks, close = stream_query_rows("SELECT 1 AS n", timeout_ms=1500)
+    close()
+    read_only = next(index for index, item in enumerate(events) if "READ ONLY" in str(item))
+    timeout = events.index(("timeout", 1500))
+    assert read_only < timeout
+
+
+def test_purge_for_run_retention_keeps_seal_drop_and_delete_order(tmp_path: Path) -> None:
+    from datetime import timedelta
+
+    from backend.channel.dataset_registry import DatasetRegistry
+
+    now = _WHEN
+    cutoff = now - timedelta(days=30)
+    store = MemoryDatasetStore()
+    store.save(
+        _record(
+            id="ds_old_dropped",
+            status="dropped",
+            created_at=cutoff - timedelta(days=1),
+            storage_uri="file:///tmp/ds_old_dropped.parquet",
+        )
+    )
+    registry = DatasetRegistry(store, storage=LocalFileDatasetStorage(tmp_path.as_uri()))
+    order: list[object] = []
+    registry.seal_unsealed_terminal = lambda: order.append("seal")  # type: ignore[method-assign]
+    registry.drop_expired = lambda moment: order.append(("expired", moment))  # type: ignore[method-assign]
+    registry.drop_for_due_runs = lambda moment: order.append(("due", moment))  # type: ignore[method-assign]
+    registry.drop_orphans = lambda *, now: order.append(("orphans", now))  # type: ignore[method-assign]
+
+    def delete_runs(moment):
+        order.append(("runs", moment))
+        return 4
+
+    deleted = registry.purge_for_run_retention(
+        now=now, cutoff=cutoff, delete_runs=delete_runs
+    )
+    assert deleted == 4
+    assert order == [
+        "seal",
+        ("expired", now),
+        ("due", cutoff),
+        ("runs", cutoff),
+        ("orphans", now),
+    ]
+    assert store.get("ds_old_dropped") is None
+
+
+def test_resolve_available_keeps_reader_and_subchannel_reasons(tmp_path: Path) -> None:
+    from backend.channel.dataset_registry import DatasetRegistry
+
+    storage = LocalFileDatasetStorage(tmp_path.as_uri())
+    store = MemoryDatasetStore()
+    registry = DatasetRegistry(store, storage=storage)
+    missing, reason = registry.resolve_available("missing", run_id="job_bind")
+    assert missing is None and reason == "not_found"
+
+    store.save(_record(id="ds_foreign", job_id="other", expires_at=_WHEN))
+    _foreign, reason = registry.resolve_available("ds_foreign", run_id="job_bind")
+    assert reason == "foreign_run"
+    _foreign, reason = registry.resolve_available(
+        "ds_foreign", run_id="job_bind", ownership_first=False
+    )
+    assert reason == "expired"
+
+    store.save(_record(id="ds_dropped", status="dropped"))
+    _dropped, reason = registry.resolve_available("ds_dropped", run_id="job_bind")
+    assert reason == "not_found"
+    _dropped, reason = registry.resolve_available(
+        "ds_dropped", run_id="job_bind", dropped_is_expired=True
+    )
+    assert reason == "expired"
+
+    missing_uri = (tmp_path / "absent.parquet").as_uri()
+    store.save(_record(id="ds_lost", row_count=3, storage_uri=missing_uri))
+    _lost, reason = registry.resolve_available("ds_lost", run_id="job_bind")
+    assert reason == "lost"
+    kept, reason = registry.resolve_available(
+        "ds_lost", run_id="job_bind", check_lost=False
+    )
+    assert reason is None and kept is not None and kept.id == "ds_lost"
+
+    uri = storage.parquet_uri(created_at=_WHEN, root_job_id="job_bind", dataset_id="ds_ready")
+    storage.write_chunks(uri, _COLUMNS, [[(1,)]])
+    store.save(_record(id="ds_ready", row_count=1, storage_uri=uri))
+    ready, reason = registry.resolve_available("ds_ready", run_id="job_bind")
+    assert reason is None and ready is not None and ready.row_count == 1
