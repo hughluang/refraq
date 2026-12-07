@@ -15,17 +15,14 @@ from sqlalchemy import text
 
 from backend.admin.subjects import existing_user_ids
 from backend.admin.user_store import UserRecord
-from backend.entity.access.compiler import predicate_depends_on_row
-from backend.entity.access.dsl import rule_sql
 from backend.entity.access.enforce import (
-    _clear_names,
-    _grant,
-    _restriction_applies,
+    covering_write_grants,
+    first_uncovered_write_column,
     open_data_access,
     read_context,
-    require_write_grant,
+    write_grants_unconditional,
+    write_image_sql,
 )
-from backend.entity.access.errors import EntityAccessWriteDenied
 from backend.entity.access.records import MutationDelta
 from backend.entity.attribute_type import resolve
 from backend.entity.data import sql as data_sql
@@ -111,7 +108,7 @@ def read_rows(
                 target,
                 fields=fields,
                 compiled=compiled,
-                row_dependent=predicate_depends_on_row(access.outcome.shape),
+                row_dependent=access.row_dependent,
                 limit=limit + 1,
                 offset=0,
                 include_total=True,
@@ -273,18 +270,18 @@ def _clear_in_transaction(
     ).first()
     if has_rows is None:
         return 0
-    covered = _covers(access, {key_name})
+    covered = covering_write_grants(access, {key_name})
     if not covered:
         raise EntityRowWriteFailed(
             f"Column '{key_name}' is outside the write grant",
             attribute=key_name,
             reason="column",
         )
-    if not _has_unconditional_grant(access, covered):
+    if not write_grants_unconditional(access, covered):
         per_grant = " UNION ALL ".join(
             "SELECT ("
             f"SELECT min(t.{ident('row_id')}) FROM {target.qualified_table} AS t "
-            f"WHERE NOT ({_image_predicate(access, grant, 't')})"
+            f"WHERE NOT ({write_image_sql(access, grant, 't')})"
             ") AS fail_id"
             for grant in covered
         )
@@ -586,7 +583,7 @@ def _validate(
             )
     written = {key_name} if mode == "delete" else set(column_ords)
     if written:
-        covered = _covers(access, written)
+        covered = covering_write_grants(access, written)
         if not covered and mode == "delete":
             matched = _first_ord(conn, pulse, _matched_ord_sql(target, stage, key_name))
             if matched is not None:
@@ -601,7 +598,7 @@ def _validate(
                     )
                 )
         elif not covered:
-            fault = _column_fault(access, column_ords)
+            fault = first_uncovered_write_column(access, column_ords)
             if fault is not None:
                 faults.append(
                     _Fault(
@@ -613,7 +610,7 @@ def _validate(
                         "column",
                     )
                 )
-        elif not _has_unconditional_grant(access, covered):
+        elif not write_grants_unconditional(access, covered):
             failed = _first_ord(
                 conn,
                 pulse,
@@ -652,49 +649,6 @@ def _validate(
         value=fault.value,
         reason=fault.reason,
     )
-
-
-def _covers(access: Any, written: set[str]) -> list[Any]:
-    try:
-        require_write_grant(access, written=written, before=[], after=[])
-    except EntityAccessWriteDenied:
-        return []
-    found = []
-    for grant_id in access.outcome.grant_ids:
-        grant = _grant(access, grant_id)
-        if grant is None or "write" not in grant.actions:
-            continue
-        if written <= _clear_names(access, grant):
-            found.append(grant)
-    return found
-
-
-def _column_fault(access: Any, column_ords: dict[str, int]) -> tuple[int, str] | None:
-    if not column_ords:
-        return None
-    union = set(column_ords)
-    grants = []
-    for grant_id in access.outcome.grant_ids:
-        grant = _grant(access, grant_id)
-        if grant is None or "write" not in grant.actions:
-            continue
-        grants.append(grant)
-        if union <= _clear_names(access, grant):
-            return None
-    best: tuple[int, str] | None = None
-    for grant in grants:
-        clear = _clear_names(access, grant)
-        outside = [name for name in union if name not in clear]
-        if not outside:
-            return None
-        name = min(outside, key=lambda item: (column_ords[item], item))
-        choice = (column_ords[name], name)
-        if best is None or choice < best:
-            best = choice
-    if best is None:
-        name = min(column_ords, key=lambda item: (column_ords[item], item))
-        return column_ords[name], name
-    return best
 
 
 def _first_pair(conn: Any, pulse: Callable[[], int], sql: str) -> tuple[int, Any] | None:
@@ -799,7 +753,7 @@ def _replace_delete_rule_sql(
         f"SELECT min(t.{ident('row_id')}) FROM {target.qualified_table} AS t "
         f"WHERE NOT EXISTS ("
         f"SELECT 1 FROM {stage} AS s WHERE s.{ident(key)} = t.{ident(key)}"
-        f") AND NOT ({_image_predicate(access, grant, 't')})"
+        f") AND NOT ({write_image_sql(access, grant, 't')})"
         ") AS fail_id"
         for grant in grants
     )
@@ -807,15 +761,6 @@ def _replace_delete_rule_sql(
         f"SELECT min(fail_id) FROM ({per_grant}) AS per_grant "
         "HAVING count(*) = count(fail_id)"
     )
-
-
-def _has_unconditional_grant(access: Any, grants: list[Any]) -> bool:
-    for item in access.policy.restrictions:
-        if "write" not in item.actions or item.id in access.compiled.broken_restrictions:
-            continue
-        if item.mode == "all" or _restriction_applies(item, access.person):
-            return False
-    return any(grant.row_rule is None for grant in grants)
 
 
 def _distinct_sql(key: str, columns: list[str]) -> str:
@@ -830,7 +775,7 @@ def _distinct_sql(key: str, columns: list[str]) -> str:
 
 
 def _grant_accepts(access: Any, grant: Any, target: HeadTarget, mode: Mode) -> str:
-    before = _image_predicate(access, grant, "t")
+    before = write_image_sql(access, grant, "t")
     after = _after_predicate(access, grant, target)
     if mode == "delete":
         return before
@@ -840,38 +785,6 @@ def _grant_accepts(access: Any, grant: Any, target: HeadTarget, mode: Mode) -> s
         f"(t.{ident('row_id')} IS NULL AND ({after})) "
         f"OR (t.{ident('row_id')} IS NOT NULL AND ({before}) AND ({after}))"
     )
-
-
-def _image_predicate(access: Any, grant: Any, alias: str) -> str:
-    facts = {item.attribute_id: item for item in access.policy.attributes}
-    values = access.policy.subject_values.get(access.person.user_id, {})
-    subject_id = access.person.user_id
-    parts = [
-        rule_sql(
-            grant.row_rule,
-            facts,
-            alias=alias,
-            acl=False,
-            subject_id=subject_id,
-            subject_values=values,
-        )
-    ]
-    for item in access.policy.restrictions:
-        if "write" not in item.actions or item.id in access.compiled.broken_restrictions:
-            continue
-        if item.mode != "all" and not _restriction_applies(item, access.person):
-            continue
-        parts.append(
-            rule_sql(
-                item.row_rule,
-                facts,
-                alias=alias,
-                acl=False,
-                subject_id=subject_id,
-                subject_values=values,
-            )
-        )
-    return " AND ".join(f"COALESCE({part}, false)" for part in parts)
 
 
 def _after_predicate(access: Any, grant: Any, target: HeadTarget) -> str:
@@ -887,7 +800,7 @@ def _after_predicate(access: Any, grant: Any, target: HeadTarget) -> str:
             )
         else:
             projected.append(f"t.{column} AS {column}")
-    predicate = _image_predicate(access, grant, "img")
+    predicate = write_image_sql(access, grant, "img")
     return (
         f"COALESCE((SELECT {predicate} FROM (SELECT {', '.join(projected)}) AS img), false)"
     )

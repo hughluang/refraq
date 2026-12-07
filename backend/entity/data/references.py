@@ -3,40 +3,24 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
-from backend.core.request_id import get_request_id
-from backend.core.time import utc_now
-from backend.entity.access.actor_token import current_actor_token_id
-from backend.entity.access.compiler import (
-    CompiledPolicy,
-    Outcome,
-    Policy,
-    compile_policy,
-    predicate_depends_on_row,
-    subject_outcome,
-)
 from backend.entity.access.enforce import (
     DataAccess,
     read_context,
     read_contexts,
-    shape_names,
+    readable_head_attributes,
+    try_read_access,
 )
 from backend.entity.access.membership import readable_entity_ids
+from backend.entity.access.records import OUTCOME_OK
 from backend.entity.access.scope import ReadScope
-from backend.entity.access.plan import Head, load_head, load_policy
-from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
-from backend.entity.access.service import view_ready
-from backend.entity.access.store import get_access_store
 from backend.entity.data import sql as data_sql
 from backend.entity.data.capabilities import FILTER_IN_VALUES_MAX
 from backend.entity.data.filters import compile_filters
-from backend.entity.data.head import HeadTarget, resolve_head
+from backend.entity.data.head import HeadTarget
 from backend.entity.data.schema import visible_title_attribute
-from backend.entity.ddl import ENTITY_ACCESS_SCHEMA, qualified_table
-from backend.entity.errors import EntityDeprecated, EntityNotFound, EntityNotServing
-from backend.entity.ids import new_access_log_id
 from backend.entity.lifecycle import is_deprecated
 from backend.entity.records import AttributeRecord, BusinessEntityRecord
 from backend.entity.reference_binding import business_key_attr
@@ -47,13 +31,7 @@ __all__ = ["resolve_references_for_rows", "visible_target_titles_for"]
 
 @dataclass(frozen=True, slots=True)
 class _TargetPlan:
-    entity: BusinessEntityRecord
-    head: Head
-    target: HeadTarget
-    outcome: Outcome
-    policy: Policy
-    compiled: CompiledPolicy
-    revision: int
+    access: DataAccess
     bk_attr: AttributeRecord
     title_attr: str | None
     keys: tuple[Any, ...]
@@ -85,18 +63,10 @@ def visible_target_titles_for(
                 entity.title_attribute, target.attributes
             )
             continue
-        head = load_head(entity.id)
-        revision = get_access_store().revision(entity.id)
-        policy = load_policy(head, revision, people=(scope.person,))
-        compiled = compile_policy(policy)
-        outcome = subject_outcome(
-            compiled, policy, scope.person, action="read", narrow=scope.narrow
-        )
-        if not outcome.grant_ids or outcome.over_limit or outcome.shape is None:
+        shaped = readable_head_attributes(entity.id, scope)
+        if shaped is None:
             titles[tid] = None
             continue
-        names = shape_names(outcome)
-        shaped = tuple(item for item in head.attributes if item.name in names)
         titles[tid] = visible_title_attribute(entity.title_attribute, shaped)
     return titles
 
@@ -166,15 +136,15 @@ def resolve_references_for_rows(
                 cross_plans.append(plan)
 
     if self_plan is not None:
-        _execute_plans([self_plan], read_context(access), access, out)
+        _execute_plans([self_plan], read_context(access), out)
 
     if cross_plans:
         ctx = read_contexts(
-            [(plan.policy, plan.compiled) for plan in cross_plans],
+            [(plan.access.policy, plan.access.compiled) for plan in cross_plans],
             ReadScope(person=access.person, narrow=access.narrow),
             action="read",
         )
-        _execute_plans(cross_plans, ctx, access, out)
+        _execute_plans(cross_plans, ctx, out)
 
     return out
 
@@ -225,13 +195,7 @@ def _plan_target(
             )
         return (
             _TargetPlan(
-                entity=entity,
-                head=access.head,
-                target=access.target,
-                outcome=access.outcome,
-                policy=access.policy,
-                compiled=access.compiled,
-                revision=access.revision,
+                access=access,
                 bk_attr=bk_attr,
                 title_attr=title_attr,
                 keys=keys,
@@ -240,29 +204,18 @@ def _plan_target(
             None,
         )
 
-    head = load_head(entity.id)
-    revision = get_access_store().revision(entity.id)
-    policy = load_policy(head, revision, people=(access.person,))
-    compiled = compile_policy(policy)
-    outcome = subject_outcome(
-        compiled, policy, access.person, action="read", narrow=access.narrow
+    decided = try_read_access(
+        entity_id,
+        access.user,
+        scope=ReadScope(person=access.person, narrow=access.narrow),
     )
-    if outcome.over_limit or not outcome.grant_ids or outcome.shape is None:
+    if decided is None:
         return None, _stub(entity, bk_name=None, title_attr=None, available=False)
-    if not view_ready(head, outcome, revision):
-        return None, _stub(entity, bk_name=None, title_attr=None, available=False)
-    try:
-        full_target = resolve_head(entity.table_name, for_write=False)
-    except (EntityNotServing, EntityDeprecated, EntityNotFound):
-        return None, _stub(entity, bk_name=None, title_attr=None, available=False)
-
-    names = shape_names(outcome)
-    shaped = tuple(attr for attr in full_target.attributes if attr.name in names)
-    view = qualified_table(ENTITY_ACCESS_SCHEMA, outcome.shape.view_name)
-    narrowed = replace(full_target, attributes=shaped, read_relation=view)
-    bk_attr = business_key_attr(shaped)
-    title_attr = visible_title_attribute(entity.title_attribute, shaped)
-    col_map = {col.attr.name: col for col in outcome.columns}
+    bk_attr = business_key_attr(decided.target.attributes)
+    title_attr = visible_title_attribute(
+        entity.title_attribute, decided.target.attributes
+    )
+    col_map = {col.attr.name: col for col in decided.outcome.columns}
     if bk_attr is None or not _has_clear_level(col_map.get(bk_attr.name)):
         return None, _stub(
             entity,
@@ -272,13 +225,7 @@ def _plan_target(
         )
     return (
         _TargetPlan(
-            entity=entity,
-            head=head,
-            target=narrowed,
-            outcome=outcome,
-            policy=policy,
-            compiled=compiled,
-            revision=revision,
+            access=decided,
             bk_attr=bk_attr,
             title_attr=title_attr,
             keys=keys,
@@ -291,21 +238,26 @@ def _plan_target(
 def _execute_plans(
     plans: list[_TargetPlan],
     ctx: str | None,
-    access: DataAccess,
     out: dict[str, dict[str, Any]],
 ) -> None:
     try:
         with data_sql.entity_read_connection(ctx) as conn:
             for plan in plans:
+                entity = plan.access.target.entity
                 started = time.perf_counter()
                 try:
                     resolved = _query_target(conn, plan)
                     elapsed = int((time.perf_counter() - started) * 1000)
-                    _log_resolve(access, plan, row_count=len(resolved), outcome_code=OUTCOME_OK, duration_ms=elapsed)
-                    out[plan.entity.table_name] = {
-                        "entity_id": plan.entity.id,
-                        "name": plan.entity.name,
-                        "table_name": plan.entity.table_name,
+                    plan.access.log(
+                        row_count=len(resolved),
+                        outcome_code=OUTCOME_OK,
+                        verb="resolve",
+                        duration_ms=elapsed,
+                    )
+                    out[entity.table_name] = {
+                        "entity_id": entity.id,
+                        "name": entity.name,
+                        "table_name": entity.table_name,
                         "business_key": plan.bk_attr.name,
                         "title_attribute": plan.title_attr,
                         "available": True,
@@ -314,25 +266,25 @@ def _execute_plans(
                 except Exception as exc:  # noqa: BLE001
                     elapsed = int((time.perf_counter() - started) * 1000)
                     code = getattr(exc, "code", None)
-                    _log_resolve(
-                        access,
-                        plan,
+                    plan.access.log(
                         row_count=None,
                         outcome_code=code if isinstance(code, str) else "error",
+                        verb="resolve",
                         duration_ms=elapsed,
                     )
-                    out[plan.entity.table_name] = _stub(
-                        plan.entity,
+                    out[entity.table_name] = _stub(
+                        entity,
                         bk_name=plan.bk_attr.name,
                         title_attr=plan.title_attr,
                         available=False,
                     )
     except Exception:  # noqa: BLE001
         for plan in plans:
+            entity = plan.access.target.entity
             out.setdefault(
-                plan.entity.table_name,
+                entity.table_name,
                 _stub(
-                    plan.entity,
+                    entity,
                     bk_name=plan.bk_attr.name,
                     title_attr=plan.title_attr,
                     available=False,
@@ -341,12 +293,11 @@ def _execute_plans(
 
 
 def _query_target(conn: Any, plan: _TargetPlan) -> list[dict[str, Any]]:
-    assert plan.outcome.shape is not None
-    row_dependent = predicate_depends_on_row(plan.outcome.shape)
+    row_dependent = plan.access.row_dependent
     fields = ["row_id", plan.bk_attr.name]
     if plan.title_attr and plan.title_attr != plan.bk_attr.name:
         fields.append(plan.title_attr)
-    withheld_field = plan.outcome.withheld_field
+    withheld_field = plan.access.outcome.withheld_field
     if withheld_field:
         fields.append(withheld_field)
 
@@ -355,13 +306,13 @@ def _query_target(conn: Any, plan: _TargetPlan) -> list[dict[str, Any]]:
         chunk = list(plan.keys[offset : offset + FILTER_IN_VALUES_MAX])
         compiled = compile_filters(
             {"field": plan.bk_attr.name, "op": "in", "value": chunk},
-            plan.target,
+            plan.access.target,
             require_leaf=False,
         )
         assert compiled is not None
         rows = data_sql.query_in_rows(
             conn,
-            plan.target,
+            plan.access.target,
             fields=fields,
             compiled=compiled,
             row_dependent=row_dependent,
@@ -388,43 +339,6 @@ def _query_target(conn: Any, plan: _TargetPlan) -> list[dict[str, Any]]:
                 }
             )
     return resolved
-
-
-def _log_resolve(
-    access: DataAccess,
-    plan: _TargetPlan,
-    *,
-    row_count: int | None,
-    outcome_code: str,
-    duration_ms: int,
-) -> None:
-    view_name = plan.outcome.shape.view_name if plan.outcome.shape is not None else None
-    narrowing = (
-        {"type": access.narrow.kind, "id": access.narrow.id}
-        if access.narrow is not None
-        else None
-    )
-    get_access_store().append_log(
-        AccessLogRecord(
-            id=new_access_log_id(),
-            created_at=utc_now(),
-            user_id=access.user.id,
-            pat_id=current_actor_token_id(),
-            request_id=get_request_id(),
-            entity_id=plan.entity.id,
-            verb="resolve",
-            effective_grant_ids=list(plan.outcome.grant_ids),
-            narrowing=narrowing,
-            view_name=view_name,
-            policy_revision=plan.revision,
-            row_count=row_count,
-            outcome_code=outcome_code,
-            preview_subject_user_id=None,
-            duration_ms=duration_ms,
-            sql_sha256=None,
-            statement_summary=None,
-        )
-    )
 
 
 def _stub(

@@ -20,8 +20,8 @@ from backend.core.admission import (
 )
 from backend.core.db import map_platform_db_error
 from backend.core.errors import AppError, PlatformCapacityExceeded
-from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
-from backend.entity.access.enforce import _signing_ring, open_sql_access
+from backend.entity.access.context import CONTEXT_TTL_SEC
+from backend.entity.access.enforce import open_sql_access, sign_read_contexts
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
 from backend.entity.entity_db import get_entity_reader_engine
@@ -101,18 +101,10 @@ def _sign(
     ttl_sec: int,
 ) -> str:
     person = prepared.decisions[0].person if prepared.decisions else person_of(user)
-    try:
-        ring = _signing_ring()
-    except Exception as exc:
-        mapped = map_platform_db_error(exc)
-        if mapped is not None:
-            raise mapped from exc
-        raise
-    policies = tuple((access.policy, access.compiled) for access in prepared.decisions)
-    return issue_contexts(
+    policies = [(access.policy, access.compiled) for access in prepared.decisions]
+    return sign_read_contexts(
         policies,
         ReadScope(person=person, narrow=None),
-        ring,
         action="read",
         request_id=request_id,
         ttl_sec=ttl_sec,

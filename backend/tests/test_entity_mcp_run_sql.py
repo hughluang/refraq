@@ -214,7 +214,7 @@ def test_gate_rejection_writes_no_access_log(
         raise AssertionError("entity pool opened")
 
     monkeypatch.setattr("backend.entity.mcp.sql_run.get_entity_reader_engine", _opened)
-    monkeypatch.setattr("backend.entity.mcp.sql_run._signing_ring", _opened)
+    monkeypatch.setattr("backend.entity.access.enforce._signing_ring", _opened)
     monkeypatch.setattr("backend.entity.entity_db.get_entity_engine", _opened)
     secret = world["secrets"]["reader"]
     alpha = world["ids"]["sql_alpha"]

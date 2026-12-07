@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -17,6 +17,7 @@ from backend.core.runtime import current_process_role
 from backend.core.time import utc_now
 from backend.entity.access.actor_token import current_actor_token_id
 from backend.entity.access.context import (
+    CONTEXT_TTL_SEC,
     KeyRing,
     issue_context,
     issue_contexts,
@@ -26,16 +27,21 @@ from backend.entity.access.compiler import (
     CompiledPolicy,
     Outcome,
     Policy,
+    Shape,
+    compile_decisions,
     compile_policy,
+    is_current_exposure_script,
+    predicate_depends_on_row,
     subject_outcome,
 )
-from backend.entity.access.dsl import eval_rule
+from backend.entity.access.dsl import eval_rule, rule_sql
 from backend.entity.access.errors import (
     EntityAccessCombinationLimit,
     EntityAccessPending,
     EntityAccessWriteDenied,
 )
 from backend.entity.access.facts import GrantSpec, Narrow, Person
+from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope, resolve_scope
 from backend.entity.ids import new_access_log_id
 from backend.entity.access.plan import Head, load_head, load_policy
@@ -45,12 +51,22 @@ from backend.entity.access.records import (
     MutationDelta,
     infer_surface,
 )
-from backend.entity.access.service import _ensure_generated, _person, view_ready
 from backend.entity.access.store import get_access_store
-from backend.entity.ddl import ENTITY_ACCESS_SCHEMA, qualified_table
+from backend.entity.ddl import (
+    ENTITY_ACCESS_SCHEMA,
+    ENTITY_EXPOSURE_SCHEMA,
+    qualified_table,
+)
 from backend.entity.entity_db import get_entity_engine, get_entity_signer_engine
 from backend.entity.data.head import HeadTarget, resolve_head
-from backend.entity.errors import EntityNotFound, EntityRequestInvalid
+from backend.entity.errors import (
+    EntityDeprecated,
+    EntityNotFound,
+    EntityNotServing,
+    EntityRequestInvalid,
+)
+from backend.entity.lifecycle import is_deprecated
+from backend.entity.records import AttributeRecord
 from backend.entity.store import get_entity_store
 
 __all__ = [
@@ -59,16 +75,25 @@ __all__ = [
     "append_sql_log",
     "begin_data",
     "bind_access_surface",
+    "covering_write_grants",
+    "decide_sql_read",
+    "definition_read_names",
+    "first_uncovered_write_column",
     "open_data_access",
     "open_sql_access",
     "read_context",
     "read_contexts",
     "read_view",
+    "readable_head_attributes",
     "require_write_grant",
     "reset_signing_ring",
     "row_visible",
     "shape_names",
+    "sign_read_contexts",
+    "try_read_access",
     "writable_names",
+    "write_grants_unconditional",
+    "write_image_sql",
     "write_locator_target",
 ]
 
@@ -88,14 +113,26 @@ class DataAccess:
     action: str
     started: float
 
+    @property
+    def row_dependent(self) -> bool:
+        shape = self.outcome.shape
+        if shape is None:
+            return False
+        return predicate_depends_on_row(shape)
+
     def log(
         self,
         *,
         row_count: int | None,
         outcome_code: str,
         verb: str,
+        duration_ms: int | None = None,
     ) -> None:
-        elapsed = int((time.perf_counter() - self.started) * 1000)
+        elapsed = (
+            duration_ms
+            if duration_ms is not None
+            else int((time.perf_counter() - self.started) * 1000)
+        )
         view_name = self.outcome.shape.view_name if self.outcome.shape is not None else None
         narrowing = None if self.narrow is None else {"type": self.narrow.kind, "id": self.narrow.id}
         chosen = _access_surface.get() or infer_surface(verb)
@@ -309,44 +346,221 @@ def begin_data(
     verb: str | None = None,
 ) -> DataAccess:
     """Visibility, then configuration, then lifecycle, then narrow."""
+    return _decide_access(
+        table_name,
+        user,
+        action=action,
+        for_write=for_write,
+        verb=verb,
+        log_pending=True,
+        prefer_companion=False,
+        person_for=lambda: _person(user.id),
+        narrow_for=lambda person: _read_scope(body, person, action=action).narrow,
+    )
+
+
+def decide_sql_read(table_name: str, user: UserRecord) -> DataAccess:
+    """Read decision for Entity SQL.
+
+    Same visibility and view-generation rules as ``begin_data``. A pending view
+    propagates without an access log. An open shape binds the exposure companion.
+    """
+    return _decide_access(
+        table_name,
+        user,
+        action="read",
+        for_write=False,
+        verb=None,
+        log_pending=False,
+        prefer_companion=True,
+        person_for=lambda: person_of(user),
+        narrow_for=lambda _person: None,
+    )
+
+
+def try_read_access(
+    entity_id: str, user: UserRecord, *, scope: ReadScope
+) -> DataAccess | None:
+    """Read decision for one reference target. None when the target cannot be read.
+
+    Does not enqueue view generation. A missing, deprecated, over-limit, ungranted,
+    not-ready, or not-serving Entity is hidden.
+    """
+    entity = get_entity_store().get_entity(entity_id)
+    if entity is None or is_deprecated(entity):
+        return None
+    started = time.perf_counter()
+    head = load_head(entity.id)
+    revision = get_access_store().revision(entity.id)
+    policy = load_policy(head, revision, people=(scope.person,))
+    compiled = compile_policy(policy)
+    outcome = subject_outcome(
+        compiled, policy, scope.person, action="read", narrow=scope.narrow
+    )
+    if outcome.over_limit or not outcome.grant_ids or outcome.shape is None:
+        return None
+    if not view_ready(head, outcome, revision):
+        return None
+    try:
+        target = resolve_head(entity.table_name, for_write=False)
+    except (EntityNotServing, EntityDeprecated, EntityNotFound):
+        return None
+    return _shaped_access(
+        user=user,
+        head=head,
+        target=target,
+        outcome=outcome,
+        policy=policy,
+        compiled=compiled,
+        person=scope.person,
+        narrow=scope.narrow,
+        revision=revision,
+        action="read",
+        started=started,
+        prefer_companion=False,
+    )
+
+
+def readable_head_attributes(
+    entity_id: str, scope: ReadScope
+) -> tuple[AttributeRecord, ...] | None:
+    """Head attributes the scope can read, or None when the Entity is not readable.
+
+    Column hiding follows the read shape. View generation is not required.
+    """
+    head = load_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    policy = load_policy(head, revision, people=(scope.person,))
+    compiled = compile_policy(policy)
+    outcome = subject_outcome(
+        compiled, policy, scope.person, action="read", narrow=scope.narrow
+    )
+    if not outcome.grant_ids or outcome.over_limit or outcome.shape is None:
+        return None
+    names = shape_names(outcome)
+    return tuple(item for item in head.attributes if item.name in names)
+
+
+def definition_read_names(entity_id: str, user: UserRecord) -> set[str] | None:
+    """Attribute names a definition reader may see, or None when the Entity is hidden.
+
+    An over-limit shape stays visible and contributes no names. This does not
+    generate Profile Views.
+    """
+    head = load_head(entity_id)
+    revision = get_access_store().revision(entity_id)
+    person = person_of(user)
+    policy = load_policy(head, revision, people=(person,))
+    compiled = compile_decisions(policy)
+    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
+    if not outcome.grant_ids and not outcome.over_limit:
+        return None
+    return {column.attr.name for column in outcome.columns}
+
+
+def _decide_access(
+    table_name: str,
+    user: UserRecord,
+    *,
+    action: str,
+    for_write: bool,
+    verb: str | None,
+    log_pending: bool,
+    prefer_companion: bool,
+    person_for: Callable[[], Person],
+    narrow_for: Callable[[Person], Narrow | None],
+) -> DataAccess:
+    """One Entity read or write decision.
+
+    The unnarrowed shape is decided first. A ``None`` narrow reuses that shape.
+    Narrowing is resolved only after the head exists, matching ``begin_data``.
+    """
     started = time.perf_counter()
     entity = get_entity_store().get_entity_by_table_name(table_name)
     if entity is None:
         raise _missing(table_name)
     head = load_head(entity.id)
     revision = get_access_store().revision(entity.id)
-    person = _person(user.id)
+    person = person_for()
     policy = load_policy(head, revision, people=(person,))
     compiled = compile_policy(policy)
-    base = _subject_outcome(head, revision, person, policy, compiled, action, None)
-    if base.over_limit:
-        raise EntityAccessCombinationLimit(
-            "access configuration over limit for this subject"
-        )
-    if not base.grant_ids:
-        raise _missing(table_name)
-    try:
-        _ensure_generated(head, base, revision, user_id=user.id)
-    except EntityAccessPending:
-        _log_pending(user, entity.id, base, revision, verb or action, started)
-        raise
-    target = resolve_head(table_name, for_write=for_write)
-    narrow = _read_scope(body, person, action=action).narrow
-    outcome = _subject_outcome(head, revision, person, policy, compiled, action, narrow)
+    outcome = _subject_outcome(head, revision, person, policy, compiled, action, None)
     if outcome.over_limit:
         raise EntityAccessCombinationLimit(
             "access configuration over limit for this subject"
         )
-    if not outcome.grant_ids or outcome.shape is None:
+    if not outcome.grant_ids:
         raise _missing(table_name)
-    try:
-        _ensure_generated(head, outcome, revision, user_id=user.id)
-    except EntityAccessPending:
-        _log_pending(user, entity.id, outcome, revision, verb or action, started)
-        raise
+    _ensure_ready(
+        head,
+        outcome,
+        revision,
+        user,
+        entity_id=entity.id,
+        verb=verb or action,
+        started=started,
+        log_pending=log_pending,
+    )
+    target = resolve_head(table_name, for_write=for_write)
+    narrow = narrow_for(person)
+    if narrow is not None:
+        outcome = _subject_outcome(
+            head, revision, person, policy, compiled, action, narrow
+        )
+        if outcome.over_limit:
+            raise EntityAccessCombinationLimit(
+                "access configuration over limit for this subject"
+            )
+        if not outcome.grant_ids or outcome.shape is None:
+            raise _missing(table_name)
+        _ensure_ready(
+            head,
+            outcome,
+            revision,
+            user,
+            entity_id=entity.id,
+            verb=verb or action,
+            started=started,
+            log_pending=log_pending,
+        )
+    elif outcome.shape is None:
+        raise _missing(table_name)
+    return _shaped_access(
+        user=user,
+        head=head,
+        target=target,
+        outcome=outcome,
+        policy=policy,
+        compiled=compiled,
+        person=person,
+        narrow=narrow,
+        revision=revision,
+        action=action,
+        started=started,
+        prefer_companion=prefer_companion,
+    )
+
+
+def _shaped_access(
+    *,
+    user: UserRecord,
+    head: Head,
+    target: HeadTarget,
+    outcome: Outcome,
+    policy: Policy,
+    compiled: CompiledPolicy,
+    person: Person,
+    narrow: Narrow | None,
+    revision: int,
+    action: str,
+    started: float,
+    prefer_companion: bool,
+) -> DataAccess:
+    shape = outcome.shape
+    assert shape is not None
     names = shape_names(outcome)
     shaped = tuple(attr for attr in target.attributes if attr.name in names)
-    view = qualified_table(ENTITY_ACCESS_SCHEMA, outcome.shape.view_name)
+    view = _read_relation(target.entity.id, shape, prefer_companion=prefer_companion)
     narrowed = replace(target, attributes=shaped, read_relation=view)
     return DataAccess(
         user=user,
@@ -362,6 +576,52 @@ def begin_data(
         action=action,
         started=started,
     )
+
+
+def _ensure_ready(
+    head: Head,
+    outcome: Outcome,
+    revision: int,
+    user: UserRecord,
+    *,
+    entity_id: str,
+    verb: str,
+    started: float,
+    log_pending: bool,
+) -> None:
+    try:
+        _ensure_generated(head, outcome, revision, user_id=user.id)
+    except EntityAccessPending:
+        if log_pending:
+            _log_pending(user, entity_id, outcome, revision, verb, started)
+        raise
+
+
+def _read_relation(entity_id: str, shape: Shape, *, prefer_companion: bool) -> str:
+    """Barrier view, or the open companion when Entity SQL can bind it."""
+    schema = ENTITY_ACCESS_SCHEMA
+    if (
+        prefer_companion
+        and not shape.force_empty
+        and not predicate_depends_on_row(shape)
+        and _exposure_ready(entity_id, shape.view_name)
+    ):
+        schema = ENTITY_EXPOSURE_SCHEMA
+    return qualified_table(schema, shape.view_name)
+
+
+def _exposure_ready(entity_id: str, view_name: str) -> bool:
+    """True when the stored script is the current open companion.
+
+    A barrier-only script is current for rebuild, but it has no companion view
+    to bind. Routing those reads at ``entity_exposure`` would miss the barrier.
+    """
+    for item in get_access_store().bindings(entity_id):
+        if item.view_name != view_name:
+            continue
+        sql = item.sql or ""
+        return ENTITY_EXPOSURE_SCHEMA in sql and is_current_exposure_script(sql)
+    return False
 
 
 def row_visible(access: DataAccess, row: dict) -> bool:
@@ -490,15 +750,19 @@ def read_context(access: DataAccess) -> str | None:
     )
 
 
-def read_contexts(
+def sign_read_contexts(
     policies: list[tuple[Policy, CompiledPolicy]],
     scope: ReadScope,
     *,
     action: str = "read",
-) -> str | None:
-    """Sign one combined context across multiple Entity policies."""
-    if not policies or get_settings().store_backend != "persistent":
-        return None
+    request_id: str = "",
+    ttl_sec: int = CONTEXT_TTL_SEC,
+) -> str:
+    """Sign one combined context across multiple Entity policies.
+
+    Always signs, including the memory backend and an empty policy list.
+    Entity SQL uses this so a statement that names no Entity still receives a token.
+    """
     try:
         ring = _signing_ring()
     except Exception as exc:
@@ -510,6 +774,27 @@ def read_contexts(
         policies,
         scope,
         ring,
+        action=action,
+        request_id=request_id,
+        ttl_sec=ttl_sec,
+    )
+
+
+def read_contexts(
+    policies: list[tuple[Policy, CompiledPolicy]],
+    scope: ReadScope,
+    *,
+    action: str = "read",
+) -> str | None:
+    """Sign one combined context across multiple Entity policies.
+
+    None unless the backend is persistent and a policy is present.
+    """
+    if not policies or get_settings().store_backend != "persistent":
+        return None
+    return sign_read_contexts(
+        policies,
+        scope,
         action=action,
         request_id=get_request_id() or "",
     )
@@ -551,6 +836,104 @@ def write_locator_target(access: DataAccess) -> HeadTarget:
         access.target,
         attributes=tuple(attr for attr in access.target.attributes if attr.name in clear),
     )
+
+
+def covering_write_grants(
+    access: DataAccess, written: set[str]
+) -> tuple[GrantSpec, ...]:
+    """Write grants whose clear columns cover ``written``.
+
+    The opened outcome may be a read. Coverage is the write decision.
+    """
+    outcome = subject_outcome(
+        access.compiled,
+        access.policy,
+        access.person,
+        action="write",
+        narrow=None,
+    )
+    found: list[GrantSpec] = []
+    for grant_id in outcome.grant_ids:
+        grant = _grant(access, grant_id)
+        if grant is None or "write" not in grant.actions:
+            continue
+        if written <= _clear_names(access, grant):
+            found.append(grant)
+    return tuple(found)
+
+
+def first_uncovered_write_column(
+    access: DataAccess, column_ords: Mapping[str, int]
+) -> tuple[int, str] | None:
+    """Smallest uncovered source column, or None when one write grant covers all."""
+    if not column_ords:
+        return None
+    union = set(column_ords)
+    grants: list[GrantSpec] = []
+    for grant_id in access.outcome.grant_ids:
+        grant = _grant(access, grant_id)
+        if grant is None or "write" not in grant.actions:
+            continue
+        grants.append(grant)
+        if union <= _clear_names(access, grant):
+            return None
+    best: tuple[int, str] | None = None
+    for grant in grants:
+        clear = _clear_names(access, grant)
+        outside = [name for name in union if name not in clear]
+        name = min(outside, key=lambda item: (column_ords[item], item))
+        choice = (column_ords[name], name)
+        if best is None or choice < best:
+            best = choice
+    if best is None:
+        name = min(column_ords, key=lambda item: (column_ords[item], item))
+        return column_ords[name], name
+    return best
+
+
+def write_grants_unconditional(
+    access: DataAccess, grants: Sequence[GrantSpec]
+) -> bool:
+    """True when one covering grant has no row rule and no write restriction applies."""
+    for item in access.policy.restrictions:
+        if "write" not in item.actions or item.id in access.compiled.broken_restrictions:
+            continue
+        if item.mode == "all" or _restriction_applies(item, access.person):
+            return False
+    return any(grant.row_rule is None for grant in grants)
+
+
+def write_image_sql(access: DataAccess, grant: GrantSpec, alias: str) -> str:
+    """Row-rule SQL for one grant and the write restrictions that apply to it."""
+    facts = {item.attribute_id: item for item in access.policy.attributes}
+    values = access.policy.subject_values.get(access.person.user_id, {})
+    subject_id = access.person.user_id
+    parts = [
+        rule_sql(
+            grant.row_rule,
+            facts,
+            alias=alias,
+            acl=False,
+            subject_id=subject_id,
+            subject_values=values,
+        )
+    ]
+    for item in access.policy.restrictions:
+        if "write" not in item.actions or item.id in access.compiled.broken_restrictions:
+            continue
+        if item.mode != "all" and not _restriction_applies(item, access.person):
+            continue
+        parts.append(
+            rule_sql(
+                item.row_rule,
+                facts,
+                alias=alias,
+                acl=False,
+                subject_id=subject_id,
+                subject_values=values,
+            )
+        )
+    return " AND ".join(f"COALESCE({part}, false)" for part in parts)
 
 
 _RING_TTL_SEC = 30.0
@@ -732,3 +1115,12 @@ def _log_pending(
             surface=_access_surface.get() or infer_surface(verb),
         )
     )
+
+
+# Imported after ``definition_read_names`` is bound. ``access.service`` reaches
+# ``entity.jobs``, which reaches ``entity.service``, which imports this module.
+from backend.entity.access.service import (  # noqa: E402
+    _ensure_generated,
+    _person,
+    view_ready,
+)
