@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
 from backend.admin.audit import persist_audit_event
@@ -26,16 +26,22 @@ from backend.entity.errors import (
     EntityPublishing,
     EntityReferenced,
     EntityRequestInvalid,
+    EntityTableInService,
     EntityVersionIdConflict,
     EntityVersionNotFound,
     EntityVersionSuperseded,
 )
 from backend.entity.ids import new_entity_id, new_version_id
+from backend.entity import jobs as entity_jobs
+from backend.entity.kinds import KIND_DROP
 from backend.admin.roles import effective_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
-from backend.entity.access.enforce import definition_read_names
-from backend.entity.access.membership import person_of, readable_entity_ids
+from backend.entity.access.membership import (
+    definition_read_names,
+    person_of,
+    readable_entity_ids,
+)
 from backend.entity.access.scope import ReadScope
 from backend.entity.inbound import inbound_references_for
 from backend.entity.reference_binding import (
@@ -44,6 +50,7 @@ from backend.entity.reference_binding import (
 )
 from backend.entity.channel_links import (
     EntityChannelLinkSummary,
+    guard_entity_disposal,
     read_channel_links,
 )
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
@@ -90,6 +97,7 @@ from backend.tags.api import (
 )
 from backend.entity.table_name import (
     compose_physical_table_name,
+    occupies_live_table,
     physical_table_name,
     published_attributes,
     table_present,
@@ -102,15 +110,22 @@ from backend.entity.validate import (
     validate_shape,
     validate_title_attribute,
 )
-from backend.jobs.store import get_job_store
+from backend.jobs.store import (
+    JobRecord,
+    create_queued_job,
+    format_job_log_line,
+    get_job_store,
+)
 
 __all__ = [
     "alignment_state",
     "bulk_set_entity_domain",
     "classify_entity",
     "create_entity",
+    "EnqueueResult",
     "delete_entity",
     "deprecate_entity",
+    "enqueue_drop",
     "entity_facets",
     "get_entity",
     "get_version",
@@ -180,6 +195,62 @@ def alignment_state(
         owner, loaded, reconcile_jobs=_reconcile_statuses(loaded)
     ).alignments[version.id]
     return row.as_http()
+
+
+@dataclass(frozen=True, slots=True)
+class EnqueueResult:
+    job: JobRecord | None
+    version: dict[str, Any] | None
+    minted: bool
+
+
+def enqueue_drop(
+    *,
+    entity_id: str,
+    version_id: str,
+    actor_user_id: str,
+    actor_token_id: str | None,
+) -> EnqueueResult:
+    entity = require_entity(entity_id)
+    version = require_version(entity_id, version_id)
+    versions = get_entity_store().list_all_versions(entity_id)
+    latest = latest_published_of(versions)
+    if occupies_live_table(version, latest) and not is_deprecated(entity):
+        raise EntityTableInService()
+    guard_entity_disposal(entity, versions, mode="drop", version_id=version.id)
+    physical = physical_table_name(version, entity.table_name)
+    presented = version_out(
+        version,
+        entity=entity,
+        include_attributes=True,
+        physical_table=physical,
+        alignment=alignment_state(version),
+    )
+    if not table_present(version):
+        return EnqueueResult(job=None, version=presented, minted=False)
+    inflight = entity_jobs.find_inflight_entity_table_job(version.id)
+    if inflight is not None:
+        return EnqueueResult(job=inflight, version=None, minted=False)
+    job = create_queued_job(
+        kind=KIND_DROP,
+        input={"entity_version_id": version.id},
+        created_by=actor_user_id,
+        summary=f"entity_table_drop · {physical or entity.table_name}",
+        trigger_kind="user",
+        trigger_ref=actor_user_id,
+        log_body=format_job_log_line(level="info", message="queued entity table drop"),
+    )
+    entity_jobs.dispatch_entity_job(job)
+    persist_audit_event(
+        actor_user_id=actor_user_id,
+        actor_token_id=actor_token_id,
+        resource_type="entity",
+        resource_id=entity.id,
+        action="entity.drop_table_enqueue",
+        result="success",
+        detail={"job_id": job.id, "version_id": version.id},
+    )
+    return EnqueueResult(job=job, version=None, minted=True)
 
 
 def _project_entity(
@@ -1333,8 +1404,6 @@ def delete_entity(
 ) -> None:
     entity = require_entity(entity_id)
     _assert_never_published(entity_id)
-    from backend.entity.channel_links import guard_entity_disposal
-
     guard_entity_disposal(
         entity,
         get_entity_store().list_all_versions(entity.id),

@@ -28,7 +28,6 @@ from backend.entity.history.cursor import (
     open_history_cursor,
 )
 from backend.entity.history.service import HistoryEvent, HistorySide, read_history
-from backend.entity.jobs import enqueue_drop
 from backend.entity.publish import accept
 from backend.entity.publish_confirmation import (
     change_log_publish_effect,
@@ -70,6 +69,7 @@ from backend.entity.service import (
     create_entity,
     delete_entity,
     deprecate_entity,
+    enqueue_drop,
     entity_facets,
     get_entity,
     get_entity_summary,

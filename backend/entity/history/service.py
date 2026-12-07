@@ -25,7 +25,7 @@ from backend.entity.access.errors import EntityAccessCombinationLimit
 from backend.entity.access.facts import Person
 from backend.entity.access.masks import CLEAR
 from backend.entity.access.plan import Head, load_head, load_policy
-from backend.entity.access.service import _ensure_generated
+from backend.entity.access.readiness import _ensure_generated
 from backend.entity.access.store import get_access_store
 from backend.entity.change_log import (
     ChangeLogEntry,

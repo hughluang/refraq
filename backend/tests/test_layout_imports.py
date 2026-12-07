@@ -6,6 +6,9 @@ See docs/backend-layout.md §7–§8.
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -432,3 +435,39 @@ def test_layout_imports(path: Path) -> None:
 
 def test_no_top_level_repositories_package() -> None:
     assert not (BACKEND_ROOT / "repositories").exists()
+
+
+def test_runtime_entries_import_in_a_fresh_process() -> None:
+    """Worker, API, history, and access policy load with no import cycle.
+
+    A fresh interpreter is required. Importing access enforcement first used
+    to finish the cycle before these entries ran, so an in-process import
+    would not catch it.
+    """
+    orders = (
+        ("backend.worker.app",),
+        ("backend.main",),
+        ("backend.entity.history.service",),
+        ("backend.entity.access.service",),
+        ("backend.entity.history.service", "backend.entity.access.service"),
+        ("backend.entity.access.service", "backend.entity.access.enforce"),
+    )
+    root = str(BACKEND_ROOT.parent)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in (root, env.get("PYTHONPATH", "")) if part
+    )
+    script = "import importlib, sys\nfor name in sys.argv[1:]:\n    importlib.import_module(name)\n"
+    for order in orders:
+        completed = subprocess.run(
+            [sys.executable, "-c", script, *order],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert completed.returncode == 0, (
+            f"{' then '.join(order)} failed:\n{completed.stdout}\n{completed.stderr}"
+        )
