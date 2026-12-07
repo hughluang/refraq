@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -538,6 +539,63 @@ def test_http_role_engine_sets_idle_timeout_and_connect_timeout(
     reset_db_singletons()
     reset_settings_cache()
     reset_runtime_capacity()
+
+
+def test_probe_engine_is_created_once_under_concurrency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:5432/refraq"
+    )
+    reset_runtime_capacity()
+    reset_db_singletons()
+    from backend.core.config import reset_settings_cache
+    from backend.core import db as db_mod
+
+    reset_settings_cache()
+    created: list[object] = []
+    create_lock = threading.Lock()
+    started = threading.Barrier(8)
+    real_create_engine = db_mod.create_engine
+
+    def _slow_create(url: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        time.sleep(0.05)
+        engine = real_create_engine("sqlite://")
+        with create_lock:
+            created.append(engine)
+        return engine
+
+    monkeypatch.setattr(db_mod, "create_engine", _slow_create)
+    results: list[object] = []
+    errors: list[BaseException] = []
+    results_lock = threading.Lock()
+
+    def _call() -> None:
+        try:
+            started.wait(timeout=2)
+            engine = db_mod._probe_engine_for_ping()
+        except BaseException as exc:
+            with results_lock:
+                errors.append(exc)
+            return
+        with results_lock:
+            results.append(engine)
+
+    threads = [threading.Thread(target=_call) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        assert len(created) == 1
+        assert len(results) == 8
+        assert all(engine is created[0] for engine in results)
+    finally:
+        reset_db_singletons()
+        reset_settings_cache()
+        reset_runtime_capacity()
 
 
 def test_io_timeout_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:

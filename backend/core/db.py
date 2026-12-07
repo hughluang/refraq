@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -28,6 +29,7 @@ _HTTP_IDLE_IN_TRANSACTION_MS = 60_000
 _PROBE_CONNECT_TIMEOUT_SEC = 2
 _PROBE_STATEMENT_TIMEOUT_MS = 2_000
 _probe_engine: Engine | None = None
+_probe_engine_lock = threading.Lock()
 
 
 class Base(DeclarativeBase):
@@ -93,18 +95,24 @@ def _probe_connect_args(database_url: str) -> dict[str, str | int]:
 def _probe_engine_for_ping() -> Engine:
     """A fresh connection, not a checkout from the serving pool."""
     global _probe_engine
-    if _probe_engine is None:
-        settings = get_settings()
-        if not settings.database_url:
-            raise RuntimeError("DATABASE_URL is required for persistent Store Backend")
-        _probe_engine = create_engine(
-            settings.database_url,
-            poolclass=NullPool,
-            pool_pre_ping=False,
-            hide_parameters=True,
-            connect_args=_probe_connect_args(settings.database_url),
-        )
-    return _probe_engine
+    engine = _probe_engine
+    if engine is not None:
+        return engine
+    with _probe_engine_lock:
+        engine = _probe_engine
+        if engine is None:
+            settings = get_settings()
+            if not settings.database_url:
+                raise RuntimeError("DATABASE_URL is required for persistent Store Backend")
+            engine = create_engine(
+                settings.database_url,
+                poolclass=NullPool,
+                pool_pre_ping=False,
+                hide_parameters=True,
+                connect_args=_probe_connect_args(settings.database_url),
+            )
+            _probe_engine = engine
+        return engine
 
 
 @lru_cache
@@ -223,7 +231,8 @@ def reset_db_singletons() -> None:
     get_engine.cache_clear()
     if engine is not None:
         engine.dispose()
-    probe = _probe_engine
-    _probe_engine = None
+    with _probe_engine_lock:
+        probe = _probe_engine
+        _probe_engine = None
     if probe is not None:
         probe.dispose()
