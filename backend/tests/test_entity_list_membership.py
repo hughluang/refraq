@@ -13,8 +13,8 @@ from backend.admin.security import hash_password
 from backend.admin.subjects.service import add_member, create_group
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
+from backend.entity.access import enforce as access_enforce
 from backend.entity.access import plan as access_plan
-from backend.entity import service as entity_service
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
 from backend.entity.access.records import GrantRecord, ProfileRecord, RestrictionRecord
@@ -250,7 +250,7 @@ def test_narrow_list_does_not_compile_views(
 
     monkeypatch.setattr(access_plan, "load_policy", _forbidden)
     monkeypatch.setattr(access_plan, "_population", _forbidden)
-    monkeypatch.setattr(entity_service, "load_policy", _forbidden)
+    monkeypatch.setattr(access_enforce, "load_policy", _forbidden)
 
     first = client.get("/entities", params={"limit": 1, "offset": 0})
     second = client.get("/entities", params={"limit": 1, "offset": 1})
@@ -341,14 +341,14 @@ def test_entity_detail_and_versions_compile_once_without_population(
         raise AssertionError("_population must not be called for single-user reads")
 
     calls: list[tuple[str, int | None]] = []
-    original_load_policy = entity_service.load_policy
+    original_load_policy = access_enforce.load_policy
 
     def _spy_load_policy(head, revision, *, people=None):
         calls.append((head.entity_id, None if people is None else len(people)))
         return original_load_policy(head, revision, people=people)
 
     monkeypatch.setattr(access_plan, "_population", _forbid_population)
-    monkeypatch.setattr(entity_service, "load_policy", _spy_load_policy)
+    monkeypatch.setattr(access_enforce, "load_policy", _spy_load_policy)
 
     detail = client.get(f"/entities/{target_id}")
     assert detail.status_code == 200, detail.text

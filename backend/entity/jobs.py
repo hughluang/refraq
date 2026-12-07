@@ -10,14 +10,12 @@ from backend.entity.errors import EntityTableInService
 from backend.entity.kinds import ENTITY_TABLE_KINDS, KIND_DROP
 from backend.entity.lifecycle import is_deprecated, latest_published_of
 from backend.entity.present import version_out
-from backend.entity.service import alignment_state, require_entity, require_version
 from backend.entity.store import get_entity_store
 from backend.entity.table_name import (
     occupies_live_table,
     physical_table_name,
     table_present,
 )
-from backend.entity.tasks import run_job
 from backend.jobs.store import (
     JobRecord,
     create_queued_job,
@@ -110,3 +108,14 @@ def dispatch_entity_job(job: JobRecord) -> str:
     async_result = run_job.apply_async(args=[job.id], task_id=job.id)
     set_celery_task_id(job.id, async_result.id)
     return async_result.id
+
+
+# Imported after the functions they close over. ``entity.service`` reaches
+# ``access.enforce``, which reaches this module while its names are still binding.
+# ``tasks`` reaches Publish, which reaches this module the same way.
+from backend.entity.service import (  # noqa: E402
+    alignment_state,
+    require_entity,
+    require_version,
+)
+from backend.entity.tasks import run_job  # noqa: E402

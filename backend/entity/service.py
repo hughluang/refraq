@@ -34,11 +34,9 @@ from backend.entity.ids import new_entity_id, new_version_id
 from backend.admin.roles import effective_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
-from backend.entity.access.compiler import compile_decisions, subject_outcome
+from backend.entity.access.enforce import definition_read_names
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
-from backend.entity.access.plan import load_head, load_policy
-from backend.entity.access.store import get_access_store
 from backend.entity.inbound import inbound_references_for
 from backend.entity.reference_binding import (
     business_key_attr,
@@ -259,15 +257,10 @@ def _definition(
             "entity:write" in _catalog_permissions(user) if user else True,
             None,
         )
-    head = load_head(entity_id)
-    revision = get_access_store().revision(entity_id)
-    person = person_of(user)
-    policy = load_policy(head, revision, people=(person,))
-    compiled = compile_decisions(policy)
-    outcome = subject_outcome(compiled, policy, person, action="read", narrow=None)
-    if not outcome.grant_ids and not outcome.over_limit:
+    names = definition_read_names(entity_id, user)
+    if names is None:
         return False, False, set()
-    return True, False, {column.attr.name for column in outcome.columns}
+    return True, False, names
 
 
 def _require_visible(

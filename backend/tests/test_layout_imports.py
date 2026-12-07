@@ -233,6 +233,17 @@ def test_layout_imports(path: Path) -> None:
         target_pkg = _owner_package(imported)
         if target_pkg is None or importer_pkg is None:
             continue
+        # docs/backend-layout.md §3: entity/data crosses access orchestration, never the store.
+        if (
+            importer == "entity.data" or importer.startswith("entity.data.")
+        ) and (
+            imported == "entity.access.store"
+            or imported.startswith("entity.access.store.")
+        ):
+            raise AssertionError(
+                f"{importer} must not import {imported} "
+                "(entity/data crosses only access orchestration modules)"
+            )
         if imported == "admin.model_services.ports" or imported.startswith(
             "admin.model_services.ports."
         ):

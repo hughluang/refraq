@@ -246,7 +246,7 @@ def test_resolve_references_fail_open_on_pending_target(
         }
     ]
 
-    with patch("backend.entity.data.references.view_ready", return_value=False):
+    with patch("backend.entity.access.enforce.view_ready", return_value=False):
         result = resolve_references_for_rows(access, rows)
 
     assert result["locators"]["available"] is False
