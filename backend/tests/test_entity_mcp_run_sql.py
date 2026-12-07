@@ -1,4 +1,4 @@
-"""run_sql refusals that do not open an entity connection."""
+"""run_sql refusals, and execution against a fake reader connection."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -213,7 +214,7 @@ def test_gate_rejection_writes_no_access_log(
     def _opened() -> None:
         raise AssertionError("entity pool opened")
 
-    monkeypatch.setattr("backend.entity.mcp.sql_run.get_entity_reader_engine", _opened)
+    monkeypatch.setattr("backend.entity.mcp.sql.get_entity_reader_engine", _opened)
     monkeypatch.setattr("backend.entity.access.enforce._signing_ring", _opened)
     monkeypatch.setattr("backend.entity.entity_db.get_entity_engine", _opened)
     secret = world["secrets"]["reader"]
@@ -267,11 +268,153 @@ def test_zero_admission_slots_return_the_tool_error(
         reset_peek_bulkhead()
 
 
-def test_statement_timeout_stays_entity_sql_timeout(
-    monkeypatch: pytest.MonkeyPatch,
+class _Column:
+    def __init__(
+        self, name: str, type_code: int, typname: str | None = None
+    ) -> None:
+        self.name = name
+        self.type_code = type_code
+        self.typname = typname
+
+
+class _Reader:
+    """Fake reader connection. ``query_error`` is an exception class or ``fn(sql)``."""
+
+    def __init__(
+        self,
+        *,
+        columns: list[_Column] | None = None,
+        rows: list[tuple[object, ...]] | None = None,
+        type_rows: Any = None,
+        query_error: Any = None,
+        rollback_error: BaseException | None = None,
+    ) -> None:
+        self.columns = columns if columns is not None else [_Column("sku", 25, "text")]
+        self.rows = [("A-1",)] if rows is None else rows
+        self.type_rows = [] if type_rows is None else type_rows
+        self.query_error = query_error
+        self.rollback_error = rollback_error
+        self.statements: list[tuple[str, object, dict[str, Any]]] = []
+        self.calls: list[tuple[str, object]] = []
+        self.rollbacks = 0
+        self.connection = SimpleNamespace(driver_connection=self)
+
+    def begin(self) -> _Reader:
+        return self
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+        if self.rollback_error is not None:
+            raise self.rollback_error
+
+    def exec_driver_sql(self, sql: str, params: object = None) -> None:
+        self.calls.append((sql, params))
+
+    def close(self) -> None:
+        return None
+
+    def cancel(self) -> None:
+        return None
+
+    def cursor(self) -> _ReaderCursor:
+        return _ReaderCursor(self)
+
+
+class _ReaderCursor:
+    def __init__(self, reader: _Reader) -> None:
+        self.reader = reader
+        self.description = reader.columns
+
+    def __enter__(self) -> _ReaderCursor:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+    def execute(self, sql: str, params: object = None, **kwargs: object) -> None:
+        self.reader.statements.append((sql, params, kwargs))
+        if "pg_catalog.pg_type" in sql:
+            return
+        error = self.reader.query_error
+        if error is None:
+            return
+        if isinstance(error, type):
+            raise error()
+        error(sql)
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        last = self.reader.statements[-1][0] if self.reader.statements else ""
+        if "pg_catalog.pg_type" in last:
+            rows = self.reader.type_rows
+            if callable(rows):
+                return rows(self.reader)
+            return rows
+        return self.reader.rows
+
+
+def _stub_reader(
+    monkeypatch: pytest.MonkeyPatch, reader: _Reader, *, token: str = "signed-token"
 ) -> None:
-    from backend.entity.mcp.sql_prepare import PreparedSql
-    from backend.entity.mcp.sql_run import _map_execution_error
+    monkeypatch.setattr(
+        "backend.entity.mcp.sql.sign_read_contexts",
+        lambda *args, **kwargs: token,
+    )
+    monkeypatch.setattr(
+        "backend.entity.mcp.sql.get_entity_reader_engine",
+        lambda: SimpleNamespace(connect=lambda: reader),
+    )
+
+
+def _reader_user() -> Any:
+    user = get_user_store().get_by_account("reader")
+    assert user is not None
+    return user
+
+
+def _run(
+    world: dict[str, Any],
+    *,
+    sql: str = "SELECT sku FROM sql_alpha",
+    max_rows: int | None = 10,
+    pat_id: str | None = "pat_1",
+    request_id: str | None = "req_1",
+) -> dict[str, Any]:
+    from backend.entity.mcp.sql import run_entity_sql
+
+    return run_entity_sql(
+        sql,
+        _reader_user(),
+        pat_id=pat_id,
+        request_id=request_id,
+        max_rows=max_rows,
+    )
+
+
+def _physical_name(world: dict[str, Any]) -> str:
+    from backend.entity.store import get_entity_store
+    from backend.entity.table_name import physical_table_name
+
+    version = get_entity_store().current_version(world["ids"]["sql_alpha"])
+    assert version is not None
+    name = physical_table_name(version, "sql_alpha")
+    assert isinstance(name, str) and name and name != "sql_alpha"
+    return name
+
+
+def _view_names(world: dict[str, Any]) -> list[str]:
+    names = [
+        item.view_name
+        for item in get_access_store().bindings(world["ids"]["sql_alpha"])
+        if item.view_name
+    ]
+    assert names
+    return names
+
+
+def test_statement_timeout_stays_entity_sql_timeout(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.entity.errors import EntitySqlTimeout
 
     seen: list[str] = []
     monkeypatch.setattr(
@@ -285,135 +428,75 @@ def test_statement_timeout_stays_entity_sql_timeout(
         def __init__(self) -> None:
             self.orig = _Cancel()
 
-    prepared = PreparedSql(
-        submitted_sql="SELECT 1",
-        bound_sql="SELECT 1",
-        entities=(),
-        partial_columns=(),
-        decisions=(),
-        views={},
-    )
-    direct = _map_execution_error(_Cancel(), prepared)
-    wrapped = _map_execution_error(_Wrapped(), prepared)
-    assert direct.code == wrapped.code == "ENTITY_SQL_TIMEOUT"
+    for error in (_Cancel, _Wrapped):
+        reader = _Reader(query_error=error)
+        _stub_reader(monkeypatch, reader)
+        with pytest.raises(EntitySqlTimeout):
+            _run(world)
     assert seen == []
 
 
 def test_database_error_hides_bound_sql_and_relation_names(
-    monkeypatch: pytest.MonkeyPatch,
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import hashlib
-    from types import SimpleNamespace
 
     from backend.entity.errors import EntitySqlFailed
-    from backend.entity.mcp.sql_prepare import PreparedSql
-    from backend.entity.mcp.sql_run import run_entity_sql
 
-    access = SimpleNamespace(
-        outcome=SimpleNamespace(
-            shape=SimpleNamespace(view_name="orders__p_ab12cd34"),
-            grant_ids=("g1",),
-        ),
-        target=SimpleNamespace(
-            entity=SimpleNamespace(id="ent_orders", table_name="orders"),
-        ),
-        revision=3,
-    )
-    submitted = "SELECT region FROM orders"
-    bound = "SELECT region FROM orders__p_ab12cd34"
-    prepared = PreparedSql(
-        submitted_sql=submitted,
-        bound_sql=bound,
-        entities=("orders",),
-        partial_columns=(),
-        decisions=(access,),  # type: ignore[arg-type]
-        views={"orders__p_ab12cd34": "orders"},
-        physical_names={"orders__v1__deadbeef": "orders"},
-    )
+    submitted = "SELECT sku FROM sql_alpha"
+    physical = _physical_name(world)
 
     class _Bad(Exception):
         sqlstate = "22P02"
 
-        def __init__(self) -> None:
-            super().__init__(f"({bound})")
+        def __init__(self, executed: str) -> None:
+            super().__init__(executed)
             self.diag = SimpleNamespace(
-                message_primary=(
-                    'relation "entity_access.orders__p_ab12cd34" does not exist; '
-                    "see orders__v1__deadbeef"
-                )
+                message_primary=f"{executed}; see {physical}"
             )
 
-    logs: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.prepare_entity_sql", lambda sql, user: prepared
-    )
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.entity_query_timeout_sec", lambda: 30
-    )
-    monkeypatch.setattr("backend.entity.mcp.sql_run.entity_query_max_rows", lambda: 100)
-    monkeypatch.setattr("backend.entity.mcp.sql_run._sign", lambda *args, **kwargs: "tok")
+    def _fail(sql: str) -> None:
+        raise _Bad(sql)
 
-    def _execute(*args: object, **kwargs: object) -> dict[str, Any]:
-        raise _Bad()
-
-    monkeypatch.setattr("backend.entity.mcp.sql_run._execute", _execute)
-    monkeypatch.setattr(
-        "backend.entity.access.enforce.append_sql_log",
-        lambda **kwargs: logs.append(kwargs),
-    )
+    reader = _Reader(query_error=_fail)
+    _stub_reader(monkeypatch, reader, token="tok")
     with pytest.raises(EntitySqlFailed) as raised:
-        run_entity_sql(
-            submitted,
-            _user(),
-            pat_id="pat_1",
-            request_id="req_1",
-            max_rows=None,
-        )
+        _run(world, sql=submitted, max_rows=None)
     message = raised.value.message
-    assert message == (
-        'relation "orders" does not exist; see orders (SQLSTATE 22P02)'
-    )
-    assert bound not in message
-    assert "orders__p_ab12cd34" not in message
-    assert "orders__v1__deadbeef" not in message
-    assert "entity_access" not in message
+    executed = reader.statements[0][0]
+    logs = get_access_store().logs_for_entity(world["ids"]["sql_alpha"])
     assert len(logs) == 1
-    assert logs[0]["outcome_code"] == "ENTITY_SQL_FAILED"
-    assert logs[0]["row_count"] is None
-    assert logs[0]["view_name"] == "orders__p_ab12cd34"
-    assert logs[0]["sql_sha256"] == hashlib.sha256(submitted.encode()).hexdigest()
-    assert logs[0]["statement_summary"] == submitted
-    assert logs[0]["pat_id"] == "pat_1"
-    assert logs[0]["request_id"] == "req_1"
+    view_name = logs[0].view_name
+    assert isinstance(view_name, str) and view_name in _view_names(world)
+    assert view_name in executed
+    assert physical not in executed
+    assert "entity_data" not in executed
+    assert physical not in message
+    assert view_name not in message
+    assert executed not in message
+    assert "entity_access" not in message
+    assert "entity_exposure" not in message
+    assert "entity_data" not in message
+    assert message.endswith("(SQLSTATE 22P02)")
+    assert "sql_alpha" in message
+    assert logs[0].outcome_code == "ENTITY_SQL_FAILED"
+    assert logs[0].row_count is None
+    assert logs[0].sql_sha256 == hashlib.sha256(submitted.encode()).hexdigest()
+    assert logs[0].statement_summary == submitted
+    assert logs[0].pat_id == "pat_1"
+    assert logs[0].request_id == "req_1"
 
 
-def test_pool_timeout_writes_no_sql_log(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pool_timeout_writes_no_sql_log(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
     from backend.core.errors import PlatformCapacityExceeded
-    from backend.entity.mcp.sql_prepare import PreparedSql
-    from backend.entity.mcp.sql_run import run_entity_sql
 
-    prepared = PreparedSql(
-        submitted_sql="SELECT 1",
-        bound_sql="SELECT 1",
-        entities=(),
-        partial_columns=(),
-        decisions=(),
-        views={},
-    )
-    logs: list[dict[str, Any]] = []
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.prepare_entity_sql", lambda sql, user: prepared
-    )
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.entity_query_timeout_sec", lambda: 30
-    )
-    monkeypatch.setattr("backend.entity.mcp.sql_run.entity_query_max_rows", lambda: 100)
-    monkeypatch.setattr("backend.entity.mcp.sql_run._sign", lambda *args, **kwargs: "tok")
-    monkeypatch.setattr(
-        "backend.entity.access.enforce.append_sql_log",
-        lambda **kwargs: logs.append(kwargs),
+        "backend.entity.mcp.sql.sign_read_contexts",
+        lambda *args, **kwargs: "tok",
     )
 
     class _Engine:
@@ -421,309 +504,122 @@ def test_pool_timeout_writes_no_sql_log(monkeypatch: pytest.MonkeyPatch) -> None
             raise PoolTimeoutError("pool")
 
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.get_entity_reader_engine", lambda: _Engine()
+        "backend.entity.mcp.sql.get_entity_reader_engine", lambda: _Engine()
     )
     with pytest.raises(PlatformCapacityExceeded):
-        run_entity_sql(
-            "SELECT 1",
-            _user(),
-            pat_id="pat_1",
-            request_id="req_1",
-            max_rows=None,
-        )
-    assert logs == []
+        _run(world, max_rows=None)
+    assert get_access_store().logs_for_entity(world["ids"]["sql_alpha"]) == []
 
 
-def test_read_only_execution_rolls_back_and_hides_bound_sql() -> None:
-    import json
-    from types import SimpleNamespace
-
-    from backend.entity.mcp.sql_prepare import PreparedSql
-    from backend.entity.mcp.sql_run import _query
-
+def test_read_only_execution_rolls_back_and_hides_bound_sql(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _SqlFailure(Exception):
         pass
 
     class _RollbackFailure(Exception):
         pass
 
-    class _Column:
-        def __init__(self, name: str, type_code: int) -> None:
-            self.name = name
-            self.type_code = type_code
+    views = _view_names(world)
+    physical = _physical_name(world)
 
-    class _Tx:
-        def __init__(self) -> None:
-            self.rollbacks = 0
-            self.error: BaseException | None = None
+    def _type_rows(reader: _Reader) -> list[tuple[object, ...]]:
+        bounded = reader.statements[0][0]
+        view = next(name for name in views if name in bounded)
+        return [(12345, f"_{view}")]
 
-        def rollback(self) -> None:
-            self.rollbacks += 1
-            if self.error is not None:
-                raise self.error
-
-    class _Cursor:
-        def __init__(self, raw: _Raw) -> None:
-            self.raw = raw
-            self.description = [_Column("region", 12345)]
-
-        def __enter__(self) -> _Cursor:
-            return self
-
-        def __exit__(self, *_exc: object) -> bool:
-            return False
-
-        def _execute_send(
-            self,
-            query: object,
-            *,
-            force_extended: bool = False,
-            binary: object = None,
-        ) -> None:
-            self.raw.extended.append(force_extended)
-
-        def execute(self, sql: str, params: object = None, **kwargs: object) -> None:
-            self.raw.statements.append((sql, params))
-            if self.raw.fail and params is None and "pg_type" not in sql:
-                raise _SqlFailure()
-            if params is None:
-                # binary=True is how the runner selects PQsendQueryParams.
-                self._execute_send(sql, force_extended=bool(kwargs.get("binary")))
-
-        def fetchall(self) -> list[tuple[object, ...]]:
-            last = self.raw.statements[-1][0] if self.raw.statements else ""
-            if "pg_catalog.pg_type" in last:
-                return [(12345, "_orders__p_ab12cd34")]
-            return [("east",)]
-
-    class _Raw:
-        def __init__(self) -> None:
-            self.statements: list[tuple[str, object]] = []
-            self.extended: list[bool] = []
-            self.fail = False
-
-        def cursor(self) -> _Cursor:
-            return _Cursor(self)
-
-    class _Conn:
-        def __init__(self, raw: _Raw) -> None:
-            self.raw = raw
-            self.connection = SimpleNamespace(driver_connection=raw)
-            self.calls: list[tuple[str, object]] = []
-            self.tx = _Tx()
-
-        def begin(self) -> _Tx:
-            return self.tx
-
-        def exec_driver_sql(self, sql: str, params: object = None) -> None:
-            self.calls.append((sql, params))
-
-    submitted = "SELECT region FROM orders"
-    bound = "SELECT region FROM orders__p_ab12cd34"
-    prepared = PreparedSql(
-        submitted_sql=submitted,
-        bound_sql=bound,
-        entities=("orders",),
-        partial_columns=(),
-        decisions=(),
-        views={"orders__p_ab12cd34": "orders"},
+    reader = _Reader(
+        columns=[_Column("sku", 12345)],
+        rows=[("east",)],
+        type_rows=_type_rows,
     )
-    raw = _Raw()
-    conn = _Conn(raw)
-    result = _query(conn, prepared, "signed-token", 10, 30)
+    _stub_reader(monkeypatch, reader)
+    result = _run(world)
     rendered = json.dumps(result)
-    assert conn.tx.rollbacks == 1
-    assert ("SET TRANSACTION READ ONLY", None) in conn.calls
-    assert ("SELECT set_config('app.ctx', %s, true)", ("signed-token",)) in conn.calls
-    assert ("SET LOCAL statement_timeout = 30000", None) in conn.calls
-    assert raw.statements[0] == (f"SELECT * FROM ({bound}) AS _q LIMIT 11", None)
-    assert raw.extended == [True]
-    assert raw.statements[1][0].startswith("SELECT oid, typname FROM pg_catalog.pg_type")
+    bounded_sql, bounded_params, bounded_kwargs = reader.statements[0]
+    assert reader.rollbacks == 1
+    assert ("SET TRANSACTION READ ONLY", None) in reader.calls
+    assert ("SELECT set_config('app.ctx', %s, true)", ("signed-token",)) in reader.calls
+    assert ("SET LOCAL statement_timeout = 30000", None) in reader.calls
+    assert bounded_params is None
+    assert bounded_kwargs == {"binary": True}
+    assert bounded_sql.startswith("SELECT * FROM (")
+    assert bounded_sql.endswith(" AS _q LIMIT 11")
+    assert reader.statements[1][0].startswith(
+        "SELECT oid, typname FROM pg_catalog.pg_type"
+    )
+    view_name = next(name for name in views if name in bounded_sql)
+    assert physical not in bounded_sql
+    assert "entity_data" not in bounded_sql
     assert "sql" not in result
-    assert result["entities"] == ["orders"]
+    assert result["entities"] == ["sql_alpha"]
     assert "partial_columns" not in result
-    assert result["columns"] == [{"name": "region", "type": "_orders"}]
-    assert bound not in rendered
-    assert "orders__p_ab12cd34" not in rendered
+    assert result["columns"] == [{"name": "sku", "type": "_sql_alpha"}]
+    assert bounded_sql not in rendered
+    assert view_name not in rendered
+    assert physical not in rendered
     assert "signed-token" not in rendered
 
-    raw.fail = True
-    failed = _Conn(raw)
+    failed = _Reader(query_error=_SqlFailure)
+    _stub_reader(monkeypatch, failed)
     with pytest.raises(_SqlFailure):
-        _query(failed, prepared, "signed-token", 10, 30)
-    assert failed.tx.rollbacks == 1
+        _run(world)
+    assert failed.rollbacks == 1
 
-    raw.fail = True
-    swallowed = _Conn(raw)
-    swallowed.tx.error = _RollbackFailure()
+    swallowed = _Reader(query_error=_SqlFailure, rollback_error=_RollbackFailure())
+    _stub_reader(monkeypatch, swallowed)
     with pytest.raises(_SqlFailure):
-        _query(swallowed, prepared, "signed-token", 10, 30)
-    assert swallowed.tx.rollbacks == 1
+        _run(world)
+    assert swallowed.rollbacks == 1
 
 
 def test_run_entity_sql_wraps_the_bound_statement(
-    monkeypatch: pytest.MonkeyPatch,
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from types import SimpleNamespace
-
-    from backend.entity.mcp.sql_prepare import PreparedSql
-
-    prepared = PreparedSql(
-        submitted_sql="SELECT o FROM orders o",
-        bound_sql="SELECT o FROM entity_access.orders__p_ab12cd34 o",
-        entities=("orders",),
-        partial_columns=(),
-        decisions=(),
-        views={"orders__p_ab12cd34": "orders"},
-    )
-
-    class _Column:
-        def __init__(self, name: str, type_code: int, typname: str) -> None:
-            self.name = name
-            self.type_code = type_code
-            self.typname = typname
-
-    class _Cursor:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, dict[str, Any]]] = []
-            self.description = [_Column("o", 25, "text")]
-
-        def __enter__(self) -> _Cursor:
-            return self
-
-        def __exit__(self, *_exc: object) -> bool:
-            return False
-
-        def execute(self, sql: str, params: object = None, **kwargs: object) -> None:
-            self.calls.append((sql, kwargs))
-
-        def fetchall(self) -> list[tuple[object, ...]]:
-            return [("row",)]
-
-    class _Conn:
-        def __init__(self, raw: SimpleNamespace) -> None:
-            self.connection = SimpleNamespace(driver_connection=raw)
-
-        def begin(self) -> SimpleNamespace:
-            return SimpleNamespace(rollback=lambda: None)
-
-        def exec_driver_sql(self, _sql: str, _params: object = None) -> None:
-            return None
-
-        def close(self) -> None:
-            return None
-
-    cursor = _Cursor()
-    raw = SimpleNamespace(cursor=lambda: cursor)
-    result = _run_prepared(monkeypatch, prepared, _Conn(raw))
-    assert cursor.calls == [
-        (
-            "SELECT * FROM (SELECT o FROM entity_access.orders__p_ab12cd34 o) AS _q LIMIT 11",
-            {"binary": True},
-        )
-    ]
-    assert result["columns"] == [{"name": "o", "type": "text"}]
+    reader = _Reader(columns=[_Column("sku", 25, "text")], rows=[("row",)])
+    _stub_reader(monkeypatch, reader)
+    result = _run(world)
+    sql, params, kwargs = reader.statements[0]
+    assert len(reader.statements) == 1
+    assert params is None
+    assert kwargs == {"binary": True}
+    assert sql.startswith("SELECT * FROM (")
+    assert sql.endswith(" AS _q LIMIT 11")
+    view_name = next(name for name in _view_names(world) if name in sql)
+    assert _physical_name(world) not in sql
+    assert "entity_data" not in sql
+    assert "open_entity_sql" not in sql
+    assert view_name not in json.dumps(result)
+    assert result["columns"] == [{"name": "sku", "type": "text"}]
     assert result["rows"] == [["row"]]
 
 
-def test_run_entity_sql_reads_column_types(monkeypatch: pytest.MonkeyPatch) -> None:
-    from types import SimpleNamespace
-
-    from backend.entity.mcp.sql_prepare import PreparedSql
-
-    decision = SimpleNamespace(
-        target=SimpleNamespace(
-            entity=SimpleNamespace(id="ent_orders", table_name="orders"),
-        ),
-        revision=1,
-        outcome=SimpleNamespace(
-            grant_ids=("g1",),
-            shape=SimpleNamespace(view_name="orders__p_ab12cd34"),
-        ),
+def test_run_entity_sql_reads_column_types(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader = _Reader(
+        columns=[_Column("row_id", 20), _Column("?column?", 23)],
+        rows=[(1, 1), (2, 1)],
+        type_rows=[(20, "int8"), (23, "int4")],
     )
-    prepared = PreparedSql(
-        submitted_sql="SELECT o.row_id, 1 FROM orders o",
-        bound_sql='SELECT o.row_id, 1 FROM "entity_access"."orders__p_ab12cd34" o',
-        entities=("orders",),
-        partial_columns=(),
-        decisions=(decision,),
-        views={"orders__p_ab12cd34": "orders"},
-    )
-
-    class _Tx:
-        def rollback(self) -> None:
-            pass
-
-    class _Column:
-        def __init__(self, name: str, type_code: int) -> None:
-            self.name = name
-            self.type_code = type_code
-
-    class _Cursor:
-        def __init__(self, raw: _Raw) -> None:
-            self.raw = raw
-            self.description = [
-                _Column("row_id", 20),
-                _Column("?column?", 23),
-            ]
-
-        def __enter__(self) -> _Cursor:
-            return self
-
-        def __exit__(self, *_exc: object) -> bool:
-            return False
-
-        def execute(self, sql: str, params: object = None, **kwargs: object) -> None:
-            self.raw.executed.append((sql, params, kwargs))
-
-        def fetchall(self) -> list[tuple[object, ...]]:
-            last_sql = self.raw.executed[-1][0]
-            if "pg_catalog.pg_type" in last_sql:
-                return [(20, "int8"), (23, "int4")]
-            return [(1, 1), (2, 1)]
-
-    class _Raw:
-        def __init__(self) -> None:
-            self.executed: list[tuple[str, object, dict[str, Any]]] = []
-
-        def cursor(self) -> _Cursor:
-            return _Cursor(self)
-
-    class _Conn:
-        def __init__(self, raw: _Raw) -> None:
-            self.connection = SimpleNamespace(driver_connection=raw)
-
-        def begin(self) -> _Tx:
-            return _Tx()
-
-        def exec_driver_sql(self, _sql: str, _params: object = None) -> None:
-            pass
-
-        def close(self) -> None:
-            return None
-
-    raw = _Raw()
-    result = _run_prepared(monkeypatch, prepared, _Conn(raw))
-
+    _stub_reader(monkeypatch, reader)
+    result = _run(world, sql="SELECT sku, 1 FROM sql_alpha")
     pg_type_queries = [
-        sql for sql, _p, _k in raw.executed if "pg_catalog.pg_type" in sql
+        sql for sql, _params, _kwargs in reader.statements if "pg_catalog.pg_type" in sql
     ]
     assert len(pg_type_queries) == 1
-    bounded = [
-        (sql, params, kwargs)
-        for sql, params, kwargs in raw.executed
-        if " AS _q " in sql
-    ]
+    bounded = [item for item in reader.statements if " AS _q " in item[0]]
     assert len(bounded) == 1
     bounded_sql, bounded_params, bounded_kwargs = bounded[0]
-    assert bounded_sql == (
-        'SELECT * FROM ('
-        'SELECT o.row_id, 1 FROM "entity_access"."orders__p_ab12cd34" o'
-        ") AS _q LIMIT 11"
-    )
+    assert bounded_sql.startswith("SELECT * FROM (")
+    assert bounded_sql.endswith(" AS _q LIMIT 11")
     assert bounded_params is None
     assert bounded_kwargs == {"binary": True}
     assert "open_entity_sql" not in bounded_sql
+    view_name = next(name for name in _view_names(world) if name in bounded_sql)
+    assert _physical_name(world) not in bounded_sql
+    assert "entity_data" not in bounded_sql
+    assert view_name not in json.dumps(result)
     assert result["columns"] == [
         {"name": "row_id", "type": "int8"},
         {"name": "?column?", "type": "int4"},
@@ -731,55 +627,6 @@ def test_run_entity_sql_reads_column_types(monkeypatch: pytest.MonkeyPatch) -> N
     assert result["rows"] == [[1, 1], [2, 1]]
     assert result["row_count"] == 2
     assert result["truncated"] is False
-
-
-def _run_prepared(
-    monkeypatch: pytest.MonkeyPatch, prepared: Any, conn: Any
-) -> dict[str, Any]:
-    from types import SimpleNamespace
-
-    from backend.entity.mcp.sql_run import run_entity_sql
-
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.prepare_entity_sql", lambda sql, user: prepared
-    )
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.entity_query_timeout_sec", lambda: 30
-    )
-    monkeypatch.setattr("backend.entity.mcp.sql_run.entity_query_max_rows", lambda: 100)
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run._sign", lambda *args, **kwargs: "signed-token"
-    )
-    monkeypatch.setattr(
-        "backend.entity.access.enforce.append_sql_log", lambda **kwargs: None
-    )
-    monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.get_entity_reader_engine",
-        lambda: SimpleNamespace(connect=lambda: conn),
-    )
-    return run_entity_sql(
-        prepared.submitted_sql,
-        _user(),
-        pat_id=None,
-        request_id=None,
-        max_rows=10,
-    )
-
-
-def _user() -> Any:
-    from datetime import datetime, timezone
-
-    from backend.admin.user_store import UserRecord
-
-    return UserRecord(
-        id="user_1",
-        account="reader",
-        display_name="Reader",
-        password_hash=None,
-        role_id="role_1",
-        status="active",
-        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-    )
 
 
 def test_missing_data_read_is_forbidden(world: dict[str, Any]) -> None:

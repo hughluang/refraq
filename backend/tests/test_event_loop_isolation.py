@@ -18,17 +18,13 @@ from backend.admin.mcp_gate import McpResourceGate
 from backend.admin.principal import ResourceSurface
 from backend.core.admission import (
     _current_bridge,
-    admission_cancel_fired,
     await_admitted,
     bind_admission_cancel,
-    clear_admission_cancel,
 )
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.health import readyz_bounded
 from backend.core.pagination import PageParams
 from backend.entity.mcp.server import _BINDINGS, _execute
-from backend.entity.mcp.sql_prepare import PreparedSql
-from backend.entity.mcp.sql_run import _map_execution_error
 from backend.entity.routers.data import http_query
 from backend.metadata.routers.catalog import search_objects
 
@@ -252,64 +248,106 @@ def test_disconnect_fires_the_admission_cancel_hook() -> None:
     assert finished.wait(timeout=2)
 
 
-def test_client_cancel_maps_statement_cancel_to_entity_sql_cancelled() -> None:
+def test_client_cancel_maps_statement_cancel_to_entity_sql_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _run_canceled_statement(monkeypatch, fire=True) == "ENTITY_SQL_CANCELLED"
+
+
+def test_statement_cancel_without_disconnect_stays_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _run_canceled_statement(monkeypatch, fire=False) == "ENTITY_SQL_TIMEOUT"
+
+
+def _run_canceled_statement(monkeypatch: pytest.MonkeyPatch, *, fire: bool) -> str:
+    from datetime import datetime, timezone
+
+    from backend.admin.user_store import UserRecord
+    from backend.entity.errors import EntitySqlCancelled, EntitySqlTimeout
+    from backend.entity.mcp.sql import run_entity_sql
+    from backend.worker.parameters import assemble_system_parameters
+
     reset_peek_bulkhead()
+    assemble_system_parameters()
+    monkeypatch.setattr(
+        "backend.entity.mcp.sql.sign_read_contexts",
+        lambda *args, **kwargs: "tok",
+    )
 
     class _Canceled(Exception):
         sqlstate = "57014"
 
-    prepared = PreparedSql(
-        submitted_sql="SELECT 1",
-        bound_sql="SELECT 1",
-        entities=(),
-        partial_columns=(),
-        decisions=(),
-        views={},
+    calls: list[str] = []
+
+    class _Cursor:
+        def __enter__(self) -> _Cursor:
+            return self
+
+        def __exit__(self, *_exc: object) -> bool:
+            return False
+
+        def execute(self, _sql: str, _params: object = None, **_kwargs: object) -> None:
+            if fire:
+                bridge = _current_bridge()
+                assert bridge is not None
+                bridge.fire()
+            raise _Canceled()
+
+        def fetchall(self) -> list[object]:
+            return []
+
+    class _Raw:
+        def cursor(self) -> _Cursor:
+            return _Cursor()
+
+        def cancel(self) -> None:
+            calls.append("cancel")
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.connection = SimpleNamespace(driver_connection=_Raw())
+
+        def begin(self) -> SimpleNamespace:
+            return SimpleNamespace(rollback=lambda: None)
+
+        def exec_driver_sql(self, _sql: str, _params: object = None) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "backend.entity.mcp.sql.get_entity_reader_engine",
+        lambda: SimpleNamespace(connect=_Conn),
+    )
+    user = UserRecord(
+        id="user_1",
+        account="reader",
+        display_name="Reader",
+        password_hash=None,
+        role_id="role_1",
+        status="active",
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )
 
     def _work() -> str:
-        calls: list[str] = []
-        bridge = _current_bridge()
-        assert bridge is not None
-        bridge.fire()
-        assert bind_admission_cancel(lambda: calls.append("cancel")) is False
-        assert calls == ["cancel"]
-        assert admission_cancel_fired()
-        clear_admission_cancel()
-        bridge.fire()
-        assert calls == ["cancel"]
-        assert admission_cancel_fired()
-        mapped = _map_execution_error(_Canceled(), prepared)
-        return mapped.code
+        try:
+            run_entity_sql(
+                "SELECT 1",
+                user,
+                pat_id=None,
+                request_id=None,
+                max_rows=1,
+            )
+        except (EntitySqlCancelled, EntitySqlTimeout) as exc:
+            return exc.code
+        raise AssertionError("expected a statement cancel")
 
     async def _run() -> str:
-        return await await_admitted("user-map", _work)
+        return await await_admitted("user-sql", _work)
 
-    assert asyncio.run(_run()) == "ENTITY_SQL_CANCELLED"
-
-
-def test_statement_cancel_without_disconnect_stays_timeout() -> None:
-    reset_peek_bulkhead()
-
-    class _Canceled(Exception):
-        sqlstate = "57014"
-
-    prepared = PreparedSql(
-        submitted_sql="SELECT 1",
-        bound_sql="SELECT 1",
-        entities=(),
-        partial_columns=(),
-        decisions=(),
-        views={},
-    )
-
-    def _work() -> str:
-        assert bind_admission_cancel(lambda: None)
-        assert admission_cancel_fired() is False
-        mapped = _map_execution_error(_Canceled(), prepared)
-        return mapped.code
-
-    async def _run() -> str:
-        return await await_admitted("user-timeout", _work)
-
-    assert asyncio.run(_run()) == "ENTITY_SQL_TIMEOUT"
+    code = asyncio.run(_run())
+    if fire:
+        assert calls == ["cancel"]
+    return code

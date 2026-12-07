@@ -21,7 +21,7 @@ os.environ.setdefault("CELERY_BROKER_URL", "memory://")
 from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store, reset_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
-from backend.admin.user_store import UserRecord, get_user_store, reset_user_store  # noqa: E402
+from backend.admin.user_store import get_user_store, reset_user_store  # noqa: E402
 from backend.core.config import reset_settings_cache  # noqa: E402
 from backend.core.time import format_instant, utc_now  # noqa: E402
 from backend.entity.access.compiler import compile_policy  # noqa: E402
@@ -35,7 +35,8 @@ from backend.admin.principal import mcp_authorization  # noqa: E402
 from backend.entity.mcp.catalog import MCP_TOOLS  # noqa: E402
 from backend.entity.mcp.guidance import TOOL_DESCRIPTIONS  # noqa: E402
 from backend.entity.mcp.server import mcp  # noqa: E402
-from backend.entity.mcp.sql_prepare import prepare_entity_sql  # noqa: E402
+from backend.entity.mcp.sql import validate_entity_sql  # noqa: E402
+from backend.entity.table_name import physical_table_name  # noqa: E402
 from backend.entity.store import get_entity_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.worker.app import celery_app  # noqa: E402
@@ -420,32 +421,28 @@ def test_validate_sql_uses_data_api_lifecycle_codes(world: dict[str, Any]) -> No
     )
 
 
-def test_prepare_returns_bound_sql_and_per_entity_access(world: dict[str, Any]) -> None:
-    user: UserRecord = world["reader"]
+def test_validate_sql_names_the_entity_and_hides_relations(
+    world: dict[str, Any],
+) -> None:
     sql = "SELECT sku FROM ent_alpha"
-    prepared = prepare_entity_sql(sql, user)
-    assert prepared.submitted_sql == sql
-    assert prepared.entities == ("ent_alpha",)
-    assert prepared.partial_columns == ()
-    assert len(prepared.decisions) == 1
-    access = prepared.decisions[0]
-    assert access.action == "read"
-    assert access.target.entity.table_name == "ent_alpha"
-    assert access.outcome.grant_ids
-    assert access.outcome.shape is not None
-    view_name = access.outcome.shape.view_name
-    assert prepared.views == {view_name: "ent_alpha"}
-    assert view_name in prepared.bound_sql
-    assert access.target.read_relation in prepared.bound_sql
-    assert access.target.physical_table not in prepared.bound_sql
-    assert access.target.read_relation
-    assert "entity_data" not in prepared.bound_sql
+    assert validate_entity_sql(sql, world["reader"]) == {"entities": ["ent_alpha"]}
     text = _invoke(world["secrets"]["reader"], sql=sql)
-    assert view_name not in text
-    assert access.target.physical_table not in text
+    assert json.loads(text) == {"entities": ["ent_alpha"]}
+    version = get_entity_store().current_version(world["ids"]["ent_alpha"])
+    assert version is not None
+    physical = physical_table_name(version, "ent_alpha")
+    assert physical
+    views = [
+        item.view_name
+        for item in get_access_store().bindings(world["ids"]["ent_alpha"])
+        if item.view_name
+    ]
+    assert views
+    for name in (*views, physical):
+        assert name not in text
     assert "entity_access" not in text
     assert "entity_data" not in text
-    assert prepared.bound_sql not in text
+    assert "entity_exposure" not in text
     _assert_no_logs(world["ids"]["ent_alpha"])
 
 
