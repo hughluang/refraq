@@ -722,7 +722,7 @@ def _forged_and_expired_context_return_no_rows(
     orders = sql_world["orders"]
     sql = f"SELECT sku FROM {orders} ORDER BY sku"
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.issue_contexts",
+        "backend.entity.mcp.sql.sign_read_contexts",
         lambda *args, **kwargs: "forged-token",
     )
     forged = _ok(_call(sql_world["run_sql"], sql_world["combo_secret"], sql=sql))
@@ -748,7 +748,7 @@ def _forged_and_expired_context_return_no_rows(
         key.secret,
     )
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.issue_contexts",
+        "backend.entity.mcp.sql.sign_read_contexts",
         lambda *args, **kwargs: expired_token,
     )
     expired = _ok(_call(sql_world["run_sql"], sql_world["combo_secret"], sql=sql))
@@ -836,7 +836,7 @@ def _timeout_truncation_and_row_cap(
     _assert_public(wide, sql_world)
 
     monkeypatch.setattr(
-        "backend.entity.mcp.sql_run.entity_query_timeout_sec",
+        "backend.entity.mcp.sql.entity_query_timeout_sec",
         lambda: 1,
     )
     request_id = uuid.uuid4().hex
@@ -984,7 +984,7 @@ def _indexed_join_top_n_and_redteam_oracle(
     )
     for bad_token in ("forged-token", expired_token, rev_mismatch_token):
         monkeypatch.setattr(
-            "backend.entity.mcp.sql_run.issue_contexts",
+            "backend.entity.mcp.sql.sign_read_contexts",
             lambda *args, _t=bad_token, **kwargs: _t,
         )
         res = _ok(_call(run_sql, secret, sql=oracle_sql))
@@ -1017,9 +1017,9 @@ def _indexed_join_top_n_and_redteam_oracle(
 def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     from backend.admin.user_store import get_user_store
     from backend.entity.access.context import issue_contexts, load_shared_ring
+    from backend.entity.access.enforce import decide_sql_read
     from backend.entity.access.scope import ReadScope
     from backend.entity.entity_db import get_entity_reader_engine, get_entity_signer_engine
-    from backend.entity.mcp.sql_prepare import prepare_entity_sql
 
     lines = sql_world["lines"]
     run_sql = sql_world["run_sql"]
@@ -1047,11 +1047,11 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     # Direct execution of the open companion uses the physical index and workers.
     combo_user = get_user_store().get_by_id(sql_world["combo_id"])
     assert combo_user is not None
-    prepared = prepare_entity_sql(f"SELECT count(*) FROM {lines}", combo_user)
-    shape = prepared.decisions[0].outcome.shape
+    access = decide_sql_read(lines, combo_user)
+    shape = access.outcome.shape
     assert shape is not None
     view_name = shape.view_name
-    assert prepared.decisions[0].target.read_relation.startswith('"entity_exposure".')
+    assert access.target.read_relation.startswith('"entity_exposure".')
     owner = create_engine(os.environ["ENTITY_DATABASE_URL"])
     try:
         with owner.begin() as conn:
@@ -1068,10 +1068,10 @@ def _parallel_open_sql_and_edge_shapes(sql_world: dict[str, Any]) -> None:
     with get_entity_signer_engine().connect() as sconn:
         ring = load_shared_ring(sconn)
         sconn.rollback()
-    policies = tuple((d.policy, d.compiled) for d in prepared.decisions)
+    policies = ((access.policy, access.compiled),)
     token = issue_contexts(
         policies,
-        ReadScope(person=prepared.decisions[0].person, narrow=None),
+        ReadScope(person=access.person, narrow=None),
         ring,
         action="read",
         request_id="",

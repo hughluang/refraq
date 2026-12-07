@@ -430,5 +430,5 @@ register_binding(
 )
 
 import backend.entity.mcp.rows as _entity_row_tools  # noqa: E402,F401
-import backend.entity.mcp.sql_tools as _entity_sql_tools  # noqa: E402,F401
+import backend.entity.mcp.sql as _entity_sql  # noqa: E402,F401
 import backend.entity.mcp.search as _entity_search_tools  # noqa: E402,F401

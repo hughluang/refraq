@@ -8,8 +8,8 @@ from uuid import UUID
 
 import pytest
 
+from backend.entity.mcp.sql import _rewrite_sql_message as rewrite_sql_message
 from backend.entity.mcp.sql_encode import encode_sql_value
-from backend.entity.mcp.sql_errors import rewrite_sql_message
 
 _UTC = timezone.utc
 _PLUS_2 = timezone(timedelta(hours=2))
