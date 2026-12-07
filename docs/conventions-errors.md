@@ -80,7 +80,7 @@ Kernel codes owned by this contract:
 
 Domain codes stay on `AppError` subclasses (`AUTH_*`, `SOURCE_*`, …). A domain contract may define extension members for its own Problem Code and must list them in that contract. An extension member never reuses a frozen member name.
 
-`ENTITY_SQL_TIMEOUT` (504) is the Entity MCP `run_sql` cancel (`SQLSTATE 57014`). It is not `PLATFORM_TIMEOUT` and not `QUERY_TIMEOUT`. `PLATFORM_TIMEOUT` remains the platform short read or short write, including Entity Data API entity-database statements. `QUERY_TIMEOUT` (504) remains the Source Controlled Query and Metadata MCP `run_sql` timeout. `ENTITY_SQL_FAILED` carries the SQLSTATE in its message (`docs/api-contracts-entity-mcp.md` §10).
+`ENTITY_SQL_TIMEOUT` (504) is the Entity MCP `run_sql` statement-timeout cancel (`SQLSTATE 57014`). `ENTITY_SQL_CANCELLED` (499) is the same host's `run_sql` cancel when the caller disconnected and the host canceled the backend query. Neither is `PLATFORM_TIMEOUT` or `QUERY_TIMEOUT`. `PLATFORM_TIMEOUT` remains the platform short read or short write, including Entity Data API entity-database statements. `QUERY_TIMEOUT` (504) remains the Source Controlled Query and Metadata MCP `run_sql` timeout. `ENTITY_SQL_FAILED` carries the SQLSTATE in its message (`docs/api-contracts-entity-mcp.md` §10).
 
 ### 422 validation
 

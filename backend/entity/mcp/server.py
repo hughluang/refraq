@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import anyio
 from mcp.server import CacheHint, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent
@@ -202,7 +203,9 @@ async def _execute(name: str, arguments: dict[str, Any]) -> str:
                 lambda: binding.handler(principal, checked)
             )
         else:
-            payload = binding.handler(principal, checked)
+            payload = await anyio.to_thread.run_sync(
+                binding.handler, principal, checked
+            )
     except Exception as exc:  # noqa: BLE001 — tool failures stay in the envelope
         return _finish(exc)
     return _finish(payload)

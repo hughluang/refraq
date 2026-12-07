@@ -7,11 +7,17 @@ with no parameters.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from backend.admin.user_store import UserRecord
+from backend.core.admission import (
+    admission_cancel_fired,
+    bind_admission_cancel,
+    clear_admission_cancel,
+)
 from backend.core.db import map_platform_db_error
 from backend.core.errors import AppError, PlatformCapacityExceeded
 from backend.entity.access.context import CONTEXT_TTL_SEC, issue_contexts
@@ -19,7 +25,11 @@ from backend.entity.access.enforce import _signing_ring, open_sql_access
 from backend.entity.access.membership import person_of
 from backend.entity.access.scope import ReadScope
 from backend.entity.entity_db import get_entity_reader_engine
-from backend.entity.errors import EntitySqlFailed, EntitySqlTimeout
+from backend.entity.errors import (
+    EntitySqlCancelled,
+    EntitySqlFailed,
+    EntitySqlTimeout,
+)
 from backend.entity.mcp.sql_encode import encode_sql_value
 from backend.entity.mcp.sql_errors import rewrite_sql_message
 from backend.entity.mcp.sql_prepare import PreparedSql, prepare_entity_sql
@@ -122,6 +132,9 @@ def _execute(
         mapped = map_platform_db_error(exc)
         raise (mapped or PlatformCapacityExceeded()) from exc
     try:
+        raw = _driver(sa_conn)
+        if not bind_admission_cancel(_cancel_reader(raw)):
+            raise EntitySqlCancelled()
         return _query(sa_conn, prepared, token, limit, timeout_sec)
     finally:
         sa_conn.close()
@@ -170,12 +183,21 @@ def _query(
         body_error = exc
         raise
     finally:
+        clear_admission_cancel()
         if transaction is not None:
             try:
                 transaction.rollback()
             except Exception:
                 if body_error is None:
                     raise
+
+
+def _cancel_reader(raw: Any) -> Callable[[], None]:
+    """psycopg ``Connection.cancel`` issues ``PQcancel`` from another thread."""
+    cancel = getattr(raw, "cancel", None)
+    if not callable(cancel):
+        return lambda: None
+    return cancel
 
 
 def _execute_prepared_sql(
@@ -300,6 +322,8 @@ def _map_execution_error(exc: BaseException, prepared: PreparedSql) -> Any:
     if isinstance(exc, PoolTimeoutError):
         return map_platform_db_error(exc) or PlatformCapacityExceeded()
     if _is_timeout(exc):
+        if admission_cancel_fired():
+            return EntitySqlCancelled()
         return EntitySqlTimeout()
     mapped = map_platform_db_error(exc)
     if mapped is not None:

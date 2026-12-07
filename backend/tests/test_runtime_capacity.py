@@ -214,6 +214,9 @@ def test_role_defaults_and_actor_share() -> None:
     assert api.admission_slots == 32
     assert api.admission_actor_share == 8
     assert api.statement_timeout_ms == 30_000
+    assert api.connect_timeout_sec == 5.0
+    assert api.redis_connect_timeout_sec == 2.0
+    assert api.redis_socket_timeout_sec == 3.0
     assert api.uvicorn_limit_concurrency == api.http_max_inflight + 32
     assert api.entity_pool_size == 4
     assert api.entity_max_overflow == 0
@@ -377,6 +380,9 @@ def test_entity_engine_connect_args_include_timeouts(
     assert "lock_timeout=5000" in options
     assert "idle_in_transaction_session_timeout=60000" in options
     assert "statement_timeout=30000" in options
+    assert connect_args.get("connect_timeout") == int(
+        get_runtime_capacity().connect_timeout_sec
+    )
     assert captured.get("poolclass") is not None
     from backend.core.db import ObservedQueuePool
 
@@ -486,8 +492,90 @@ def test_worker_process_role_engine_omits_statement_timeout(
     assert isinstance(connect_args, dict)
     options = str(connect_args.get("options") or "")
     assert "statement_timeout" not in options
+    assert "idle_in_transaction_session_timeout" not in options
     assert "TimeZone=UTC" in options
+    assert connect_args.get("connect_timeout") == int(
+        get_runtime_capacity().connect_timeout_sec
+    )
     reset_db_singletons()
+    reset_runtime_capacity()
+
+
+def test_http_role_engine_sets_idle_timeout_and_connect_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REFRAQ_PROCESS_ROLE", "api")
+    monkeypatch.setenv("REFRAQ_DB_CONNECT_TIMEOUT_SEC", "7")
+    monkeypatch.setenv(
+        "DATABASE_URL", "postgresql+psycopg://u:p@127.0.0.1:5432/refraq"
+    )
+    reset_runtime_capacity()
+    reset_db_singletons()
+    from backend.core.config import reset_settings_cache
+    from backend.core import db as db_mod
+
+    reset_settings_cache()
+    captured: dict[str, object] = {}
+    real_create_engine = db_mod.create_engine
+
+    def _capture(url: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        captured.update(kwargs)
+        return real_create_engine("sqlite://")
+
+    monkeypatch.setattr(db_mod, "create_engine", _capture)
+    db_mod.get_engine()
+    connect_args = captured.get("connect_args")
+    assert isinstance(connect_args, dict)
+    options = str(connect_args.get("options") or "")
+    assert "statement_timeout=30000" in options
+    assert "idle_in_transaction_session_timeout=60000" in options
+    assert connect_args.get("connect_timeout") == 7
+    probe = db_mod._probe_connect_args("postgresql://u:p@127.0.0.1/refraq")
+    assert probe["connect_timeout"] == 2
+    assert "statement_timeout=2000" in str(probe["options"])
+    assert "idle_in_transaction_session_timeout" not in str(probe["options"])
+    assert db_mod._probe_connect_args("sqlite://") == {}
+    reset_db_singletons()
+    reset_settings_cache()
+    reset_runtime_capacity()
+
+
+def test_io_timeout_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REFRAQ_DB_CONNECT_TIMEOUT_SEC", "0")
+    monkeypatch.setenv("REFRAQ_REDIS_SOCKET_CONNECT_TIMEOUT_SEC", "4")
+    monkeypatch.setenv("REFRAQ_REDIS_SOCKET_TIMEOUT_SEC", "9")
+    reset_runtime_capacity()
+    cap = get_runtime_capacity()
+    assert cap.connect_timeout_sec == 1.0
+    assert cap.redis_connect_timeout_sec == 4.0
+    assert cap.redis_socket_timeout_sec == 9.0
+    reset_runtime_capacity()
+
+
+def test_redis_client_sets_socket_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.core.config import reset_settings_cache
+    from backend.core.redis_client import get_redis, reset_redis_singleton
+
+    monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:6379/15")
+    reset_settings_cache()
+    reset_runtime_capacity()
+    captured: dict[str, object] = {}
+
+    def _from_url(url: str, **kwargs: object) -> object:
+        captured["url"] = url
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr("backend.core.redis_client.Redis.from_url", _from_url)
+    reset_redis_singleton()
+    get_redis()
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["socket_connect_timeout"] == 2.0
+    assert kwargs["socket_timeout"] == 3.0
+    assert kwargs["decode_responses"] is True
+    reset_redis_singleton()
+    reset_settings_cache()
     reset_runtime_capacity()
 
 

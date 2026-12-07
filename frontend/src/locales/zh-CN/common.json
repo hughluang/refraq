@@ -2620,6 +2620,7 @@
   "problems.ENTITY_PUBLISHING": "正在发布的版本拒绝写入",
   "problems.ENTITY_SQL_INVALID": "这条 SQL 不被允许。",
   "problems.ENTITY_SQL_TIMEOUT": "语句超过了站点时限。",
+  "problems.ENTITY_SQL_CANCELLED": "调用方已经断开，语句被取消。",
   "problems.ENTITY_SQL_FAILED": "语句在数据库里执行失败。",
   "problems.CHANNEL_NOT_FOUND": "找不到该数据通道",
   "problems.CHANNEL_RUN_NOT_FOUND": "找不到该次运行",

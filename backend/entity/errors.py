@@ -34,6 +34,7 @@ __all__ = [
     "EntityRowLimitExceeded",
     "EntityRowNotFound",
     "EntityRowWriteFailed",
+    "EntitySqlCancelled",
     "EntitySqlFailed",
     "EntitySqlInvalid",
     "EntitySqlTimeout",
@@ -369,6 +370,14 @@ class EntitySqlInvalid(AppError):
 
     def _default_message(self) -> str:
         return "Entity SQL is invalid"
+
+
+class EntitySqlCancelled(AppError):
+    code = "ENTITY_SQL_CANCELLED"
+    http_status = 499
+
+    def _default_message(self) -> str:
+        return "Entity SQL was canceled because the caller disconnected"
 
 
 class EntitySqlTimeout(AppError):

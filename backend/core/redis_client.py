@@ -7,6 +7,7 @@ from functools import lru_cache
 from redis import Redis
 
 from backend.core.config import get_settings
+from backend.core.runtime import get_runtime_capacity
 
 
 @lru_cache
@@ -14,7 +15,13 @@ def get_redis() -> Redis:
     settings = get_settings()
     if not settings.redis_url:
         raise RuntimeError("REDIS_URL is required for persistent Store Backend")
-    return Redis.from_url(settings.redis_url, decode_responses=True)
+    cap = get_runtime_capacity()
+    return Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_connect_timeout=cap.redis_connect_timeout_sec,
+        socket_timeout=cap.redis_socket_timeout_sec,
+    )
 
 
 def ping_redis() -> None:
