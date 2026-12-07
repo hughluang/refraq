@@ -32,6 +32,13 @@ logger = logging.getLogger(__name__)
 TerminalObserver = Callable[["JobRecord", Session | None], None]
 _terminal_observers: dict[str, list[TerminalObserver]] = {}
 _terminal_observer_lock = threading.Lock()
+_admission_terminal_hook: TerminalObserver | None = None
+
+
+def register_admission_terminal_hook(hook: TerminalObserver) -> None:
+    """Internal hook for ``jobs.admission`` to replenish slots after commit."""
+    global _admission_terminal_hook
+    _admission_terminal_hook = hook
 
 
 def register_terminal_observer(kind: str, observer: TerminalObserver) -> None:
@@ -115,6 +122,7 @@ class JobRecord:
     running_timeout_sec: int | None = None
     access_stamp: str | None = None
     is_delayed_recovery: bool = False
+    dispatched_at: datetime | None = None
 
 
 class UniqueScheduledForError(Exception):
@@ -348,6 +356,15 @@ class MemoryJobStore:
         _dispatch_terminal_observers(
             transitioned, session, isolate_errors=session is None
         )
+        if _admission_terminal_hook is not None:
+            try:
+                _admission_terminal_hook(transitioned, session)
+            except Exception:
+                logger.exception(
+                    "admission terminal hook failed for %s job %s",
+                    transitioned.kind,
+                    transitioned.id,
+                )
         return transitioned
 
 
@@ -384,6 +401,7 @@ class SqlJobStore:
             created_at=record.created_at,
             started_at=record.started_at,
             finished_at=record.finished_at,
+            dispatched_at=record.dispatched_at,
             access_stamp=record.access_stamp,
         )
         try:
@@ -454,6 +472,7 @@ class SqlJobStore:
             row.locked_at = record.locked_at
             row.started_at = record.started_at
             row.finished_at = record.finished_at
+            row.dispatched_at = record.dispatched_at
             row.access_stamp = record.access_stamp
             session.flush()
             return _row_to_job(row)
@@ -768,6 +787,15 @@ class SqlJobStore:
             _dispatch_terminal_observers(
                 record, session, isolate_errors=isolate_errors
             )
+            if _admission_terminal_hook is not None:
+                try:
+                    _admission_terminal_hook(record, session)
+                except Exception:
+                    logger.exception(
+                        "admission terminal hook failed for %s job %s",
+                        record.kind,
+                        record.id,
+                    )
         return record
 
 
@@ -796,6 +824,7 @@ def _row_to_job(row: object) -> JobRecord:
         created_at=row.created_at,
         started_at=row.started_at,
         finished_at=row.finished_at,
+        dispatched_at=getattr(row, "dispatched_at", None),
         access_stamp=row.access_stamp,
     )
 

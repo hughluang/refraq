@@ -17,6 +17,7 @@ from celery import Celery
 from backend.admin.user_store import UserStore
 from backend.core.celery_broker import celery_broker_url
 from backend.core.config import Settings
+from backend.jobs.admission import is_admission_managed
 from backend.jobs.schemas.jobs import JobOut
 from backend.jobs.store import JobRecord
 
@@ -29,6 +30,7 @@ __all__ = [
     "predicate_for",
     "present_jobs",
     "revoke_queued_delivery",
+    "should_revoke_queued_delivery",
     "stamp_predicate",
 ]
 
@@ -170,6 +172,13 @@ def _job_out(
         error_message=record.error_summary,
         log_updated_at=record.log_updated_at,
     )
+
+
+def should_revoke_queued_delivery(record: JobRecord) -> bool:
+    """Return False when a parked admission-managed Job was never handed off."""
+    if is_admission_managed(record.kind) and record.dispatched_at is None:
+        return False
+    return True
 
 
 def revoke_queued_delivery(job_id: str, *, settings: Settings) -> None:

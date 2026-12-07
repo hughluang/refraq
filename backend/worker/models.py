@@ -13,6 +13,8 @@ from backend.core.time import UtcDateTime
 
 REAPER_SCHEDULE_KEY = "jobs_reap_stuck_running"
 REAPER_TASK_NAME = "backend.worker.tasks.reap_stuck_jobs"
+ADMISSION_SWEEP_SCHEDULE_KEY = "jobs_admission_sweep"
+ADMISSION_SWEEP_TASK_NAME = "backend.worker.tasks.sweep_job_admission"
 
 
 class ScheduledTaskRow(Base):

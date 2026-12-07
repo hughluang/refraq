@@ -21,6 +21,7 @@ from backend.jobs.api import (
     get_schedule_name_store,
     present_jobs,
     revoke_queued_delivery,
+    should_revoke_queued_delivery,
     stamp_predicate,
 )
 from backend.jobs.errors import JobNotCancellable, JobNotFound
@@ -133,7 +134,7 @@ def cancel_job(
         raise JobNotCancellable()
     logged = append_job_log(job_id, level="warn", message="cancelled")
     assert logged is not None
-    if was_queued:
+    if was_queued and should_revoke_queued_delivery(record):
         revoke_queued_delivery(job_id, settings=get_settings())
     persist_audit_event(
         actor_user_id=user.id,

@@ -26,6 +26,12 @@ from backend.entity.channel_links import bind_channel_link_port
 from backend.entity.embed_jobs.schedule import ensure_entity_embed_schedule
 from backend.metadata.source_access import source_ids_for
 from backend.worker.api import ensure_system_schedules
+from backend.worker.control_lane import (
+    CONTROL_TASK_ROUTES,
+    HEAVY_QUEUE,
+    TASK_QUEUES,
+    install_control_lane,
+)
 from backend.worker.parameters import BEAT_MAX_INTERVAL_SEC, assemble_system_parameters
 
 # Jobs cannot import Source Access. Bind the allow-list before routes are served.
@@ -47,6 +53,10 @@ def create_celery_app() -> Celery:
         task_ignore_result=True,
         task_acks_late=True,
         task_track_started=False,
+        worker_prefetch_multiplier=1,
+        task_default_queue=HEAVY_QUEUE,
+        task_queues=TASK_QUEUES,
+        task_routes=CONTROL_TASK_ROUTES,
         imports=(
             "backend.metadata.tasks",
             "backend.metadata.source_jobs",
@@ -103,6 +113,7 @@ celeryd_init.connect(init_parent_worker_runtime, weak=False)
 beat_init.connect(init_parent_worker_runtime, weak=False)
 celeryd_after_setup.connect(ensure_persistent_entity_pool_or_abort, weak=False)
 worker_process_init.connect(mark_worker_process, weak=False)
+install_control_lane(celery_app)
 
 # Occupancy renew / startup local reap (Job primitive; shares Beat with schedules).
 import backend.worker.occupancy  # noqa: E402,F401

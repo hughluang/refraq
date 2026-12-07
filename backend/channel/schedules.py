@@ -15,7 +15,7 @@ from backend.channel.store import ChannelRecord, get_channel_store
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import ensure_aware_utc, parse_instant, utc_now
-from backend.jobs.api import revoke_queued_delivery
+from backend.jobs.api import revoke_queued_delivery, should_revoke_queued_delivery
 from backend.jobs.store import (
     TERMINAL,
     JobRecord,
@@ -105,7 +105,7 @@ def cancel_channel_jobs(channel_id: str) -> list[JobRecord]:
         updated = mark_cancelled(record.id)
         if updated is not None and updated.status == "cancelled":
             cancelled.append(updated)
-            if was_queued:
+            if was_queued and should_revoke_queued_delivery(record):
                 revoke_queued_delivery(record.id, settings=get_settings())
     return cancelled
 

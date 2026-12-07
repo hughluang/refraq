@@ -37,6 +37,12 @@ from backend.channel import tasks
 from backend.core.time import format_instant, utc_now
 from backend.core.config import get_settings
 from backend.core.db import session_scope
+from backend.core.runtime import channel_admission_caps
+from backend.jobs.admission import (
+    AdmissionTicket,
+    admit_job,
+    register_admission_kind,
+)
 from backend.jobs.store import (
     JobRecord,
     UniqueScheduledForError,
@@ -400,8 +406,41 @@ def set_dispatcher(dispatcher: Dispatcher) -> Dispatcher:
     return previous
 
 
+def _classify_channel_run(record: JobRecord) -> AdmissionTicket:
+    if record.trigger_kind == "subchannel":
+        return AdmissionTicket(budget_key=None)
+    max_slots, reserve = channel_admission_caps(get_settings().store_backend)
+    if record.trigger_kind == "inbound":
+        priority = 0
+        is_bulk = False
+    elif record.trigger_kind == "schedule":
+        priority = 2
+        is_bulk = True
+    else:
+        priority = 1
+        is_bulk = False
+    return AdmissionTicket(
+        budget_key="channel_run",
+        priority=priority,
+        is_bulk=is_bulk,
+        max_slots=max_slots,
+        interactive_reserve=reserve,
+    )
+
+
+def _deliver_channel_run(job_id: str) -> object:
+    return _dispatcher(job_id)
+
+
+register_admission_kind(
+    "channel_run",
+    classify=_classify_channel_run,
+    deliver=_deliver_channel_run,
+)
+
+
 def dispatch(job_id: str) -> None:
-    _dispatcher(job_id)
+    admit_job(job_id)
 
 
 def schedule_key_for(channel_id: str) -> str:

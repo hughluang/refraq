@@ -364,11 +364,13 @@ Each run is one **Job** of kind `channel_run`, executed in one worker child proc
 - A **Call Channel** execution mints one child `channel_run` Job with `trigger_kind` `subchannel`, `trigger_ref` the parent `job_id`, `parent_job_id`, and `root_job_id`, pinned to the published version resolved for that target channel in the root run, and executes it synchronously inside the caller's worker process. The child run's effective wall-clock deadline is the earlier of the parent run's remaining deadline and the child graph's `run_timeout_sec`; cancelling the parent stops the active child run as well. A failed child run updates the child channel's `failure_streak` and triggers the child's `error_channel_id` when configured, and does not mint asynchronous `run_retry_limit` Jobs (retry belongs to the caller node's `retry` policy). Datasets created anywhere in the call tree carry `root_job_id`: any run sharing `root_job_id` can consume a live Dataset Reference passed in or returned, and dataset expiry/drop is deferred until the root run finishes even when a child run sets `keep_succeeded_runs` to false.
 - An on-demand run with target `published` of a channel with no published version is refused. Unattended triggers do not mint a Job for a channel with no published version.
 
-### 6.3 No Execution Lock
+### 6.3 Concurrency And Cross-Channel Admission
 
-The platform holds no execution lock for Data Channels. Runs of one workflow, and of different workflows, may overlap. **Kind execution lock** does not apply to `channel_run`.
+**Kind execution lock** (`JOB_ALREADY_ACTIVE`) does not apply to `channel_run`. Per-channel overlap is controlled by graph setting `concurrency` (`allow` default; `forbid` takes a non-blocking per-channel advisory lock and settles overlapping runs as `succeeded` with `outcome="skipped"`).
 
-Overlapping runs may write out of order: an older run can overwrite a newer value. Serializing runs is the author's choice, built from **Global Variable** set-if-absent with expiry and delete (§8).
+Across channels, root `channel_run` admission is bounded by deployment caps (`REFRAQ_CHANNEL_MAX_CONCURRENT_RUNS` and `REFRAQ_CHANNEL_INTERACTIVE_RESERVE`): excess root runs stay `queued` in Postgres and are promoted as running slots complete, prioritizing `inbound` and interactive (`user`/`retry`/`error`) runs over `schedule` runs. `subchannel` child runs execute inline in their parent worker and do not consume a root admission slot.
+
+Overlapping runs under `concurrency="allow"` may write out of order: an older run can overwrite a newer value. Serializing runs without skipping is the author's choice, built from **Global Variable** set-if-absent with expiry and delete (§8).
 
 ### 6.4 Outcomes
 

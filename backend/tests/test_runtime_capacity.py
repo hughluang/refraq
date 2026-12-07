@@ -251,6 +251,18 @@ def test_role_defaults_and_actor_share() -> None:
         worker.pool_max_connections + worker.entity_pool_max_connections
     )
 
+    set_process_role("job_child")
+    reset_runtime_capacity()
+    job_child = get_runtime_capacity()
+    assert job_child.role == "job_child"
+    assert job_child.pool_size == 2
+    assert job_child.max_overflow == 1
+    assert job_child.entity_pool_size == 2
+    assert job_child.entity_max_overflow == 1
+    assert job_child.entity_pool_count == 1
+    assert job_child.statement_timeout_ms is None
+    assert job_child.process_pool_budget == 6
+
     set_process_role("entity_mcp")
     reset_runtime_capacity()
     entity_mcp = get_runtime_capacity()
