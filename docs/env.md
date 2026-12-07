@@ -137,10 +137,15 @@ Runtime capacity (ADR 0040 / 0045) is also deployment env, not System Parameters
 | `REFRAQ_DB_POOL_TIMEOUT_SEC` | 5 | 5 | 5 | 5 |
 | `REFRAQ_DB_POOL_RECYCLE_SEC` | 1800 | 1800 | 1800 | 1800 |
 | `REFRAQ_DB_STATEMENT_TIMEOUT_MS` | 30000 | 30000 | 30000 | unset (no statement_timeout) |
+| `REFRAQ_DB_CONNECT_TIMEOUT_SEC` | 5 | 5 | 5 | 5 |
+| `REFRAQ_REDIS_SOCKET_CONNECT_TIMEOUT_SEC` | 2 | 2 | 2 | 2 |
+| `REFRAQ_REDIS_SOCKET_TIMEOUT_SEC` | 3 | 3 | 3 | 3 |
 | `REFRAQ_HTTP_MAX_INFLIGHT` | 32 | 16 | 16 | n/a |
 | `REFRAQ_THREAD_TOKENS` | 8 | 4 | 4 | n/a |
 | `REFRAQ_ADMISSION_SLOTS` | 32 | 16 | 16 | n/a |
 | `REFRAQ_ADMISSION_ACTOR_SHARE` | 8 | 8 | 8 | n/a |
+
+`REFRAQ_DB_CONNECT_TIMEOUT_SEC` is the PostgreSQL connect timeout, in seconds, on the platform pool and on every entity pool. `REFRAQ_REDIS_SOCKET_CONNECT_TIMEOUT_SEC` and `REFRAQ_REDIS_SOCKET_TIMEOUT_SEC` bound Redis connect and each Redis command. On api, mcp, and entity_mcp, platform connections set `idle_in_transaction_session_timeout` to 60000 milliseconds. worker and job_child platform connections do not. `/readyz` probes Postgres and Redis on its own short connection (connect timeout of at most 2 seconds, statement timeout of 2 seconds) off the event loop, and answers 503 when that probe exceeds 3 seconds. The probe does not use a serving-pool connection and does not probe the entity database.
 
 `REFRAQ_ADMISSION_SLOTS` is the concurrent-people declaration for work that waits on an external system (ADR 0045). `REFRAQ_ADMISSION_ACTOR_SHARE` is one User's concurrent external waits (agent fan-out); it is clamped to the slot count and is 0 when slots is 0. `REFRAQ_ADMISSION_SLOTS=0` on api, mcp, and entity_mcp is honored: admitted work is refused immediately (`ADMISSION_CAPACITY_EXCEEDED`). Worker admission stays 0 regardless of the env keys. `REFRAQ_PEEK_SLOTS` is retired; leftover names are ignored and reported at startup. Tune slots from `/metrics` (`refraq_admission_slots_occupied`, `refraq_admission_slots_limit`, `refraq_admission_actor_share_limit`, `refraq_capacity_rejects_total`). Intranet `GET /metrics` (Prometheus text) is on the API, Metadata MCP, and Entity MCP processes, compose-internal and never published. The Console proxy returns 404 for `/api/metrics` so the `/api/:path*` rewrite cannot expose it. `/api/readyz` stays as today. `/healthz`, `/readyz`, and `/metrics` on the process bypass load-shed.
 

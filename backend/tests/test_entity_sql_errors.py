@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from backend.entity.errors import EntitySqlFailed, EntitySqlInvalid, EntitySqlTimeout
+from backend.entity.errors import (
+    EntitySqlCancelled,
+    EntitySqlFailed,
+    EntitySqlInvalid,
+    EntitySqlTimeout,
+)
 
 
 def test_entity_sql_invalid_is_a_bad_request() -> None:
@@ -13,6 +18,13 @@ def test_entity_sql_invalid_is_a_bad_request() -> None:
     named = EntitySqlInvalid("SELECT INTO is not allowed")
     assert named.code == "ENTITY_SQL_INVALID"
     assert named.message == "SELECT INTO is not allowed"
+
+
+def test_entity_sql_cancelled_is_client_closed() -> None:
+    error = EntitySqlCancelled()
+    assert error.code == "ENTITY_SQL_CANCELLED"
+    assert error.http_status == 499
+    assert error.message == "Entity SQL was canceled because the caller disconnected"
 
 
 def test_entity_sql_timeout_is_gateway_timeout() -> None:

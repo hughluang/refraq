@@ -49,6 +49,9 @@ class RuntimeCapacity:
     max_overflow: int
     pool_timeout_sec: float
     pool_recycle_sec: int
+    connect_timeout_sec: float
+    redis_connect_timeout_sec: float
+    redis_socket_timeout_sec: float
     statement_timeout_ms: int | None
     http_max_inflight: int
     thread_tokens: int
@@ -163,6 +166,13 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
     )
     entity_pool_timeout_sec = float(_env_int("REFRAQ_ENTITY_DB_POOL_TIMEOUT_SEC", 5))
     entity_pool_recycle_sec = max(0, _env_int("REFRAQ_ENTITY_DB_POOL_RECYCLE_SEC", 1800))
+    connect_timeout_sec = float(max(1, _env_int("REFRAQ_DB_CONNECT_TIMEOUT_SEC", 5)))
+    redis_connect_timeout_sec = float(
+        max(1, _env_int("REFRAQ_REDIS_SOCKET_CONNECT_TIMEOUT_SEC", 2))
+    )
+    redis_socket_timeout_sec = float(
+        max(1, _env_int("REFRAQ_REDIS_SOCKET_TIMEOUT_SEC", 3))
+    )
     if role in ("worker", "job_child"):
         return RuntimeCapacity(
             role=role,
@@ -170,6 +180,9 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
             max_overflow=max_overflow,
             pool_timeout_sec=pool_timeout_sec,
             pool_recycle_sec=pool_recycle_sec,
+            connect_timeout_sec=connect_timeout_sec,
+            redis_connect_timeout_sec=redis_connect_timeout_sec,
+            redis_socket_timeout_sec=redis_socket_timeout_sec,
             statement_timeout_ms=None,
             http_max_inflight=0,
             thread_tokens=0,
@@ -198,6 +211,9 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
         max_overflow=max_overflow,
         pool_timeout_sec=pool_timeout_sec,
         pool_recycle_sec=pool_recycle_sec,
+        connect_timeout_sec=connect_timeout_sec,
+        redis_connect_timeout_sec=redis_connect_timeout_sec,
+        redis_socket_timeout_sec=redis_socket_timeout_sec,
         statement_timeout_ms=statement_timeout_ms,
         http_max_inflight=http_max_inflight,
         thread_tokens=thread_tokens,
@@ -244,7 +260,7 @@ def channel_admission_caps(store_backend: str) -> tuple[int, int]:
 
 def log_capacity_warnings(cap: RuntimeCapacity) -> None:
     banner = (
-        "runtime capacity role=%s pool=%s+%s timeout=%ss recycle=%ss "
+        "runtime capacity role=%s pool=%s+%s timeout=%ss recycle=%ss connect=%ss "
         "statement_timeout_ms=%s inflight=%s thread_tokens=%s "
         "admission_slots=%s admission_actor_share=%s "
         "uvicorn_limit_concurrency=%s"
@@ -254,6 +270,7 @@ def log_capacity_warnings(cap: RuntimeCapacity) -> None:
             cap.max_overflow,
             cap.pool_timeout_sec,
             cap.pool_recycle_sec,
+            cap.connect_timeout_sec,
             cap.statement_timeout_ms,
             cap.http_max_inflight,
             cap.thread_tokens,

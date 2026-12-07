@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+
+import anyio
+from anyio import CapacityLimiter
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend.admin.errors import AuthPatInvalid, AuthUnauthenticated
@@ -17,6 +21,20 @@ from backend.admin.role_store import get_role_store
 from backend.admin.token_store import get_token_store
 from backend.admin.user_store import get_user_store
 from backend.core.errors import CODE_HTTP_METHOD_NOT_ALLOWED, problem_response
+from backend.core.runtime import get_runtime_capacity
+
+_AUTH_LIMITER = "_refraq_auth_thread_limiter"
+
+
+def _auth_thread_limiter() -> CapacityLimiter:
+    """Auth DB and Redis work uses the platform pool, not the tool-thread budget."""
+    loop = asyncio.get_running_loop()
+    limiter = getattr(loop, _AUTH_LIMITER, None)
+    if not isinstance(limiter, CapacityLimiter):
+        slots = max(1, get_runtime_capacity().pool_max_connections)
+        limiter = CapacityLimiter(slots)
+        setattr(loop, _AUTH_LIMITER, limiter)
+    return limiter
 
 
 def _www_authenticate(
@@ -60,14 +78,17 @@ class McpResourceGate:
         }
         auth_header = headers.get("authorization")
         try:
-            principal = resolve_bearer_principal(
-                auth_header,
-                surface=self.surface,
-                tokens=get_token_store(),
-                users=get_user_store(),
-                roles=get_role_store(),
-                runtime=get_oauth_runtime_store(),
-                bindings=get_binding_store(),
+            principal = await anyio.to_thread.run_sync(
+                lambda: resolve_bearer_principal(
+                    auth_header,
+                    surface=self.surface,
+                    tokens=get_token_store(),
+                    users=get_user_store(),
+                    roles=get_role_store(),
+                    runtime=get_oauth_runtime_store(),
+                    bindings=get_binding_store(),
+                ),
+                limiter=_auth_thread_limiter(),
             )
         except (AuthUnauthenticated, AuthPatInvalid) as exc:
             challenge = _www_authenticate(

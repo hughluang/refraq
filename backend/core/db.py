@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import NullPool, QueuePool
 
 from backend.core.config import get_settings
 from backend.core.errors import AppError, PlatformCapacityExceeded, PlatformTimeout
@@ -23,6 +23,11 @@ _SQLSTATE_CAPACITY = frozenset({"53300", "08001", "08004"})
 _SQLSTATE_TIMEOUT = frozenset({"57014"})
 _CAPACITY_TYPE_NAMES = frozenset({"ConnectionTimeout", "TooManyConnections"})
 _TIMEOUT_TYPE_NAMES = frozenset({"QueryCanceled"})
+_HTTP_ROLES = frozenset({"api", "mcp", "entity_mcp"})
+_HTTP_IDLE_IN_TRANSACTION_MS = 60_000
+_PROBE_CONNECT_TIMEOUT_SEC = 2
+_PROBE_STATEMENT_TIMEOUT_MS = 2_000
+_probe_engine: Engine | None = None
 
 
 class Base(DeclarativeBase):
@@ -54,15 +59,52 @@ def _sync_pool_gauges(engine: Engine) -> None:
     )
 
 
-def _connect_args(database_url: str) -> dict[str, str]:
+def _connect_args(database_url: str) -> dict[str, str | int]:
     options = ["-c TimeZone=UTC"]
     cap = get_runtime_capacity()
     if cap.statement_timeout_ms is not None:
         options.append(f"-c statement_timeout={int(cap.statement_timeout_ms)}")
-    connect_args: dict[str, str] = {}
+    if cap.role in _HTTP_ROLES:
+        options.append(
+            f"-c idle_in_transaction_session_timeout={_HTTP_IDLE_IN_TRANSACTION_MS}"
+        )
+    connect_args: dict[str, str | int] = {}
     if database_url.startswith("postgresql"):
         connect_args["options"] = " ".join(options)
+        connect_args["connect_timeout"] = int(cap.connect_timeout_sec)
     return connect_args
+
+
+def _probe_connect_args(database_url: str) -> dict[str, str | int]:
+    """Short connect and statement bounds for the readiness probe only."""
+    if not database_url.startswith("postgresql"):
+        return {}
+    cap = get_runtime_capacity()
+    connect_timeout = min(_PROBE_CONNECT_TIMEOUT_SEC, int(cap.connect_timeout_sec))
+    return {
+        "connect_timeout": max(1, connect_timeout),
+        "options": (
+            "-c TimeZone=UTC "
+            f"-c statement_timeout={_PROBE_STATEMENT_TIMEOUT_MS}"
+        ),
+    }
+
+
+def _probe_engine_for_ping() -> Engine:
+    """A fresh connection, not a checkout from the serving pool."""
+    global _probe_engine
+    if _probe_engine is None:
+        settings = get_settings()
+        if not settings.database_url:
+            raise RuntimeError("DATABASE_URL is required for persistent Store Backend")
+        _probe_engine = create_engine(
+            settings.database_url,
+            poolclass=NullPool,
+            pool_pre_ping=False,
+            hide_parameters=True,
+            connect_args=_probe_connect_args(settings.database_url),
+        )
+    return _probe_engine
 
 
 @lru_cache
@@ -161,11 +203,17 @@ def session_scope() -> Iterator[Session]:
 
 
 def ping_database() -> None:
-    with get_engine().connect() as conn:
+    """Prove Postgres accepts a new connection and a short statement.
+
+    The probe does not check out a serving-pool connection. A stuck checkout
+    or a pooled session idle in a transaction cannot pin readiness.
+    """
+    with _probe_engine_for_ping().connect() as conn:
         conn.execute(text("SELECT 1"))
 
 
 def reset_db_singletons() -> None:
+    global _probe_engine
     get_session_factory.cache_clear()
     engine = None
     try:
@@ -175,3 +223,7 @@ def reset_db_singletons() -> None:
     get_engine.cache_clear()
     if engine is not None:
         engine.dispose()
+    probe = _probe_engine
+    _probe_engine = None
+    if probe is not None:
+        probe.dispose()

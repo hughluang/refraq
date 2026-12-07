@@ -309,6 +309,7 @@ _ENTITY_LOCALE_KEYS = (
     "settings.parameter.access_log_retention_days.help",
     "settings.parameter.access_log_retention_days.apply",
     "problems.ENTITY_SQL_INVALID",
+    "problems.ENTITY_SQL_CANCELLED",
     "problems.ENTITY_SQL_TIMEOUT",
     "problems.ENTITY_SQL_FAILED",
 )

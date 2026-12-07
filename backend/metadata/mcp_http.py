@@ -17,7 +17,7 @@ from backend.admin.principal import ResourceSurface
 from backend.admin.service_health import observe_call_usage, observe_service_event
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.config import get_settings
-from backend.core.health import readyz as core_readyz
+from backend.core.health import readyz_bounded
 from backend.core.http_runtime import apply_http_runtime, loop_heartbeat
 from backend.core.load_shed import LoadSheddingMiddleware
 from backend.core.metrics import metrics_response
@@ -30,7 +30,7 @@ from backend.worker.parameters import assemble_system_parameters
 
 
 async def readyz(_request: Request) -> JSONResponse:
-    return core_readyz()
+    return await readyz_bounded()
 
 
 async def metrics(_request: Request) -> Response:

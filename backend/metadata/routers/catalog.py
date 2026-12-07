@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Literal
 
+import anyio
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from fastapi.responses import JSONResponse
@@ -258,7 +259,9 @@ async def search_objects(
         )
 
     found = (
-        await await_admitted(user.id, _run) if embedding_configured() else _run()
+        await await_admitted(user.id, _run)
+        if embedding_configured()
+        else await anyio.to_thread.run_sync(_run)
     )
     return CatalogObjectSearchResponse(
         items=[_object_out(o) for o in found.items],
@@ -287,7 +290,9 @@ async def search_columns(
         )
 
     found = (
-        await await_admitted(user.id, _run) if embedding_configured() else _run()
+        await await_admitted(user.id, _run)
+        if embedding_configured()
+        else await anyio.to_thread.run_sync(_run)
     )
     return CatalogColumnSearchResponse(
         items=[_column_out(c) for c in found.items],

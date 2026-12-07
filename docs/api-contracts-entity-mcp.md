@@ -273,6 +273,8 @@ Execution uses a reader connection inside admission, not the Entity Data read he
 5. `cursor.execute` runs `SELECT * FROM (<bound statement>) AS _q LIMIT max_rows + 1` with `binary=True` and no client parameters, then `fetchall`. One extended-protocol statement rejects a second statement, and `%` stays literal. The limit is one past `max_rows` so truncation is visible. Direct execution keeps parallel workers available.
 6. `ROLLBACK` on success and on database failure. If rollback fails after a body error, the body error is the one raised
 
+When the caller disconnects while step 5 is running, the host cancels that backend query (`Connection.cancel`) and the statement ends as `ENTITY_SQL_CANCELLED`. The cancel hook is cleared before rollback, so a disconnect during rollback does not cancel a statement that already finished.
+
 The `pg_catalog.pg_type` lookup that turns column OIDs into type names runs in that same read-only transaction, before rollback. After five identical executions on one pooled connection, psycopg may `PREPARE`. That text can remain in `pg_prepared_statements` until the connection evicts it. The connection-level prepare threshold is unchanged. The SQL gate still rejects catalog reads, so the caller cannot read that text through `run_sql`.
 
 A statement that references no Entity still executes and writes no Entity Access Log record.
@@ -308,7 +310,7 @@ The result does not include the submitted SQL. `entities` is the referenced `tab
 
 ### 9.2 Errors From Execution
 
-`SQLSTATE 57014` and a `QueryCanceled` error are `ENTITY_SQL_TIMEOUT` (message `Entity SQL exceeded the platform timeout`). They are not `PLATFORM_TIMEOUT` and not `QUERY_TIMEOUT`.
+`SQLSTATE 57014` and a `QueryCanceled` error are `ENTITY_SQL_TIMEOUT` (message `Entity SQL exceeded the platform timeout`) when the statement hit `statement_timeout`. The same SQLSTATE is `ENTITY_SQL_CANCELLED` (message `Entity SQL was canceled because the caller disconnected`) when the caller disconnected and the host canceled the backend query. Neither code is `PLATFORM_TIMEOUT` or `QUERY_TIMEOUT`. The `sql` access log records `ENTITY_SQL_CANCELLED` for that disconnect.
 
 `SQLSTATE 53300`, `08001`, and `08004`, and an error whose type is `ConnectionTimeout` or `TooManyConnections`, stay `PLATFORM_CAPACITY_EXCEEDED`. A reader or signer pool checkout timeout stays that same code.
 
@@ -324,6 +326,7 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 | --- | --- | --- |
 | `ENTITY_SQL_INVALID` | 400 | Gate rejection; `message` is the gate text |
 | `ENTITY_SQL_TIMEOUT` | 504 | `run_sql` canceled by `statement_timeout` (`57014`) |
+| `ENTITY_SQL_CANCELLED` | 499 | `run_sql` canceled because the caller disconnected (`57014` after `Connection.cancel`) |
 | `ENTITY_SQL_FAILED` | 502 | Database error during `run_sql` that is not a timeout and not `PLATFORM_CAPACITY_EXCEEDED`; `message` includes the SQLSTATE when one is present |
 | `ENTITY_NOT_FOUND` | 404 | Unknown or invisible `table_name`, same message |
 | `DOMAIN_NOT_FOUND` | 404 | Unknown `domain_id` on `list_entities` or `search_entities` |
@@ -349,7 +352,7 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 | `ADMISSION_ACTOR_LIMIT_EXCEEDED` | 429 | This User's admission share is full; no `sql` log row |
 | `MCP_ERROR` | — | Exception that is not an `AppError` |
 
-`ENTITY_SQL_TIMEOUT` is only this host's `run_sql` cancel. Entity Data API statement cancel remains `PLATFORM_TIMEOUT`. Source Controlled Query and Metadata MCP `run_sql` timeout remain `QUERY_TIMEOUT`.
+`ENTITY_SQL_TIMEOUT` is only this host's `run_sql` statement-timeout cancel. `ENTITY_SQL_CANCELLED` is only this host's `run_sql` caller-disconnect cancel. Entity Data API statement cancel remains `PLATFORM_TIMEOUT`. Source Controlled Query and Metadata MCP `run_sql` timeout remain `QUERY_TIMEOUT`.
 
 ## 11. Audit
 

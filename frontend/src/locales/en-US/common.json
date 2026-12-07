@@ -2620,6 +2620,7 @@
   "problems.ENTITY_PUBLISHING": "A publishing version refuses writes",
   "problems.ENTITY_SQL_INVALID": "That SQL is not allowed.",
   "problems.ENTITY_SQL_TIMEOUT": "The statement ran longer than the site limit.",
+  "problems.ENTITY_SQL_CANCELLED": "The caller disconnected, so the statement was canceled.",
   "problems.ENTITY_SQL_FAILED": "The statement failed in the database.",
   "problems.CHANNEL_NOT_FOUND": "Data Channel was not found",
   "problems.CHANNEL_RUN_NOT_FOUND": "Channel run was not found",

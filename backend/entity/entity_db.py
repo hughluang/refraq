@@ -187,7 +187,7 @@ def _engine(
     )
 
 
-def _connect_args(database_url: str) -> dict[str, str]:
+def _connect_args(database_url: str) -> dict[str, str | int]:
     if not database_url.startswith("postgresql"):
         return {}
     options = [
@@ -198,7 +198,10 @@ def _connect_args(database_url: str) -> dict[str, str]:
     cap = get_runtime_capacity()
     if cap.statement_timeout_ms is not None:
         options.append(f"-c statement_timeout={int(cap.statement_timeout_ms)}")
-    return {"options": " ".join(options)}
+    return {
+        "options": " ".join(options),
+        "connect_timeout": int(cap.connect_timeout_sec),
+    }
 
 
 def reset_entity_engine() -> None:
