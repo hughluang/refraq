@@ -42,7 +42,12 @@ from backend.entity.tasks import (
     VOLUME_SNAPSHOT_TASK_NAME,
 )
 from backend.jobs.parameters import job_lost_detection_sec
-from backend.worker.models import REAPER_SCHEDULE_KEY, REAPER_TASK_NAME
+from backend.worker.models import (
+    ADMISSION_SWEEP_SCHEDULE_KEY,
+    ADMISSION_SWEEP_TASK_NAME,
+    REAPER_SCHEDULE_KEY,
+    REAPER_TASK_NAME,
+)
 from backend.worker.schedules import ScheduledTaskRecord, get_schedule_store
 
 DUTY_FAILURES = "_duty_failures"
@@ -75,6 +80,12 @@ SYSTEM_DUTIES: tuple[SystemDuty, ...] = (
         REAPER_TASK_NAME,
         interval_seconds=0,
         dynamic_interval=True,
+    ),
+    SystemDuty(
+        ADMISSION_SWEEP_SCHEDULE_KEY,
+        "Sweep admitted jobs",
+        ADMISSION_SWEEP_TASK_NAME,
+        60,
     ),
     SystemDuty(
         ACCESS_LOG_SCHEDULE_KEY,

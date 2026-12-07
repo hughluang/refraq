@@ -75,8 +75,11 @@ def _finish(job_id: str) -> dict[str, str]:
 
 
 def _spawn(job_id: str, target: str) -> subprocess.Popen[bytes]:
+    env = dict(os.environ)
+    env["REFRAQ_PROCESS_ROLE"] = "job_child"
     return subprocess.Popen(
         [sys.executable, "-m", "backend.jobs.job_child", target, job_id],
+        env=env,
         start_new_session=True,
     )
 

@@ -31,10 +31,15 @@ from backend.entity.tasks import (
     purge_expired_access_logs,
     purge_expired_change_logs,
 )
+from backend.jobs.admission import sweep_admitted_jobs
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
 from backend.worker.due import consume_due_tick
 from backend.worker.duties import execute_system_duty, register_duty_effect
-from backend.worker.models import REAPER_SCHEDULE_KEY
+from backend.worker.models import (
+    ADMISSION_SWEEP_SCHEDULE_KEY,
+    ADMISSION_SWEEP_TASK_NAME,
+    REAPER_SCHEDULE_KEY,
+)
 from backend.worker.parameters import NOTIFICATION_SCHEDULE_KEY, NOTIFICATION_TASK_NAME
 from backend.worker.schedules import get_schedule_store
 
@@ -91,7 +96,12 @@ def _purge_call_usage() -> dict[str, int]:
     return {"deleted": purge_expired_call_usage()}
 
 
+def _sweep_job_admission() -> dict[str, int]:
+    return {"dispatched": sweep_admitted_jobs()}
+
+
 register_duty_effect(REAPER_SCHEDULE_KEY, _reap_stuck_jobs)
+register_duty_effect(ADMISSION_SWEEP_SCHEDULE_KEY, _sweep_job_admission)
 register_duty_effect(ACCESS_LOG_SCHEDULE_KEY, _purge_access_logs)
 register_duty_effect(CHANGE_LOG_SCHEDULE_KEY, _purge_change_logs)
 register_duty_effect(SERVICE_EVENT_SCHEDULE_KEY, _purge_service_events)
@@ -102,6 +112,11 @@ register_duty_effect(VOLUME_SNAPSHOT_SCHEDULE_KEY, run_entity_volume_snapshot)
 @shared_task(name="backend.worker.tasks.reap_stuck_jobs")
 def reap_stuck_jobs() -> dict[str, object]:
     return execute_system_duty(REAPER_SCHEDULE_KEY)
+
+
+@shared_task(name=ADMISSION_SWEEP_TASK_NAME)
+def sweep_job_admission() -> dict[str, object]:
+    return execute_system_duty(ADMISSION_SWEEP_SCHEDULE_KEY)
 
 
 @shared_task(name="backend.worker.tasks.purge_access_logs")

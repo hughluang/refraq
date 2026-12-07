@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal
 
-ProcessRole = Literal["api", "mcp", "worker", "entity_mcp"]
+ProcessRole = Literal["api", "mcp", "worker", "job_child", "entity_mcp"]
 
 _ROLE_ENV = "REFRAQ_PROCESS_ROLE"
 _role: ProcessRole = "api"
@@ -37,7 +37,7 @@ def set_process_role(role: ProcessRole) -> None:
 
 def current_process_role() -> ProcessRole:
     env_role = os.environ.get(_ROLE_ENV, "").strip()
-    if env_role in ("api", "mcp", "worker", "entity_mcp"):
+    if env_role in ("api", "mcp", "worker", "job_child", "entity_mcp"):
         return env_role  # type: ignore[return-value]
     return _role
 
@@ -78,7 +78,7 @@ class RuntimeCapacity:
         """
         if self.role == "api":
             return 2
-        if self.role in ("worker", "entity_mcp"):
+        if self.role in ("worker", "job_child", "entity_mcp"):
             return 1
         return 0
 
@@ -112,6 +112,17 @@ def _defaults_for(role: ProcessRole) -> dict[str, int]:
             "http_max_inflight": 16,
             "entity_pool_size": 1,
             "entity_max_overflow": 0,
+        }
+    if role == "job_child":
+        return {
+            "pool_size": 2,
+            "max_overflow": 1,
+            "thread_tokens": 0,
+            "admission_slots": 0,
+            "admission_actor_share": 0,
+            "http_max_inflight": 0,
+            "entity_pool_size": 2,
+            "entity_max_overflow": 1,
         }
     if role == "worker":
         return {
@@ -152,7 +163,7 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
     )
     entity_pool_timeout_sec = float(_env_int("REFRAQ_ENTITY_DB_POOL_TIMEOUT_SEC", 5))
     entity_pool_recycle_sec = max(0, _env_int("REFRAQ_ENTITY_DB_POOL_RECYCLE_SEC", 1800))
-    if role == "worker":
+    if role in ("worker", "job_child"):
         return RuntimeCapacity(
             role=role,
             pool_size=pool_size,
@@ -210,6 +221,25 @@ def get_runtime_capacity() -> RuntimeCapacity:
 
 def reset_runtime_capacity() -> None:
     get_runtime_capacity.cache_clear()
+
+
+def channel_admission_caps(store_backend: str) -> tuple[int, int]:
+    """Return ``(max_concurrent_runs, interactive_reserve)`` for root channel runs.
+
+    Persistent mode defaults to ``4`` concurrent root runs with ``1`` interactive
+    reserve slot. Memory mode defaults to ``0`` (unlimited) unless explicitly
+    configured via ``REFRAQ_CHANNEL_MAX_CONCURRENT_RUNS``.
+    """
+    default_max = 4 if store_backend == "persistent" else 0
+    max_concurrent = max(
+        0, _env_int("REFRAQ_CHANNEL_MAX_CONCURRENT_RUNS", default_max)
+    )
+    if max_concurrent <= 0:
+        return (0, 0)
+    default_reserve = 1 if max_concurrent > 1 else 0
+    raw_reserve = _env_int("REFRAQ_CHANNEL_INTERACTIVE_RESERVE", default_reserve)
+    reserve = max(0, min(max_concurrent - 1, raw_reserve))
+    return (max_concurrent, reserve)
 
 
 def log_capacity_warnings(cap: RuntimeCapacity) -> None:

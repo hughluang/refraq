@@ -60,6 +60,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
     "jobs": frozenset(
         {
             "jobs.api",
+            "jobs.admission",
             "jobs.parameters",
             "jobs.store",
             "jobs.supervise",

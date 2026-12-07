@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from backend.admin.system_parameters import resolve_str
 from backend.core.config import get_settings
 from backend.core.time import utc_now
-from backend.jobs.api import revoke_queued_delivery
+from backend.jobs.api import revoke_queued_delivery, should_revoke_queued_delivery
 from backend.jobs.store import cancel_unfinished_for_schedule
 from backend.worker.cron import (
     MAX_CADENCE_SECONDS,
@@ -351,6 +351,8 @@ def _cancel_and_revoke_for_schedule(schedule_id: str) -> None:
     cancelled = cancel_unfinished_for_schedule(schedule_id)
     settings = get_settings()
     for job in cancelled:
+        if not should_revoke_queued_delivery(job):
+            continue
         try:
             revoke_queued_delivery(job.id, settings=settings)
         except Exception:
