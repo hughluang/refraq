@@ -189,6 +189,12 @@ def _service_block(text: str, name: str) -> str:
     return "".join(lines[start:end])
 
 
+def test_site_compose_api_probes_mcp_upstreams() -> None:
+    block = _service_block(TEMPLATE.read_text(encoding="utf-8"), "api")
+    assert "REFRAQ_MCP_UPSTREAM: http://mcp:8001" in block
+    assert "REFRAQ_ENTITY_MCP_UPSTREAM: http://entity-mcp:8002" in block
+
+
 def test_site_compose_runs_node_exporter_on_the_host() -> None:
     block = _service_block(TEMPLATE.read_text(encoding="utf-8"), "node-exporter")
     assert "image: quay.io/prometheus/node-exporter:v1.12.1" in block
