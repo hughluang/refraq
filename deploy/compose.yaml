@@ -75,6 +75,8 @@ services:
       REFRAQ_PROCESS_ROLE: api
       REFRAQ_API_HOST: 0.0.0.0
       REFRAQ_API_PORT: 8000
+      REFRAQ_MCP_UPSTREAM: http://mcp:8001
+      REFRAQ_ENTITY_MCP_UPSTREAM: http://entity-mcp:8002
       REFRAQ_STORE_BACKEND: persistent
       TZ: UTC
       DATABASE_URL: postgresql+psycopg://refraq:${POSTGRES_PASSWORD}@postgres:5432/refraq
