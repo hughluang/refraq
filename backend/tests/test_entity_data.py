@@ -2641,6 +2641,14 @@ def test_staged_write_explain_plans_avoid_subplan_seq_scans(data_client) -> None
         return out
 
     with get_entity_engine().begin() as conn:
+        conn.execute(
+            text(
+                f"INSERT INTO {target.qualified_table} "
+                '("sku", "qty", "note", "extra") '
+                "SELECT 'X' || lpad(g::text, 6, '0'), g, NULL, 'x' || g "
+                "FROM generate_series(1, 20000) AS g"
+            )
+        )
         conn.execute(text(f"ANALYZE {target.qualified_table}"))
         stage = data_sql.create_write_stage(
             conn,
@@ -2660,24 +2668,68 @@ def test_staged_write_explain_plans_avoid_subplan_seq_scans(data_client) -> None
                 for i in range(n_rows)
             ],
         )
-        data_sql.index_write_stage(conn, stage, "sku")
 
+        def relation_names(node: dict[str, Any]) -> list[str]:
+            names = [node["Relation Name"]] if node.get("Relation Name") else []
+            for child in node.get("Plans") or []:
+                names.extend(relation_names(child))
+            return names
+
+        def find_anti(node: dict[str, Any]) -> dict[str, Any] | None:
+            if node.get("Join Type") == "Anti":
+                return node
+            for child in node.get("Plans") or []:
+                found = find_anti(child)
+                if found is not None:
+                    return found
+            return None
+
+        uniform_present = {"sku": True, "qty": True, "note": True, "extra": True}
         uniform_sql = data_sql._staged_sql(
             target.qualified_table,
             stage,
             "upsert",
             "sku",
             columns,
-            {"sku": True, "qty": True, "note": True, "extra": True},
+            uniform_present,
+            total=n_rows,
         )
         uniform_plan = conn.execute(text(f"EXPLAIN (FORMAT JSON) {uniform_sql}")).scalar_one()[0]["Plan"]
         uniform_nodes = collect_nodes(uniform_plan)
         assert not any(
+            node.get("Node Type") in {"Hash Join", "Merge Join", "Nested Loop"}
+            for node in uniform_nodes
+        )
+        assert not any(
             node.get("Parent Relationship") == "SubPlan"
-            and node.get("Relation Name", "").startswith("wstage_")
+            and str(node.get("Relation Name", "")).startswith("wstage_")
             for node in uniform_nodes
         )
 
+        data_sql.analyze_write_stage(conn, stage, "sku")
+        replace_sql = data_sql._staged_sql(
+            target.qualified_table,
+            stage,
+            "replace",
+            "sku",
+            columns,
+            uniform_present,
+            total=n_rows,
+        )
+        replace_plan = conn.execute(text(f"EXPLAIN (FORMAT JSON) {replace_sql}")).scalar_one()[0]["Plan"]
+        anti = find_anti(replace_plan)
+        assert anti is not None
+        assert anti.get("Node Type") == "Hash Join"
+        inner = next(
+            child
+            for child in anti.get("Plans") or []
+            if child.get("Parent Relationship") == "Inner"
+        )
+        inner_relations = relation_names(inner)
+        assert any(name.startswith("wstage_") for name in inner_relations)
+        assert target.physical_table not in inner_relations
+
+        data_sql.index_write_stage(conn, stage, "sku")
         hetero_sql = data_sql._staged_sql(
             target.qualified_table,
             stage,
@@ -2685,6 +2737,7 @@ def test_staged_write_explain_plans_avoid_subplan_seq_scans(data_client) -> None
             "sku",
             columns,
             {"sku": True, "qty": True, "note": False, "extra": False},
+            total=n_rows,
         )
         hetero_plan = conn.execute(text(f"EXPLAIN (FORMAT JSON) {hetero_sql}")).scalar_one()[0]["Plan"]
         hetero_nodes = collect_nodes(hetero_plan)
@@ -2696,21 +2749,5 @@ def test_staged_write_explain_plans_avoid_subplan_seq_scans(data_client) -> None
         ]
         assert len(subplan_wstage_scans) <= 2
         assert all(node.get("Node Type") != "Seq Scan" for node in subplan_wstage_scans)
-
-        replace_sql = data_sql._staged_sql(
-            target.qualified_table,
-            stage,
-            "replace",
-            "sku",
-            columns,
-            {"sku": True, "qty": True, "note": True, "extra": True},
-        )
-        replace_plan = conn.execute(text(f"EXPLAIN (FORMAT JSON) {replace_sql}")).scalar_one()[0]["Plan"]
-        replace_nodes = collect_nodes(replace_plan)
-        assert any(
-            node.get("Join Type") == "Anti"
-            and node.get("Node Type") in {"Hash Join", "Merge Join"}
-            for node in replace_nodes
-        )
         conn.rollback()
 

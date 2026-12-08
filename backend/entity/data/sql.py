@@ -298,15 +298,22 @@ def create_write_stage(conn: Connection, columns: list[tuple[str, str]]) -> str:
     return qualified
 
 
-def analyze_write_stage(conn: Connection, table: str) -> None:
-    """Refresh planner stats on the stage table without building a key index."""
-    conn.execute(text(f"ANALYZE {table}"))
+def analyze_write_stage(conn: Connection, table: str, key: str) -> None:
+    """Refresh planner stats for the staged match key without building an index.
+
+    Joins and anti-joins against the stage use only this column. A full-table
+    ``ANALYZE`` would also sample ``_present`` and every attribute column.
+    """
+    conn.execute(text(f"ANALYZE {table} ({ident(key)})"))
 
 
 def index_write_stage(conn: Connection, table: str, key: str) -> None:
-    """Index the staged match key and refresh planner stats before validation/write."""
+    """Index the staged match key and refresh its planner stats.
+
+    Heterogeneous upsert and replace look the staged row up once per conflict.
+    """
     conn.execute(text(f"CREATE INDEX ON {table} ({ident(key)})"))
-    conn.execute(text(f"ANALYZE {table}"))
+    conn.execute(text(f"ANALYZE {table} ({ident(key)})"))
 
 
 def drop_write_stage(conn: Connection, table: str) -> None:
@@ -346,14 +353,20 @@ def write_staged_counts(
     key: str,
     columns: list[str],
     present_columns: Mapping[str, bool] | None = None,
+    total: int,
 ) -> tuple[int, int, int, int, int]:
-    """Set-wise insert, update, or delete. Counts come from ``RETURNING`` old/new.
+    """Set-wise insert, update, or delete. Changed counts come from ``RETURNING``.
 
-    A companion read of the target in the same statement sees the pre-write
-    snapshot, so unchanged and unmatched are the staged rows ``RETURNING`` did
-    not classify as changed. Locks are taken by this statement.
+    ``upsert`` and ``replace`` classify every staged row as inserted, updated,
+    or unchanged, so unchanged is ``total`` minus the rows ``RETURNING``
+    reported. ``delete`` removes every match, so unmatched is ``total`` minus
+    deleted. Both depend on validation having rejected duplicate match keys.
+    ``update`` still counts matches with a join, because unchanged and
+    unmatched both skip the write. Locks are taken by this statement.
     """
-    sql = _staged_sql(target, stage, mode, key, columns, present_columns)
+    sql = _staged_sql(
+        target, stage, mode, key, columns, present_columns, total=total
+    )
     row = conn.execute(text(sql)).one()
     return tuple(int(value) for value in row)  # type: ignore[return-value]
 
@@ -365,17 +378,19 @@ def _staged_sql(
     key: str,
     columns: list[str],
     present_columns: Mapping[str, bool] | None,
+    *,
+    total: int,
 ) -> str:
     if mode == "delete":
-        return _delete_sql(target, stage, key)
+        return _delete_sql(target, stage, key, total)
     assert present_columns is not None
     if mode == "update":
         return _update_sql(target, stage, key, columns, present_columns)
     if mode == "create":
         return _create_sql(target, stage, columns, present_columns)
     if mode == "replace":
-        return _replace_sql(target, stage, key, columns, present_columns)
-    return _upsert_sql(target, stage, key, columns, present_columns)
+        return _replace_sql(target, stage, key, columns, present_columns, total)
+    return _upsert_sql(target, stage, key, columns, present_columns, total)
 
 
 def _stage_expr(name: str, present_columns: Mapping[str, bool]) -> str:
@@ -445,10 +460,12 @@ def _upsert_sql(
     key: str,
     columns: list[str],
     present_columns: Mapping[str, bool],
+    total: int,
 ) -> str:
     col_sql, select_sql, assigns, guard = _upsert_clauses(
         stage, key, columns, present_columns
     )
+    unchanged = f"({int(total)} - (SELECT count(*) FROM written))::int"
     return f"""
 WITH written AS (
     INSERT INTO {target} AS t ({col_sql})
@@ -457,19 +474,11 @@ WITH written AS (
     ON CONFLICT ({ident(key)}) DO UPDATE SET {assigns}
     WHERE {guard}
     RETURNING (old.{ident('row_id')} IS NULL) AS inserted
-),
-matched AS (
-    SELECT 1
-    FROM {stage} AS s
-    JOIN {target} AS t ON t.{ident(key)} = s.{ident(key)}
 )
 SELECT
     (SELECT count(*) FROM written WHERE inserted)::int,
     (SELECT count(*) FROM written WHERE NOT inserted)::int,
-    (
-        (SELECT count(*) FROM matched)
-        - (SELECT count(*) FROM written WHERE NOT inserted)
-    )::int,
+    {unchanged},
     0,
     0
 """
@@ -481,10 +490,12 @@ def _replace_sql(
     key: str,
     columns: list[str],
     present_columns: Mapping[str, bool],
+    total: int,
 ) -> str:
     col_sql, select_sql, assigns, guard = _upsert_clauses(
         stage, key, columns, present_columns
     )
+    unchanged = f"({int(total)} - (SELECT count(*) FROM written))::int"
     return f"""
 WITH written AS (
     INSERT INTO {target} AS t ({col_sql})
@@ -493,11 +504,6 @@ WITH written AS (
     ON CONFLICT ({ident(key)}) DO UPDATE SET {assigns}
     WHERE {guard}
     RETURNING (old.{ident('row_id')} IS NULL) AS inserted
-),
-matched AS (
-    SELECT 1
-    FROM {stage} AS s
-    JOIN {target} AS t ON t.{ident(key)} = s.{ident(key)}
 ),
 removed AS (
     DELETE FROM {target} AS t
@@ -511,10 +517,7 @@ removed AS (
 SELECT
     (SELECT count(*) FROM written WHERE inserted)::int,
     (SELECT count(*) FROM written WHERE NOT inserted)::int,
-    (
-        (SELECT count(*) FROM matched)
-        - (SELECT count(*) FROM written WHERE NOT inserted)
-    )::int,
+    {unchanged},
     (SELECT count(*) FROM removed)::int,
     0
 """
@@ -643,27 +646,21 @@ SELECT
 """
 
 
-def _delete_sql(target: str, stage: str, key: str) -> str:
-    matched = (
-        f"SELECT 1 FROM {stage} AS s "
-        f"JOIN {target} AS t ON t.{ident(key)} = s.{ident(key)}"
-    )
+def _delete_sql(target: str, stage: str, key: str, total: int) -> str:
+    unmatched = f"({int(total)} - (SELECT count(*) FROM written))::int"
     return f"""
 WITH written AS (
     DELETE FROM {target} AS t
     USING {stage} AS s
     WHERE t.{ident(key)} = s.{ident(key)}
     RETURNING old.{ident('row_id')}
-),
-matched AS (
-    {matched}
 )
 SELECT
     0,
     0,
     0,
     (SELECT count(*) FROM written)::int,
-    ((SELECT count(*) FROM {stage}) - (SELECT count(*) FROM matched))::int
+    {unmatched}
 """
 
 

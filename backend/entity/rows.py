@@ -296,6 +296,46 @@ def _clear_in_transaction(
     return data_sql.clear_target_rows(conn, target.qualified_table)
 
 
+def _needs_stage_index(
+    mode: Mode,
+    key_name: str,
+    present_columns: Mapping[str, bool] | None,
+) -> bool:
+    """True when the write looks up staged rows by key inside a conflict subquery.
+
+    Only heterogeneous upsert and replace emit that lookup. Every other write
+    scans the stage once.
+    """
+    if mode not in {"upsert", "replace"} or not present_columns:
+        return False
+    return any(
+        name != key_name and not present for name, present in present_columns.items()
+    )
+
+
+def _needs_stage_analyze(
+    mode: Mode,
+    access: Any,
+    target: HeadTarget,
+    key_name: str,
+    column_ords: Mapping[str, int],
+) -> bool:
+    """True when validation or the write joins the stage to the target on the match key.
+
+    A uniform upsert on the business key with an unconditional grant only
+    aggregates the stage and inserts it, so the planner needs no stage stats.
+    """
+    if mode in {"create", "update", "delete", "replace"}:
+        return True
+    business = business_key_attr(target.attributes)
+    if business is not None and business.name != key_name:
+        return True
+    covered = covering_write_grants(access, set(column_ords))
+    if not covered:
+        return False
+    return not write_grants_unconditional(access, covered)
+
+
 def _write_in_transaction(
     conn: Any,
     access: Any,
@@ -341,17 +381,17 @@ def _write_in_transaction(
         if not paired:
             ordinal += len(chunk)
     _tick(conn, pulse)
-    if mode == "create":
-        data_sql.analyze_write_stage(conn, stage)
-    else:
-        data_sql.index_write_stage(conn, stage, key_name)
-    _validate(conn, pulse, access, target, stage, mode, key_name, columns, column_ords)
-    _tick(conn, pulse)
     present_columns = (
         {name: count == total for name, count in present_counts.items()}
         if mode != "delete"
         else None
     )
+    if _needs_stage_index(mode, key_name, present_columns):
+        data_sql.index_write_stage(conn, stage, key_name)
+    elif _needs_stage_analyze(mode, access, target, key_name, column_ords):
+        data_sql.analyze_write_stage(conn, stage, key_name)
+    _validate(conn, pulse, access, target, stage, mode, key_name, columns, column_ords)
+    _tick(conn, pulse)
     inserted, updated, unchanged, deleted, unmatched = data_sql.write_staged_counts(
         conn,
         target=target.qualified_table,
@@ -360,6 +400,7 @@ def _write_in_transaction(
         key=key_name,
         columns=columns,
         present_columns=present_columns,
+        total=total,
     )
     _tick(conn, pulse)
     data_sql.drop_write_stage(conn, stage)
