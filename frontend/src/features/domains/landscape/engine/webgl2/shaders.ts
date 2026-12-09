@@ -130,6 +130,7 @@ layout(location = 3) in float a_t;
 layout(location = 4) in float a_edgeIdx;
 layout(location = 5) in float a_width;
 layout(location = 6) in vec4 a_color;
+layout(location = 7) in float a_dashed;
 
 uniform vec4 u_xform;
 uniform float u_scale;
@@ -140,6 +141,7 @@ out float v_side;
 out float v_t;
 out float v_primary;
 out float v_phase;
+out float v_dashed;
 
 void main() {
   int idx = int(a_edgeIdx + 0.5);
@@ -168,6 +170,7 @@ void main() {
   v_t = a_t;
   v_primary = isPrimary;
   v_phase = fract(a_edgeIdx * 0.37);
+  v_dashed = a_dashed;
   v_color = vec4(rgb, alpha);
 
   gl_Position = vec4(pos.x * u_xform.x + u_xform.z, pos.y * u_xform.y + u_xform.w, 0.0, 1.0);
@@ -186,6 +189,7 @@ in float v_side;
 in float v_t;
 in float v_primary;
 in float v_phase;
+in float v_dashed;
 
 out vec4 outColor;
 
@@ -194,6 +198,10 @@ void main() {
   float mask = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, abs(v_side));
   vec3 rgb = v_color.rgb;
   float a = v_color.a * mask;
+  if (v_dashed > 0.5) {
+    float cells = fract(v_t * 9.0);
+    a *= 1.0 - smoothstep(0.52, 0.64, cells);
+  }
 
   if (u_hasFlow > 0.5 && v_primary > 0.5) {
     float head = fract(v_t - u_time * 0.31 - v_phase);
@@ -214,8 +222,8 @@ layout(location = 0) in vec2 a_quad;
 layout(location = 1) in vec2 i_pos;
 layout(location = 2) in float i_radius;
 layout(location = 3) in float i_kind;
-layout(location = 4) in float i_hasCross;
-layout(location = 5) in float i_isBridge;
+layout(location = 4) in float i_metric;
+layout(location = 5) in float i_cold;
 layout(location = 6) in vec4 i_color;
 layout(location = 7) in float i_nodeIdx;
 
@@ -226,8 +234,8 @@ uniform sampler2D u_stateTex;
 out vec2 v_local;
 out float v_radius;
 out float v_kind;
-out float v_hasCross;
-out float v_isBridge;
+out float v_metric;
+out float v_cold;
 out vec4 v_color;
 out vec4 v_state;
 
@@ -236,15 +244,15 @@ void main() {
   vec4 st = texelFetch(u_stateTex, ivec2(idx & 1023, idx >> 10), 0);
 
   float padAtlas = 2.0 / max(0.05, u_scale);
-  float extent = i_radius + 8.5 + padAtlas;
+  float extent = i_radius * (1.0 + 0.42 * i_metric) + 11.0 + padAtlas;
   vec2 local = a_quad * extent;
   vec2 world = i_pos + local;
 
   v_local = local;
   v_radius = i_radius;
   v_kind = i_kind;
-  v_hasCross = i_hasCross;
-  v_isBridge = i_isBridge;
+  v_metric = i_metric;
+  v_cold = i_cold;
   v_color = i_color;
   v_state = st;
 
@@ -261,8 +269,8 @@ uniform vec4 u_activeColor;
 in vec2 v_local;
 in float v_radius;
 in float v_kind;
-in float v_hasCross;
-in float v_isBridge;
+in float v_metric;
+in float v_cold;
 in vec4 v_color;
 in vec4 v_state;
 
@@ -293,19 +301,20 @@ void main() {
     opacity = 0.025;
   } else if (isDimmed > 0.5 && isHovered < 0.5) {
     opacity = 0.11;
+  } else if (v_cold > 0.5) {
+    opacity = 0.42;
   }
 
   float aa = max(0.05, fwidth(v_local.x));
   vec4 col = vec4(0.0);
-  float r = v_radius;
+  float r = v_radius * (1.0 + 0.42 * v_metric);
 
-  // Cross-domain halo ring
-  if (v_hasCross > 0.5) {
-    float ringR = r + 4.2;
-    float halfW = (v_isBridge > 0.5 ? 1.75 : 0.95) * 0.5;
+  if (v_metric > 0.02) {
+    float ringR = r + 3.2 + v_metric * 2.4;
+    float halfW = (0.55 + v_metric * 0.9) * 0.5;
     float dRing = abs(sdCircle(v_local, ringR)) - halfW;
     float mask = 1.0 - smoothstep(-aa, aa, dRing);
-    blendLayer(col, u_activeColor.rgb, mask * 0.95);
+    blendLayer(col, v_color.rgb, mask * (0.35 + 0.6 * v_metric));
   }
 
   // Spotlight / active focus ring

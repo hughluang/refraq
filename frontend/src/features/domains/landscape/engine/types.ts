@@ -11,9 +11,14 @@ export type EdgeCurveData = {
   c2: Point;
   p3: Point;
   bounds: Box;
-  isCross: boolean;
+  dashed: boolean;
   stroke: string;
   baseAlpha: number;
+};
+
+export type LensGlyph = {
+  metric: number;
+  cold: boolean;
 };
 
 export type AtlasSceneInput = {
@@ -23,6 +28,7 @@ export type AtlasSceneInput = {
   palettes: Map<string | null, RootAtlasPalette>;
   themeTokens: AtlasThemeTokens;
   reducedMotion: boolean;
+  lensMetrics: Map<string, LensGlyph>;
 };
 
 export type AtlasThemeTokens = {
@@ -47,6 +53,7 @@ export type AtlasHighlightInput = {
 
 export type AtlasHitResult =
   | { kind: "asset"; id: string }
+  | { kind: "edge"; id: string }
   | { kind: "domain"; key: string }
   | null;
 

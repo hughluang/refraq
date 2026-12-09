@@ -5,6 +5,7 @@ import type {
   AtlasHitResult,
   AtlasSceneInput,
   Box,
+  EdgeCurveData,
   GpuSurface,
   ViewportTransform,
 } from "./types";
@@ -64,6 +65,36 @@ function pointInPolygon(x: number, y: number, poly: Point[]): boolean {
     if (intersect) inside = !inside;
   }
   return inside;
+}
+
+function cubicPoint(edge: EdgeCurveData, t: number): Point {
+  const u = 1 - t;
+  const uu = u * u;
+  const tt = t * t;
+  return {
+    x: uu * u * edge.p0.x + 3 * uu * t * edge.c1.x + 3 * u * tt * edge.c2.x + tt * t * edge.p3.x,
+    y: uu * u * edge.p0.y + 3 * uu * t * edge.c1.y + 3 * u * tt * edge.c2.y + tt * t * edge.p3.y,
+  };
+}
+
+function distanceToSegment(x: number, y: number, a: Point, b: Point): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 < 1e-8 ? 0 : clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0, 1);
+  return Math.hypot(a.x + dx * t - x, a.y + dy * t - y);
+}
+
+function distanceToCurve(edge: EdgeCurveData, x: number, y: number): number {
+  let best = Infinity;
+  let prev = edge.p0;
+  const steps = 18;
+  for (let i = 1; i <= steps; i++) {
+    const next = cubicPoint(edge, i / steps);
+    best = Math.min(best, distanceToSegment(x, y, prev, next));
+    prev = next;
+  }
+  return best;
 }
 
 function computePolyBounds(poly: Point[]): Box {
@@ -306,6 +337,31 @@ export class AtlasEngine {
     }
     if (bestId) {
       return { kind: "asset", id: bestId };
+    }
+
+    const tolerance = 7 / Math.max(0.05, this.getTransform().scale);
+    const visibleEdges = this.highlight?.visibleEdgeIds ?? null;
+    let bestEdge: string | null = null;
+    let bestEdgeDist = tolerance;
+    for (const curve of this.scene.edges) {
+      if (visibleEdges && !visibleEdges.has(curve.edge.id)) continue;
+      const box = curve.bounds;
+      if (
+        atlasX < box.left - tolerance ||
+        atlasX > box.right + tolerance ||
+        atlasY < box.top - tolerance ||
+        atlasY > box.bottom + tolerance
+      ) {
+        continue;
+      }
+      const dist = distanceToCurve(curve, atlasX, atlasY);
+      if (dist <= bestEdgeDist) {
+        bestEdgeDist = dist;
+        bestEdge = curve.edge.id;
+      }
+    }
+    if (bestEdge) {
+      return { kind: "edge", id: bestEdge };
     }
 
     // 2. Check domain contours deepest-first (reverse of layout collection order)

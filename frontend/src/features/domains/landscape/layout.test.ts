@@ -2,14 +2,36 @@ import { describe, expect, it } from "vitest";
 
 import { layoutAtlas } from "./atlasLayout";
 import { buildRootAtlasPalettes } from "./domainColors";
+import { normalizeLensMetrics, visibleLandscape } from "./lens";
 import type { Asset, Domain, Edge } from "./types";
 
-function entity(id: string, domainId: string | null): Asset {
-  return { id, name: id, kind: "entity", description: null, domainId };
+function entity(id: string, domainId: string | null, calls7d = 0): Asset {
+  return {
+    id,
+    name: id,
+    kind: "entity",
+    description: null,
+    domainId,
+    status: "serving",
+    calls7d,
+    rowEstimate: null,
+    runs7d: 0,
+    rowsWritten7d: 0,
+  };
 }
 
-function reference(source: string, target: string): Edge {
-  return { id: JSON.stringify([source, "reference", target]), source, target, kind: "reference" };
+function reference(source: string, target: string, attributes: string[] = []): Edge {
+  return {
+    id: JSON.stringify([source, "reference", target]),
+    source,
+    target,
+    kind: "reference",
+    attributes,
+  };
+}
+
+function centralityRadius(inbound: number, outbound: number): number {
+  return 4.4 + Math.min(7.6, Math.sqrt(inbound * 1.5 + outbound * 0.75) * 1.55);
 }
 
 describe("Domain Landscape atlas layout", () => {
@@ -32,13 +54,16 @@ describe("Domain Landscape atlas layout", () => {
   it("keeps unassigned objects and their self-references when there are no domains", () => {
     const layout = layoutAtlas([], [entity("supplier", null)], [reference("supplier", "supplier")]);
     expect(layout.regions.map(region => region.id)).toEqual([null]);
-    expect(layout.glyphs.get("supplier")?.degree).toBe(1);
+    const glyph = layout.glyphs.get("supplier");
+    expect(glyph?.degree).toBe(1);
+    expect(glyph?.outboundCount).toBe(1);
+    expect(glyph?.inboundCount).toBe(0);
     expect(layout.points.get("supplier")?.x).toBeGreaterThan(0);
-    expect(layout.crossEdgeIds.size).toBe(0);
-    expect(layout.bridgeId).toBeNull();
+    expect(layout).not.toHaveProperty("bridgeId");
+    expect(layout).not.toHaveProperty("crossEdgeIds");
   });
 
-  it("identifies cross-root-domain edges, bridge asset, and preserves degree-based sizing", () => {
+  it("sizes symbols by inbound-weighted centrality and keeps coordinates independent of activity", () => {
     const domains: Domain[] = [
       { id: "sales", name: "Sales", parentId: null },
       { id: "sales-sub", name: "Sales Sub", parentId: "sales" },
@@ -56,12 +81,34 @@ describe("Domain Landscape atlas layout", () => {
       reference(hub.id, uncategorized.id),
     ];
 
-    const layout = layoutAtlas(domains, [hub, opsPeer1, opsPeer2, localPeer, uncategorized], edges);
-    expect(layout.bridgeId).toBe("hub");
-    expect(layout.crossEdgeIds.size).toBe(2);
-    expect(layout.glyphs.get("hub")?.crossCount).toBe(2);
-    expect(layout.glyphs.get("hub")!.symbolRadius).toBeGreaterThan(layout.glyphs.get("sales-1")!.symbolRadius * 2);
-    expect(layout.crossAssetIds).toEqual(new Set(["hub", "ops-1", "ops-2"]));
+    const assets = [hub, opsPeer1, opsPeer2, localPeer, uncategorized];
+    const layout = layoutAtlas(domains, assets, edges);
+    const hubGlyph = layout.glyphs.get("hub")!;
+    const peerGlyph = layout.glyphs.get("sales-1")!;
+    expect(hubGlyph.outboundCount).toBe(4);
+    expect(hubGlyph.inboundCount).toBe(0);
+    expect(hubGlyph.degree).toBe(4);
+    expect(layout.glyphs.get("ops-1")?.inboundCount).toBe(1);
+    expect(hubGlyph.symbolRadius).toBeCloseTo(centralityRadius(0, 4));
+    expect(peerGlyph.symbolRadius).toBeCloseTo(centralityRadius(1, 0));
+    expect(hubGlyph.symbolRadius).toBeGreaterThan(peerGlyph.symbolRadius);
+    expect(layout).not.toHaveProperty("bridgeId");
+
+    const hot = entity("hub", "sales-sub", 80);
+    const moved = layoutAtlas(domains, [hot, opsPeer1, opsPeer2, localPeer, uncategorized], edges);
+    expect(moved.points.get("hub")).toEqual(layout.points.get("hub"));
+    const heat = normalizeLensMetrics([hot, opsPeer1], "heat");
+    expect(heat.get("hub")?.cold).toBe(false);
+    expect(heat.get("hub")?.metric).toBeCloseTo(1);
+    expect(heat.get("ops-1")?.cold).toBe(true);
+    expect(normalizeLensMetrics([hot], "lineage").get("hub")?.metric).toBe(0);
+    expect(normalizeLensMetrics([hot], "lineage").get("hub")?.cold).toBe(false);
+
+    const visible = visibleLandscape(assets, edges, "reference");
+    expect(visible.edgeIds).toEqual(new Set(edges.map(edge => edge.id)));
+    expect(visible.assetIds).toEqual(new Set(assets.map(asset => asset.id)));
+    const writes = visibleLandscape(assets, [{ ...edges[0], id: "write-1", kind: "write" }], "write");
+    expect(writes.assetIds).toEqual(new Set([hub.id, opsPeer1.id]));
   });
 
   it("assigns a distinct hue to each root in both themes", () => {

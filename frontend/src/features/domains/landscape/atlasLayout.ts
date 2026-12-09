@@ -7,7 +7,8 @@ export type Point = { x: number; y: number };
 
 export type AtlasGlyph = {
   degree: number;
-  crossCount: number;
+  inboundCount: number;
+  outboundCount: number;
   symbolRadius: number;
 };
 
@@ -24,9 +25,6 @@ export type AtlasLayoutResult = {
   points: Map<string, Point>;
   glyphs: Map<string, AtlasGlyph>;
   regions: AtlasRegion[];
-  bridgeId: string | null;
-  crossEdgeIds: Set<string>;
-  crossAssetIds: Set<string>;
   assetRootDomain: Map<string, string | null>;
 };
 
@@ -38,7 +36,8 @@ type InternalNode = {
   x: number;
   y: number;
   degree: number;
-  crossCount: number;
+  inboundCount: number;
+  outboundCount: number;
   symbolRadius: number;
   radius: number;
 };
@@ -73,10 +72,6 @@ function mean(values: number[]) {
 
 function clamp(v: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, v));
-}
-
-function lerp(a: number, b: number, t: number) {
-  return a + (b - a) * t;
 }
 
 function splineSpans(controls: Point[]) {
@@ -309,7 +304,8 @@ export function layoutAtlas(
       x: 0,
       y: 0,
       degree: 0,
-      crossCount: 0,
+      inboundCount: 0,
+      outboundCount: 0,
       symbolRadius: 5,
       radius: 7,
     };
@@ -321,52 +317,28 @@ export function layoutAtlas(
     groupBuckets.set(domain.rootId, bucket);
   }
 
-  // Count degrees and cross-root-domain edges (unassigned assets are excluded from cross-domain status).
-  const crossEdgeIds = new Set<string>();
-  const crossAssetIds = new Set<string>();
+  // Degree counts each directed edge once at its source and, unless it is a
+  // self-reference, once at its target. Inbound edges weigh more in the radius.
   const adj = new Map<InternalNode, Map<InternalNode, number>>(nodes.map(n => [n, new Map()]));
 
   for (const edge of sortedEdges) {
     const s = nodeById.get(edge.source);
     const t = nodeById.get(edge.target);
     if (!s || !t) continue;
+    s.outboundCount += 1;
     s.degree += 1;
     if (s !== t) {
+      t.inboundCount += 1;
       t.degree += 1;
       adj.get(s)!.set(t, (adj.get(s)!.get(t) ?? 0) + 1);
       adj.get(t)!.set(s, (adj.get(t)!.get(s) ?? 0) + 1);
     }
-    const isCross = s.rootId !== null && t.rootId !== null && s.rootId !== t.rootId;
-    if (isCross) {
-      crossEdgeIds.add(edge.id);
-      crossAssetIds.add(s.id);
-      crossAssetIds.add(t.id);
-      s.crossCount += 1;
-      t.crossCount += 1;
-    }
   }
 
-  let bridgeNode: InternalNode | null = null;
   for (const node of nodes) {
-    if (node.crossCount <= 0) continue;
-    if (
-      !bridgeNode ||
-      node.crossCount > bridgeNode.crossCount ||
-      (node.crossCount === bridgeNode.crossCount && node.degree > bridgeNode.degree)
-    ) {
-      bridgeNode = node;
-    }
-  }
-  const bridgeId = bridgeNode?.id ?? null;
-
-  for (const node of nodes) {
-    const isBridge = node.id === bridgeId;
-    node.symbolRadius = isBridge
-      ? 18.8
-      : 4.2 + Math.sqrt(node.degree) * 1.45 + (node.crossCount > 0 ? 2.2 : 0);
-    node.radius = isBridge
-      ? (node.symbolRadius + 5.2) * 1.08
-      : node.symbolRadius + (node.crossCount > 0 ? 4.8 : 2.2);
+    const centrality = Math.sqrt(node.inboundCount * 1.5 + node.outboundCount * 0.75);
+    node.symbolRadius = 4.4 + Math.min(7.6, centrality * 1.55);
+    node.radius = node.symbolRadius + 2.6;
   }
 
   // Initial MDS embedding per root group (adapted from 1.html layoutAtlas)
@@ -467,31 +439,13 @@ export function layoutAtlas(
     group.x = ATLAS_WIDTH * (0.50 + 0.30 * orbit * cx);
     group.y = ATLAS_HEIGHT * (0.50 + 0.24 * orbit * cy);
 
-    let [u, v] = projectMembers(members);
+    const [u, v] = projectMembers(members);
     const size = Math.min(1.15, Math.sqrt(Math.max(1, members.length) / 9));
     const tilt = 0.30 - 0.51 * cx + 0.25 * cy;
     const cos = Math.cos(tilt);
     const sin = Math.sin(tilt);
-
-    const lead = members.reduce((top, p) => (p.crossCount > top.crossCount ? p : top), members[0]);
-    const connectors = members.filter(p => p.crossCount > 0).sort((a, b) => b.crossCount - a.crossCount);
-    if (connectors.length > 1) {
-      const i = members.indexOf(lead);
-      const j = members.indexOf(connectors[1]);
-      const dx = u[j] - u[i];
-      const dy = v[j] - v[i];
-      const d = Math.hypot(dx, dy) || 1;
-      const along = u.map((x, k) => (x * dx + v[k] * dy) / d);
-      const across = u.map((x, k) => (v[k] * dx - x * dy) / d);
-      u = normalize(along);
-      v = normalize(across);
-    }
-
-    const primary = Math.sign((center.x - group.x) * u[members.indexOf(lead)]) || 1;
-    const density = members.reduce((s, p, i) => s + p.degree * v[i], 0);
-    const secondary = connectors.length > 1
-      ? Math.sign((center.y - group.y) * v[members.indexOf(lead)]) || 1
-      : Math.sign(density) || 1;
+    const primary = Math.sign(-cx) || 1;
+    const secondary = Math.sign(-cy) || 1;
 
     for (const [i, p] of members.entries()) {
       const along = u[i] * primary * ATLAS_WIDTH * 0.16 * size;
@@ -500,18 +454,6 @@ export function layoutAtlas(
       p.y = group.y + along * sin + across * cos;
     }
 
-    if (lead.crossCount > 0) {
-      const reach = lead.id === bridgeId ? 0.85 : 0.55 + 0.08 * cx;
-      lead.x = lerp(group.x, center.x, reach);
-      lead.y = lerp(group.y, center.y, lead.id === bridgeId ? 0.72 : 0.38 + 0.05 * cx);
-      for (const p of members) {
-        if (p === lead || p.crossCount === 0) continue;
-        p.x = lerp(p.x, center.x, 0.12);
-        p.y = lerp(p.y, center.y, 0.45);
-      }
-    }
-
-    // Initial local separation
     for (let pass = 0; pass < 24; pass++) {
       for (let i = 0; i < members.length; i++) {
         for (let j = 0; j < i; j++) {
@@ -523,11 +465,10 @@ export function layoutAtlas(
           const minDist = a.radius + b.radius + 14;
           if (d >= minDist) continue;
           const offset = ((minDist - d) * 0.45) / (d || 1);
-          const ma = lead.crossCount && a === lead ? 0 : lead.crossCount && b === lead ? 2 : 1;
-          a.x += dx * offset * ma;
-          a.y += dy * offset * ma;
-          b.x -= dx * offset * (2 - ma);
-          b.y -= dy * offset * (2 - ma);
+          a.x += dx * offset;
+          a.y += dy * offset;
+          b.x -= dx * offset;
+          b.y -= dy * offset;
         }
       }
     }
@@ -545,7 +486,8 @@ export function layoutAtlas(
     points.set(node.id, { x: node.x, y: node.y });
     glyphs.set(node.id, {
       degree: node.degree,
-      crossCount: node.crossCount,
+      inboundCount: node.inboundCount,
+      outboundCount: node.outboundCount,
       symbolRadius: node.symbolRadius,
     });
     assetRootDomain.set(node.id, node.rootId);
@@ -580,9 +522,6 @@ export function layoutAtlas(
     points,
     glyphs,
     regions,
-    bridgeId,
-    crossEdgeIds,
-    crossAssetIds,
     assetRootDomain,
   };
 }
@@ -597,11 +536,9 @@ function fitBusinessDomains(roots: DomainNode[]) {
 
   function gatewayCenter(nodes: InternalNode[]): Point | null {
     if (!nodes.length) return null;
-    const weight = (n: InternalNode) => 1 + 4 + 4 * n.crossCount;
-    const total = nodes.reduce((sum, n) => sum + weight(n), 0);
     return {
-      x: nodes.reduce((sum, n) => sum + n.x * weight(n), 0) / total,
-      y: nodes.reduce((sum, n) => sum + n.y * weight(n), 0) / total,
+      x: nodes.reduce((sum, n) => sum + n.x, 0) / nodes.length,
+      y: nodes.reduce((sum, n) => sum + n.y, 0) / nodes.length,
     };
   }
 

@@ -141,12 +141,16 @@ Returns `200 { domains, assets, edges }` under the read permissions in §2.
 | Array | Item fields |
 | --- | --- |
 | `domains` | `{ id, name, parent_id }` with `parent_id: null` for root domains |
-| `assets` | `{ id, name, description, kind, domain_id }` with `kind: "entity" \| "channel"`, nullable `description`, and `domain_id: null` for unassigned assets |
+| `assets` | `{ id, name, description, kind, domain_id, status, calls_7d, row_estimate, runs_7d, rows_written_7d }` with `kind: "entity" \| "channel"`, nullable `description`, and `domain_id: null` for unassigned assets |
 | `edges` | `{ source, target, kind, attributes }` with `source` and `target` identifying returned assets, `kind: "reference" \| "read" \| "write" \| "call"`, and `attributes: string[]` |
 
-- The response includes the full domain hierarchy and every eligible visible asset, including isolated and unassigned assets. Eligible Entities have status `not_serving` or `serving`. Every visible Channel is eligible, including draft and inactive Channels.
+- The response includes the full domain hierarchy and every eligible visible asset, including isolated and unassigned assets. Eligible Entities have list status `not_serving` or `serving`. Every visible Channel is eligible, including draft and inactive Channels.
+- `status` is `serving` or `not_serving` for an Entity (`serving` when a non-deprecated serving head exists) and `active`, `inactive`, or `draft` for a Channel (`draft` when `published_version_number` is null, `inactive` when a published version exists and the Channel is not active).
+- `calls_7d` is the Entity access-log call count whose `created_at` is within the last seven days. It is `0` for a Channel and for an Entity with no such calls.
+- `row_estimate` is the latest `entity_volume_daily.row_estimate` whose day is within the last 30 days, or `null` when that Entity has no such snapshot. It is `null` for a Channel. `0` is a real estimate.
+- `runs_7d` counts succeeded and failed published Channel runs finished within the last seven days, including `subchannel` and `error` triggers and excluding draft runs, cancelled runs, skipped runs, and runs still pending retry. `rows_written_7d` sums inserted, updated, and deleted rows on the published run buckets in that window. Both are `0` for an Entity and for a Channel with no such activity. Compacted hour rows and uncompacted facts are stitched the same way as Channel Monitoring, without double-counting an hour.
 - Both ends of every edge must be visible and eligible. References use visible attributes of the source Entity's current version. Channel dependencies use the published projection when the source Channel has a published version and the draft projection otherwise.
-- There is one edge per ordered `(source, target, kind)`. For `reference`, the referencing Entity is the source and `attributes` contains its contributing fields' display names, using a field's name when its display name is absent. For `read` and `write`, the Channel is the source and the Entity is the target. For `call`, the calling Channel is the source. These three kinds return an empty `attributes` array.
+- There is one edge per ordered `(source, target, kind)`. For `reference`, the referencing Entity is the source and `attributes` contains its contributing fields' display names, using a field's name when its display name is absent. For `read` and `write`, the Channel is the source and the Entity is the target. For `call`, the calling Channel is the source. These three kinds return an empty `attributes` array. Activity fields do not change which edges are returned.
 
 ## 4. Problem Codes
 
