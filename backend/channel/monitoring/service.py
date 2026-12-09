@@ -450,13 +450,13 @@ def _admission_reading(
 def _entity_links(channel_id: str, user: UserRecord | None) -> list[EntityLink]:
     if user is None:
         return []
-    refs = get_channel_store().list_entity_refs(channel_ids=[channel_id])
+    from backend.channel.entity_refs import resolve
+
+    refs = resolve(channel_ids=[channel_id], scope="published")
     viewer = viewer_for(user)
     links: list[EntityLink] = []
     seen: set[tuple[str, str]] = set()
     for ref in refs:
-        if ref.scope != "published":
-            continue
         key = (ref.entity_id, ref.role)
         if key in seen or ref.entity_id not in viewer.visible_entity_ids:
             continue

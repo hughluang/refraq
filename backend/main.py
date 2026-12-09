@@ -116,18 +116,17 @@ from backend.channel.routers.email_accounts import router as email_accounts_rout
 from backend.channel.routers.http_accounts import router as http_accounts_router
 from backend.channel.routers.hooks import router as inbound_hooks_router
 from backend.channel.routers.inbound_credentials import router as inbound_credentials_router
-from backend.channel.entity_refs import ChannelEntityLinks
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
 from backend.domain_composition import bind_domain_ports
 from backend.dashboard_composition import bind_dashboard_ports
-from backend.entity.channel_links import bind_channel_link_port
 from backend.entity.publish_confirmation import bind_write_target_port
 from backend.entity.subject_displays import entity_subject_displays
 from backend.tags.subjects import bind_subject_display_port
 from backend.metadata.catalog_embed_jobs.schedule import ensure_catalog_embed_schedule
 from backend.entity.embed_jobs.schedule import ensure_entity_embed_schedule
 from backend.worker.api import ensure_system_schedules
+from backend.worker.channel_links import bind_entity_channel_links
 from backend.worker.parameters import assemble_system_parameters
 
 
@@ -158,7 +157,7 @@ class _SubjectDisplays:
 
 
 bind_subject_display_port(_SubjectDisplays())
-bind_channel_link_port(ChannelEntityLinks())
+bind_entity_channel_links()
 bind_domain_ports()
 bind_dashboard_ports()
 bind_call_observers([observe_service_event, observe_call_usage])

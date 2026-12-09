@@ -159,6 +159,14 @@ def _tag_subject_ids(
     return frozenset(list_subject_ids(kind=KIND_CHANNEL, tag_ids=tag_ids, match=match))
 
 
+def _entity_relation_names(entity_id: str | None) -> tuple[str, ...] | None:
+    if entity_id is None:
+        return None
+    from backend.entity.heads import resolve_relation_names_by_entity_ids
+
+    return resolve_relation_names_by_entity_ids([entity_id]).get(entity_id, ())
+
+
 def list_channels(
     *,
     q: str | None,
@@ -184,6 +192,7 @@ def list_channels(
         else None
     )
     store = get_channel_store()
+    entity_table_names = _entity_relation_names(entity_id)
     if untagged:
         records, _ = store.list_channels(
             q=needle,
@@ -195,6 +204,7 @@ def list_channels(
             uncategorized=uncategorized,
             health=health,
             entity_id=entity_id,
+            entity_table_names=entity_table_names,
             sort=sort,
             limit=10000,
             offset=0,
@@ -214,6 +224,7 @@ def list_channels(
             uncategorized=uncategorized,
             health=health,
             entity_id=entity_id,
+            entity_table_names=entity_table_names,
             sort=sort,
             limit=limit,
             offset=offset,

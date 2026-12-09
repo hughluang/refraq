@@ -306,11 +306,14 @@ def test_layout_imports(path: Path) -> None:
                 )
 
         # docs/backend-layout.md §8 from-column: jobs may not import worker.
-        # The supervised Job child is a process entry and assembles there.
+        # The supervised Job child is a process entry: it assembles parameters
+        # and binds the Entity channel-link port there.
         if importer_pkg == "jobs" and target_pkg not in {"core", "admin"}:
             if importer == "jobs.job_child" and (
                 imported == "worker.parameters"
                 or imported.startswith("worker.parameters.")
+                or imported == "worker.channel_links"
+                or imported.startswith("worker.channel_links.")
             ):
                 continue
             if not _allowlisted(importer, imported):

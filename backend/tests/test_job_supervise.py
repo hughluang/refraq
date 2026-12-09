@@ -25,7 +25,15 @@ def _adopt_probe(job_id: str) -> None:
     captured["claimed"] = os.environ.get(CLAIMED_ENV)
 
 
+def _read_links_probe(job_id: str) -> None:
+    from backend.entity.channel_links import read_channel_links
+
+    link_probe["job_id"] = job_id
+    link_probe["links"] = read_channel_links(["ent_probe"], user=None)["ent_probe"]
+
+
 captured: dict[str, str | None] = {}
+link_probe: dict[str, object] = {}
 
 
 def _sleeper(seconds: float) -> subprocess.Popen[bytes]:
@@ -36,16 +44,44 @@ def _sleeper(seconds: float) -> subprocess.Popen[bytes]:
 
 
 def test_child_adopts_the_claim_itself() -> None:
+    from backend.entity import channel_links as links_mod
+    from backend.entity.channel_links import bind_channel_link_port
+
+    previous_port = links_mod._port
     previous = os.environ.pop(CLAIMED_ENV, None)
     captured.clear()
     try:
         main(["backend.tests.test_job_supervise:_adopt_probe", "job_1"])
         assert captured == {"job_id": "job_1", "claimed": "1"}
     finally:
+        bind_channel_link_port(previous_port)
         if previous is None:
             os.environ.pop(CLAIMED_ENV, None)
         else:
             os.environ[CLAIMED_ENV] = previous
+
+
+def test_persistent_child_binds_channel_links_before_the_handler(monkeypatch) -> None:
+    from backend.entity import channel_links as links_mod
+    from backend.entity.channel_links import EntityChannelLinkSummary, bind_channel_link_port
+
+    previous_port = links_mod._port
+    bind_channel_link_port(None)
+    monkeypatch.setattr(
+        links_mod,
+        "get_settings",
+        lambda: type("S", (), {"store_backend": "persistent"})(),
+    )
+    link_probe.clear()
+    try:
+        main(["backend.tests.test_job_supervise:_read_links_probe", "job_links"])
+        summary = link_probe["links"]
+        assert link_probe["job_id"] == "job_links"
+        assert isinstance(summary, EntityChannelLinkSummary)
+        assert summary.writer_count == 0
+        assert summary.reader_count == 0
+    finally:
+        bind_channel_link_port(previous_port)
 
 
 def test_cancel_kills_the_child_and_keeps_cancelled() -> None:

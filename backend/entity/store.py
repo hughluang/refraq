@@ -111,6 +111,10 @@ class EntityStore(Protocol):
         self, table_name: str
     ) -> BusinessEntityRecord | None: ...
 
+    def get_entity_ids_by_table_names(
+        self, table_names: Sequence[str]
+    ) -> dict[str, str]: ...
+
     def list_all_entities(self) -> list[BusinessEntityRecord]: ...
 
     def create_entity(
@@ -416,6 +420,16 @@ class MemoryEntityStore:
             if entity_id is None:
                 return None
             return self._entities.get(entity_id)
+
+    def get_entity_ids_by_table_names(
+        self, table_names: Sequence[str]
+    ) -> dict[str, str]:
+        with self._lock:
+            return {
+                name: self._by_table_name[name]
+                for name in table_names
+                if name in self._by_table_name
+            }
 
     def list_all_entities(self) -> list[BusinessEntityRecord]:
         with self._lock:
@@ -1023,6 +1037,20 @@ class SqlEntityStore:
                 )
             ).scalar_one_or_none()
             return _entity_from_row(row) if row else None
+
+    def get_entity_ids_by_table_names(
+        self, table_names: Sequence[str]
+    ) -> dict[str, str]:
+        names = list(dict.fromkeys(table_names))
+        if not names:
+            return {}
+        with session_scope() as session:
+            rows = session.execute(
+                select(BusinessEntityRow.table_name, BusinessEntityRow.id).where(
+                    BusinessEntityRow.table_name.in_(names)
+                )
+            ).all()
+            return {str(table_name): str(entity_id) for table_name, entity_id in rows}
 
     def list_all_entities(self) -> list[BusinessEntityRecord]:
         with session_scope() as session:
