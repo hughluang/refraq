@@ -89,7 +89,7 @@ Returns `{ domain, path, entities, channels, edges, entity_references, channel_c
 - `domain`: the requested `DomainOut`.
 - `path`: ordered `{ id, name }` breadcrumbs from root to the requested domain.
 - `entity_references[]`: `{ entity_id, attribute_name, attribute_display_name, target_entity_id }` from current-version `reference` attributes.
-- `edges[]`: `{ channel_id, entity_id, role: "read" | "write" }` from `channel_entity_refs`.
+- `edges[]`: `{ channel_id, entity_id, role: "read" | "write" }` from explicit channel nodes and from entity-database SQL relation names bound to entities that exist now.
 - `channel_calls[]`: `{ channel_id, target_channel_id }` from `channel_call_refs`.
 - `entities[]` and `channels[]`: every in-scope node that has at least one returned edge (or every in-scope node when `include_isolated=true`), plus every out-of-scope end of a returned edge. Each item carries `in_domain` and `domain: { id, name } | null`, along with its summary item fields.
 - `isolated_entity_count` and `isolated_channel_count`: always returned, counting visible in-scope nodes with no returned edge.

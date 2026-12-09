@@ -91,6 +91,42 @@ class ChannelEntityRefRow(Base):
     role: Mapped[str] = mapped_column(String(16), primary_key=True)
 
 
+class ChannelSqlTableRefRow(Base):
+    """Write-time SQL relation names. Entity ids are resolved when the refs are read."""
+
+    __tablename__ = "channel_sql_table_refs"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('published', 'draft')",
+            name="ck_channel_sql_table_refs_scope",
+        ),
+        CheckConstraint(
+            "role IN ('write', 'read')",
+            name="ck_channel_sql_table_refs_role",
+        ),
+        Index(
+            "ix_channel_sql_table_refs_table_scope_role",
+            "table_name",
+            "scope",
+            "role",
+        ),
+        Index(
+            "ix_channel_sql_table_refs_channel_scope",
+            "channel_id",
+            "scope",
+        ),
+    )
+
+    channel_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("channels.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    scope: Mapped[str] = mapped_column(String(16), primary_key=True)
+    table_name: Mapped[str] = mapped_column(String(63), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
+
+
 class ChannelCallRefRow(Base):
     """Write-time materialized channel-to-channel call references for a Channel."""
 

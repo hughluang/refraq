@@ -9,7 +9,7 @@ from typing import Any
 from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
-from backend.channel.entity_refs import effective_call_refs, effective_entity_refs
+from backend.channel.entity_refs import effective_call_refs, resolve
 from backend.channel.store import get_channel_store
 from backend.domains.service import (
     DomainRelationsPayload,
@@ -247,12 +247,12 @@ class _DomainRelations:
         outside_channel_ids: set[str] = set()
         if include_entities and include_channels:
             from_in_ch = (
-                effective_entity_refs(channel_ids=list(in_scope_channel_ids))
+                resolve(channel_ids=list(in_scope_channel_ids))
                 if in_scope_channel_ids
                 else []
             )
             to_in_ent = (
-                effective_entity_refs(entity_ids=list(in_scope_entity_ids))
+                resolve(entity_ids=list(in_scope_entity_ids))
                 if in_scope_entity_ids
                 else []
             )
@@ -467,7 +467,7 @@ class _DomainRelations:
 
         erefs = list_current_reference_attrs() if include_entities else []
         crefs = (
-            effective_entity_refs()
+            resolve()
             if (include_entities and include_channels)
             else []
         )
@@ -633,7 +633,7 @@ class _DomainRelations:
                     )
 
         if channel_ids and visible_entity_ids:
-            for ref in effective_entity_refs():
+            for ref in resolve():
                 if (
                     ref.channel_id not in channel_ids
                     or ref.entity_id not in visible_entity_ids

@@ -134,28 +134,21 @@ def _channels_out(
     domain_refs = read_domain_refs_batch(
         [record.domain_id for record, _ in rows if record.domain_id]
     )
-    store = get_channel_store()
-    pub_refs = store.list_entity_refs(scope="published", channel_ids=channel_ids)
-    draft_refs = store.list_entity_refs(scope="draft", channel_ids=channel_ids)
+    from backend.channel.entity_refs import resolve
 
+    edges = resolve(channel_ids=channel_ids, scope="effective")
     refs_by_channel: dict[str, tuple[list[str], list[str]]] = {}
     all_entity_ids: list[str] = []
     seen_eids: set[str] = set()
-    for record, latest in rows:
-        source_refs = pub_refs if latest is not None else draft_refs
-        writes: list[str] = []
-        reads: list[str] = []
-        for ref in source_refs:
-            if ref.channel_id != record.id:
-                continue
-            if ref.role == "write" and ref.entity_id not in writes:
-                writes.append(ref.entity_id)
-            elif ref.role == "read" and ref.entity_id not in reads:
-                reads.append(ref.entity_id)
-            if ref.entity_id not in seen_eids:
-                seen_eids.add(ref.entity_id)
-                all_entity_ids.append(ref.entity_id)
-        refs_by_channel[record.id] = (writes, reads)
+    for edge in edges:
+        writes, reads = refs_by_channel.setdefault(edge.channel_id, ([], []))
+        if edge.role == "write":
+            writes.append(edge.entity_id)
+        elif edge.role == "read":
+            reads.append(edge.entity_id)
+        if edge.entity_id not in seen_eids:
+            seen_eids.add(edge.entity_id)
+            all_entity_ids.append(edge.entity_id)
 
     displays_by_id: dict[str, Any] = {}
     can_read_entities = False

@@ -21,6 +21,7 @@ from backend.channel.models import (
     ChannelCallRefRow,
     ChannelEntityRefRow,
     ChannelRow,
+    ChannelSqlTableRefRow,
     ChannelVersionRow,
 )
 from backend.core.config import get_settings
@@ -95,6 +96,14 @@ class ChannelEntityRef:
 
 
 @dataclass(frozen=True, slots=True)
+class ChannelSqlTableRef:
+    channel_id: str
+    scope: str
+    table_name: str
+    role: str
+
+
+@dataclass(frozen=True, slots=True)
 class ChannelCallRef:
     channel_id: str
     scope: str
@@ -132,6 +141,7 @@ class ChannelStore(Protocol):
         trigger_type: str | None = None,
         health: str | None = None,
         entity_id: str | None = None,
+        entity_table_names: Sequence[str] | None = None,
         sort: str = "created_desc",
         limit: int,
         offset: int,
@@ -165,6 +175,21 @@ class ChannelStore(Protocol):
         channel_ids: Sequence[str] | None = None,
         entity_ids: Sequence[str] | None = None,
     ) -> list[ChannelEntityRef]: ...
+
+    def list_sql_table_refs(
+        self,
+        *,
+        scope: str | None = None,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]: ...
+
+    def list_effective_sql_table_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]: ...
 
     def list_effective_call_refs(
         self,
@@ -256,28 +281,18 @@ def _clone_channel(record: ChannelRecord) -> ChannelRecord:
     )
 
 
-def _extract_entity_refs(graph: Mapping[str, Any] | None) -> list[tuple[str, str]]:
-    if not isinstance(graph, Mapping):
-        return []
-    nodes = graph.get("nodes")
-    if not isinstance(nodes, list):
-        return []
-    refs: set[tuple[str, str]] = set()
-    for node in nodes:
-        if not isinstance(node, Mapping):
-            continue
-        node_type = node.get("type")
-        config = node.get("config")
-        if not isinstance(config, Mapping):
-            continue
-        entity_id = config.get("entity_id")
-        if not isinstance(entity_id, str) or not entity_id:
-            continue
-        if node_type == "write.entity":
-            refs.add((entity_id, "write"))
-        elif node_type in ("read.entity", "read.changes", "volume.changes_dataset"):
-            refs.add((entity_id, "read"))
-    return sorted(refs)
+def _graph_projection(
+    graph: Mapping[str, Any] | None,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Explicit entity ids and SQL relation names. Import is lazy to keep store load acyclic."""
+    from backend.channel.entity_refs import project_graph
+
+    projected = project_graph(graph)
+    return sorted(projected.explicit), sorted(projected.sql)
+
+
+def _effective_scope(published_version_number: int | None) -> str:
+    return "published" if published_version_number is not None else "draft"
 
 
 def _extract_call_refs(graph: Mapping[str, Any] | None) -> list[str]:
@@ -330,19 +345,28 @@ class MemoryChannelStore:
         self._channels: dict[str, ChannelRecord] = {}
         self._versions: dict[tuple[str, int], ChannelVersionRecord] = {}
         self._entity_refs: set[tuple[str, str, str, str]] = set()
+        self._sql_refs: set[tuple[str, str, str, str]] = set()
         self._call_refs: set[tuple[str, str, str]] = set()
         self._lock = threading.Lock()
 
     def _sync_refs_locked(
         self, channel_id: str, scope: str, graph: Mapping[str, Any] | None
     ) -> None:
+        explicit, sql_refs = _graph_projection(graph)
         self._entity_refs = {
             ref
             for ref in self._entity_refs
             if not (ref[0] == channel_id and ref[1] == scope)
         }
-        for entity_id, role in _extract_entity_refs(graph):
+        for entity_id, role in explicit:
             self._entity_refs.add((channel_id, scope, entity_id, role))
+        self._sql_refs = {
+            ref
+            for ref in self._sql_refs
+            if not (ref[0] == channel_id and ref[1] == scope)
+        }
+        for table_name, role in sql_refs:
+            self._sql_refs.add((channel_id, scope, table_name, role))
         self._call_refs = {
             ref
             for ref in self._call_refs
@@ -391,6 +415,7 @@ class MemoryChannelStore:
         trigger_type: str | None = None,
         health: str | None = None,
         entity_id: str | None = None,
+        entity_table_names: Sequence[str] | None = None,
         sort: str = "created_desc",
         limit: int,
         offset: int,
@@ -399,6 +424,7 @@ class MemoryChannelStore:
             rows = list(self._channels.values())
             versions = list(self._versions.values())
             entity_refs = set(self._entity_refs)
+            sql_refs = set(self._sql_refs)
         needle = (q or "").strip()
         if needle:
             folded = needle.lower()
@@ -424,10 +450,22 @@ class MemoryChannelStore:
         elif health == "draft_ahead":
             rows = [row for row in rows if row.draft_ahead]
         if entity_id is not None:
-            matching_cids = {
-                cid for (cid, _scope, eid, _role) in entity_refs if eid == entity_id
+            names = set(entity_table_names or ())
+            matching = {
+                (cid, scope)
+                for (cid, scope, eid, _role) in entity_refs
+                if eid == entity_id
             }
-            rows = [row for row in rows if row.id in matching_cids]
+            matching.update(
+                (cid, scope)
+                for (cid, scope, table_name, _role) in sql_refs
+                if table_name in names
+            )
+            rows = [
+                row
+                for row in rows
+                if (row.id, _effective_scope(row.published_version_number)) in matching
+            ]
         if published_trigger_type is not None:
             best: dict[str, ChannelVersionRecord] = {}
             for version in versions:
@@ -564,6 +602,59 @@ class MemoryChannelStore:
             and (eid_set is None or eid in eid_set)
         ]
 
+    def list_sql_table_refs(
+        self,
+        *,
+        scope: str | None = None,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if table_names is not None and not table_names:
+            return []
+        cid_set = set(channel_ids) if channel_ids is not None else None
+        name_set = set(table_names) if table_names is not None else None
+        with self._lock:
+            refs = list(self._sql_refs)
+        return [
+            ChannelSqlTableRef(
+                channel_id=cid, scope=sc, table_name=table_name, role=role
+            )
+            for (cid, sc, table_name, role) in refs
+            if (scope is None or sc == scope)
+            and (cid_set is None or cid in cid_set)
+            and (name_set is None or table_name in name_set)
+        ]
+
+    def list_effective_sql_table_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if table_names is not None and not table_names:
+            return []
+        cid_set = set(channel_ids) if channel_ids is not None else None
+        name_set = set(table_names) if table_names is not None else None
+        with self._lock:
+            effective_scopes = {
+                cid: _effective_scope(ch.published_version_number)
+                for cid, ch in self._channels.items()
+            }
+            refs = list(self._sql_refs)
+        return [
+            ChannelSqlTableRef(
+                channel_id=cid, scope=sc, table_name=table_name, role=role
+            )
+            for (cid, sc, table_name, role) in refs
+            if sc == effective_scopes.get(cid)
+            and (cid_set is None or cid in cid_set)
+            and (name_set is None or table_name in name_set)
+        ]
+
     def list_effective_call_refs(
         self,
         *,
@@ -685,6 +776,10 @@ class MemoryChannelStore:
                 ref for ref in self._entity_refs if ref[0] == channel_id
             }
             self._entity_refs -= removed_refs
+            removed_sql_refs = {
+                ref for ref in self._sql_refs if ref[0] == channel_id
+            }
+            self._sql_refs -= removed_sql_refs
             removed_call_refs = {
                 ref for ref in self._call_refs if ref[0] == channel_id
             }
@@ -696,6 +791,7 @@ class MemoryChannelStore:
                     self._channels[channel_id] = existing
                     self._versions.update(removed)
                     self._entity_refs |= removed_refs
+                    self._sql_refs |= removed_sql_refs
                     self._call_refs |= removed_call_refs
                     raise
             return True
@@ -843,18 +939,34 @@ def _channel_from_row(row: ChannelRow) -> ChannelRecord:
 def _sync_sql_refs(
     session: Session, channel_id: str, scope: str, graph: Mapping[str, Any] | None
 ) -> None:
+    explicit, sql_refs = _graph_projection(graph)
     session.execute(
         delete(ChannelEntityRefRow).where(
             ChannelEntityRefRow.channel_id == channel_id,
             ChannelEntityRefRow.scope == scope,
         )
     )
-    for entity_id, role in _extract_entity_refs(graph):
+    for entity_id, role in explicit:
         session.add(
             ChannelEntityRefRow(
                 channel_id=channel_id,
                 scope=scope,
                 entity_id=entity_id,
+                role=role,
+            )
+        )
+    session.execute(
+        delete(ChannelSqlTableRefRow).where(
+            ChannelSqlTableRefRow.channel_id == channel_id,
+            ChannelSqlTableRefRow.scope == scope,
+        )
+    )
+    for table_name, role in sql_refs:
+        session.add(
+            ChannelSqlTableRefRow(
+                channel_id=channel_id,
+                scope=scope,
+                table_name=table_name,
                 role=role,
             )
         )
@@ -951,6 +1063,7 @@ class SqlChannelStore:
         trigger_type: str | None = None,
         health: str | None = None,
         entity_id: str | None = None,
+        entity_table_names: Sequence[str] | None = None,
         sort: str = "created_desc",
         limit: int,
         offset: int,
@@ -987,14 +1100,31 @@ class SqlChannelStore:
             elif health == "draft_ahead":
                 stmt = stmt.where(ChannelRow.draft_ahead.is_(True))
             if entity_id is not None:
-                stmt = stmt.where(
-                    exists(
-                        select(1).where(
-                            ChannelEntityRefRow.channel_id == ChannelRow.id,
-                            ChannelEntityRefRow.entity_id == entity_id,
-                        )
+                effective_scope = case(
+                    (ChannelRow.published_version_number.is_not(None), "published"),
+                    else_="draft",
+                )
+                matched = exists(
+                    select(1).where(
+                        ChannelEntityRefRow.channel_id == ChannelRow.id,
+                        ChannelEntityRefRow.entity_id == entity_id,
+                        ChannelEntityRefRow.scope == effective_scope,
                     )
                 )
+                if entity_table_names:
+                    matched = or_(
+                        matched,
+                        exists(
+                            select(1).where(
+                                ChannelSqlTableRefRow.channel_id == ChannelRow.id,
+                                ChannelSqlTableRefRow.table_name.in_(
+                                    list(entity_table_names)
+                                ),
+                                ChannelSqlTableRefRow.scope == effective_scope,
+                            )
+                        ),
+                    )
+                stmt = stmt.where(matched)
             if published_trigger_type is not None:
                 stmt = stmt.where(
                     ChannelRow.published_trigger_type == published_trigger_type
@@ -1183,6 +1313,75 @@ class SqlChannelStore:
                     channel_id=row.channel_id,
                     scope=row.scope,
                     entity_id=row.entity_id,
+                    role=row.role,
+                )
+                for row in rows
+            ]
+
+    def list_sql_table_refs(
+        self,
+        *,
+        scope: str | None = None,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if table_names is not None and not table_names:
+            return []
+        with session_scope() as session:
+            stmt = select(ChannelSqlTableRefRow)
+            if scope is not None:
+                stmt = stmt.where(ChannelSqlTableRefRow.scope == scope)
+            if channel_ids is not None:
+                stmt = stmt.where(ChannelSqlTableRefRow.channel_id.in_(list(channel_ids)))
+            if table_names is not None:
+                stmt = stmt.where(
+                    ChannelSqlTableRefRow.table_name.in_(list(table_names))
+                )
+            rows = session.scalars(stmt).all()
+            return [
+                ChannelSqlTableRef(
+                    channel_id=row.channel_id,
+                    scope=row.scope,
+                    table_name=row.table_name,
+                    role=row.role,
+                )
+                for row in rows
+            ]
+
+    def list_effective_sql_table_refs(
+        self,
+        *,
+        channel_ids: Sequence[str] | None = None,
+        table_names: Sequence[str] | None = None,
+    ) -> list[ChannelSqlTableRef]:
+        if channel_ids is not None and not channel_ids:
+            return []
+        if table_names is not None and not table_names:
+            return []
+        effective_scope = case(
+            (ChannelRow.published_version_number.is_not(None), "published"),
+            else_="draft",
+        )
+        with session_scope() as session:
+            stmt = (
+                select(ChannelSqlTableRefRow)
+                .join(ChannelRow, ChannelRow.id == ChannelSqlTableRefRow.channel_id)
+                .where(ChannelSqlTableRefRow.scope == effective_scope)
+            )
+            if channel_ids is not None:
+                stmt = stmt.where(ChannelSqlTableRefRow.channel_id.in_(list(channel_ids)))
+            if table_names is not None:
+                stmt = stmt.where(
+                    ChannelSqlTableRefRow.table_name.in_(list(table_names))
+                )
+            rows = session.scalars(stmt).all()
+            return [
+                ChannelSqlTableRef(
+                    channel_id=row.channel_id,
+                    scope=row.scope,
+                    table_name=row.table_name,
                     role=row.role,
                 )
                 for row in rows

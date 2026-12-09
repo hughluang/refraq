@@ -6,13 +6,18 @@ import Entity stores or version records.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from backend.entity.attribute_type import resolve
 from backend.entity.state import derive_entity_state
 from backend.entity.store import EntityReferenceAttr, get_entity_store
-from backend.entity.table_name import published_attributes
+from backend.entity.table_name import (
+    compose_physical_table_name,
+    physical_table_name,
+    published_attributes,
+)
 
 __all__ = [
     "EntityHeadShape",
@@ -20,7 +25,12 @@ __all__ = [
     "HeadAttribute",
     "get_entity_head",
     "list_current_reference_attrs",
+    "resolve_entity_ids_by_table_names",
+    "resolve_relation_names_by_entity_ids",
 ]
+
+_PHYSICAL_RELATION = re.compile(r"^.+__v[0-9]+__([0-9a-f]{16})$")
+_PHYSICAL_PARTS = re.compile(r"^(.+)__v([0-9]+)__([0-9a-f]{16})$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +76,58 @@ def get_entity_head(entity_id: str) -> EntityHeadShape | None:
             )
         )
     return EntityHeadShape(attributes=tuple(attributes))
+
+
+def resolve_entity_ids_by_table_names(names: Sequence[str]) -> dict[str, str]:
+    """Map stem and physical version relation names to entity ids.
+
+    Unknown names are omitted. A physical name counts only when it is the name
+    ``compose_physical_table_name`` would give that version.
+    """
+    unique = list(
+        dict.fromkeys(name for name in names if isinstance(name, str) and name)
+    )
+    if not unique:
+        return {}
+    stems = [name for name in unique if _PHYSICAL_RELATION.fullmatch(name) is None]
+    store = get_entity_store()
+    found = dict(store.get_entity_ids_by_table_names(stems))
+    for name in unique:
+        matched = _PHYSICAL_PARTS.fullmatch(name)
+        if matched is None:
+            continue
+        version_number = int(matched.group(2))
+        version = store.get_version(matched.group(3))
+        if version is None or version.version != version_number:
+            continue
+        entity = store.get_entity(version.entity_id)
+        if entity is None:
+            continue
+        composed, _comment = compose_physical_table_name(
+            entity.table_name, version.version, version.id
+        )
+        if composed == name:
+            found[name] = entity.id
+    return found
+
+
+def resolve_relation_names_by_entity_ids(
+    entity_ids: Sequence[str],
+) -> dict[str, tuple[str, ...]]:
+    """Return each entity's stem and materialized physical table names."""
+    store = get_entity_store()
+    found: dict[str, tuple[str, ...]] = {}
+    for entity_id in dict.fromkeys(entity_ids):
+        entity = store.get_entity(entity_id)
+        if entity is None:
+            continue
+        names = [entity.table_name]
+        for version in store.list_all_versions(entity_id):
+            physical = physical_table_name(version, entity.table_name)
+            if physical is not None:
+                names.append(physical)
+        found[entity_id] = tuple(dict.fromkeys(names))
+    return found
 
 
 def list_current_reference_attrs(

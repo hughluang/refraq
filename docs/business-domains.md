@@ -66,7 +66,7 @@ Only **Business Entity** and **Data Channel** (including **Sub Data Channel**) r
 
 - **Edges**:
   - `entity_references`: current-version `reference` attributes between Business Entities.
-  - `edges`: `read` and `write` relationships between Data Channels and Business Entities from `channel_entity_refs`.
+  - `edges`: `read` and `write` relationships between Data Channels and Business Entities. Explicit node ids and entity-database SQL relation names are resolved to entities that exist now.
   - `channel_calls`: `action.call_channel` relationships between Data Channels from `channel_call_refs` (error-channel settings are not calls).
 - **Effective scope for channel projections**: A channel's published projection rows are used when the channel has a published version; otherwise its draft projection rows are used. A channel never appears because of a row that this rule does not select.
 - **Nodes**: Includes every in-scope node that has at least one returned edge (or all in-scope nodes when `include_isolated=true`) plus every out-of-scope end of a returned edge. Isolated counts are always returned.

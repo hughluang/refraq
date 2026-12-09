@@ -15,7 +15,7 @@ from backend.admin.security import hash_password
 from backend.admin.user_store import get_user_store
 from backend.channel.entity_refs import (
     effective_call_refs,
-    effective_entity_refs,
+    resolve,
 )
 from backend.channel.store import (
     ChannelRecord,
@@ -118,7 +118,7 @@ def test_channel_call_refs_lifecycle_and_effective_scope() -> None:
         ("ch_caller", "draft", "ch_t1")
     ]
     assert effective_call_refs(target_channel_ids=["ch_err"]) == []
-    assert [(r.channel_id, r.scope, r.entity_id, r.role) for r in effective_entity_refs(channel_ids=["ch_caller"])] == [
+    assert [(r.channel_id, r.scope, r.entity_id, r.role) for r in resolve(channel_ids=["ch_caller"])] == [
         ("ch_caller", "draft", "ent_1", "read")
     ]
 
@@ -133,8 +133,8 @@ def test_channel_call_refs_lifecycle_and_effective_scope() -> None:
         ("ch_caller", "draft", "ch_t1"),
         ("ch_caller", "draft", "ch_t2"),
     ]
-    assert effective_entity_refs(entity_ids=["ent_1"]) == []
-    assert [(r.channel_id, r.scope, r.entity_id) for r in effective_entity_refs(entity_ids=["ent_2"])] == [
+    assert resolve(entity_ids=["ent_1"]) == []
+    assert [(r.channel_id, r.scope, r.entity_id) for r in resolve(entity_ids=["ent_2"])] == [
         ("ch_caller", "draft", "ent_2")
     ]
 
@@ -158,24 +158,24 @@ def test_channel_call_refs_lifecycle_and_effective_scope() -> None:
         now=now,
     )
     assert effective_call_refs(target_channel_ids=["ch_t3"]) == []
-    assert effective_entity_refs(entity_ids=["ent_3"]) == []
+    assert resolve(entity_ids=["ent_3"]) == []
     assert [(r.channel_id, r.scope, r.target_channel_id) for r in effective_call_refs(target_channel_ids=["ch_t2"])] == [
         ("ch_caller", "published", "ch_t2")
     ]
-    assert [(r.channel_id, r.scope, r.entity_id) for r in effective_entity_refs(entity_ids=["ent_2"])] == [
+    assert [(r.channel_id, r.scope, r.entity_id) for r in resolve(entity_ids=["ent_2"])] == [
         ("ch_caller", "published", "ent_2")
     ]
 
     # Empty input sets return [] immediately.
     assert effective_call_refs(channel_ids=[]) == []
     assert effective_call_refs(target_channel_ids=[]) == []
-    assert effective_entity_refs(channel_ids=[]) == []
-    assert effective_entity_refs(entity_ids=[]) == []
+    assert resolve(channel_ids=[]) == []
+    assert resolve(entity_ids=[]) == []
 
     # Delete cleans up call refs.
     assert store.delete("ch_caller") is True
     assert effective_call_refs() == []
-    assert effective_entity_refs() == []
+    assert resolve() == []
 
 
 def test_migration_0111_backfill_helper() -> None:

@@ -34,6 +34,7 @@ class EntityChannelLinkTarget:
     name: str | None = None
     inaccessible: bool = False
     schedule_interval_seconds: int | None = None
+    sql_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,12 +104,18 @@ def guard_entity_disposal(
     summary = read_channel_links([entity.id], user=None).get(
         entity.id, EntityChannelLinkSummary()
     )
-    if summary.writer_count + summary.reader_count == 0:
-        return
     if mode == "delete":
+        explicit = any(
+            not target.sql_only for target in (*summary.writes, *summary.reads)
+        )
+        if not explicit:
+            return
         state = derive_entity_state(entity, versions)
         if state.list_status == "not_serving":
             raise EntityInUse()
+        return
+    if summary.writer_count + summary.reader_count == 0:
+        return
     if mode == "drop" and version_id is not None:
         latest = latest_published_of(versions)
         target = next((v for v in versions if v.id == version_id), None)
