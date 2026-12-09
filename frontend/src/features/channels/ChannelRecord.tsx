@@ -84,7 +84,6 @@ import {
 import { isTerminalRun, recordedKey } from "@/features/channels/runSession";
 import type { ChannelTemplatePreview } from "@/features/channels/TemplateRunPreview";
 import { ChannelRejections } from "@/features/channels/ChannelRejections";
-import { ChannelHealthPanel } from "@/features/channels/ChannelHealthPanel";
 import { ChannelRuns } from "@/features/channels/ChannelRuns";
 import { ChannelVariables } from "@/features/channels/ChannelVariables";
 import { ChannelVersions } from "@/features/channels/ChannelVersions";
@@ -288,16 +287,20 @@ function ChannelExisting({
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"versions" | "health" | "runs" | "rejections" | "variables" | null>(null);
+  const [panel, setPanel] = useState<"versions" | "runs" | "rejections" | "variables" | null>(null);
   const historyPanel = searchParams.get("run_panel");
+  const sidePanel = searchParams.get("panel");
   useEffect(() => {
-    setPanel((current) => historyPanel === "runs" ? "runs" : current === "runs" ? null : current);
-  }, [channelId, historyPanel]);
-  const changePanel = (opened: "versions" | "health" | "runs" | "rejections" | "variables" | null) => {
+    if (historyPanel === "runs") setPanel("runs");
+    else if (sidePanel === "rejections") setPanel("rejections");
+  }, [channelId, historyPanel, sidePanel]);
+  const changePanel = (opened: "versions" | "runs" | "rejections" | "variables" | null) => {
     setPanel(opened);
     const url = new URL(window.location.href);
     if (opened === "runs") url.searchParams.set("run_panel", "runs");
     else url.searchParams.delete("run_panel");
+    if (opened === "rejections") url.searchParams.set("panel", "rejections");
+    else url.searchParams.delete("panel");
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   };
   const [publishReview, setPublishReview] = useState<{
@@ -801,7 +804,7 @@ function ChannelExisting({
   const versionLabel = channel.latest_version
     ? `v${channel.latest_version.number}`
     : t("channels.versions.unpublished");
-  const togglePanel = (next: "versions" | "health" | "runs" | "rejections" | "variables") => {
+  const togglePanel = (next: "versions" | "runs" | "rejections" | "variables") => {
     changePanel(panel === next ? null : next);
   };
   const loadErrorChannels = () => {
@@ -968,15 +971,14 @@ function ChannelExisting({
               {versionLabel}
             </Button>
             <Button
+              component={ConsoleLink}
+              href={`/console/channel-monitoring/${channelId}`}
               variant="subtle"
               size="compact-sm"
               color="gray"
-              disabled={busy}
-              aria-expanded={panel === "health"}
               leftSection={<ChartBarIcon size={14} />}
-              onClick={() => togglePanel("health")}
             >
-              {t("channels.tabs.health")}
+              {t("channelMonitoring.title")}
             </Button>
             <Button
               variant="subtle"
@@ -1507,20 +1509,6 @@ function ChannelExisting({
         {panel === "versions" ? (
           <ChannelVersions channelId={channelId} reloadToken={reloadToken} />
         ) : null}
-      </Drawer>
-      <Drawer
-        opened={panel === "health"}
-        onClose={() => changePanel(null)}
-        position="right"
-        size="xl"
-        withinPortal={false}
-        withOverlay={false}
-        lockScroll={false}
-        trapFocus={false}
-        zIndex={20}
-        title={t("channels.tabs.health")}
-      >
-        {panel === "health" ? <ChannelHealthPanel channelId={channelId} /> : null}
       </Drawer>
       <Drawer
         opened={panel === "runs"}

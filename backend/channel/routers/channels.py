@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
@@ -34,7 +34,6 @@ from backend.channel.schemas.channels import (
     ChannelEntityTargetOut,
     ChannelEntityTargetsOut,
     ChannelFacetsResponse,
-    ChannelHealthResponse,
     ChannelListResponse,
     ChannelOut,
     ChannelPatchRequest,
@@ -91,8 +90,8 @@ from backend.channel.service import (
     save_draft,
     validate_draft,
 )
-from backend.channel.health import Fleet, One, read_health
-from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
+from backend.channel.errors import ChannelNotFound
+from backend.channel.monitoring import assess_channel, assess_fleet
 import backend.channel.stats  # noqa: F401  registers the channel_run terminal observer
 from backend.channel.run_store import get_run_store
 from backend.channel.store import ChannelRecord, ChannelVersionRecord, get_channel_store
@@ -207,7 +206,7 @@ def _channels_out(
                 draft_updated_at=record.draft_updated_at,
                 latest_version=latest_out,
                 failure_streak=record.failure_streak,
-                persistently_failing=record.failure_streak >= PERSISTENT_FAILURE_STREAK,
+                persistently_failing=record.runs_unhealthy,
                 tags=[
                     ChannelTagOut(id=tag.id, name=tag.name) for tag in assignment.tags
                 ],
@@ -480,28 +479,47 @@ def http_channel_facets(
     return ChannelFacetsResponse.model_validate(channel_facets())
 
 
-@router.get("/channels/health", response_model=ChannelHealthResponse)
-def http_channels_health(
+@router.get("/channels/monitoring")
+def http_channels_monitoring(
     window: Literal["24h", "7d", "30d"] = Query(default="24h"),
     domain_id: str | None = Query(default=None, min_length=1, max_length=64),
+    tag: str | None = Query(default=None, min_length=1, max_length=64),
+    q: str | None = Query(default=None, max_length=200),
+    status: Literal["healthy", "attention", "unhealthy", "unknown"] | None = Query(
+        default=None
+    ),
+    pillar: Literal["runs", "cadence", "checkpoint", "admission"] | None = Query(
+        default=None
+    ),
+    had_failures: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     user: UserRecord = Depends(require_permission("channel:read")),
-) -> ChannelHealthResponse:
+) -> dict[str, Any]:
     del user
-    return ChannelHealthResponse.model_validate(
-        read_health(Fleet(domain_id=domain_id), window)
+    return assess_fleet(
+        window=window,
+        domain_id=domain_id,
+        tag=tag,
+        q=q,
+        status=status,
+        pillar=pillar,
+        had_failures=had_failures,
+        limit=limit,
+        offset=offset,
     )
 
 
-@router.get("/channels/{channel_id}/health", response_model=ChannelHealthResponse)
-def http_channel_health(
+@router.get("/channels/monitoring/{channel_id}")
+def http_channel_monitoring(
     channel_id: str,
     window: Literal["24h", "7d", "30d"] = Query(default="24h"),
     user: UserRecord = Depends(require_permission("channel:read")),
-) -> ChannelHealthResponse:
-    del user
-    return ChannelHealthResponse.model_validate(
-        read_health(One(channel_id=channel_id), window)
-    )
+) -> dict[str, Any]:
+    found = assess_channel(channel_id, window=window, user=user)
+    if found is None:
+        raise ChannelNotFound()
+    return found
 
 
 @router.post("/channels/domain", response_model=ChannelBulkDomainResponse)

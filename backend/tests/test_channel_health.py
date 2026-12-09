@@ -18,24 +18,16 @@ from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
 from backend.admin.user_store import get_user_store  # noqa: E402
-from backend.channel.health import (  # noqa: E402
-    assemble_health,
-    attention_rows,
-    success_rate,
-    window_bounds,
-)
+from backend.channel.monitoring.pillars import RunTotals, assess_runs  # noqa: E402
+from backend.channel.monitoring.stats_math import runs_unhealthy  # noqa: E402
 from backend.channel.recovery import settle_success  # noqa: E402
 from backend.channel.run_store import ChannelRunRecord, get_run_store  # noqa: E402
 from backend.channel.service import create_channel  # noqa: E402
 from backend.channel.stats_store import (  # noqa: E402
-    CountSlice,
-    HealthSlices,
-    RunBucket,
     RunFact,
     get_stats_store,
     run_outcome_key,
 )
-from backend.channel.store import ChannelRecord  # noqa: E402
 from backend.core.time import UTC, utc_now  # noqa: E402
 from backend.jobs.store import (  # noqa: E402
     TerminalObserver,
@@ -367,145 +359,65 @@ def test_maintain_seals_a_terminal_job_the_observer_missed() -> None:
 def test_unknown_status_is_not_a_success() -> None:
     assert run_outcome_key("mystery", None) == "cancelled"
     assert run_outcome_key("succeeded", "skipped") == "skipped"
-    assert success_rate(3, 1) == 0.75
-    assert success_rate(0, 0) is None
+    totals = RunTotals(succeeded=3, failed=1)
+    assert totals.success_rate == 0.75
+    assert RunTotals().success_rate is None
 
 
-def test_attention_picks_one_reason() -> None:
-    channels = [
-        ChannelRecord(
-            id="chn_streak",
-            name="Streak",
-            description=None,
-            active=False,
-            draft_graph={},
-            draft_revision=1,
-            draft_updated_at=_WHEN,
-            created_at=_WHEN,
-            updated_at=_WHEN,
-            failure_streak=3,
-        ),
-        ChannelRecord(
-            id="chn_rate",
-            name="Rate",
-            description=None,
-            active=True,
-            draft_graph={},
-            draft_revision=1,
-            draft_updated_at=_WHEN,
-            created_at=_WHEN,
-            updated_at=_WHEN,
-        ),
-        ChannelRecord(
-            id="chn_none",
-            name="None",
-            description=None,
-            active=True,
-            draft_graph={},
-            draft_revision=1,
-            draft_updated_at=_WHEN,
-            created_at=_WHEN,
-            updated_at=_WHEN,
-        ),
-    ]
-    rows = attention_rows(
-        channels,
-        {
-            "chn_streak": {"succeeded": 0, "failed": 4, "cancelled": 0, "skipped": 0},
-            "chn_rate": {"succeeded": 1, "failed": 2, "cancelled": 0, "skipped": 0},
-            "chn_none": {"succeeded": 0, "failed": 0, "cancelled": 1, "skipped": 0},
-        },
+def test_daily_terminal_failure_is_unhealthy_and_a_cold_blip_is_not() -> None:
+    daily, _detail = runs_unhealthy(
+        streak=1, baseline_failures=0, baseline_total=28, cadence_seconds=86400
     )
-    assert [row["reason"] for row in rows] == [
-        "persistent_failure",
-        "high_failure_rate",
-        "no_success",
-    ]
-
-
-def test_window_bounds_are_bucket_aligned() -> None:
-    since, until, bucket = window_bounds("24h", _WHEN)
-    assert bucket == "hour"
-    assert until == _WHEN.replace(minute=0, second=0, microsecond=0)
-    assert since == until - timedelta(hours=23)
-    since_day, until_day, day_bucket = window_bounds("7d", _WHEN)
-    assert day_bucket == "day"
-    assert until_day == _WHEN.replace(hour=0, minute=0, second=0, microsecond=0)
-    assert since_day == until_day - timedelta(days=6)
-
-
-def test_assemble_health_rate_and_p95() -> None:
-    hour = _WHEN.replace(minute=0, second=0, microsecond=0)
-    buckets = (0, 0, 0, 0, 1, 0, 0, 0, 0, 0)
-    channel = ChannelRecord(
-        id="chn_one",
-        name="One",
-        description=None,
+    blip, _blip_detail = runs_unhealthy(
+        streak=1, baseline_failures=0, baseline_total=28, cadence_seconds=60
+    )
+    cold, _cold = runs_unhealthy(
+        streak=1, baseline_failures=0, baseline_total=0, cadence_seconds=60
+    )
+    assert daily is True
+    assert blip is False
+    assert cold is False
+    reading = assess_runs(
+        channel_id="chn",
+        published=True,
         active=True,
-        draft_graph={},
-        draft_revision=1,
-        draft_updated_at=_WHEN,
-        created_at=_WHEN,
-        updated_at=_WHEN,
+        streak=1,
+        retrying=True,
+        baseline_failures=0,
+        baseline_total=28,
+        recent_failures=1,
+        recent_total=1,
+        history_failures=0,
+        history_total=28,
+        cadence_seconds=60,
+        issue_since=None,
+        evidence_href=None,
     )
-    body = assemble_health(
-        window="24h",
-        since=hour,
-        until=hour,
-        bucket="hour",
-        channels=[channel],
-        slices=HealthSlices(
-            runs=(
-                RunBucket(
-                    bucket_start=hour,
-                    channel_id="chn_one",
-                    trigger_kind="schedule",
-                    succeeded=1,
-                    failed=1,
-                    cancelled=0,
-                    skipped=1,
-                    duration_buckets=buckets,
-                    rows_inserted=0,
-                    rows_updated=0,
-                    rows_deleted=0,
-                    rows_unchanged=0,
-                ),
-            ),
-            errors=(CountSlice("chn_one", "CHANNEL_NODE_FAILED", 1),),
-            failed_nodes=(),
-            inbound=(),
-            freshness=(),
-        ),
-    )
-    assert body["runs"]["total"] == 3
-    assert body["runs"]["success_rate"] == 0.5
-    assert body["runs"]["p95_duration_ms"] == 1000
-    assert body["trend"][0]["failed"] == 1
-    assert body["channel"] is None
+    assert reading.reason_code == "RETRY_PENDING"
+    assert reading.status == "attention"
 
 
 def test_health_routes_permission_window_and_missing_channel(client: TestClient) -> None:
-    ok = client.get("/channels/health")
+    ok = client.get("/channels/monitoring")
     assert ok.status_code == 200, ok.text
     body = ok.json()
     assert body["window"] == "24h"
-    assert body["channel"] is None
-    assert body["bucket"] == "hour"
+    assert body["items"] == []
     created = client.post("/channels", json={"name": "Health", "description": None})
     assert created.status_code == 201, created.text
     channel_id = created.json()["channel"]["id"]
-    one = client.get(f"/channels/{channel_id}/health", params={"window": "7d"})
+    one = client.get(f"/channels/monitoring/{channel_id}", params={"window": "7d"})
     assert one.status_code == 200, one.text
     assert one.json()["window"] == "7d"
-    assert one.json()["bucket"] == "day"
-    assert one.json()["channel"]["id"] == channel_id
-    bad = client.get("/channels/health", params={"window": "nope"})
+    assert one.json()["channel_id"] == channel_id
+    assert one.json()["overall_status"] == "unknown"
+    bad = client.get("/channels/monitoring", params={"window": "nope"})
     assert bad.status_code == 422
-    missing = client.get("/channels/chn_missing/health")
+    missing = client.get("/channels/monitoring/chn_missing")
     assert_problem(missing, status=404, code="CHANNEL_NOT_FOUND")
 
     with TestClient(app) as anon:
-        denied = anon.get("/channels/health")
+        denied = anon.get("/channels/monitoring")
     assert denied.status_code == 401
     assert denied.json()["code"] == "AUTH_UNAUTHENTICATED"
 
@@ -525,7 +437,7 @@ def test_health_routes_permission_window_and_missing_channel(client: TestClient)
     )
     with TestClient(app) as limited:
         _login(limited, "outsider", "secret")
-        forbidden = limited.get("/channels/health")
+        forbidden = limited.get("/channels/monitoring")
     assert forbidden.status_code == 403
 
 

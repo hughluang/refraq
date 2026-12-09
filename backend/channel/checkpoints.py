@@ -12,7 +12,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from sqlalchemy import delete, func, select, text
 
@@ -59,6 +59,15 @@ def _ahead(left: CheckpointPosition, right: CheckpointPosition) -> bool:
     return (left.xact, left.seq) > (right.xact, right.seq)
 
 
+@dataclass(frozen=True, slots=True)
+class StoredCheckpoint:
+    channel_id: str
+    node_id: str
+    stream: str
+    position: CheckpointPosition
+    updated_at: datetime
+
+
 class MemoryCheckpointStore:
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str, str], CheckpointPosition] = {}
@@ -95,6 +104,25 @@ class MemoryCheckpointStore:
         if not stamps:
             return None
         return max(stamps)
+
+    def list_for_channels(self, channel_ids: Sequence[str]) -> list[StoredCheckpoint]:
+        wanted = set(channel_ids)
+        if not wanted:
+            return []
+        with self._lock:
+            return [
+                StoredCheckpoint(
+                    channel_id=channel_id,
+                    node_id=node_id,
+                    stream=stream,
+                    position=position,
+                    updated_at=self._updated.get(
+                        (channel_id, node_id, stream), utc_now()
+                    ),
+                )
+                for (channel_id, node_id, stream), position in self._rows.items()
+                if channel_id in wanted
+            ]
 
     def delete_for_channel(self, channel_id: str) -> None:
         with self._lock:
@@ -151,6 +179,30 @@ class SqlCheckpointStore:
                     ChannelCheckpointRow.channel_id == channel_id
                 )
             )
+
+    def list_for_channels(self, channel_ids: Sequence[str]) -> list[StoredCheckpoint]:
+        wanted = list(dict.fromkeys(channel_ids))
+        if not wanted:
+            return []
+        adopt_commit_order()
+        with session_scope() as session:
+            rows = session.scalars(
+                select(ChannelCheckpointRow).where(
+                    ChannelCheckpointRow.channel_id.in_(wanted)
+                )
+            ).all()
+            return [
+                StoredCheckpoint(
+                    channel_id=row.channel_id,
+                    node_id=row.node_id,
+                    stream=row.stream,
+                    position=CheckpointPosition(
+                        xact=int(row.position_xact), seq=int(row.position_seq)
+                    ),
+                    updated_at=row.updated_at,
+                )
+                for row in rows
+            ]
 
     def delete_for_channel(self, channel_id: str) -> None:
         with session_scope() as session:

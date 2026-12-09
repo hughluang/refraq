@@ -62,6 +62,8 @@ def _channel_id(record: JobRecord, run: object) -> str | None:
 
 
 def _fact_from_job(record: JobRecord) -> RunFact | None:
+    from backend.channel.recovery import retry_still_due
+
     runs = get_run_store()
     run = runs.get_run(record.id)
     channel_id = _channel_id(record, run)
@@ -92,6 +94,8 @@ def _fact_from_job(record: JobRecord) -> RunFact | None:
         rows_updated=int(totals.get("updated", 0)),
         rows_deleted=int(totals.get("deleted", 0)),
         rows_unchanged=int(totals.get("unchanged", 0)),
+        target=_run_target(record, run),
+        retry_pending=retry_still_due(record, run),
     )
 
 
@@ -102,6 +106,13 @@ def _observe_channel_run_terminal(record: JobRecord, session: Session | None) ->
         logger.warning("channel run %s has no channel id; fact skipped", record.id)
         return
     get_stats_store().add_fact(fact, session)
+
+
+def _run_target(record: JobRecord, run: Any) -> str:
+    raw = getattr(run, "target", None) if run is not None else None
+    if raw not in ("published", "draft"):
+        raw = (record.input or {}).get("target")
+    return raw if raw in ("published", "draft") else "published"
 
 
 def _input_channel(record: JobRecord) -> str | None:
@@ -137,10 +148,14 @@ def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None
             continue
         hinted = _input_channel(job)
         trigger = _clip(job.trigger_kind, 32, "unknown")
+        hinted_target = (job.input or {}).get("target")
+        if hinted_target not in ("published", "draft"):
+            hinted_target = "published"
         if (
             job.finished_at < facts_start
             and hinted is not None
-            and (truncate_hour(job.finished_at), hinted, trigger) in sealed
+            and (truncate_hour(job.finished_at), hinted, hinted_target, trigger)
+            in sealed
         ):
             continue
         if channels is not None and hinted is not None and hinted not in channels:
@@ -153,7 +168,12 @@ def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None
             continue
         if (
             fact.finished_at < facts_start
-            and (truncate_hour(fact.finished_at), fact.channel_id, fact.trigger_kind)
+            and (
+                truncate_hour(fact.finished_at),
+                fact.channel_id,
+                fact.target,
+                fact.trigger_kind,
+            )
             in sealed
         ):
             continue

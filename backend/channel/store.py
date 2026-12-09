@@ -69,6 +69,7 @@ class ChannelRecord:
     created_at: datetime
     updated_at: datetime
     failure_streak: int = 0
+    runs_unhealthy: bool = False
     domain_id: str | None = None
     draft_trigger_type: str | None = None
     published_version_number: int | None = None
@@ -148,9 +149,7 @@ class ChannelStore(Protocol):
 
     def count_by_domain_grouped(self) -> tuple[dict[str, int], int]: ...
 
-    def facet_summary(
-        self, *, persistent_failure_streak: int
-    ) -> tuple[int, dict[str, int], dict[str, int]]: ...
+    def facet_summary(self) -> tuple[int, dict[str, int], dict[str, int]]: ...
 
     def list_entity_refs(
         self,
@@ -232,6 +231,8 @@ class ChannelStore(Protocol):
         self, channel_id: str, number: int
     ) -> ChannelVersionRecord | None: ...
 
+    def published_graphs(self, channel_ids: Sequence[str]) -> dict[str, dict[str, Any]]: ...
+
 
 def _clone_channel(record: ChannelRecord) -> ChannelRecord:
     return ChannelRecord(
@@ -245,6 +246,7 @@ def _clone_channel(record: ChannelRecord) -> ChannelRecord:
         created_at=record.created_at,
         updated_at=record.updated_at,
         failure_streak=record.failure_streak,
+        runs_unhealthy=record.runs_unhealthy,
         domain_id=record.domain_id,
         draft_trigger_type=record.draft_trigger_type,
         published_version_number=record.published_version_number,
@@ -416,7 +418,7 @@ class MemoryChannelStore:
                 if (row.published_trigger_type or row.draft_trigger_type) == trigger_type
             ]
         if health == "failing":
-            rows = [row for row in rows if row.failure_streak >= 3]
+            rows = [row for row in rows if row.runs_unhealthy]
         elif health == "never_published":
             rows = [row for row in rows if row.published_version_number is None]
         elif health == "draft_ahead":
@@ -482,9 +484,7 @@ class MemoryChannelStore:
                     by_domain[row.domain_id] = by_domain.get(row.domain_id, 0) + 1
         return by_domain, uncategorized
 
-    def facet_summary(
-        self, *, persistent_failure_streak: int
-    ) -> tuple[int, dict[str, int], dict[str, int]]:
+    def facet_summary(self) -> tuple[int, dict[str, int], dict[str, int]]:
         by_state = {
             "active": 0,
             "inactive": 0,
@@ -500,7 +500,7 @@ class MemoryChannelStore:
                 by_state["active"] += 1
             else:
                 by_state["inactive"] += 1
-            if row.failure_streak >= persistent_failure_streak:
+            if row.runs_unhealthy:
                 by_state["failing"] += 1
             if row.published_version_number is None:
                 by_state["never_published"] += 1
@@ -800,6 +800,23 @@ class MemoryChannelStore:
             record = self._versions.get((channel_id, number))
             return None if record is None else _clone_version(record)
 
+    def published_graphs(self, channel_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        wanted = list(dict.fromkeys(channel_ids))
+        if not wanted:
+            return {}
+        with self._lock:
+            found: dict[str, dict[str, Any]] = {}
+            for channel_id in wanted:
+                channel = self._channels.get(channel_id)
+                if channel is None or channel.published_version_number is None:
+                    continue
+                version = self._versions.get(
+                    (channel_id, channel.published_version_number)
+                )
+                if version is not None:
+                    found[channel_id] = copy.deepcopy(version.graph)
+            return found
+
 
 def _channel_from_row(row: ChannelRow) -> ChannelRecord:
     return ChannelRecord(
@@ -813,6 +830,7 @@ def _channel_from_row(row: ChannelRow) -> ChannelRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         failure_streak=int(row.failure_streak),
+        runs_unhealthy=bool(row.runs_unhealthy),
         domain_id=row.domain_id,
         draft_trigger_type=row.draft_trigger_type,
         published_version_number=row.published_version_number,
@@ -894,6 +912,7 @@ class SqlChannelStore:
                 created_at=record.created_at,
                 updated_at=record.updated_at,
                 failure_streak=record.failure_streak,
+                runs_unhealthy=record.runs_unhealthy,
                 domain_id=record.domain_id,
                 draft_trigger_type=draft_trigger,
                 published_version_number=record.published_version_number,
@@ -962,7 +981,7 @@ class SqlChannelStore:
                     == trigger_type
                 )
             if health == "failing":
-                stmt = stmt.where(ChannelRow.failure_streak >= 3)
+                stmt = stmt.where(ChannelRow.runs_unhealthy.is_(True))
             elif health == "never_published":
                 stmt = stmt.where(ChannelRow.published_version_number.is_(None))
             elif health == "draft_ahead":
@@ -1048,9 +1067,7 @@ class SqlChannelStore:
                 by_domain[str(domain_id)] = int(cnt)
         return by_domain, uncategorized
 
-    def facet_summary(
-        self, *, persistent_failure_streak: int
-    ) -> tuple[int, dict[str, int], dict[str, int]]:
+    def facet_summary(self) -> tuple[int, dict[str, int], dict[str, int]]:
         with session_scope() as session:
             counts_row = session.execute(
                 select(
@@ -1064,11 +1081,7 @@ class SqlChannelStore:
                     func.coalesce(
                         func.sum(
                             case(
-                                (
-                                    ChannelRow.failure_streak
-                                    >= persistent_failure_streak,
-                                    1,
-                                ),
+                                (ChannelRow.runs_unhealthy.is_(True), 1),
                                 else_=0,
                             )
                         ),
@@ -1220,6 +1233,7 @@ class SqlChannelStore:
             row.description = record.description
             row.active = record.active
             row.failure_streak = record.failure_streak
+            row.runs_unhealthy = record.runs_unhealthy
             row.domain_id = record.domain_id
             row.updated_at = record.updated_at
             session.flush()
@@ -1429,6 +1443,28 @@ class SqlChannelStore:
         with session_scope() as session:
             row = session.get(ChannelVersionRow, (channel_id, number))
             return None if row is None else _version_from_row(row)
+
+    def published_graphs(self, channel_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        wanted = list(dict.fromkeys(channel_ids))
+        if not wanted:
+            return {}
+        with session_scope() as session:
+            rows = session.execute(
+                select(ChannelVersionRow.channel_id, ChannelVersionRow.graph)
+                .join(
+                    ChannelRow,
+                    (ChannelRow.id == ChannelVersionRow.channel_id)
+                    & (
+                        ChannelRow.published_version_number
+                        == ChannelVersionRow.number
+                    ),
+                )
+                .where(ChannelVersionRow.channel_id.in_(wanted))
+            ).all()
+            return {
+                str(channel_id): copy.deepcopy(dict(graph))
+                for channel_id, graph in rows
+            }
 
 
 _CHANNEL_DOMAIN_FK = "channels_domain_id_fkey"

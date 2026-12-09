@@ -495,6 +495,60 @@ def read_purge_mark(conn: Connection, entity_id: str) -> tuple[int, int] | None:
     return int(row["commit_seq"]), int(row["seq"])
 
 
+def inspect_states(
+    conn: Connection, entity_ids: Sequence[str]
+) -> dict[str, tuple[bool, tuple[int, int] | None, int]]:
+    """Recording, purge mark, and capture bound for many entities on one connection."""
+    from sqlalchemy import bindparam
+
+    ids = list(dict.fromkeys(entity_ids))
+    if not ids:
+        return {}
+    found: dict[str, tuple[bool, tuple[int, int] | None, int]] = {
+        entity_id: (False, None, 0) for entity_id in ids
+    }
+    effective = conn.execute(
+        text(
+            "SELECT entity_id, recording "
+            f"FROM {_effective_table()} WHERE entity_id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True)),
+        {"ids": ids},
+    ).mappings()
+    for row in effective:
+        entity_id = str(row["entity_id"])
+        _recording, purge, bound = found[entity_id]
+        found[entity_id] = (bool(row["recording"]), purge, bound)
+    purges = conn.execute(
+        text(
+            "SELECT entity_id, commit_seq, seq "
+            f"FROM {_purge_mark_table()} WHERE entity_id IN :ids"
+        ).bindparams(bindparam("ids", expanding=True)),
+        {"ids": ids},
+    ).mappings()
+    for row in purges:
+        if row["commit_seq"] is None:
+            continue
+        entity_id = str(row["entity_id"])
+        recording, _purge, bound = found[entity_id]
+        found[entity_id] = (
+            recording,
+            (int(row["commit_seq"]), int(row["seq"])),
+            bound,
+        )
+    bounds = conn.execute(
+        text(
+            "SELECT entity_id, COALESCE(MAX(commit_seq), 0) AS capture_bound "
+            f"FROM {_entry_table()} WHERE entity_id IN :ids GROUP BY entity_id"
+        ).bindparams(bindparam("ids", expanding=True)),
+        {"ids": ids},
+    ).mappings()
+    for row in bounds:
+        entity_id = str(row["entity_id"])
+        recording, purge, _bound = found[entity_id]
+        found[entity_id] = (recording, purge, int(row["capture_bound"]))
+    return found
+
+
 def max_commit_seq(conn: Connection, entity_id: str) -> int:
     """Greatest committed sequence on this entity, or 0 when none is visible."""
     entity_id = _entity_id(entity_id)

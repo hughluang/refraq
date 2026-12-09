@@ -8,11 +8,13 @@ here would fail the read.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from sqlalchemy import text
 
 from backend.entity.change_log import (
+    inspect_states,
     map_legacy_cursor,
     max_commit_seq,
     read_effective,
@@ -21,14 +23,25 @@ from backend.entity.change_log import (
 from backend.entity.entity_db import get_entity_engine
 
 __all__ = [
+    "ChangeLogInspection",
     "ChangeLogOff",
     "ChangePosition",
     "capture_bound",
     "commit_seq_ready",
+    "inspect_change_logs",
     "legacy_commit_position",
     "purge_mark",
     "recording_enabled",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeLogInspection:
+    """One entity's change log, read in a batch."""
+
+    recording: bool
+    purge_mark: ChangePosition | None
+    capture_bound: int
 
 
 class ChangeLogOff(Exception):
@@ -86,3 +99,26 @@ def purge_mark(entity_id: str) -> ChangePosition | None:
     if found is None:
         return None
     return ChangePosition(xact=found[0], seq=found[1])
+
+
+def inspect_change_logs(
+    entity_ids: Collection[str],
+) -> dict[str, ChangeLogInspection]:
+    """Read recording, purge mark, and capture bound for many entities at once."""
+    ids = [entity_id for entity_id in dict.fromkeys(entity_ids) if entity_id]
+    if not ids:
+        return {}
+    with get_entity_engine().begin() as conn:
+        raw = inspect_states(conn, ids)
+    return {
+        entity_id: ChangeLogInspection(
+            recording=recording,
+            purge_mark=(
+                None
+                if purge is None
+                else ChangePosition(xact=purge[0], seq=purge[1])
+            ),
+            capture_bound=bound,
+        )
+        for entity_id, (recording, purge, bound) in raw.items()
+    }

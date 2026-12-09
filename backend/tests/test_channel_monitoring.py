@@ -1,0 +1,622 @@
+"""Channel Monitoring: closed-form status, urgency order, and shared failure flag."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.admin.role_store import get_role_store
+from backend.admin.roles import seed_roles
+from backend.admin.security import hash_password
+from backend.admin.user_store import UserRecord, get_user_store
+from backend.channel.checkpoints import CheckpointPosition, StoredCheckpoint, get_checkpoint_store
+from backend.channel.channel_run import schedule_key_for
+from backend.channel.monitoring import (
+    assess_channel,
+    assess_fleet,
+    collect_channel_monitoring_signals,
+)
+from backend.channel.monitoring.stats_math import jeffreys_rate, separated
+from backend.channel.recovery import _bump_streak, settle_success
+from backend.channel.stats_store import RunFact, compact_run_facts, get_stats_store
+from backend.channel.store import ChannelRecord, empty_graph, get_channel_store
+from backend.core.time import utc_now
+from backend.domain_composition import _DomainRelations
+from backend.domains.records import DomainRecord
+from backend.domains.store import get_domain_store, reset_domain_store
+from backend.entity.changes import ChangeLogInspection, ChangePosition
+from backend.main import app
+from backend.worker.schedules import ScheduledTaskRecord, get_schedule_store
+
+
+def _graph(trigger: str, extra: list[dict] | None = None) -> dict:
+    graph = empty_graph()
+    nodes: list[dict] = [{"id": "n_trigger", "type": trigger, "config": {}}]
+    if extra:
+        nodes.extend(extra)
+    graph["nodes"] = nodes
+    return graph
+
+
+def _publish(
+    channel_id: str,
+    name: str,
+    trigger: str,
+    *,
+    domain_id: str | None = None,
+    extra: list[dict] | None = None,
+) -> None:
+    now = utc_now()
+    store = get_channel_store()
+    store.create(
+        ChannelRecord(
+            id=channel_id,
+            name=name,
+            description=None,
+            active=True,
+            draft_graph=_graph(trigger, extra),
+            draft_revision=1,
+            draft_updated_at=now,
+            created_at=now,
+            updated_at=now,
+            domain_id=domain_id,
+        )
+    )
+    store.publish_version(
+        channel_id,
+        draft_revision=1,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+
+
+def _fact(
+    channel_id: str,
+    job_id: str,
+    *,
+    status: str = "succeeded",
+    outcome: str | None = "completed",
+    trigger_kind: str = "schedule",
+    target: str = "published",
+    retry_pending: bool = False,
+    age: timedelta = timedelta(hours=1),
+    error_code: str | None = None,
+) -> None:
+    get_stats_store().add_fact(
+        RunFact(
+            job_id=job_id,
+            channel_id=channel_id,
+            finished_at=utc_now() - age,
+            trigger_kind=trigger_kind,
+            status=status,
+            outcome=outcome,
+            duration_ms=1000,
+            error_code=error_code,
+            failed_node_id=None,
+            rows_inserted=0,
+            rows_updated=0,
+            rows_deleted=0,
+            rows_unchanged=0,
+            target=target,
+            retry_pending=retry_pending,
+        )
+    )
+
+
+def _successes(channel_id: str, count: int, *, age: timedelta) -> None:
+    for index in range(count):
+        _fact(channel_id, f"{channel_id}_ok_{index}", age=age + timedelta(minutes=index))
+
+
+def _daily(channel_id: str) -> None:
+    get_schedule_store().upsert(
+        ScheduledTaskRecord(
+            id=f"sch_{channel_id}",
+            key=schedule_key_for(channel_id),
+            name=channel_id,
+            enabled=True,
+            interval_seconds=86400,
+            cron=None,
+            task_name="backend.channel.tasks.run_channel",
+            hidden=True,
+            next_run_at=utc_now() + timedelta(hours=2),
+        )
+    )
+
+
+def _login(client: TestClient) -> None:
+    roles = get_role_store()
+    seed_roles(roles)
+    admin = roles.get_by_key("super_admin")
+    assert admin is not None
+    get_user_store().create_user(
+        account="admin",
+        display_name="Admin",
+        password_hash=hash_password("secret"),
+        role_id=admin.id,
+        status="active",
+    )
+    response = client.post("/auth/login", json={"account": "admin", "password": "secret"})
+    assert response.status_code == 200, response.text
+
+
+def test_wilson_separation_uses_the_interval_not_a_fixed_share() -> None:
+    assert jeffreys_rate(0, 0) == 0.5
+    assert separated(20, 30, 1, 300, 3.0) is True
+    assert separated(2, 40, 1, 200, 1.96) is False
+
+
+def test_a_retried_failure_does_not_lower_the_terminal_success_rate() -> None:
+    finished = utc_now() - timedelta(minutes=5)
+    buckets = compact_run_facts(
+        [
+            RunFact(
+                job_id="job_retry",
+                channel_id="chn",
+                finished_at=finished,
+                trigger_kind="schedule",
+                status="failed",
+                outcome=None,
+                duration_ms=1000,
+                error_code="WRITE_FAILED",
+                failed_node_id="n_write",
+                rows_inserted=0,
+                rows_updated=0,
+                rows_deleted=0,
+                rows_unchanged=0,
+                retry_pending=True,
+            ),
+            RunFact(
+                job_id="job_ok",
+                channel_id="chn",
+                finished_at=finished,
+                trigger_kind="schedule",
+                status="succeeded",
+                outcome="completed",
+                duration_ms=1000,
+                error_code=None,
+                failed_node_id=None,
+                rows_inserted=1,
+                rows_updated=0,
+                rows_deleted=0,
+                rows_unchanged=0,
+            ),
+        ]
+    )
+    assert buckets[0].retried == 1
+    assert buckets[0].failed == 0
+    assert buckets[0].error_counts == ()
+
+
+def test_recovered_history_stays_out_of_the_current_posture() -> None:
+    _publish("chn_back", "Recovered", "trigger.manual")
+    _successes("chn_back", 8, age=timedelta(hours=2))
+    _fact(
+        "chn_back",
+        "chn_back_fail",
+        status="failed",
+        outcome=None,
+        age=timedelta(hours=30),
+        error_code="WRITE_FAILED",
+    )
+    day = assess_fleet(window="24h", limit=None)
+    month = assess_fleet(window="30d", limit=None)
+    assert day["posture"]["unhealthy"] == 0
+    assert month["posture"]["unhealthy"] == 0
+    assert day["items"][0]["overall_status"] == "healthy"
+    assert month["items"][0]["overall_status"] == "healthy"
+    assert day["totals"]["failed"] == 0
+    assert month["totals"]["failed"] == 1
+    replay = assess_fleet(window="30d", had_failures=True, limit=None)
+    assert replay["posture"]["unhealthy"] == 0
+    assert replay["items"][0]["channel_id"] == "chn_back"
+    assert replay["items"][0]["overall_status"] == "healthy"
+
+
+def test_fleet_orders_by_urgency_then_how_long_the_issue_has_lasted() -> None:
+    _publish("chn_9", "Older outage", "trigger.scheduled")
+    _publish("chn_1", "Newer outage", "trigger.scheduled")
+    _publish("chn_8", "Blip", "trigger.manual")
+    _publish("chn_2", "Quiet", "trigger.manual")
+    now = utc_now()
+    get_channel_store().create(
+        ChannelRecord(
+            id="chn_0",
+            name="Draft only",
+            description=None,
+            active=True,
+            draft_graph=_graph("trigger.manual"),
+            draft_revision=1,
+            draft_updated_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    _daily("chn_9")
+    _daily("chn_1")
+    _successes("chn_9", 28, age=timedelta(hours=12))
+    _successes("chn_1", 28, age=timedelta(hours=3))
+    _successes("chn_8", 28, age=timedelta(hours=3))
+    _fact("chn_2", "chn_2_ok")
+    _fact(
+        "chn_9",
+        "chn_9_fail",
+        status="failed",
+        outcome=None,
+        age=timedelta(hours=10),
+        error_code="WRITE_FAILED",
+    )
+    _fact(
+        "chn_1",
+        "chn_1_fail",
+        status="failed",
+        outcome=None,
+        age=timedelta(minutes=20),
+        error_code="WRITE_FAILED",
+    )
+    _fact(
+        "chn_8",
+        "chn_8_fail",
+        status="failed",
+        outcome=None,
+        age=timedelta(minutes=30),
+        error_code="WRITE_FAILED",
+    )
+    for channel_id in ("chn_9", "chn_1", "chn_8"):
+        record = get_channel_store().get(channel_id)
+        assert record is not None
+        record.failure_streak = 1
+        get_channel_store().save(record)
+
+    fleet = assess_fleet(window="24h", limit=None)
+    assert [item["channel_id"] for item in fleet["items"]] == [
+        "chn_9",
+        "chn_1",
+        "chn_8",
+        "chn_2",
+        "chn_0",
+    ]
+    assert [item["overall_status"] for item in fleet["items"]] == [
+        "unhealthy",
+        "unhealthy",
+        "attention",
+        "healthy",
+        "unknown",
+    ]
+    assert fleet["items"][0]["primary_reason_code"] == "PERSISTENT_FAILURE"
+    assert fleet["items"][2]["primary_reason_code"] == "LATEST_RUN_FAILED"
+    signals = collect_channel_monitoring_signals(
+        UserRecord(
+            id="usr",
+            account="ops",
+            display_name="Ops",
+            password_hash=None,
+            role_id=None,
+            status="active",
+        ),
+        frozenset({"channel:read"}),
+    )
+    assert signals[0]["code"] == "PERSISTENT_FAILURE"
+    assert signals[0]["href"] == "/console/channel-monitoring/chn_9"
+
+
+def test_draft_runs_and_child_runs_stay_out_of_the_fleet_rate() -> None:
+    _publish("chn_mix", "Mixed", "trigger.manual")
+    _fact("chn_mix", "root_ok")
+    _fact(
+        "chn_mix",
+        "draft_fail",
+        status="failed",
+        outcome=None,
+        target="draft",
+        error_code="WRITE_FAILED",
+    )
+    _fact(
+        "chn_mix",
+        "child_fail",
+        status="failed",
+        outcome=None,
+        trigger_kind="subchannel",
+        error_code="WRITE_FAILED",
+    )
+    _fact(
+        "chn_mix",
+        "error_fail",
+        status="failed",
+        outcome=None,
+        trigger_kind="error",
+        error_code="WRITE_FAILED",
+    )
+    fleet = assess_fleet(window="24h", limit=None)
+    assert fleet["totals"]["succeeded"] == 1
+    assert fleet["totals"]["failed"] == 0
+    assert fleet["totals"]["success_rate"] == 1.0
+    detail = assess_channel("chn_mix", window="24h")
+    assert detail is not None
+    assert detail["draft_runs"] == 1
+    assert detail["success_rate"] == 1.0
+    assert detail["retried"] == 0
+
+
+def test_self_heal_counts_as_retried_on_the_channel_row() -> None:
+    _publish("chn_heal", "Heal", "trigger.manual")
+    _fact(
+        "chn_heal",
+        "heal_retry",
+        status="failed",
+        outcome=None,
+        retry_pending=True,
+        error_code="WRITE_FAILED",
+    )
+    _fact("chn_heal", "heal_ok")
+    detail = assess_channel("chn_heal", window="24h")
+    assert detail is not None
+    assert detail["retried"] == 1
+    assert detail["failed"] == 0
+    assert detail["success_rate"] == 1.0
+    assert detail["overall_status"] == "healthy"
+
+
+def test_an_idle_checkpoint_at_the_capture_bound_stays_healthy() -> None:
+    _publish(
+        "chn_cp",
+        "Incremental",
+        "trigger.manual",
+        extra=[
+            {
+                "id": "n_read",
+                "type": "read.changes",
+                "config": {"entity_id": "ent_idle"},
+            }
+        ],
+    )
+    old = utc_now() - timedelta(days=40)
+
+    def _points(_ids: list[str]) -> list[StoredCheckpoint]:
+        return [
+            StoredCheckpoint(
+                channel_id="chn_cp",
+                node_id="n_read",
+                stream="ent_idle",
+                position=CheckpointPosition(xact=4, seq=1),
+                updated_at=old,
+            )
+        ]
+
+    get_checkpoint_store().list_for_channels = _points  # type: ignore[method-assign]
+
+    def _logs(entity_ids: list[str]) -> dict[str, ChangeLogInspection]:
+        assert entity_ids == ["ent_idle"]
+        return {
+            "ent_idle": ChangeLogInspection(
+                recording=True, purge_mark=None, capture_bound=4
+            )
+        }
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    try:
+        detail = assess_channel("chn_cp")
+    finally:
+        monkeypatch.undo()
+    assert detail is not None
+    checkpoint = next(item for item in detail["pillars"] if item["pillar"] == "checkpoint")
+    assert checkpoint["status"] == "healthy"
+    assert checkpoint["reason_code"] == "OK"
+
+
+def test_a_checkpoint_behind_purge_is_unhealthy(monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish(
+        "chn_purge",
+        "Purged",
+        "trigger.manual",
+        extra=[
+            {
+                "id": "n_read",
+                "type": "read.changes",
+                "config": {"entity_id": "ent_purge"},
+            }
+        ],
+    )
+    get_checkpoint_store().advance(
+        "chn_purge", "n_read", "ent_purge", CheckpointPosition(xact=2, seq=0)
+    )
+
+    def _logs(_ids: list[str]) -> dict[str, ChangeLogInspection]:
+        return {
+            "ent_purge": ChangeLogInspection(
+                recording=True,
+                purge_mark=ChangePosition(xact=9, seq=0),
+                capture_bound=9,
+            )
+        }
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    detail = assess_channel("chn_purge")
+    assert detail is not None
+    assert detail["overall_status"] == "unhealthy"
+    assert detail["primary_reason_code"] == "CHECKPOINT_BEHIND_PURGE"
+
+
+def test_an_unreachable_change_log_stays_unknown_and_http_200(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish(
+        "chn_down",
+        "Unreachable",
+        "trigger.manual",
+        extra=[
+            {
+                "id": "n_read",
+                "type": "read.changes",
+                "config": {"entity_id": "ent_down"},
+            }
+        ],
+    )
+
+    def _logs(_ids: list[str]) -> dict[str, ChangeLogInspection]:
+        raise RuntimeError("entity database down")
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    detail = assess_channel("chn_down")
+    assert detail is not None
+    checkpoint = next(item for item in detail["pillars"] if item["pillar"] == "checkpoint")
+    assert checkpoint["status"] == "unknown"
+    assert checkpoint["reason_code"] == "CHANGE_LOG_UNREACHABLE"
+    with TestClient(app) as client:
+        _login(client)
+        response = client.get("/channels/monitoring/chn_down")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    found = next(item for item in body["pillars"] if item["pillar"] == "checkpoint")
+    assert found["reason_code"] == "CHANGE_LOG_UNREACHABLE"
+
+
+def test_settlement_writes_runs_unhealthy_for_the_list_and_the_domain_graph() -> None:
+    reset_domain_store()
+    now = utc_now()
+    get_domain_store().create(
+        DomainRecord(
+            id="dom_ops",
+            name="Ops",
+            name_key="ops",
+            description=None,
+            parent_id=None,
+            sort_order=0,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    _publish("chn_daily", "Daily", "trigger.scheduled", domain_id="dom_ops")
+    _daily("chn_daily")
+    _successes("chn_daily", 28, age=timedelta(hours=2))
+    _fact(
+        "chn_daily",
+        "chn_daily_fail",
+        status="failed",
+        outcome=None,
+        age=timedelta(minutes=10),
+        error_code="WRITE_FAILED",
+    )
+    _bump_streak("chn_daily")
+    stored = get_channel_store().get("chn_daily")
+    assert stored is not None
+    assert stored.failure_streak == 1
+    assert stored.runs_unhealthy is True
+    failing, total = get_channel_store().list_channels(
+        q=None, active=None, health="failing", limit=20, offset=0
+    )
+    assert total == 1
+    assert failing[0].id == "chn_daily"
+    decoy_now = utc_now()
+    get_channel_store().create(
+        ChannelRecord(
+            id="chn_streak_only",
+            name="Streak only",
+            description=None,
+            active=True,
+            draft_graph=_graph("trigger.manual"),
+            draft_revision=1,
+            draft_updated_at=decoy_now,
+            created_at=decoy_now,
+            updated_at=decoy_now,
+            failure_streak=5,
+            runs_unhealthy=False,
+            domain_id="dom_ops",
+        )
+    )
+    _ids, failing_total = get_channel_store().list_channels(
+        q=None, active=None, health="failing", limit=20, offset=0
+    )
+    assert failing_total == 1
+    relations = _DomainRelations().build_relations(
+        UserRecord(
+            id="usr",
+            account="ops",
+            display_name="Ops",
+            password_hash=None,
+            role_id=None,
+            status="active",
+        ),
+        domain_ids=frozenset({"dom_ops"}),
+        include_entities=False,
+        include_channels=True,
+        include_isolated=True,
+    )
+    flags = {item["id"]: item["persistently_failing"] for item in relations["channels"]}
+    assert flags["chn_daily"] is True
+    assert flags["chn_streak_only"] is False
+    _total, by_state, _triggers = get_channel_store().facet_summary()
+    assert by_state["failing"] == 1
+    settle_success(
+        SimpleNamespace(
+            channel_id="chn_daily",
+            target="published",
+            outcome="completed",
+            job_id=None,
+            stop_at_node_id=None,
+            checkpoint_proposals=None,
+        )
+    )
+    cleared = get_channel_store().get("chn_daily")
+    assert cleared is not None
+    assert cleared.failure_streak == 0
+    assert cleared.runs_unhealthy is False
+
+
+def test_a_runs_unhealthy_evaluation_failure_does_not_persist_the_streak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish("chn_eval", "Eval", "trigger.manual")
+
+    def _boom(_record: ChannelRecord, **_kwargs: object) -> bool:
+        raise RuntimeError("stats down")
+
+    monkeypatch.setattr("backend.channel.monitoring.evaluate_runs_unhealthy", _boom)
+    with pytest.raises(RuntimeError, match="stats down"):
+        _bump_streak("chn_eval")
+    stored = get_channel_store().get("chn_eval")
+    assert stored is not None
+    assert stored.failure_streak == 0
+    assert stored.runs_unhealthy is False
+
+
+def test_an_entity_assessment_failure_is_not_an_empty_link_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.channel.store import ChannelEntityRef
+
+    _publish("chn_ent", "Linked", "trigger.manual")
+    user = UserRecord(
+        id="usr_ent",
+        account="ops",
+        display_name="Ops",
+        password_hash=None,
+        role_id=None,
+        status="active",
+    )
+
+    def _refs(*_args: object, **_kwargs: object) -> list[ChannelEntityRef]:
+        return [
+            ChannelEntityRef(
+                channel_id="chn_ent",
+                scope="published",
+                entity_id="ent_a",
+                role="write",
+            )
+        ]
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("entity monitor down")
+
+    monkeypatch.setattr(get_channel_store(), "list_entity_refs", _refs)
+    monkeypatch.setattr(
+        "backend.channel.monitoring.service.viewer_for",
+        lambda _user: SimpleNamespace(visible_entity_ids=frozenset({"ent_a"})),
+    )
+    monkeypatch.setattr("backend.channel.monitoring.service.assess_entity", _boom)
+    with pytest.raises(RuntimeError, match="entity monitor down"):
+        assess_channel("chn_ent", user=user)

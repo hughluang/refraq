@@ -1,0 +1,52 @@
+# refraq Business Rules: Channel Monitoring
+
+## 1. Purpose
+
+Channel Monitoring is the read-only view of whether a **Data Channel** needs a person now. It does not change `active`, and it does not call a **Webhook**, send mail, or send an HTTP request.
+
+The Console module id is `channel-monitoring`. The list is `/console/channel-monitoring`. The detail is `/console/channel-monitoring/:id`. Both require `channel:read`.
+
+## 2. One assessment
+
+`backend.channel.monitoring` is the only assessment. HTTP, the home widgets, and home signals call `assess_fleet`, `assess_channel`, or `collect_channel_monitoring_signals`. `evaluate_runs_unhealthy` is the same Runs rule the settlement path stores on `channels.runs_unhealthy`.
+
+Each pillar is `healthy`, `attention`, `unhealthy`, or `unknown`. Overall status is the worst status other than `unknown`. When every pillar is `unknown`, overall status is `unknown`.
+
+## 3. Pillars
+
+| Pillar | Applies when | Unhealthy | Attention |
+| --- | --- | --- | --- |
+| Runs | The channel has a published version | `PERSISTENT_FAILURE` when the open terminal streak is unlikely on this channel's own 30-day baseline, or it already covers a full day of that channel's cadence | `RETRY_PENDING`, `LATEST_RUN_FAILED`, `RECENT_FLAPPING` |
+| Cadence | The published trigger is `trigger.scheduled` and the channel is active | `CADENCE_SEVERELY_OVERDUE` | `SCHEDULE_OVERDUE`, `CADENCE_DELAYED` |
+| Checkpoint | The published graph has `read.changes` or `volume.changes_dataset` and the channel is active | `CHANGE_LOG_OFF`, `CHECKPOINT_BEHIND_PURGE` | `CHECKPOINT_STALLED` |
+| Admission | A root run is queued, inbound traffic exists, or `concurrency` is `forbid` | `QUEUE_STARVED`, `HIGH_INBOUND_REJECT_RATE`, `INBOUND_CAPACITY_BUSY` | `RUNS_QUEUED`, `INBOUND_REJECTIONS_OBSERVED`, `HIGH_SKIP_RATE` |
+
+A pillar that does not apply stays `unknown` (`NEVER_PUBLISHED`, `CHANNEL_INACTIVE`, `NO_PUBLISHED_RUNS`, `NOT_SCHEDULED`, `NO_CHECKPOINT_NODE`, `NO_ADMISSION_ACTIVITY`, `CHANGE_LOG_UNREACHABLE`) and does not worsen overall status.
+
+## 4. Comparisons
+
+Rates use a Jeffreys baseline `(failures + 0.5) / (total + 1)` and Wilson intervals. Attention uses `z = 1.96`. Unhealthy rate separation uses `z = 3`. A duration scale is the channel's own p95 plus one scheduler beat. A missing duration history uses the channel's own cadence, or the beat when the channel has neither.
+
+`runs_unhealthy` is true when the Runs pillar is `PERSISTENT_FAILURE`. Settlement writes it in the same step that writes `failure_streak`. A published success clears both. `GET /channels?health=failing`, `ChannelOut.persistently_failing`, and the Domain topology read the column.
+
+Draft runs are stored with `target = draft`. They do not enter the success rate or the Runs pillar. A failed run that will still mint a retry counts as `retried`, not `failed`. Terminal success rate is succeeded / (succeeded + failed).
+
+Fleet throughput, the fleet trend, and the fleet success rate count root runs only. `trigger_kind` `subchannel` and `error` stay on the channel's own row and stay out of those fleet totals.
+
+## 5. Ordering and windows
+
+The fleet is assessed, then sorted, then paged. The order is `unhealthy`, `attention`, running or queued, `healthy`, `unknown`. Inside a group, the earliest `issue_since` comes first, then `channel_id`.
+
+`window` (`24h`, `7d`, `30d`) changes the history totals, the trend, and the per-row window column. It does not change overall status. `had_failures` lists channels whose selected window contains a terminal published failure. It does not change overall status.
+
+`issue_since` for an open failure streak is the earliest finish time among the streak's terminal failures still held as facts.
+
+## 6. Change log and entities
+
+Checkpoint reads use one `inspect_change_logs` call. If that call fails, the Checkpoint pillar is `unknown` with `CHANGE_LOG_UNREACHABLE` and the channel request still succeeds.
+
+Detail may list Business Entities the caller can already open in Entity Monitoring, with that module's status. Channel Monitoring does not recompute entity freshness, volume, or write quality.
+
+## 7. Home
+
+The Channels overview badge is `degraded` when any visible channel is `unhealthy`, `attention` when any is `attention`, `running` when any root run is running or queued, and absent otherwise. A failure that has already recovered does not keep the badge. Home signals use the pillar `reason_code` as `SignalItem.code`.

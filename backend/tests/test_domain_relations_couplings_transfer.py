@@ -1463,7 +1463,7 @@ def test_sql_relations_couplings_transfer_and_slice04_readers_pg(
         ch_by_dom, ch_uncat = ch_store.count_by_domain_grouped()
         assert ch_by_dom == {d_src.id: 1, d_dst.id: 1}
         assert ch_uncat == 0
-        ch_total, ch_state, ch_trig = ch_store.facet_summary(persistent_failure_streak=3)
+        ch_total, ch_state, ch_trig = ch_store.facet_summary()
         assert ch_total == 2
         assert ch_state["active"] == 1
         assert ch_trig["trigger.manual"] == 1

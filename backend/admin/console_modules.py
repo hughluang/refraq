@@ -414,6 +414,23 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         module_order=30,
     ),
     ConsoleModuleSeed(
+        id="channel-monitoring",
+        group_id="channel",
+        group_label_key="layout.navGroup.channel",
+        label_key="channelMonitoring.title",
+        icon="activity",
+        routes=ModuleRoutes(
+            list="/console/channel-monitoring",
+            show="/console/channel-monitoring/:id",
+        ),
+        actions=ModuleActions(
+            list="channel:read",
+            show="channel:read",
+        ),
+        group_order=26,
+        module_order=35,
+    ),
+    ConsoleModuleSeed(
         id="channel-variables",
         group_id="channel",
         group_label_key="layout.navGroup.channel",
@@ -426,17 +443,6 @@ CONSOLE_MODULE_CATALOG: tuple[ConsoleModuleSeed, ...] = (
         ),
         group_order=26,
         module_order=40,
-    ),
-    ConsoleModuleSeed(
-        id="channel-dataset-usage",
-        group_id="channel",
-        group_label_key="layout.navGroup.channel",
-        label_key="channelDatasetUsage.title",
-        icon="chart-bar",
-        routes=ModuleRoutes(list="/console/channel-dataset-usage"),
-        actions=ModuleActions(list="channel:read"),
-        group_order=26,
-        module_order=50,
     ),
     ConsoleModuleSeed(
         id="jobs",

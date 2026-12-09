@@ -14,12 +14,10 @@ from backend.core.time import format_instant, utc_now
 from backend.jobs.store import JobRecord, append_job_log, get_job_store
 
 __all__ = [
-    "PERSISTENT_FAILURE_STREAK",
     "settle_failure",
     "settle_success",
 ]
 
-PERSISTENT_FAILURE_STREAK = 3
 _SYSTEM = {"id": "usr_system", "name": "System"}
 
 
@@ -290,6 +288,19 @@ def _triggered_by(job: JobRecord) -> dict[str, str]:
     return {"id": job.trigger_ref, "name": name}
 
 
+def retry_still_due(job: JobRecord, run: Any) -> bool:
+    """True when this published failure will still mint a retry Job."""
+    if job.status != "failed" or run is None:
+        return False
+    if getattr(run, "target", None) != "published":
+        return False
+    if getattr(run, "version", None) is None:
+        return False
+    if job.trigger_kind in ("error", "subchannel"):
+        return False
+    return _ancestors(job) < _limit(run)
+
+
 def _bump_streak(channel_id: str) -> None:
     record = get_channel_store().get(channel_id)
     if record is None:
@@ -302,8 +313,14 @@ def _write_streak(channel_id: str, value: int) -> None:
     record = store.get(channel_id)
     if record is None:
         return
-    if value == 0 and record.failure_streak == 0:
+    if value == 0 and record.failure_streak == 0 and not record.runs_unhealthy:
         return
     record.failure_streak = value
     record.updated_at = utc_now()
+    if value <= 0:
+        record.runs_unhealthy = False
+    else:
+        from backend.channel.monitoring import evaluate_runs_unhealthy
+
+        record.runs_unhealthy = evaluate_runs_unhealthy(record)
     store.save(record)

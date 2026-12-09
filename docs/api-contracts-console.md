@@ -230,7 +230,7 @@ Purpose: return the full seeded Console Module Identity catalog (Foundation, met
 | `tags` | `tags` | `tag` | `/console/tags` | `tag:read` | create/edit/delete → `tag:write`; create `/console/tags/new`; edit `/console/tags/:id/edit`; show `/console/tags/:id` → `tag:read` |
 | `channels` | `channel` | `route` | `/console/channels` | `channel:read` | create/edit/delete → `channel:write`; create `/console/channels/new`; edit `/console/channels/:id/edit`; show `/console/channels/:id` → `channel:read`; alias show `/console/channels/:id/runs/:jobId` |
 | `channel-variables` | `channel` | `variable` | `/console/channel-variables` | `channel:read` | delete → `channel:write` |
-| `channel-dataset-usage` | `channel` | `chart-bar` | `/console/channel-dataset-usage` | `channel:read` | — |
+| `channel-monitoring` | `channel` | `activity` | `/console/channel-monitoring` | `channel:read` | `/console/channel-monitoring/:id` |
 | `jobs` | `operations` | `list-check` | `/console/jobs` | `jobs:run` | — |
 | `schedules` | `operations` | `clock` | `/console/schedules` | `jobs:run` | edit/delete → `jobs:run`; show `/console/sources/:id/schedules` → `jobs:run` |
 | `host` | `operations` | `chart-bar` | `/console/host` | `host:read` | — |
@@ -258,7 +258,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
   - `recent_records` (single instance; `dashboard:read`)
   - `biz_entity_data` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "title"?: string, "mode"?: "stat" | "table" | "stat_and_table", "columns"?: string[], "where"?: object[], "order_by"?: object, "limit"?: number }`)
   - `biz_entity_changes` (multi-instance; `entity:data_read`; config `{ "entity_id"?: string, "change_kind"?: "insert" | "update" | "delete" }`)
-  - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string, "window"?: "24h" | "7d" | "30d" }`; omitted `window` is `30d`)
+  - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string, "window"?: "24h" | "7d" | "30d" }`; omitted `window` is `30d`. That window changes history totals and the trend. The badge follows current Channel Monitoring status, `docs/business-channel-monitoring.md`)
   - `biz_channel_watch` (multi-instance; `channel:read`; config `{ "channel_id"?: string }`; the window reads the last 24 hours)
   - `biz_domain_landscape` (single instance; `domain:read | entity:read`)
   - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)
@@ -269,7 +269,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
 - `GET /console/dashboard` returns `{ "is_customized": boolean, "schema_version": 1, "updated_at": Instant | null, "items": LayoutItem[], "catalog": WindowSpec[] }`. Each `LayoutItem` has `{ "id", "kind", "x", "y", "w", "h", "config" }`. Saved items whose `kind` is no longer permitted for the caller are filtered out of the response without mutating the stored record.
 - `PUT /console/dashboard` accepts `{ "schema_version": 1, "items": LayoutItem[] }`. Validates at most 24 items, permitted `kind`, single-instance uniqueness, `0 <= x < 12`, `min_w <= w <= 12 - x`, `0 <= y` and `y + h <= 192` (`24 * 8` max rows), `min_h <= h <= max_h`, pairwise non-overlap, and per-kind `config`. Forbidden `kind` returns `403` `AUTH_FORBIDDEN`; invalid geometry or config returns `422` `DASHBOARD_LAYOUT_INVALID`. Persists and emits audit event `dashboard.update`.
 - `DELETE /console/dashboard` removes the caller's custom layout, emits audit event `dashboard.reset`, and returns the synthesized default layout (`is_customized: false`).
-- `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A domain reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED` and does not drop the other readers' items.
+- `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A Data Channel item uses the Channel Monitoring pillar `reason_code` as `code` and links to `/console/channel-monitoring/{channel_id}`. A domain reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED` and does not drop the other readers' items.
 
 ## 7. Service Health (`GET /console/service-health`, `GET /console/service-events`, `GET /console/service-events/{request_id}`)
 

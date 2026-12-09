@@ -100,6 +100,8 @@ class RunFact:
     rows_updated: int
     rows_deleted: int
     rows_unchanged: int
+    target: str = "published"
+    retry_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +118,9 @@ class RunBucket:
     rows_updated: int
     rows_deleted: int
     rows_unchanged: int
+    target: str = "published"
+    retried: int = 0
+    error_counts: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,18 +147,42 @@ class HealthSlices:
     freshness: tuple[Freshness, ...]
 
 
+def _hour_key(row: RunBucket) -> tuple[datetime, str, str, str]:
+    return (row.bucket_start, row.channel_id, row.target, row.trigger_kind)
+
+
+def _counts(raw: Any) -> tuple[tuple[str, int], ...]:
+    if isinstance(raw, dict):
+        pairs = ((str(key), int(value)) for key, value in raw.items())
+    else:
+        pairs = ((str(key), int(value)) for key, value in (raw or ()))
+    return tuple(sorted(pairs))
+
+
+def _merge_counts(
+    left: tuple[tuple[str, int], ...], right: tuple[tuple[str, int], ...]
+) -> tuple[tuple[str, int], ...]:
+    merged: dict[str, int] = dict(left)
+    for key, value in right:
+        merged[key] = merged.get(key, 0) + value
+    return tuple(sorted(merged.items()))
+
+
 def _empty_bucket(
     *,
     bucket_start: datetime,
     channel_id: str,
     trigger_kind: str,
+    target: str = "published",
 ) -> dict[str, Any]:
     return {
         "bucket_start": bucket_start,
         "channel_id": channel_id,
         "trigger_kind": trigger_kind,
+        "target": target,
         "succeeded": 0,
         "failed": 0,
+        "retried": 0,
         "cancelled": 0,
         "skipped": 0,
         "duration_buckets": _zero_buckets(),
@@ -161,6 +190,7 @@ def _empty_bucket(
         "rows_updated": 0,
         "rows_deleted": 0,
         "rows_unchanged": 0,
+        "error_counts": {},
     }
 
 
@@ -178,25 +208,40 @@ def _bucket_from_parts(parts: dict[str, Any]) -> RunBucket:
         rows_updated=int(parts["rows_updated"]),
         rows_deleted=int(parts["rows_deleted"]),
         rows_unchanged=int(parts["rows_unchanged"]),
+        target=str(parts.get("target") or "published"),
+        retried=int(parts.get("retried") or 0),
+        error_counts=_counts(parts.get("error_counts")),
     )
 
 
 def compact_run_facts(facts: Iterable[RunFact]) -> list[RunBucket]:
-    """Group facts into hour buckets. The caller decides which facts belong."""
-    grouped: dict[tuple[datetime, str, str], dict[str, Any]] = {}
+    """Group facts into hour buckets. The caller decides which facts belong.
+
+    A failed run that will still mint a retry Job counts as ``retried``.
+    ``failed`` and ``error_counts`` keep the episode that mints no further retry.
+    """
+    grouped: dict[tuple[datetime, str, str, str], dict[str, Any]] = {}
     for fact in facts:
         hour = truncate_hour(fact.finished_at)
-        key = (hour, fact.channel_id, fact.trigger_kind)
+        target = fact.target or "published"
+        key = (hour, fact.channel_id, target, fact.trigger_kind)
         parts = grouped.get(key)
         if parts is None:
             parts = _empty_bucket(
                 bucket_start=hour,
                 channel_id=fact.channel_id,
                 trigger_kind=fact.trigger_kind,
+                target=target,
             )
             grouped[key] = parts
         kind = run_outcome_key(fact.status, fact.outcome)
-        parts[kind] += 1
+        if kind == "failed" and fact.retry_pending:
+            parts["retried"] += 1
+        else:
+            parts[kind] += 1
+            if kind == "failed" and fact.error_code:
+                counts = parts["error_counts"]
+                counts[fact.error_code] = int(counts.get(fact.error_code, 0)) + 1
         parts["duration_buckets"][duration_bucket(fact.duration_ms)] += 1
         parts["rows_inserted"] += fact.rows_inserted
         parts["rows_updated"] += fact.rows_updated
@@ -213,24 +258,29 @@ def _add_buckets(
 
 def rollup_runs(rows: Iterable[RunBucket], bucket: str) -> tuple[RunBucket, ...]:
     """Sum hour buckets into hour or UTC-day buckets."""
-    grouped: dict[tuple[datetime, str, str], dict[str, Any]] = {}
+    grouped: dict[tuple[datetime, str, str, str], dict[str, Any]] = {}
     for row in rows:
         start = truncate_day(row.bucket_start) if bucket == "day" else truncate_hour(
             row.bucket_start
         )
-        key = (start, row.channel_id, row.trigger_kind)
+        key = (start, row.channel_id, row.target, row.trigger_kind)
         parts = grouped.get(key)
         if parts is None:
             parts = _empty_bucket(
                 bucket_start=start,
                 channel_id=row.channel_id,
                 trigger_kind=row.trigger_kind,
+                target=row.target,
             )
             grouped[key] = parts
         parts["succeeded"] += row.succeeded
         parts["failed"] += row.failed
+        parts["retried"] += row.retried
         parts["cancelled"] += row.cancelled
         parts["skipped"] += row.skipped
+        parts["error_counts"] = dict(
+            _merge_counts(_counts(parts["error_counts"]), row.error_counts)
+        )
         parts["duration_buckets"] = list(
             _add_buckets(tuple(parts["duration_buckets"]), row.duration_buckets)
         )
@@ -302,7 +352,7 @@ def _stitch_runs(
 class MemoryStatsStore:
     def __init__(self) -> None:
         self._facts: dict[str, RunFact] = {}
-        self._hourly: dict[tuple[datetime, str, str], RunBucket] = {}
+        self._hourly: dict[tuple[datetime, str, str, str], RunBucket] = {}
         self._inbound: dict[tuple[datetime, str, str], int] = {}
         self._lock = threading.Lock()
 
@@ -336,9 +386,7 @@ class MemoryStatsStore:
                 del self._hourly[key]
             built = compact_run_facts(facts)
             for row in built:
-                self._hourly[
-                    (row.bucket_start, row.channel_id, row.trigger_kind)
-                ] = row
+                self._hourly[_hour_key(row)] = row
             return len(built)
 
     def fact_ids(self, job_ids: Iterable[str]) -> set[str]:
@@ -346,7 +394,9 @@ class MemoryStatsStore:
         with self._lock:
             return wanted & set(self._facts)
 
-    def hourly_keys_before(self, before: datetime) -> set[tuple[datetime, str, str]]:
+    def hourly_keys_before(
+        self, before: datetime
+    ) -> set[tuple[datetime, str, str, str]]:
         cutoff = truncate_hour(before)
         with self._lock:
             return {key for key in self._hourly if key[0] < cutoff}
@@ -364,9 +414,7 @@ class MemoryStatsStore:
             ]
             built = compact_run_facts(facts)
             for row in built:
-                self._hourly[
-                    (row.bucket_start, row.channel_id, row.trigger_kind)
-                ] = row
+                self._hourly[_hour_key(row)] = row
             return len(built)
 
     def purge(self, *, facts_before: datetime, hourly_before: datetime) -> None:
@@ -380,6 +428,19 @@ class MemoryStatsStore:
             for key in list(self._inbound):
                 if key[0] < hourly_before:
                     del self._inbound[key]
+
+    def list_facts(
+        self, *, since: datetime, channel_ids: frozenset[str] | None
+    ) -> tuple[RunFact, ...]:
+        if channel_ids is not None and not channel_ids:
+            return ()
+        with self._lock:
+            return tuple(
+                fact
+                for fact in self._facts.values()
+                if fact.finished_at >= since
+                and _keeps_channel(fact.channel_id, channel_ids)
+            )
 
     def read_slices(
         self,
@@ -412,7 +473,7 @@ class MemoryStatsStore:
             ]
             fact_fresh = _freshness_from_facts(self._facts.values(), channel_ids)
             hour_fresh = _freshness_from_hourly(self._hourly.values(), channel_ids)
-        errors, nodes = _rank_facts(facts)
+        errors, nodes = _errors_for_window(facts, hourly)
         return HealthSlices(
             runs=_stitch_runs(hourly, facts, since=since, bucket=bucket, now=now),
             errors=errors,
@@ -422,13 +483,38 @@ class MemoryStatsStore:
         )
 
 
+def _errors_for_window(
+    facts: Iterable[RunFact], hourly: Iterable[RunBucket]
+) -> tuple[tuple[CountSlice, ...], tuple[CountSlice, ...]]:
+    """Rank terminal failures from facts, and sealed hours from ``error_counts``."""
+    fact_list = list(facts)
+    covered = {truncate_hour(fact.finished_at) for fact in fact_list}
+    errors, nodes = _rank_facts(fact_list)
+    extra: dict[tuple[str, str], int] = {
+        (item.channel_id, item.key): item.count for item in errors
+    }
+    for row in hourly:
+        if truncate_hour(row.bucket_start) in covered:
+            continue
+        for code, count in row.error_counts:
+            key = (row.channel_id, code)
+            extra[key] = extra.get(key, 0) + count
+    return (
+        tuple(
+            CountSlice(channel_id=channel_id, key=code, count=count)
+            for (channel_id, code), count in extra.items()
+        ),
+        nodes,
+    )
+
+
 def _rank_facts(
     facts: Iterable[RunFact],
 ) -> tuple[tuple[CountSlice, ...], tuple[CountSlice, ...]]:
     errors: dict[tuple[str, str], int] = {}
     nodes: dict[tuple[str, str], int] = {}
     for fact in facts:
-        if fact.status != "failed":
+        if fact.status != "failed" or fact.retry_pending:
             continue
         if fact.error_code:
             key = (fact.channel_id, fact.error_code)
@@ -518,6 +604,8 @@ def _fact_from_row(row: ChannelRunFactRow) -> RunFact:
         rows_updated=int(row.rows_updated),
         rows_deleted=int(row.rows_deleted),
         rows_unchanged=int(row.rows_unchanged),
+        target=row.target or "published",
+        retry_pending=bool(row.retry_pending),
     )
 
 
@@ -535,6 +623,9 @@ def _bucket_from_hourly(row: ChannelRunStatsHourlyRow) -> RunBucket:
         rows_updated=int(row.rows_updated),
         rows_deleted=int(row.rows_deleted),
         rows_unchanged=int(row.rows_unchanged),
+        target=row.target or "published",
+        retried=int(row.retried_count),
+        error_counts=_counts(row.error_counts),
     )
 
 
@@ -542,9 +633,11 @@ def _hourly_row(row: RunBucket) -> ChannelRunStatsHourlyRow:
     return ChannelRunStatsHourlyRow(
         hour=row.bucket_start,
         channel_id=row.channel_id,
+        target=row.target,
         trigger_kind=row.trigger_kind,
         succeeded_count=row.succeeded,
         failed_count=row.failed,
+        retried_count=row.retried,
         cancelled_count=row.cancelled,
         skipped_count=row.skipped,
         duration_buckets=list(row.duration_buckets),
@@ -552,6 +645,7 @@ def _hourly_row(row: RunBucket) -> ChannelRunStatsHourlyRow:
         rows_updated=row.rows_updated,
         rows_deleted=row.rows_deleted,
         rows_unchanged=row.rows_unchanged,
+        error_counts=dict(row.error_counts),
     )
 
 
@@ -607,17 +701,22 @@ class SqlStatsStore:
             ).all()
             return set(found)
 
-    def hourly_keys_before(self, before: datetime) -> set[tuple[datetime, str, str]]:
+    def hourly_keys_before(
+        self, before: datetime
+    ) -> set[tuple[datetime, str, str, str]]:
         cutoff = truncate_hour(before)
         with session_scope() as session:
             rows = session.execute(
                 select(
                     ChannelRunStatsHourlyRow.hour,
                     ChannelRunStatsHourlyRow.channel_id,
+                    ChannelRunStatsHourlyRow.target,
                     ChannelRunStatsHourlyRow.trigger_kind,
                 ).where(ChannelRunStatsHourlyRow.hour < cutoff)
             ).all()
-            return {(row.hour, row.channel_id, row.trigger_kind) for row in rows}
+            return {
+                (row.hour, row.channel_id, row.target, row.trigger_kind) for row in rows
+            }
 
     def seal_hours_before(self, before: datetime) -> int:
         """Write hour rows for facts older than ``before`` without touching sealed hours."""
@@ -631,9 +730,11 @@ class SqlStatsStore:
                 stmt = pg_insert(ChannelRunStatsHourlyRow).values(
                     hour=row.bucket_start,
                     channel_id=row.channel_id,
+                    target=row.target,
                     trigger_kind=row.trigger_kind,
                     succeeded_count=row.succeeded,
                     failed_count=row.failed,
+                    retried_count=row.retried,
                     cancelled_count=row.cancelled,
                     skipped_count=row.skipped,
                     duration_buckets=list(row.duration_buckets),
@@ -641,14 +742,16 @@ class SqlStatsStore:
                     rows_updated=row.rows_updated,
                     rows_deleted=row.rows_deleted,
                     rows_unchanged=row.rows_unchanged,
+                    error_counts=dict(row.error_counts),
                 )
                 excluded = stmt.excluded
                 session.execute(
                     stmt.on_conflict_do_update(
-                        index_elements=["hour", "channel_id", "trigger_kind"],
+                        index_elements=["hour", "channel_id", "target", "trigger_kind"],
                         set_={
                             "succeeded_count": excluded.succeeded_count,
                             "failed_count": excluded.failed_count,
+                            "retried_count": excluded.retried_count,
                             "cancelled_count": excluded.cancelled_count,
                             "skipped_count": excluded.skipped_count,
                             "duration_buckets": excluded.duration_buckets,
@@ -656,6 +759,7 @@ class SqlStatsStore:
                             "rows_updated": excluded.rows_updated,
                             "rows_deleted": excluded.rows_deleted,
                             "rows_unchanged": excluded.rows_unchanged,
+                            "error_counts": excluded.error_counts,
                         },
                     )
                 )
@@ -678,6 +782,19 @@ class SqlStatsStore:
                     ChannelInboundStatsHourlyRow.hour < hourly_before
                 )
             )
+
+    def list_facts(
+        self, *, since: datetime, channel_ids: frozenset[str] | None
+    ) -> tuple[RunFact, ...]:
+        if channel_ids is not None and not channel_ids:
+            return ()
+        with session_scope() as session:
+            stmt = select(ChannelRunFactRow).where(
+                ChannelRunFactRow.finished_at >= since
+            )
+            if channel_ids is not None:
+                stmt = stmt.where(ChannelRunFactRow.channel_id.in_(channel_ids))
+            return tuple(_fact_from_row(row) for row in session.scalars(stmt).all())
 
     def read_slices(
         self,
@@ -736,7 +853,7 @@ class SqlStatsStore:
                 ).all()
             fresh_facts = [_fact_from_row(row) for row in fact_source]
             fresh_hourly = [_bucket_from_hourly(row) for row in hourly_source]
-        errors, nodes = _rank_facts(fact_rows)
+        errors, nodes = _errors_for_window(fact_rows, hourly_rows)
         return HealthSlices(
             runs=_stitch_runs(hourly_rows, fact_rows, since=since, bucket=bucket, now=now),
             errors=errors,
@@ -766,6 +883,8 @@ def _insert_fact(session: Session, fact: RunFact) -> bool:
             rows_updated=fact.rows_updated,
             rows_deleted=fact.rows_deleted,
             rows_unchanged=fact.rows_unchanged,
+            target=fact.target,
+            retry_pending=fact.retry_pending,
         )
         .on_conflict_do_nothing(index_elements=["job_id"])
         .returning(ChannelRunFactRow.job_id)

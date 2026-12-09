@@ -10,7 +10,6 @@ from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
 from backend.channel.entity_refs import effective_call_refs, effective_entity_refs
-from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.store import get_channel_store
 from backend.domains.service import (
     DomainRelationsPayload,
@@ -438,9 +437,7 @@ class _DomainRelations:
                         "published_version_number": ch.published_version_number,
                         "draft_ahead": ch.draft_ahead,
                         "failure_streak": ch.failure_streak,
-                        "persistently_failing": (
-                            ch.failure_streak >= PERSISTENT_FAILURE_STREAK
-                        ),
+                        "persistently_failing": ch.runs_unhealthy,
                     }
                 )
 
