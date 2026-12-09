@@ -28,7 +28,6 @@ from backend.channel.inbound_paths import (
 from backend.channel.ids import new_channel_id
 from backend.channel.nodes import list_node_types
 from backend.channel.nodes.spec import Problem
-from backend.channel.recovery import PERSISTENT_FAILURE_STREAK
 from backend.channel.references import ChannelReferenceResolver
 from backend.channel.run_store import get_run_store
 from backend.channel.schedules import (
@@ -225,9 +224,7 @@ def list_channels(
 
 def channel_facets() -> dict[str, Any]:
     store = get_channel_store()
-    total, by_state, by_trigger = store.facet_summary(
-        persistent_failure_streak=PERSISTENT_FAILURE_STREAK
-    )
+    total, by_state, by_trigger = store.facet_summary()
     domain_counts, uncategorized_count = store.count_by_domain_grouped()
     cids = store.list_channel_ids()
     assignments = read_assignments_batch(kind=KIND_CHANNEL, subject_ids=cids)

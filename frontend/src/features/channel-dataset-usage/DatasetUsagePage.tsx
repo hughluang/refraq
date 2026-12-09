@@ -16,7 +16,7 @@ import { isSessionExpiredError } from "@/lib/api";
 
 type Phase = "loading" | "ready" | "unloaded" | "expired";
 
-export function DatasetUsagePage() {
+export function DatasetUsagePage({ embedded = false }: { embedded?: boolean } = {}) {
   const t = useTranslate();
   const tRef = useRef(t);
   tRef.current = t;
@@ -67,6 +67,19 @@ export function DatasetUsagePage() {
   const title = t("channelDatasetUsage.title");
   const description = t("channelDatasetUsage.description");
   const waitingForList = phase === "ready" && list.presentation.state === "loading";
+  const body =
+    phase === "ready" && capacity != null ? (
+      <>
+        <CapacityBar capacity={capacity} />
+        <FillColumn>
+          <DatasetUsageTable list={list} />
+        </FillColumn>
+      </>
+    ) : null;
+  if (embedded) {
+    if (phase === "loading" || waitingForList) return null;
+    return body;
+  }
   if (phase === "loading" || waitingForList) {
     return <PageChrome title={title} description={description} status="loading" />;
   }
@@ -85,10 +98,7 @@ export function DatasetUsagePage() {
   }
   return (
     <PageChrome title={title} description={description} fill>
-      <CapacityBar capacity={capacity} />
-      <FillColumn>
-        <DatasetUsageTable list={list} />
-      </FillColumn>
+      {body}
     </PageChrome>
   );
 }

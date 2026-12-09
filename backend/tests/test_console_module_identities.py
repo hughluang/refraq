@@ -44,8 +44,8 @@ EXPECTED_ICONS = {
     "tags": "tag",
     "domains": "stack-2",
     "channels": "route",
+    "channel-monitoring": "activity",
     "channel-variables": "variable",
-    "channel-dataset-usage": "chart-bar",
     "jobs": "list-check",
     "schedules": "clock",
     "host": "chart-bar",
@@ -410,13 +410,13 @@ EXPECTED_IDENTITIES = {
             "sample": None,
         },
     },
-    "channel-dataset-usage": {
-        "label_key": "channelDatasetUsage.title",
+    "channel-monitoring": {
+        "label_key": "channelMonitoring.title",
         "routes": {
-            "list": "/console/channel-dataset-usage",
+            "list": "/console/channel-monitoring",
             "create": None,
             "edit": None,
-            "show": None,
+            "show": "/console/channel-monitoring/:id",
             "aliases": [],
         },
         "actions": {
@@ -424,7 +424,7 @@ EXPECTED_IDENTITIES = {
             "create": None,
             "edit": None,
             "delete": None,
-            "show": None,
+            "show": "channel:read",
             "sample": None,
         },
     },

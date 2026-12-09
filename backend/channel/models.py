@@ -50,6 +50,9 @@ class ChannelRow(Base):
         String(64), nullable=True
     )
     draft_ahead: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    runs_unhealthy: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, index=True
+    )
 
 
 class ChannelEntityRefRow(Base):
@@ -440,7 +443,12 @@ class ChannelRunFactRow(Base):
 
     __tablename__ = "channel_run_facts"
     __table_args__ = (
-        Index("ix_channel_run_facts_channel_finished", "channel_id", "finished_at"),
+        Index(
+            "ix_channel_run_facts_channel_target_finished",
+            "channel_id",
+            "target",
+            "finished_at",
+        ),
         Index("ix_channel_run_facts_finished", "finished_at"),
     )
 
@@ -451,6 +459,8 @@ class ChannelRunFactRow(Base):
         nullable=False,
     )
     finished_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False, default="published")
+    retry_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     trigger_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -477,9 +487,13 @@ class ChannelRunStatsHourlyRow(Base):
         ForeignKey("channels.id", ondelete="CASCADE"),
         primary_key=True,
     )
+    target: Mapped[str] = mapped_column(
+        String(16), primary_key=True, default="published"
+    )
     trigger_kind: Mapped[str] = mapped_column(String(32), primary_key=True)
     succeeded_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     failed_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    retried_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     cancelled_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     skipped_count: Mapped[int] = mapped_column(BigInteger, nullable=False)
     duration_buckets: Mapped[list[Any]] = mapped_column(JSONB, nullable=False)
@@ -487,6 +501,9 @@ class ChannelRunStatsHourlyRow(Base):
     rows_updated: Mapped[int] = mapped_column(BigInteger, nullable=False)
     rows_deleted: Mapped[int] = mapped_column(BigInteger, nullable=False)
     rows_unchanged: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    error_counts: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict
+    )
 
 
 class ChannelInboundStatsHourlyRow(Base):

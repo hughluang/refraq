@@ -2,10 +2,10 @@
 
 import { useTranslate } from "@refinedev/core";
 
-import type { StatusTone } from "@/components/display/statusTone";
-import { SignalList, StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { fetchChannelHealth, listRuns } from "@/features/channels/api";
-import { healthTrend, recentRunSignals, watchStats } from "@/features/channels/health";
+import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
+import { listRuns } from "@/features/channels/api";
+import { fetchChannelMonitoring } from "@/features/channel-monitoring/api";
+import { watchBadge, watchStats } from "@/features/channel-monitoring/present";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
@@ -14,45 +14,53 @@ export function BizChannelWatchWindow({ item, chrome }: WindowProps) {
   const t = useTranslate();
   const channelId = textConfig(item.config, "channel_id");
   const query = useWidgetQuery(
-    ["channel-watch", channelId],
+    ["channel-monitoring", channelId],
     async (signal) => {
-      const [health, runs] = await Promise.all([
-        fetchChannelHealth({ channelId, window: "24h", signal }),
+      const [detail, runs] = await Promise.all([
+        fetchChannelMonitoring(channelId, { window: "24h", signal }),
         listRuns(channelId, { limit: 6 }, { signal }),
       ]);
-      return { health, runs };
+      return { detail, runs };
     },
     Boolean(channelId),
   );
   const data = query.data;
-  const channel = data?.health.channel;
-  const badge: StatusTone | null =
-    channel && channel.failure_streak >= 3
-      ? { tone: "danger", labelKey: "dashboard.signals.badge.degraded" }
-      : channel && channel.running > 0
-        ? { tone: "running", labelKey: "dashboard.signals.badge.running" }
-        : null;
+  const detail = data?.detail;
 
   return (
     <WidgetFrame
       {...chrome}
-      scope={channel?.name ?? null}
+      scope={detail?.name ?? null}
       state={channelId ? frameState(query) : "unconfigured"}
-      badge={badge}
-      loadingKind="chart"
-      moduleHref={channelId ? `/console/channels/${channelId}` : "/console/channels"}
+      badge={detail ? watchBadge(detail) : null}
+      loadingKind="stat"
+      moduleHref={channelId ? `/console/channel-monitoring/${channelId}` : "/console/channel-monitoring"}
       onRetry={() => void query.refetch()}
-      onConfigure={chrome.onConfigure}
     >
-      {data ? (
+      {detail ? (
         <>
-          <StatStrip items={watchStats(data.health, t)} />
-          <TrendChart series={healthTrend(data.health, t)} dividedTop />
-          <SignalList
-            dividedTop
-            maxRows={maxSignalRowsForHeight(item.h, true)}
-            items={recentRunSignals(data.runs.items, channelId, t)}
-          />
+          <StatStrip items={watchStats(detail, t)} />
+          {item.h >= 4 && data ? (
+            <SignalList
+              dividedTop
+              maxRows={maxSignalRowsForHeight(item.h, true)}
+              items={data.runs.items.map((run) => {
+                const named = run as typeof run & {
+                  nodes?: { id: string; name: string }[];
+                };
+                return {
+                id: run.job_id,
+                label:
+                  named.nodes?.find((node) => node.id === run.failed_node_id)?.name ??
+                  run.failed_node_id ??
+                  run.status,
+                href: `/console/channels/${channelId}/runs/${run.job_id}`,
+                tone: run.status === "failed" ? "danger" : "neutral",
+                reason: t(`channels.runs.trigger.${run.trigger_kind}`),
+              };
+              })}
+            />
+          ) : null}
         </>
       ) : null}
     </WidgetFrame>

@@ -5,8 +5,6 @@ import type {
   Channel,
   ChannelDraft,
   ChannelFacets,
-  ChannelHealth,
-  ChannelHealthWindow,
   ChannelTag,
   ChannelRun,
   ChannelRunDetail,
@@ -93,24 +91,6 @@ export function fetchChannelFacets(init?: { signal?: AbortSignal }) {
   return apiClient<ChannelFacets>("/channels/facets", {
     signal: init?.signal,
   });
-}
-
-export function fetchChannelHealth(params?: {
-  channelId?: string;
-  domainId?: string;
-  window?: ChannelHealthWindow;
-  signal?: AbortSignal;
-}) {
-  const path = params?.channelId
-    ? `/channels/${params.channelId}/health`
-    : "/channels/health";
-  return apiClient<ChannelHealth>(
-    `${path}${querySuffix({
-      domain_id: params?.channelId ? undefined : params?.domainId,
-      window: params?.window,
-    })}`,
-    { signal: params?.signal },
-  );
 }
 
 export function setChannelDomain(channelId: string, domainId: string | null) {

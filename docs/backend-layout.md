@@ -188,10 +188,10 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.channel.write_targets` | Write-node consumers of a Business Entity, bound by composition into the Entity publish confirmation |
 | `backend.channel.entity_refs` | Effective channel-entity and channel-call reference reads, and `ChannelEntityLinks`, the adapter composition binds to `entity.channel_links`. `channel:read` is decided here before a Channel is named |
 | `backend.channel.subject_displays` | Short Channel rows (`id`, `name`, `active`) for ids that still exist. Missing ids are omitted. Bound by composition into the Tag subject page. Does not import `entity` or `tags` |
-| `backend.channel.dashboard_signals` | Read-only persistent failure summary adapter bound by composition into `backend.admin.dashboard` |
+| `backend.channel.monitoring` | Channel Monitoring (`assess_fleet`, `assess_channel`, `evaluate_runs_unhealthy`, `collect_channel_monitoring_signals`). Home signals register `collect_channel_monitoring_signals`. Rules: `docs/business-channel-monitoring.md` |
 | `backend.channel.routers.*` | Domain use-case HTTP; mounted by `main` |
 
-No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`, `channel.parameters`, `channel.write_targets`, `channel.entity_refs`, `channel.subject_displays`, `channel.schedules`, and `channel.schedule_projection` are published.
+No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`, `channel.parameters`, `channel.write_targets`, `channel.entity_refs`, `channel.subject_displays`, `channel.monitoring`, `channel.schedules`, and `channel.schedule_projection` are published.
 
 **Consumed published surfaces.** `channel` consumes, through published modules only:
 

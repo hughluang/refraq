@@ -413,6 +413,26 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
     }
   },
   {
+    "id": "channel-monitoring",
+    "label_key": "channelMonitoring.title",
+    "icon": "activity",
+    "routes": {
+      "list": "/console/channel-monitoring",
+      "create": null,
+      "edit": null,
+      "show": "/console/channel-monitoring/:id",
+      "aliases": []
+    },
+    "actions": {
+      "list": "channel:read",
+      "create": null,
+      "edit": null,
+      "delete": null,
+      "show": "channel:read",
+      "sample": null
+    }
+  },
+  {
     "id": "channel-variables",
     "label_key": "channelVariables.title",
     "icon": "variable",
@@ -428,26 +448,6 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "create": null,
       "edit": null,
       "delete": "channel:write",
-      "show": null,
-      "sample": null
-    }
-  },
-  {
-    "id": "channel-dataset-usage",
-    "label_key": "channelDatasetUsage.title",
-    "icon": "chart-bar",
-    "routes": {
-      "list": "/console/channel-dataset-usage",
-      "create": null,
-      "edit": null,
-      "show": null,
-      "aliases": []
-    },
-    "actions": {
-      "list": "channel:read",
-      "create": null,
-      "edit": null,
-      "delete": null,
       "show": null,
       "sample": null
     }

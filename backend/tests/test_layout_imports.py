@@ -123,7 +123,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "channel.parameters",
             "channel.write_targets",
             "channel.subject_displays",
-            "channel.dashboard_signals",
+            "channel.monitoring",
             "channel.entity_refs",
             "channel.schedules",
             "channel.schedule_projection",

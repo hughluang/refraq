@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "current_schedule_timezone",
+    "expected_cadence_seconds",
     "ensure_system_schedules",
     "delete_schedule",
     "get_schedule",
@@ -55,6 +56,29 @@ __all__ = [
 
 def current_schedule_timezone() -> str:
     return resolve_str("schedule_timezone").value
+
+
+def expected_cadence_seconds(record: ScheduledTaskRecord, now: datetime) -> int | None:
+    """Seconds between two adjacent fires of this commitment at ``now``.
+
+    Interval commitments return their interval. Cron commitments return the gap
+    between the next two fires, which is the period that contains ``now``.
+    """
+    if record.interval_seconds and record.interval_seconds > 0:
+        return min(int(record.interval_seconds), MAX_CADENCE_SECONDS)
+    if not record.cron:
+        return None
+    zone = record.commitment_timezone or current_schedule_timezone()
+    schedule = ZoneCronSchedule(record.cron, schedule_timezone=zone)
+    try:
+        upcoming = schedule._next_fire_after(now - timedelta(seconds=1))
+        following = schedule._next_fire_after(upcoming)
+    except RuntimeError:
+        return None
+    gap = int((following - upcoming).total_seconds())
+    if gap <= 0:
+        return None
+    return min(gap, MAX_CADENCE_SECONDS)
 
 
 def ensure_system_schedules() -> None:
