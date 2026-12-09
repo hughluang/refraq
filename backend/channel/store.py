@@ -85,6 +85,8 @@ class ChannelSummary:
     name: str
     description: str | None
     domain_id: str | None
+    active: bool
+    published_version_number: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -495,7 +497,14 @@ class MemoryChannelStore:
     def list_channel_summaries(self) -> list[ChannelSummary]:
         with self._lock:
             return [
-                ChannelSummary(row.id, row.name, row.description, row.domain_id)
+                ChannelSummary(
+                    row.id,
+                    row.name,
+                    row.description,
+                    row.domain_id,
+                    row.active,
+                    row.published_version_number,
+                )
                 for row in self._channels.values()
             ]
 
@@ -1152,10 +1161,19 @@ class SqlChannelStore:
                     ChannelRow.name,
                     ChannelRow.description,
                     ChannelRow.domain_id,
+                    ChannelRow.active,
+                    ChannelRow.published_version_number,
                 )
             ).all()
             return [
-                ChannelSummary(row.id, row.name, row.description, row.domain_id)
+                ChannelSummary(
+                    row.id,
+                    row.name,
+                    row.description,
+                    row.domain_id,
+                    bool(row.active),
+                    row.published_version_number,
+                )
                 for row in rows
             ]
 

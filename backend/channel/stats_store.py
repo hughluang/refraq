@@ -36,6 +36,7 @@ __all__ = [
     "compact_run_facts",
     "get_stats_store",
     "reset_stats_store",
+    "summarize_published_activity_from",
     "run_outcome_key",
     "truncate_day",
     "truncate_hour",
@@ -326,6 +327,33 @@ def _merge_freshness(
     return tuple(merged)
 
 
+def summarize_published_activity_from(
+    hourly: Iterable[RunBucket],
+    facts: Iterable[RunFact],
+    *,
+    since: datetime,
+    now: datetime,
+) -> dict[str, tuple[int, int]]:
+    """Published runs and written rows per channel, stitched like monitoring slices.
+
+    ``runs`` counts succeeded and failed published runs, including sub-channel
+    and error triggers. ``rows`` sums inserted, updated, and deleted rows on
+    those same published buckets. Draft runs stay out.
+    """
+    totals: dict[str, list[int]] = {}
+    for row in _stitch_runs(hourly, facts, since=since, bucket="hour", now=now):
+        if row.target != "published":
+            continue
+        bucket = totals.setdefault(row.channel_id, [0, 0])
+        bucket[0] += row.succeeded + row.failed
+        bucket[1] += row.rows_inserted + row.rows_updated + row.rows_deleted
+    return {
+        channel_id: (runs, rows)
+        for channel_id, (runs, rows) in totals.items()
+        if runs or rows
+    }
+
+
 def _stitch_runs(
     hourly: Iterable[RunBucket],
     facts: Iterable[RunFact],
@@ -480,6 +508,28 @@ class MemoryStatsStore:
             failed_nodes=nodes,
             inbound=tuple(inbound_rows),
             freshness=_merge_freshness(fact_fresh, hour_fresh),
+        )
+
+    def summarize_published_activity(
+        self, channel_ids: frozenset[str], *, since: datetime
+    ) -> dict[str, tuple[int, int]]:
+        if not channel_ids:
+            return {}
+        now = utc_now()
+        current = truncate_hour(now)
+        with self._lock:
+            facts = [
+                fact
+                for fact in self._facts.values()
+                if fact.finished_at >= since and fact.channel_id in channel_ids
+            ]
+            hourly = [
+                row
+                for key, row in self._hourly.items()
+                if since <= key[0] < current and key[1] in channel_ids
+            ]
+        return summarize_published_activity_from(
+            hourly, facts, since=since, now=now
         )
 
 
@@ -864,6 +914,29 @@ class SqlStatsStore:
                 _freshness_from_hourly(fresh_hourly, channel_ids),
             ),
         )
+
+    def summarize_published_activity(
+        self, channel_ids: frozenset[str], *, since: datetime
+    ) -> dict[str, tuple[int, int]]:
+        if not channel_ids:
+            return {}
+        now = utc_now()
+        current = truncate_hour(now)
+        with session_scope() as session:
+            fact_stmt = select(ChannelRunFactRow).where(
+                ChannelRunFactRow.finished_at >= since,
+                ChannelRunFactRow.channel_id.in_(channel_ids),
+            )
+            hour_stmt = select(ChannelRunStatsHourlyRow).where(
+                ChannelRunStatsHourlyRow.hour >= since,
+                ChannelRunStatsHourlyRow.hour < current,
+                ChannelRunStatsHourlyRow.channel_id.in_(channel_ids),
+            )
+            facts = [_fact_from_row(row) for row in session.scalars(fact_stmt).all()]
+            hourly = [
+                _bucket_from_hourly(row) for row in session.scalars(hour_stmt).all()
+            ]
+        return summarize_published_activity_from(hourly, facts, since=since, now=now)
 
 
 def _insert_fact(session: Session, fact: RunFact) -> bool:

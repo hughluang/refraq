@@ -120,9 +120,9 @@ vi.mock("@/components/layout/PageChrome", () => ({
 
 vi.mock("@/features/domains/api", () => apiMocks);
 vi.mock("@/features/domains/landscape/LandscapeMap", () => ({
-  LandscapeMap: ({ assets, selectedId, crossOnly, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
-    <div data-cross-only={String(crossOnly)}>
-      <output aria-label="Focused asset">{assets.find(({ id }) => id === selectedId)?.name}</output>
+  LandscapeMap: ({ assets, selection, lens, relationFilter, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
+    <div data-lens={lens} data-filter={relationFilter}>
+      <output aria-label="Focused asset">{selection?.kind === "asset" ? assets.find(({ id }) => id === selection.id)?.name : ""}</output>
       <button onClick={onOpenUncategorized}>Open uncategorized from map</button>
     </div>
   ),
@@ -428,11 +428,24 @@ describe("DomainWorkbench", () => {
   });
 });
 
+function landscapeAsset(
+  asset: Pick<DomainLandscapeResponse["assets"][number], "id" | "name" | "kind" | "description" | "domain_id">,
+): DomainLandscapeResponse["assets"][number] {
+  return {
+    status: asset.kind === "entity" ? "serving" : "draft",
+    calls_7d: 0,
+    row_estimate: null,
+    runs_7d: 0,
+    rows_written_7d: 0,
+    ...asset,
+  };
+}
+
 const landscapeFixture: DomainLandscapeResponse = {
   domains: [],
   assets: [
-    { id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: null },
-    { id: "ent-customer", name: "Customer", kind: "entity", description: null, domain_id: null },
+    landscapeAsset({ id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: null }),
+    landscapeAsset({ id: "ent-customer", name: "Customer", kind: "entity", description: null, domain_id: null }),
   ],
   edges: [
     { source: "ent-order", target: "ent-customer", kind: "reference", attributes: ["Buyer", "Recipient"] },
@@ -465,16 +478,16 @@ describe("DomainLandscape", () => {
     expect((await screen.findByLabelText("Focused asset")).textContent).toBe("");
   });
 
-  it("clears a selection that falls outside the cross-domain filter", async () => {
+  it("clears a selection that falls outside the relation filter and switches lenses", async () => {
     apiMocks.fetchDomainLandscape.mockResolvedValue({
       domains: [
         { id: "dom-sales", name: "Sales", parent_id: null },
         { id: "dom-ops", name: "Ops", parent_id: null },
       ],
       assets: [
-        { id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: "dom-sales" },
-        { id: "ent-invoice", name: "Invoice", kind: "entity", description: null, domain_id: "dom-sales" },
-        { id: "ch-sync", name: "Order Sync", kind: "channel", description: null, domain_id: "dom-ops" },
+        landscapeAsset({ id: "ent-order", name: "Order", kind: "entity", description: null, domain_id: "dom-sales" }),
+        landscapeAsset({ id: "ent-invoice", name: "Invoice", kind: "entity", description: null, domain_id: "dom-sales" }),
+        landscapeAsset({ id: "ch-sync", name: "Order Sync", kind: "channel", description: null, domain_id: "dom-ops" }),
       ],
       edges: [
         { source: "ent-order", target: "ent-invoice", kind: "reference", attributes: ["InvoiceId"] },
@@ -488,22 +501,30 @@ describe("DomainLandscape", () => {
     );
 
     const search = await screen.findByRole("combobox", { name: "Find an entity or channel" });
-    const filter = screen.getByRole("button", { name: "Cross-domain only" });
+    expect(screen.getByText("Objects 3 · Relations 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "7d Heat" }));
+    expect(screen.getByText("0 entity calls · 0 channel runs · 3 cold")).toBeTruthy();
+    expect(document.querySelector("[data-lens='heat']")).toBeTruthy();
 
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Invoice" } });
     fireEvent.click(await screen.findByRole("option", { name: /Invoice/ }));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Invoice");
+
+    const filter = screen.getByRole("combobox", { name: "Show" });
     fireEvent.click(filter);
-    expect(filter.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(await screen.findByRole("option", { name: "Writes" }));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("");
+    expect(document.querySelector("[data-filter='write']")).toBeTruthy();
 
     fireEvent.click(filter);
+    fireEvent.click(await screen.findByRole("option", { name: "All relations" }));
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Order Sync" } });
     fireEvent.click(await screen.findByRole("option", { name: /Order Sync/ }));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Order Sync");
     fireEvent.click(filter);
+    fireEvent.click(await screen.findByRole("option", { name: "Writes" }));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Order Sync");
   });
 

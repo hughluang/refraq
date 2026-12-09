@@ -26,18 +26,30 @@ import { buildRootAtlasPalettes } from "./domainColors";
 import { AtlasEngine } from "./engine/AtlasEngine";
 import { readAtlasThemeTokens } from "./engine/color";
 import type { AtlasCameraSnapshot, Box, EdgeCurveData } from "./engine/types";
+import { edgeKindColor, edgeKindDashed } from "./engine/color";
+import { normalizeLensMetrics, visibleLandscape } from "./lens";
 import { relationLanes } from "./relationLanes";
-import type { Asset, Domain, Edge, LandscapeCopy, LandscapeData } from "./types";
+import type {
+  Asset,
+  Domain,
+  Edge,
+  LandscapeCopy,
+  LandscapeData,
+  LandscapeFilter,
+  LandscapeLens,
+  LandscapeSelection,
+} from "./types";
 import { useLandscapeLayout } from "./useLandscapeLayout";
 import { variation } from "./variation";
 import styles from "./LandscapeMap.module.css";
 
 type MapProps = LandscapeData & {
   copy: LandscapeCopy;
-  crossOnly: boolean;
+  lens: LandscapeLens;
+  relationFilter: LandscapeFilter;
   focusRevision: number;
-  selectedId: string | null;
-  onSelect: (id: string | null) => void;
+  selection: LandscapeSelection;
+  onSelect: (selection: LandscapeSelection) => void;
   onOpenDomain: (id: string) => void;
   onOpenUncategorized: () => void;
 };
@@ -129,6 +141,83 @@ function cubicBounds1D(p0: number, p1: number, p2: number, p3: number): [number,
   return [min, max];
 }
 
+function activityFact(asset: Asset, copy: LandscapeCopy, lens: LandscapeLens, degree: number): string {
+  if (lens === "heat") {
+    const label = asset.kind === "entity" ? copy.calls7d : copy.runs7d;
+    const value = asset.kind === "entity" ? asset.calls7d : asset.runs7d;
+    return `${degree} · ${label} ${value.toLocaleString()}`;
+  }
+  if (lens === "volume") {
+    if (asset.kind === "entity") {
+      const value = asset.rowEstimate == null ? copy.noRowEstimate : asset.rowEstimate.toLocaleString();
+      return `${degree} · ${copy.rowEstimate} ${value}`;
+    }
+    return `${degree} · ${copy.rowsWritten7d} ${asset.rowsWritten7d.toLocaleString()}`;
+  }
+  return String(degree);
+}
+
+function assetRelationGroups(
+  asset: Asset,
+  adjacency: { outboundOf: Map<string, Edge[]>; inboundOf: Map<string, Edge[]> },
+): Array<{
+  title: "writers" | "readers" | "outboundReferences" | "channelInputs" | "channelOutputs";
+  edges: Edge[];
+  otherId: (edge: Edge) => string;
+}> {
+  const outbound = adjacency.outboundOf.get(asset.id) ?? [];
+  const inbound = adjacency.inboundOf.get(asset.id) ?? [];
+  if (asset.kind === "entity") {
+    return [
+      {
+        title: "writers",
+        edges: inbound.filter(edge => edge.kind === "write"),
+        otherId: edge => edge.source,
+      },
+      {
+        title: "readers",
+        edges: inbound.filter(edge => edge.kind === "read" || edge.kind === "reference"),
+        otherId: edge => edge.source,
+      },
+      {
+        title: "outboundReferences",
+        edges: outbound.filter(edge => edge.kind === "reference"),
+        otherId: edge => edge.target,
+      },
+    ];
+  }
+  return [
+    {
+      title: "channelInputs",
+      edges: outbound.filter(edge => edge.kind === "read" || edge.kind === "call"),
+      otherId: edge => edge.target,
+    },
+    {
+      title: "channelOutputs",
+      edges: [
+        ...outbound.filter(edge => edge.kind === "write"),
+        ...inbound.filter(edge => edge.kind === "call"),
+      ],
+      otherId: edge => (edge.kind === "call" ? edge.source : edge.target),
+    },
+  ];
+}
+
+function regionExtent(region: AtlasRegion): { width: number; height: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const point of region.contour) {
+    if (point.x < minX) minX = point.x;
+    if (point.x > maxX) maxX = point.x;
+    if (point.y < minY) minY = point.y;
+    if (point.y > maxY) maxY = point.y;
+  }
+  if (!Number.isFinite(minX)) return { width: 0, height: 0 };
+  return { width: maxX - minX, height: maxY - minY };
+}
+
 function cubicBox(
   p0: { x: number; y: number },
   c1: { x: number; y: number },
@@ -145,7 +234,6 @@ function buildEdgeCurveData(
   to: { x: number; y: number },
   edge: Edge,
   lane: number,
-  isCross: boolean,
   targetRadius: number,
 ) {
   const dx = to.x - from.x;
@@ -162,9 +250,7 @@ function buildEdgeCurveData(
     return { p0, c1, c2, p3, bounds: cubicBox(p0, c1, c2, p3) };
   }
 
-  const sign = isCross
-    ? (from.x < ATLAS_WIDTH * 0.5 ? -1 : 1)
-    : (variation(edge.id, "dir") < 0.5 ? -1 : 1);
+  const sign = variation(edge.id, "dir") < 0.5 ? -1 : 1;
   const k = variation(edge.id, "size");
   const baseTurn = sign * (0.10 + 0.15 * variation(edge.id, "bend")) * (0.82 + 0.28 * k);
   const laneTurn = lane * 0.16;
@@ -208,9 +294,10 @@ function AtlasScene({
   edges,
   copy,
   layout,
-  crossOnly,
+  lens,
+  relationFilter,
   focusRevision,
-  selectedId,
+  selection,
   onSelect,
   onOpenDomain,
   onOpenUncategorized,
@@ -231,11 +318,13 @@ function AtlasScene({
   zoomRef.current = zoom;
 
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [hoveredDomainId, setHoveredDomainId] = useState<string | null>(null);
   const [tipPos, setTipPos] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
-  const [inspectTrail, setInspectTrail] = useState<string[]>([]);
+  const [inspectTrail, setInspectTrail] = useState<Array<Exclude<LandscapeSelection, null>>>([]);
   const [panelAtLeft, setPanelAtLeft] = useState(false);
 
   const dragRef = useRef<{
@@ -287,21 +376,28 @@ function AtlasScene({
     return { outboundOf: out, inboundOf: inc };
   }, [assets, edges]);
 
+  const visibility = useMemo(
+    () => visibleLandscape(assets, edges, relationFilter),
+    [assets, edges, relationFilter],
+  );
   const permittedAsset = useCallback(
-    (id: string) => !crossOnly || layout.crossAssetIds.has(id),
-    [crossOnly, layout.crossAssetIds],
+    (id: string) => !visibility.assetIds || visibility.assetIds.has(id),
+    [visibility.assetIds],
   );
   const permittedEdge = useCallback(
-    (edgeId: string) => !crossOnly || layout.crossEdgeIds.has(edgeId),
-    [crossOnly, layout.crossEdgeIds],
+    (edgeId: string) => !visibility.edgeIds || visibility.edgeIds.has(edgeId),
+    [visibility.edgeIds],
   );
 
-  // Active inspection target: pinned selection takes priority over hover for spotlighting
-  const activeNodeId = selectedId && assetById.has(selectedId) ? selectedId : null;
+  const activeNodeId = selection?.kind === "asset" && assetById.has(selection.id) ? selection.id : null;
+  const activeEdge = selection?.kind === "edge"
+    ? edges.find(edge => edge.id === selection.id) ?? null
+    : null;
+  const selectionKey = selection ? `${selection.kind}:${selection.id}` : null;
   const spotlightNodeId = activeNodeId ?? hoveredNodeId;
 
   const pinnedNeighborhood = useMemo(() => {
-    if (activeNodeId) {
+    if (activeNodeId && permittedAsset(activeNodeId)) {
       const litNodes = new Set<string>([activeNodeId]);
       const primaryEdges = new Set<string>();
       for (const edge of outboundOf.get(activeNodeId) ?? []) {
@@ -316,11 +412,26 @@ function AtlasScene({
       }
       return { litNodes, primaryEdges };
     }
+    if (activeEdge && permittedEdge(activeEdge.id)) {
+      const litNodes = new Set<string>();
+      if (permittedAsset(activeEdge.source)) litNodes.add(activeEdge.source);
+      if (permittedAsset(activeEdge.target)) litNodes.add(activeEdge.target);
+      return { litNodes, primaryEdges: new Set([activeEdge.id]) };
+    }
     return null;
-  }, [activeNodeId, outboundOf, inboundOf, permittedEdge]);
+  }, [activeNodeId, activeEdge, outboundOf, inboundOf, permittedAsset, permittedEdge]);
 
   const activeNeighborhood = useMemo(() => {
     if (pinnedNeighborhood) return pinnedNeighborhood;
+    if (hoveredEdgeId && permittedEdge(hoveredEdgeId)) {
+      const edge = edges.find(item => item.id === hoveredEdgeId);
+      if (edge) {
+        return {
+          litNodes: new Set([edge.source, edge.target]),
+          primaryEdges: new Set([edge.id]),
+        };
+      }
+    }
     if (spotlightNodeId) {
       const litNodes = new Set<string>([spotlightNodeId]);
       const primaryEdges = new Set<string>();
@@ -337,7 +448,7 @@ function AtlasScene({
       return { litNodes, primaryEdges };
     }
     return null;
-  }, [pinnedNeighborhood, spotlightNodeId, outboundOf, inboundOf, permittedEdge]);
+  }, [pinnedNeighborhood, hoveredEdgeId, edges, spotlightNodeId, outboundOf, inboundOf, permittedEdge]);
 
   // Precompute edge curves & metadata for GPU surface
   const renderedEdges = useMemo<EdgeCurveData[]>(() => {
@@ -347,18 +458,18 @@ function AtlasScene({
         const to = layout.points.get(edge.target);
         const targetGlyph = layout.glyphs.get(edge.target);
         if (!from || !to || !targetGlyph) return null;
-        const isCross = layout.crossEdgeIds.has(edge.id);
         const lane = laneByEdge.get(edge)!;
-        const curve = buildEdgeCurveData(from, to, edge, lane, isCross, targetGlyph.symbolRadius);
-        const rootId = layout.assetRootDomain.get(edge.source) ?? null;
-        const palette = palettes.get(rootId) ?? palettes.get(null)!;
-        const toneIdx = Math.floor(variation(edge.source, "tint") * 5);
-        const stroke = palette.tones[toneIdx];
-        const baseAlpha = isCross ? 0.56 : 0.24 + variation(edge.id, "size") * 0.22;
-        return { edge, ...curve, isCross, stroke, baseAlpha };
+        const curve = buildEdgeCurveData(from, to, edge, lane, targetGlyph.symbolRadius);
+        return {
+          edge,
+          ...curve,
+          dashed: edgeKindDashed(edge.kind),
+          stroke: edgeKindColor(edge.kind, scheme),
+          baseAlpha: 0.42,
+        };
       })
       .filter((x): x is EdgeCurveData => Boolean(x));
-  }, [edges, layout, laneByEdge, palettes]);
+  }, [edges, layout, laneByEdge, scheme]);
 
   const renderedEdgeById = useMemo(
     () => new Map(renderedEdges.map(item => [item.edge.id, item])),
@@ -376,7 +487,7 @@ function AtlasScene({
         if (b.id === activeNodeId) return 1;
         const ga = layout.glyphs.get(a.id);
         const gb = layout.glyphs.get(b.id);
-        return (gb?.crossCount ?? 0) - (ga?.crossCount ?? 0) || (gb?.degree ?? 0) - (ga?.degree ?? 0) || a.id.localeCompare(b.id, "en");
+        return (gb?.degree ?? 0) - (ga?.degree ?? 0) || a.id.localeCompare(b.id, "en");
       });
 
     const obstacles: Box[] = [];
@@ -476,6 +587,7 @@ function AtlasScene({
 
     const syncSize = () => {
       const rect = stage.getBoundingClientRect();
+      setStageSize({ width: rect.width, height: rect.height });
       engine.setViewport(rect.width, rect.height, window.devicePixelRatio || 1);
     };
     syncSize();
@@ -506,29 +618,29 @@ function AtlasScene({
       palettes,
       themeTokens,
       reducedMotion,
+      lensMetrics: normalizeLensMetrics(assets, lens),
     });
-  }, [layout, assets, renderedEdges, palettes, scheme, reducedMotion]);
+  }, [layout, assets, renderedEdges, palettes, scheme, reducedMotion, lens]);
 
   // Push highlight flags to AtlasEngine (O(N) texture update, zero geometry rebuild)
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
     engine.setHighlight({
-      visibleAssetIds: crossOnly ? layout.crossAssetIds : null,
+      visibleAssetIds: visibility.assetIds,
       litAssetIds: activeNeighborhood?.litNodes ?? null,
       hoveredAssetId: hoveredNodeId,
       spotlightAssetId: spotlightNodeId,
       hoveredDomainKey: hoveredDomainId,
       currentDomainId,
       ancestorDomainIds,
-      visibleEdgeIds: crossOnly ? layout.crossEdgeIds : null,
+      visibleEdgeIds: visibility.edgeIds,
       primaryEdgeIds: activeNeighborhood?.primaryEdges ?? null,
       hasActiveNeighborhood: Boolean(activeNeighborhood),
     });
   }, [
-    crossOnly,
-    layout.crossAssetIds,
-    layout.crossEdgeIds,
+    visibility.assetIds,
+    visibility.edgeIds,
     activeNeighborhood,
     hoveredNodeId,
     spotlightNodeId,
@@ -539,7 +651,6 @@ function AtlasScene({
 
   // Depth-of-field camera focus: fit highlighted nodes, curves, and labels cleanly into view
   useEffect(() => {
-    const selectionKey = activeNodeId ? `n:${activeNodeId}` : null;
     if (selectionKey === prevSelectionKeyRef.current && focusRevision === prevFocusRevisionRef.current) return;
     const wasFocused = prevSelectionKeyRef.current !== null;
     prevSelectionKeyRef.current = selectionKey;
@@ -573,7 +684,7 @@ function AtlasScene({
         true,
       );
     }
-  }, [activeNodeId, focusRevision, selectionBounds]);
+  }, [selectionKey, focusRevision, selectionBounds]);
 
   const stepZoom = useCallback((direction: 1 | -1) => {
     const engine = engineRef.current;
@@ -588,11 +699,11 @@ function AtlasScene({
 
   const resetToFit = useCallback(() => {
     preFocusCameraRef.current = null;
-    if (activeNodeId) {
+    if (selection) {
       onSelect(null);
     }
     engineRef.current?.fitView(true);
-  }, [activeNodeId, onSelect]);
+  }, [selection, onSelect]);
 
   // Wheel zoom anchored at pointer
   useEffect(() => {
@@ -628,6 +739,7 @@ function AtlasScene({
         drag.moved = true;
         setIsDragging(true);
         setHoveredNodeId(null);
+        setHoveredEdgeId(null);
         setHoveredDomainId(null);
       }
       const stepDx = event.clientX - drag.lastX;
@@ -674,17 +786,25 @@ function AtlasScene({
     const target = event.target as Element | null;
     if (target?.closest("[data-domain-label]")) {
       setHoveredNodeId(null);
+      setHoveredEdgeId(null);
       return;
     }
     const hit = engineRef.current?.hitTest(event.clientX, event.clientY) ?? null;
     if (hit?.kind === "asset") {
       setHoveredNodeId(hit.id);
+      setHoveredEdgeId(null);
+      setHoveredDomainId(null);
+    } else if (hit?.kind === "edge") {
+      setHoveredNodeId(null);
+      setHoveredEdgeId(hit.id);
       setHoveredDomainId(null);
     } else if (hit?.kind === "domain") {
       setHoveredNodeId(null);
+      setHoveredEdgeId(null);
       setHoveredDomainId(hit.key);
     } else {
       setHoveredNodeId(null);
+      setHoveredEdgeId(null);
       setHoveredDomainId(null);
     }
   };
@@ -715,7 +835,7 @@ function AtlasScene({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") {
-      if (activeNodeId) {
+      if (selection) {
         event.preventDefault();
         onSelect(null);
       }
@@ -734,19 +854,18 @@ function AtlasScene({
     }
   };
 
-  const selectAsset = useCallback(
-    (id: string) => {
-      if (!permittedAsset(id)) return;
-      if (id === activeNodeId) {
+  const selectTarget = useCallback(
+    (next: Exclude<LandscapeSelection, null>) => {
+      if (next.kind === "asset" && !permittedAsset(next.id)) return;
+      if (next.kind === "edge" && !permittedEdge(next.id)) return;
+      if (selection?.kind === next.kind && selection.id === next.id) {
         onSelect(null);
-      } else {
-        if (activeNodeId) {
-          setInspectTrail(prev => [...prev, activeNodeId]);
-        }
-        onSelect(id);
+        return;
       }
+      if (selection) setInspectTrail(prev => [...prev, selection]);
+      onSelect(next);
     },
-    [activeNodeId, onSelect, permittedAsset],
+    [selection, onSelect, permittedAsset, permittedEdge],
   );
 
   // Unified click handler: overlay labels first, then spatial GPU/CPU hit-test on canvas
@@ -766,59 +885,44 @@ function AtlasScene({
     const assetLabelTarget = target.closest<Element>("[data-asset-id]");
     if (assetLabelTarget) {
       const id = assetLabelTarget.getAttribute("data-asset-id");
-      if (id) selectAsset(id);
+      if (id) selectTarget({ kind: "asset", id });
       return;
     }
 
     const hit = engineRef.current?.hitTest(event.clientX, event.clientY) ?? null;
     if (hit?.kind === "asset") {
-      selectAsset(hit.id);
+      selectTarget({ kind: "asset", id: hit.id });
       return;
     }
-    if (activeNodeId) {
+    if (hit?.kind === "edge") {
+      selectTarget({ kind: "edge", id: hit.id });
+      return;
+    }
+    if (selection) {
       onSelect(null);
     }
   };
 
-  const { rootRegions, bridgeCallout } = useMemo(() => {
-    const roots = layout.regions.filter(r => r.depth === 0);
-    const bridgeId = layout.bridgeId;
-    const bridgePos = bridgeId ? layout.points.get(bridgeId) : undefined;
-    const bridgeAsset = bridgeId ? assetById.get(bridgeId) : undefined;
-    const bridgeGlyph = bridgeId ? layout.glyphs.get(bridgeId) : undefined;
-    let callout: {
-      asset: Asset;
-      x: number;
-      y: number;
-      crossCount: number;
-      crossTotal: number;
-      flipRight: boolean;
-    } | null = null;
-
-    if (bridgeId && bridgePos && bridgeAsset && bridgeGlyph && layout.crossEdgeIds.size > 0 && permittedAsset(bridgeId)) {
-      callout = {
-        asset: bridgeAsset,
-        x: bridgePos.x,
-        y: bridgePos.y,
-        crossCount: bridgeGlyph.crossCount,
-        crossTotal: layout.crossEdgeIds.size,
-        flipRight: bridgePos.x < ATLAS_WIDTH * 0.3,
-      };
-    }
-
-    return { rootRegions: roots, bridgeCallout: callout };
-  }, [layout, assetById, permittedAsset]);
+  const screenScale = stageSize.width > 0 && stageSize.height > 0
+    ? Math.min(stageSize.width / ATLAS_WIDTH, stageSize.height / ATLAS_HEIGHT) * zoom
+    : 0;
+  const labeledRegions = useMemo(() => {
+    return layout.regions.filter(region => {
+      if (region.depth === 0) return true;
+      const extent = regionExtent(region);
+      return Math.min(extent.width, extent.height) * screenScale >= 88;
+    });
+  }, [layout.regions, screenScale]);
 
   const hoverLabel = useMemo(() => {
     if (!hoveredNodeId || isDragging || !permittedAsset(hoveredNodeId)) return null;
     if (selectionLabelIds.has(hoveredNodeId)) return null;
-    if (!pinnedNeighborhood && bridgeCallout?.asset.id === hoveredNodeId) return null;
     const asset = assetById.get(hoveredNodeId);
     const point = layout.points.get(hoveredNodeId);
     const glyph = layout.glyphs.get(hoveredNodeId);
     if (!asset || !point || !glyph) return null;
 
-    const occupied: Box[] = rootRegions.map(region => {
+    const occupied: Box[] = labeledRegions.map(region => {
       const text = region.id === null ? copy.uncategorized : region.name;
       const w = Math.max(40, text.length * 16 + 24);
       return {
@@ -828,12 +932,6 @@ function AtlasScene({
         bottom: region.label.y + 8,
       };
     });
-    if (bridgeCallout) {
-      const span = bridgeCallout.flipRight
-        ? { left: bridgeCallout.x + 28, right: bridgeCallout.x + 220 }
-        : { left: bridgeCallout.x - 220, right: bridgeCallout.x - 28 };
-      occupied.push({ ...span, top: bridgeCallout.y - 84, bottom: bridgeCallout.y - 12 });
-    }
     for (const lbl of selectionLabels) occupied.push(lbl.box);
     const obstacles: Box[] = [];
     for (const other of assets) {
@@ -858,11 +956,9 @@ function AtlasScene({
     isDragging,
     permittedAsset,
     selectionLabelIds,
-    pinnedNeighborhood,
-    bridgeCallout,
     assetById,
     layout,
-    rootRegions,
+    labeledRegions,
     selectionLabels,
     assets,
     palettes,
@@ -890,15 +986,20 @@ function AtlasScene({
 
   const activeAsset = activeNodeId ? assetById.get(activeNodeId) ?? null : null;
   const activeAssetChain = activeAsset ? domainPathOf(activeAsset.domainId) : [];
-  let assetRelationSummary: string | null = null;
-  if (activeAsset) {
-    const glyph = layout.glyphs.get(activeAsset.id)!;
-    assetRelationSummary = glyph.crossCount > 0
-      ? copy.crossRelationSummary
-          .replace("{{total}}", String(glyph.degree))
-          .replace("{{cross}}", String(glyph.crossCount))
-      : copy.relationSummary.replace("{{total}}", String(glyph.degree));
-  }
+  const assetRelationSummary = activeAsset
+    ? copy.relationSummary.replace("{{total}}", String(layout.glyphs.get(activeAsset.id)?.degree ?? 0))
+    : null;
+  const relationGroups = activeAsset
+    ? assetRelationGroups(activeAsset, { outboundOf, inboundOf })
+        .map(group => ({
+          ...group,
+          edges: group.edges.filter(edge => permittedEdge(edge.id) && permittedAsset(group.otherId(edge))),
+        }))
+        .filter(group => group.edges.length > 0)
+    : [];
+  const hoveredEdge = hoveredEdgeId ? edges.find(edge => edge.id === hoveredEdgeId) ?? null : null;
+  const hoveredEdgeSource = hoveredEdge ? assetById.get(hoveredEdge.source) : null;
+  const hoveredEdgeTarget = hoveredEdge ? assetById.get(hoveredEdge.target) : null;
 
   return (
     <div
@@ -925,6 +1026,7 @@ function AtlasScene({
         onKeyDown={handleKeyDown}
         onPointerLeave={() => {
           setHoveredNodeId(null);
+          setHoveredEdgeId(null);
           setHoveredDomainId(null);
         }}
       >
@@ -949,15 +1051,17 @@ function AtlasScene({
             aria-hidden={false}
           >
             <g className={styles.overviewDetail}>
-              {rootRegions.map((region: AtlasRegion) => {
+              {labeledRegions.map((region: AtlasRegion) => {
                 const key = region.id ?? "__uncategorized__";
                 const palette = palettes.get(region.rootId) ?? palettes.get(null)!;
                 const label = region.id === null ? copy.uncategorized : region.name;
+                const child = region.depth > 0;
                 return (
                   <g
                     key={key}
                     className={styles.domainLabelTarget}
                     data-domain-label={key}
+                    data-depth={region.depth}
                     role="button"
                     tabIndex={0}
                     aria-label={label}
@@ -975,11 +1079,11 @@ function AtlasScene({
                       y={0}
                       textAnchor="middle"
                       fontFamily="var(--mantine-font-family)"
-                      fontSize={22}
-                      fontWeight={600}
+                      fontSize={child ? 15 : 22}
+                      fontWeight={child ? 500 : 600}
                       fill={palette.ink}
                       stroke="var(--atlas-ground)"
-                      strokeWidth={4}
+                      strokeWidth={child ? 3.2 : 4}
                       paintOrder="stroke"
                       strokeLinejoin="round"
                     >
@@ -988,52 +1092,6 @@ function AtlasScene({
                   </g>
                 );
               })}
-
-              {bridgeCallout && (
-                <g
-                  className={styles.domainLabelTarget}
-                  data-asset-id={bridgeCallout.asset.id}
-                  transform={`translate(${bridgeCallout.x.toFixed(2)} ${bridgeCallout.y.toFixed(2)})`}
-                >
-                  <path
-                    d={bridgeCallout.flipRight ? "M12,-20l14,-34h16" : "M-12,-20l-14,-34h-16"}
-                    stroke="var(--atlas-active)"
-                    fill="none"
-                    strokeWidth={1.1}
-                  />
-                    <text
-                      x={bridgeCallout.flipRight ? 46 : -46}
-                      y={-52}
-                      textAnchor={bridgeCallout.flipRight ? "start" : "end"}
-                      fontFamily="var(--mantine-font-family)"
-                      fontSize={20}
-                      fontWeight={600}
-                      fill="var(--atlas-ink)"
-                      stroke="var(--atlas-ground)"
-                      strokeWidth={3.8}
-                      paintOrder="stroke"
-                      strokeLinejoin="round"
-                    >
-                      {bridgeCallout.asset.name}
-                    </text>
-                    <text
-                      x={bridgeCallout.flipRight ? 46 : -46}
-                      y={-28}
-                      textAnchor={bridgeCallout.flipRight ? "start" : "end"}
-                      fontFamily="var(--mantine-font-family)"
-                      fontSize={15}
-                      fontWeight={500}
-                      style={{ fontVariantNumeric: "tabular-nums" }}
-                      fill="var(--atlas-active)"
-                      stroke="var(--atlas-ground)"
-                      strokeWidth={3.2}
-                      paintOrder="stroke"
-                      strokeLinejoin="round"
-                    >
-                    {`${bridgeCallout.crossCount} / ${bridgeCallout.crossTotal} ${copy.crossDomainBridgeUnit}`}
-                  </text>
-                </g>
-              )}
             </g>
 
             {selectionLabels.map(lbl => (
@@ -1100,7 +1158,7 @@ function AtlasScene({
             )}
             <div className={styles.inspectTitleWrap}>
               <p className={styles.inspectKind}>
-                {`${copy.kind[activeAsset.kind]} · ${activeAssetChain[0]?.name ?? copy.uncategorized}`}
+                {`${copy.kind[activeAsset.kind]} · ${copy.status[activeAsset.status]} · ${activeAssetChain[0]?.name ?? copy.uncategorized}`}
               </p>
               <h2 ref={inspectNameRef} className={styles.inspectName} tabIndex={-1}>
                 {activeAsset.name}
@@ -1150,6 +1208,53 @@ function AtlasScene({
             <p className={styles.inspectDesc}>{activeAsset.description}</p>
           )}
 
+          <div className={styles.metricStrip}>
+            {activeAsset.kind === "entity" ? (
+              <>
+                <span><em>{copy.calls7d}</em><strong>{activeAsset.calls7d.toLocaleString()}</strong></span>
+                <span>
+                  <em>{copy.rowEstimate}</em>
+                  <strong>{activeAsset.rowEstimate == null ? copy.noRowEstimate : activeAsset.rowEstimate.toLocaleString()}</strong>
+                </span>
+              </>
+            ) : (
+              <>
+                <span><em>{copy.runs7d}</em><strong>{activeAsset.runs7d.toLocaleString()}</strong></span>
+                <span><em>{copy.rowsWritten7d}</em><strong>{activeAsset.rowsWritten7d.toLocaleString()}</strong></span>
+              </>
+            )}
+          </div>
+
+          {relationGroups.length === 0 ? (
+            <p className={styles.inspectSummary}>{copy.noRelations}</p>
+          ) : relationGroups.map(group => (
+            <section key={group.title} className={styles.relationGroup}>
+              <h3>{copy[group.title]}</h3>
+              <ul>
+                {group.edges.map(edge => {
+                  const other = assetById.get(group.otherId(edge));
+                  if (!other) return null;
+                  return (
+                    <li key={edge.id}>
+                      <button
+                        type="button"
+                        onClick={() => selectTarget({ kind: "asset", id: other.id })}
+                      >
+                        <span>{other.name}</span>
+                        <em>{copy.edgeKind[edge.kind]}</em>
+                      </button>
+                      {edge.kind === "reference" && edge.attributes.length > 0 && (
+                        <p className={styles.fieldTags}>
+                          {`${copy.referenceFields}: ${edge.attributes.join(", ")}`}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+
           <ConsoleLink
             className={styles.inspectOpenAsset}
             href={
@@ -1162,10 +1267,56 @@ function AtlasScene({
             <ArrowRightIcon size={13} aria-hidden />
           </ConsoleLink>
         </aside>
+      ) : activeEdge ? (
+        <aside
+          className={`${styles.readout} ${panelAtLeft ? styles.atLeft : ""}`}
+          aria-label={`${assetById.get(activeEdge.source)?.name ?? activeEdge.source} ${copy.edgeKind[activeEdge.kind]} ${assetById.get(activeEdge.target)?.name ?? activeEdge.target}`}
+        >
+          <header className={styles.inspectHead}>
+            {inspectTrail.length > 0 && (
+              <button
+                type="button"
+                className={styles.inspectIconBtn}
+                aria-label={copy.previousNode}
+                title={copy.previousNode}
+                onClick={navigateInspectBack}
+              >
+                <NavCollapseIcon size={16} aria-hidden />
+              </button>
+            )}
+            <div className={styles.inspectTitleWrap}>
+              <p className={styles.inspectKind}>{copy.edgeKind[activeEdge.kind]}</p>
+              <h2 ref={inspectNameRef} className={styles.inspectName} tabIndex={-1}>
+                {`${assetById.get(activeEdge.source)?.name ?? activeEdge.source} → ${assetById.get(activeEdge.target)?.name ?? activeEdge.target}`}
+              </h2>
+            </div>
+            <button
+              type="button"
+              className={styles.inspectIconBtn}
+              aria-label={copy.closeInspector}
+              title={copy.closeInspector}
+              onClick={() => onSelect(null)}
+            >
+              <CloseIcon size={16} aria-hidden />
+            </button>
+          </header>
+          {activeEdge.kind === "reference" && activeEdge.attributes.length > 0 && (
+            <p className={styles.fieldTags}>
+              {`${copy.referenceFields}: ${activeEdge.attributes.join(", ")}`}
+            </p>
+          )}
+          <div className={styles.edgeActions}>
+            <button type="button" onClick={() => selectTarget({ kind: "asset", id: activeEdge.source })}>
+              {`${copy.focusSource}: ${assetById.get(activeEdge.source)?.name ?? activeEdge.source}`}
+            </button>
+            <button type="button" onClick={() => selectTarget({ kind: "asset", id: activeEdge.target })}>
+              {`${copy.focusTarget}: ${assetById.get(activeEdge.target)?.name ?? activeEdge.target}`}
+            </button>
+          </div>
+        </aside>
       ) : null}
 
-      {/* Cursor Tooltip */}
-      {(hoveredAsset || hoveredDomain) && tipPos && !isDragging && (
+      {(hoveredAsset || hoveredEdge || hoveredDomain) && tipPos && !isDragging && (
         <div
           className={styles.tip}
           role="tooltip"
@@ -1177,16 +1328,22 @@ function AtlasScene({
           <strong>
             {hoveredAsset
               ? hoveredAsset.name
-              : hoveredDomain?.id === null
-                ? copy.uncategorized
-                : hoveredDomain?.name}
+              : hoveredEdge
+                ? `${hoveredEdgeSource?.name ?? hoveredEdge.source} → ${hoveredEdgeTarget?.name ?? hoveredEdge.target}`
+                : hoveredDomain?.id === null
+                  ? copy.uncategorized
+                  : hoveredDomain?.name}
           </strong>
           <span>
             {hoveredAsset
-              ? `${copy.kind[hoveredAsset.kind]} · ${layout.glyphs.get(hoveredAsset.id)?.degree ?? 0}`
-              : hoveredDomain
-                ? copy.layerLabel.replace("{{depth}}", String(hoveredDomain.depth + 1))
-                : ""}
+              ? `${copy.kind[hoveredAsset.kind]} · ${copy.status[hoveredAsset.status]} · ${activityFact(hoveredAsset, copy, lens, layout.glyphs.get(hoveredAsset.id)?.degree ?? 0)}`
+              : hoveredEdge
+                ? hoveredEdge.kind === "reference" && hoveredEdge.attributes.length > 0
+                  ? `${copy.edgeKind[hoveredEdge.kind]} · ${hoveredEdge.attributes.join(", ")}`
+                  : copy.edgeKind[hoveredEdge.kind]
+                : hoveredDomain
+                  ? copy.layerLabel.replace("{{depth}}", String(hoveredDomain.depth + 1))
+                  : ""}
           </span>
           {(tipDomainChain.length > 0 || hoveredDomain?.id === null) && (
             <p className={styles.tipDomain}>
@@ -1214,12 +1371,36 @@ function AtlasScene({
             </svg>
             {copy.kind.channel}
           </span>
-          <span className={`${styles.legendItem} ${styles.legendItemCross}`}>
-            <svg className={styles.legendIcon} width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
-              <path d="M1 8q9-9 18-2" fill="none" stroke="var(--atlas-active)" strokeWidth="1.5" />
-            </svg>
-            {copy.crossDomainRelation}
-          </span>
+          {(["write", "read", "reference", "call"] as const).map(kind => (
+            <span key={kind} className={styles.legendItem}>
+              <svg className={styles.legendIcon} width="20" height="10" viewBox="0 0 20 10" aria-hidden="true">
+                <path
+                  d="M1 8q9-9 18-2"
+                  fill="none"
+                  stroke={edgeKindColor(kind, scheme)}
+                  strokeWidth="1.5"
+                  strokeDasharray={edgeKindDashed(kind) ? "3 2" : undefined}
+                />
+              </svg>
+              {copy.edgeKind[kind]}
+            </span>
+          ))}
+          {lens !== "lineage" && (
+            <>
+              <span className={styles.legendItem}>
+                <svg className={styles.legendIcon} width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--atlas-active)" strokeWidth="1.4" />
+                </svg>
+                {copy.legendHot}
+              </span>
+              <span className={`${styles.legendItem} ${styles.legendCold}`}>
+                <svg className={styles.legendIcon} width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                  <circle cx="7" cy="7" r="4" fill="var(--atlas-symbol)" opacity="0.35" />
+                </svg>
+                {copy.legendCold}
+              </span>
+            </>
+          )}
           <span className={styles.legendItem}>
             <svg className={styles.legendIcon} width="20" height="12" viewBox="0 0 20 12" aria-hidden="true">
               <ellipse cx="10" cy="6" rx="8.5" ry="4.8" fill="var(--atlas-curve)" fillOpacity="0.1" stroke="var(--atlas-curve)" strokeWidth="0.9" />
@@ -1260,7 +1441,7 @@ function AtlasScene({
             className={styles.zoomBtn}
             aria-label={copy.fitView}
             title={copy.fitView}
-            disabled={Math.abs(zoom - 1) < 0.001 && !activeNodeId}
+            disabled={Math.abs(zoom - 1) < 0.001 && !selection}
             onClick={resetToFit}
           >
             <FitViewIcon size={14} aria-hidden />

@@ -179,6 +179,11 @@ class LandscapeAssetOut(BaseModel):
     description: str | None
     kind: Literal["entity", "channel"]
     domain_id: str | None
+    status: Literal["serving", "not_serving", "active", "inactive", "draft"]
+    calls_7d: int = 0
+    row_estimate: int | None = None
+    runs_7d: int = 0
+    rows_written_7d: int = 0
 
 
 class LandscapeEdgeOut(BaseModel):

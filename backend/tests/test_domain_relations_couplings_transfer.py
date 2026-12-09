@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +15,7 @@ from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
 from backend.admin.user_store import get_user_store
+from backend.channel.stats_store import RunFact, get_stats_store
 from backend.channel.store import (
     ChannelRecord,
     ChannelVersionRecord,
@@ -36,6 +37,9 @@ from backend.domains.ids import new_domain_id
 from backend.domains.records import DomainRecord
 from backend.domains.service import transfer_domain
 from backend.domains.store import SqlDomainStore, get_domain_store, reset_domain_store
+from backend.entity.access.records import OUTCOME_OK, AccessLogRecord
+from backend.entity.access.store import get_access_store
+from backend.entity.monitoring.volume import VolumeSnapshotRecord, get_volume_store
 from backend.entity.records import (
     AttributeRecord,
     BusinessEntityRecord,
@@ -274,6 +278,170 @@ def test_landscape_contains_uncategorized_assets_and_effective_edges(
         (caller["id"], callee["id"], "call"): [],
         (callee["id"], source["id"], "write"): [],
     }
+    by_id = {item["id"]: item for item in data["assets"]}
+    assert by_id[isolated["id"]]["status"] == "not_serving"
+    assert by_id[caller["id"]]["status"] == "inactive"
+    assert by_id[callee["id"]]["status"] == "draft"
+    assert by_id[standalone["id"]]["status"] == "draft"
+    assert by_id[isolated["id"]]["calls_7d"] == 0
+    assert by_id[isolated["id"]]["row_estimate"] is None
+    assert by_id[caller["id"]]["runs_7d"] == 0
+    assert by_id[caller["id"]]["rows_written_7d"] == 0
+
+
+def test_landscape_reports_readiness_heat_and_volume(client: TestClient) -> None:
+    hot = _create_entity(client, table_name="hot_rows", name="Hot")
+    stale = _create_entity(client, table_name="stale_rows", name="Stale")
+    active = _create_channel(client, name="Active writer")
+    draft = _create_channel(client, name="Draft writer")
+    entities = get_entity_store()
+    current = entities.current_version(hot["id"])
+    assert current is not None
+    entities.create_version(
+        replace(
+            current,
+            id="entv_hot_serving",
+            version=current.version + 1,
+            publish_status="published",
+        )
+    )
+    channels = get_channel_store()
+    record = channels.get(active["id"])
+    assert record is not None
+    record.active = True
+    record.published_version_number = 1
+    channels.save(record)
+
+    now = utc_now()
+    get_volume_store().upsert_many(
+        [
+            VolumeSnapshotRecord(
+                day=now.date() - timedelta(days=2),
+                entity_id=hot["id"],
+                row_estimate=40,
+            ),
+            VolumeSnapshotRecord(
+                day=now.date(),
+                entity_id=hot["id"],
+                row_estimate=1250,
+            ),
+            VolumeSnapshotRecord(
+                day=now.date() - timedelta(days=40),
+                entity_id=stale["id"],
+                row_estimate=9,
+            ),
+        ]
+    )
+    access = get_access_store()
+    for index, age in enumerate((timedelta(hours=1), timedelta(days=2), timedelta(days=9))):
+        access.append_log(
+            AccessLogRecord(
+                id=f"log_landscape_{index}",
+                created_at=now - age,
+                user_id="usr_test",
+                pat_id=None,
+                request_id=None,
+                entity_id=hot["id"],
+                verb="query",
+                effective_grant_ids=[],
+                narrowing=None,
+                view_name=None,
+                policy_revision=1,
+                row_count=1,
+                outcome_code=OUTCOME_OK,
+                preview_subject_user_id=None,
+            )
+        )
+    stats = get_stats_store()
+    stats.add_fact(
+        RunFact(
+            job_id="job_landscape_ok",
+            channel_id=active["id"],
+            finished_at=now - timedelta(hours=3),
+            trigger_kind="subchannel",
+            status="succeeded",
+            outcome="completed",
+            duration_ms=20,
+            error_code=None,
+            failed_node_id=None,
+            rows_inserted=4,
+            rows_updated=1,
+            rows_deleted=2,
+            rows_unchanged=8,
+            target="published",
+        )
+    )
+    stats.add_fact(
+        RunFact(
+            job_id="job_landscape_failed",
+            channel_id=active["id"],
+            finished_at=now - timedelta(days=1),
+            trigger_kind="error",
+            status="failed",
+            outcome=None,
+            duration_ms=20,
+            error_code="CHANNEL_RUN_FAILED",
+            failed_node_id=None,
+            rows_inserted=0,
+            rows_updated=0,
+            rows_deleted=0,
+            rows_unchanged=0,
+            target="published",
+        )
+    )
+    stats.add_fact(
+        RunFact(
+            job_id="job_landscape_draft",
+            channel_id=active["id"],
+            finished_at=now - timedelta(hours=1),
+            trigger_kind="manual",
+            status="succeeded",
+            outcome="completed",
+            duration_ms=20,
+            error_code=None,
+            failed_node_id=None,
+            rows_inserted=100,
+            rows_updated=0,
+            rows_deleted=0,
+            rows_unchanged=0,
+            target="draft",
+        )
+    )
+    stats.add_fact(
+        RunFact(
+            job_id="job_landscape_old",
+            channel_id=active["id"],
+            finished_at=now - timedelta(days=10),
+            trigger_kind="manual",
+            status="succeeded",
+            outcome="completed",
+            duration_ms=20,
+            error_code=None,
+            failed_node_id=None,
+            rows_inserted=500,
+            rows_updated=0,
+            rows_deleted=0,
+            rows_unchanged=0,
+            target="published",
+        )
+    )
+
+    data = client.get("/domains/landscape").json()
+    by_id = {item["id"]: item for item in data["assets"]}
+    assert by_id[hot["id"]]["status"] == "serving"
+    assert by_id[hot["id"]]["calls_7d"] == 2
+    assert by_id[hot["id"]]["row_estimate"] == 1250
+    assert by_id[hot["id"]]["runs_7d"] == 0
+    assert by_id[stale["id"]]["status"] == "not_serving"
+    assert by_id[stale["id"]]["calls_7d"] == 0
+    assert by_id[stale["id"]]["row_estimate"] is None
+    assert by_id[active["id"]]["status"] == "active"
+    assert by_id[active["id"]]["calls_7d"] == 0
+    assert by_id[active["id"]]["row_estimate"] is None
+    assert by_id[active["id"]]["runs_7d"] == 2
+    assert by_id[active["id"]]["rows_written_7d"] == 7
+    assert by_id[draft["id"]]["status"] == "draft"
+    assert by_id[draft["id"]]["runs_7d"] == 0
 
 
 def test_landscape_filters_hidden_objects_and_reference_attributes(
@@ -1507,6 +1675,13 @@ def test_sql_relations_couplings_transfer_and_slice04_readers_pg(
         assert {(asset["id"], asset["domain_id"]) for asset in assets} == {
             (e1.id, d_src.id), (e2.id, d_dst.id), (ch1.id, d_src.id), (ch2.id, d_dst.id)
         }
+        by_id = {asset["id"]: asset for asset in assets}
+        assert by_id[e1.id]["status"] == "serving"
+        assert by_id[e2.id]["status"] == "not_serving"
+        assert by_id[ch1.id]["status"] == "draft"
+        assert by_id[ch2.id]["status"] == "active"
+        assert by_id[e1.id]["row_estimate"] is None
+        assert by_id[ch2.id]["runs_7d"] == 0
         assert {(edge["source"], edge["target"], edge["kind"]) for edge in edges} == {
             (e2.id, e1.id, "reference"),
             (ch1.id, e2.id, "write"),

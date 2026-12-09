@@ -20,6 +20,15 @@
   max-inline-size: 23rem;
 }
 
+.lens {
+  flex: none;
+}
+
+.relationFilter {
+  flex: 0 1 11rem;
+  min-inline-size: 8.5rem;
+}
+
 .legend {
   color: var(--mantine-color-dimmed);
   font-size: var(--mantine-font-size-xs);

@@ -21,6 +21,7 @@ __all__ = [
     "DomainTreeNode",
     "DomainUsagePort",
     "LandscapeAsset",
+    "LandscapeAssetStatus",
     "LandscapeEdge",
     "LandscapeEdgeKind",
     "bind_domain_relations_port",
@@ -57,12 +58,22 @@ class DomainRelationsPayload(TypedDict):
     isolated_channel_count: int
 
 
+type LandscapeAssetStatus = Literal[
+    "serving", "not_serving", "active", "inactive", "draft"
+]
+
+
 class LandscapeAsset(TypedDict):
     id: str
     name: str
     description: str | None
     kind: Literal["entity", "channel"]
     domain_id: str | None
+    status: LandscapeAssetStatus
+    calls_7d: int
+    row_estimate: int | None
+    runs_7d: int
+    rows_written_7d: int
 
 
 type LandscapeEdgeKind = Literal["reference", "read", "write", "call"]

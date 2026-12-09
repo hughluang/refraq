@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime, timedelta
+from typing import Any, Literal
 
 from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
 from backend.channel.entity_refs import effective_call_refs, resolve
-from backend.channel.store import get_channel_store
+from backend.channel.stats_store import get_stats_store
+from backend.channel.store import ChannelSummary, get_channel_store
+from backend.core.time import utc_now
 from backend.domains.service import (
     DomainRelationsPayload,
     LandscapeAsset,
@@ -20,8 +22,10 @@ from backend.domains.service import (
     bind_domain_transfer_port,
     bind_domain_usage_port,
 )
+from backend.entity.access.store import get_access_store
 from backend.entity.heads import list_current_reference_attrs
 from backend.entity.lifecycle import entity_list_status, is_deprecated
+from backend.entity.monitoring.volume import get_volume_store
 from backend.entity.service import (
     _definition as _entity_definition,
     _sees_every_definition as _entity_sees_every_definition,
@@ -33,6 +37,28 @@ __all__ = ["bind_domain_ports"]
 
 _ALL_ENTITY_STATUSES = frozenset({"not_serving", "serving", "deprecated"})
 _PAGE_SIZE = 2000
+_LANDSCAPE_ACTIVITY_WINDOW = timedelta(days=7)
+_LANDSCAPE_VOLUME_WINDOW = timedelta(days=30)
+
+
+def _channel_landscape_status(
+    channel: ChannelSummary,
+) -> Literal["active", "inactive", "draft"]:
+    if channel.published_version_number is None:
+        return "draft"
+    return "active" if channel.active else "inactive"
+
+
+def _latest_row_estimates(entity_ids: list[str], *, now: datetime) -> dict[str, int]:
+    if not entity_ids:
+        return {}
+    since_day = (now - _LANDSCAPE_VOLUME_WINDOW).date()
+    latest: dict[str, tuple[date, int]] = {}
+    for snap in get_volume_store().list_for_entities(entity_ids, since_day=since_day):
+        current = latest.get(snap.entity_id)
+        if current is None or snap.day > current[0]:
+            latest[snap.entity_id] = (snap.day, int(snap.row_estimate))
+    return {entity_id: estimate for entity_id, (_day, estimate) in latest.items()}
 
 
 def _load_channels_by_domain(domain_ids: frozenset[str]) -> list[Any]:
@@ -593,6 +619,27 @@ class _DomainRelations:
         if entity_ids and not sees_every:
             visible_entity_ids = _visible_entity_ids(user, entity_ids)
         channel_ids = {channel.id for channel in channels}
+        now = utc_now()
+        since = now - _LANDSCAPE_ACTIVITY_WINDOW
+        visible_ids = sorted(visible_entity_ids)
+        serving_ids = (
+            set(get_entity_store().serving_head_ids(visible_entity_ids))
+            if visible_ids
+            else set()
+        )
+        calls_7d = (
+            get_access_store().count_calls_by_entity(visible_ids, since=since)
+            if visible_ids
+            else {}
+        )
+        row_estimates = _latest_row_estimates(visible_ids, now=now)
+        activity = (
+            get_stats_store().summarize_published_activity(
+                frozenset(channel_ids), since=since
+            )
+            if channel_ids
+            else {}
+        )
 
         assets: list[LandscapeAsset] = [
             {
@@ -601,6 +648,11 @@ class _DomainRelations:
                 "description": entity.description,
                 "kind": "entity",
                 "domain_id": entity.domain_id,
+                "status": "serving" if entity.id in serving_ids else "not_serving",
+                "calls_7d": calls_7d.get(entity.id, 0),
+                "row_estimate": row_estimates.get(entity.id),
+                "runs_7d": 0,
+                "rows_written_7d": 0,
             }
             for entity in entities
             if entity.id in visible_entity_ids
@@ -612,6 +664,11 @@ class _DomainRelations:
                 "description": channel.description,
                 "kind": "channel",
                 "domain_id": channel.domain_id,
+                "status": _channel_landscape_status(channel),
+                "calls_7d": 0,
+                "row_estimate": None,
+                "runs_7d": activity.get(channel.id, (0, 0))[0],
+                "rows_written_7d": activity.get(channel.id, (0, 0))[1],
             }
             for channel in channels
         )

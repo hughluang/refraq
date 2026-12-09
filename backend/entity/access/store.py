@@ -148,6 +148,10 @@ class AccessStore(Protocol):
         self, entity_ids: Sequence[str], since: datetime
     ) -> LogAggregateFacts: ...
 
+    def count_calls_by_entity(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> dict[str, int]: ...
+
     def list_logs(
         self,
         *,
@@ -521,6 +525,19 @@ class MemoryAccessStore:
             sql_digests=sql_digests,
             hourly=hourly,
         )
+
+    def count_calls_by_entity(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> dict[str, int]:
+        wanted = set(entity_ids)
+        if not wanted:
+            return {}
+        counts: dict[str, int] = {}
+        with self._lock:
+            for item in self._logs:
+                if item.entity_id in wanted and item.created_at >= since:
+                    counts[item.entity_id] = counts.get(item.entity_id, 0) + 1
+        return counts
 
     def list_logs(
         self,
@@ -1175,6 +1192,29 @@ class SqlAccessStore:
                 sql_digests=sql_digests,
                 hourly=hourly,
             )
+
+        return self._run(read)
+
+    def count_calls_by_entity(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> dict[str, int]:
+        wanted = list(dict.fromkeys(entity_ids))
+        if not wanted:
+            return {}
+
+        def read(session: Session) -> dict[str, int]:
+            rows = session.execute(
+                select(
+                    EntityAccessLogRow.entity_id,
+                    func.count().label("cnt"),
+                )
+                .where(
+                    EntityAccessLogRow.entity_id.in_(wanted),
+                    EntityAccessLogRow.created_at >= since,
+                )
+                .group_by(EntityAccessLogRow.entity_id)
+            ).all()
+            return {str(row.entity_id): int(row.cnt) for row in rows}
 
         return self._run(read)
 

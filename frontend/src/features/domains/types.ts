@@ -48,6 +48,11 @@ export type DomainLandscapeResponse = {
     description: string | null;
     kind: "entity" | "channel";
     domain_id: string | null;
+    status: "serving" | "not_serving" | "active" | "inactive" | "draft";
+    calls_7d: number;
+    row_estimate: number | null;
+    runs_7d: number;
+    rows_written_7d: number;
   }[];
   edges: {
     source: string;

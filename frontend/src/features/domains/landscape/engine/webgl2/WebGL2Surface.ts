@@ -250,7 +250,7 @@ class WebGL2Surface implements GpuSurface {
     const gl = this.gl;
     gl.bindVertexArray(this.edgeVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeVbo);
-    const stride = 12 * 4;
+    const stride = 13 * 4;
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
     gl.enableVertexAttribArray(1);
@@ -265,6 +265,8 @@ class WebGL2Surface implements GpuSurface {
     gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 7 * 4);
     gl.enableVertexAttribArray(6);
     gl.vertexAttribPointer(6, 4, gl.FLOAT, false, stride, 8 * 4);
+    gl.enableVertexAttribArray(7);
+    gl.vertexAttribPointer(7, 1, gl.FLOAT, false, stride, 12 * 4);
     gl.bindVertexArray(null);
   }
 
@@ -362,9 +364,7 @@ class WebGL2Surface implements GpuSurface {
 
     // 2. Bezier edge ribbons
     this.edgeCount = scene.edges.length;
-    const edgeColors = scene.edges.map(item =>
-      item.isCross ? this.activeRgba : parseCssColor(item.stroke),
-    );
+    const edgeColors = scene.edges.map(item => parseCssColor(item.stroke));
     const edgeMesh = buildEdgeRibbonBuffer(scene.edges, edgeColors);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeVbo);
     gl.bufferData(gl.ARRAY_BUFFER, edgeMesh.floats, gl.STATIC_DRAW);
@@ -383,17 +383,15 @@ class WebGL2Surface implements GpuSurface {
       if (!pos || !glyph) continue;
       const rootId = scene.layout.assetRootDomain.get(asset.id) ?? null;
       const palette = scene.palettes.get(rootId) ?? scene.palettes.get(null)!;
-      const isBridge = asset.id === scene.layout.bridgeId;
-      const rgba = isBridge
-        ? this.activeRgba
-        : parseCssColor(palette.tones[Math.floor(variation(asset.id, "tint") * 5)]);
+      const rgba = parseCssColor(palette.tones[Math.floor(variation(asset.id, "tint") * 5)]);
+      const lens = scene.lensMetrics.get(asset.id);
 
       glyphData[gPtr++] = pos.x;
       glyphData[gPtr++] = pos.y;
       glyphData[gPtr++] = glyph.symbolRadius;
       glyphData[gPtr++] = asset.kind === "entity" ? 0 : 1;
-      glyphData[gPtr++] = glyph.crossCount > 0 ? 1 : 0;
-      glyphData[gPtr++] = isBridge ? 1 : 0;
+      glyphData[gPtr++] = lens?.metric ?? 0;
+      glyphData[gPtr++] = lens?.cold ? 1 : 0;
       glyphData[gPtr++] = rgba[0];
       glyphData[gPtr++] = rgba[1];
       glyphData[gPtr++] = rgba[2];

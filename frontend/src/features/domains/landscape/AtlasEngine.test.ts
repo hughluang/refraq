@@ -14,13 +14,13 @@ const sampleData: LandscapeData = {
     { id: "dom-ops", name: "Ops", parentId: null },
   ],
   assets: [
-    { id: "ent-order", name: "Order", description: null, kind: "entity", domainId: "dom-sales" },
-    { id: "ch-sync", name: "Order Sync", description: null, kind: "channel", domainId: "dom-ops" },
-    { id: "ent-invoice", name: "Invoice", description: null, kind: "entity", domainId: "dom-sales" },
+    { id: "ent-order", name: "Order", description: null, kind: "entity", domainId: "dom-sales", status: "serving", calls7d: 0, rowEstimate: null, runs7d: 0, rowsWritten7d: 0 },
+    { id: "ch-sync", name: "Order Sync", description: null, kind: "channel", domainId: "dom-ops", status: "active", calls7d: 0, rowEstimate: null, runs7d: 0, rowsWritten7d: 0 },
+    { id: "ent-invoice", name: "Invoice", description: null, kind: "entity", domainId: "dom-sales", status: "serving", calls7d: 0, rowEstimate: null, runs7d: 0, rowsWritten7d: 0 },
   ],
   edges: [
-    { id: '["ent-order","reference","ent-invoice"]', source: "ent-order", target: "ent-invoice", kind: "reference" },
-    { id: '["ch-sync","write","ent-order"]', source: "ch-sync", target: "ent-order", kind: "write" },
+    { id: '["ent-order","reference","ent-invoice"]', source: "ent-order", target: "ent-invoice", kind: "reference", attributes: ["InvoiceId"] },
+    { id: '["ch-sync","write","ent-order"]', source: "ch-sync", target: "ent-order", kind: "write", attributes: [] },
   ],
 };
 
@@ -34,6 +34,7 @@ function makeScene(reducedMotion = true): AtlasSceneInput {
     palettes,
     themeTokens: { ground: "#ffffff", active: "#228be6", rootWash: 0.085, domainWash: 0.065 },
     reducedMotion,
+    lensMetrics: new Map(),
   };
 }
 
@@ -108,5 +109,47 @@ describe("AtlasEngine", () => {
 
     engine.dispose();
     expect(surfaceMock.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("picks a cubic edge inside the screen tolerance and ignores hidden edges", () => {
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: ATLAS_WIDTH, height: ATLAS_HEIGHT, right: ATLAS_WIDTH, bottom: ATLAS_HEIGHT, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    const scene = makeScene(true);
+    const curve = {
+      edge: sampleData.edges[0],
+      p0: { x: 20, y: 20 },
+      c1: { x: 80, y: 20 },
+      c2: { x: 140, y: 20 },
+      p3: { x: 200, y: 20 },
+      bounds: { left: 20, right: 200, top: 20, bottom: 20 },
+      dashed: true,
+      stroke: "#4338ca",
+      baseAlpha: 0.42,
+    };
+    const nearestAsset = Math.min(...[...scene.layout.points.values()].map(point => Math.hypot(point.x - 110, point.y - 24)));
+    expect(nearestAsset).toBeGreaterThan(30);
+    scene.edges = [curve];
+
+    const engine = new AtlasEngine({ canvas });
+    engine.setViewport(ATLAS_WIDTH, ATLAS_HEIGHT, 1);
+    engine.setScene(scene);
+    expect(engine.hitTest(110, 24)).toEqual({ kind: "edge", id: curve.edge.id });
+
+    engine.setHighlight({
+      visibleAssetIds: null,
+      litAssetIds: null,
+      hoveredAssetId: null,
+      spotlightAssetId: null,
+      hoveredDomainKey: null,
+      currentDomainId: null,
+      ancestorDomainIds: new Set(),
+      visibleEdgeIds: new Set(),
+      primaryEdgeIds: null,
+      hasActiveNeighborhood: false,
+    });
+    expect(engine.hitTest(110, 24)?.kind).not.toBe("edge");
+    engine.dispose();
   });
 });
