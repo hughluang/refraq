@@ -129,11 +129,12 @@ layout(location = 2) in float a_side;
 layout(location = 3) in float a_t;
 layout(location = 4) in float a_edgeIdx;
 layout(location = 5) in float a_width;
-layout(location = 6) in vec4 a_color;
-layout(location = 7) in float a_dashed;
+layout(location = 6) in vec3 a_color;
+layout(location = 7) in float a_cross;
 
 uniform vec4 u_xform;
 uniform float u_scale;
+uniform vec4 u_groundColor;
 uniform sampler2D u_stateTex;
 
 out vec4 v_color;
@@ -141,7 +142,6 @@ out float v_side;
 out float v_t;
 out float v_primary;
 out float v_phase;
-out float v_dashed;
 
 void main() {
   int idx = int(a_edgeIdx + 0.5);
@@ -151,16 +151,22 @@ void main() {
   float isDimmed = st.b;
 
   float width = a_width;
-  float alpha = a_color.a;
-  vec3 rgb = a_color.rgb;
+  float alpha = 0.0;
+  vec3 rgb = a_color;
 
   if (visible < 0.5) {
     alpha = 0.025;
   } else if (isDimmed > 0.5) {
     alpha = 0.032;
   } else if (isPrimary > 0.5) {
-    width = 2.15;
-    alpha = 0.96;
+    width = 2.35;
+    alpha = 0.98;
+  } else if (a_cross > 0.5) {
+    rgb = mix(rgb, u_groundColor.rgb, 0.12);
+    alpha = 0.42;
+  } else {
+    rgb = mix(rgb, u_groundColor.rgb, 0.18);
+    alpha = 0.4;
   }
 
   float padAtlas = 0.9 / max(0.05, u_scale);
@@ -170,7 +176,6 @@ void main() {
   v_t = a_t;
   v_primary = isPrimary;
   v_phase = fract(a_edgeIdx * 0.37);
-  v_dashed = a_dashed;
   v_color = vec4(rgb, alpha);
 
   gl_Position = vec4(pos.x * u_xform.x + u_xform.z, pos.y * u_xform.y + u_xform.w, 0.0, 1.0);
@@ -189,7 +194,6 @@ in float v_side;
 in float v_t;
 in float v_primary;
 in float v_phase;
-in float v_dashed;
 
 out vec4 outColor;
 
@@ -197,19 +201,20 @@ void main() {
   float aa = max(0.02, fwidth(v_side));
   float mask = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, abs(v_side));
   vec3 rgb = v_color.rgb;
-  float a = v_color.a * mask;
-  if (v_dashed > 0.5) {
-    float cells = fract(v_t * 9.0);
-    a *= 1.0 - smoothstep(0.52, 0.64, cells);
-  }
+  float a = v_color.a;
 
+  // Focused primary edges stay solid. A long tail and sharp head travel
+  // toward increasing v_t, which is source -> target. The head is near-white
+  // so it stays readable on the single active-color stroke in both schemes.
   if (u_hasFlow > 0.5 && v_primary > 0.5) {
     float head = fract(v_t - u_time * 0.31 - v_phase);
-    float pulse = smoothstep(0.0, 0.08, head) * (1.0 - smoothstep(0.08, 0.24, head));
-    rgb = mix(rgb, u_activeColor.rgb, pulse * 0.85);
-    a = min(1.0, a + pulse * 0.35 * mask);
+    float pulse = smoothstep(0.0, 0.22, head) * (1.0 - smoothstep(0.22, 0.27, head));
+    vec3 headColor = mix(u_activeColor.rgb, vec3(1.0), 0.88);
+    rgb = mix(rgb, headColor, pulse);
+    a = mix(0.7, 1.0, pulse);
   }
 
+  a *= mask;
   if (a < 0.002) discard;
   outColor = vec4(rgb * a, a);
 }

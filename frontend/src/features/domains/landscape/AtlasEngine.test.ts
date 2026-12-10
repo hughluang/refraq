@@ -124,9 +124,8 @@ describe("AtlasEngine", () => {
       c2: { x: 140, y: 20 },
       p3: { x: 200, y: 20 },
       bounds: { left: 20, right: 200, top: 20, bottom: 20 },
-      dashed: true,
       stroke: "#4338ca",
-      baseAlpha: 0.42,
+      crossDomain: false,
     };
     const nearestAsset = Math.min(...[...scene.layout.points.values()].map(point => Math.hypot(point.x - 110, point.y - 24)));
     expect(nearestAsset).toBeGreaterThan(30);
@@ -151,5 +150,74 @@ describe("AtlasEngine", () => {
     });
     expect(engine.hitTest(110, 24)?.kind).not.toBe("edge");
     engine.dispose();
+  });
+
+  it("animates relation flow when primary edges are set", () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: ATLAS_WIDTH, height: ATLAS_HEIGHT, right: ATLAS_WIDTH, bottom: ATLAS_HEIGHT, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const surfaceMock: GpuSurface = {
+      isGpu: true,
+      setScene: vi.fn(),
+      setHighlight: vi.fn(),
+      resize: vi.fn(),
+      draw: vi.fn(),
+      dispose: vi.fn(),
+    };
+    const scene = makeScene(false);
+    const curve = {
+      edge: sampleData.edges[1],
+      p0: { x: 20, y: 40 },
+      c1: { x: 80, y: 40 },
+      c2: { x: 140, y: 40 },
+      p3: { x: 200, y: 40 },
+      bounds: { left: 20, right: 200, top: 40, bottom: 40 },
+      stroke: "#0f766e",
+      crossDomain: false,
+    };
+    scene.edges = [curve];
+
+    const engine = new AtlasEngine({ canvas, surfaceFactory: () => surfaceMock });
+    engine.setViewport(ATLAS_WIDTH, ATLAS_HEIGHT, 1);
+    engine.setScene(scene);
+
+    const flush = () => {
+      const pending = frames.splice(0);
+      for (const cb of pending) cb(performance.now());
+    };
+    flush();
+
+    const highlight = {
+      visibleAssetIds: null,
+      litAssetIds: null,
+      hoveredAssetId: null,
+      spotlightAssetId: null,
+      hoveredDomainKey: null,
+      currentDomainId: null,
+      ancestorDomainIds: new Set<string>(),
+      visibleEdgeIds: null,
+      primaryEdgeIds: new Set([curve.edge.id]),
+      hasActiveNeighborhood: true,
+    };
+
+    surfaceMock.draw.mockClear();
+    engine.setHighlight(highlight);
+    flush();
+    expect(surfaceMock.draw.mock.calls.at(-1)?.[2]).toBe(true);
+
+    surfaceMock.draw.mockClear();
+    engine.setHighlight({ ...highlight, primaryEdgeIds: null });
+    flush();
+    expect(surfaceMock.draw.mock.calls.at(-1)?.[2]).toBe(false);
+
+    engine.dispose();
+    vi.unstubAllGlobals();
   });
 });

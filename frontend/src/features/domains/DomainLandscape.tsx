@@ -168,12 +168,6 @@ function DomainLandscapeView({
       entity: t("domains.landscape.kindEntity"),
       channel: t("domains.landscape.kindChannel"),
     },
-    edgeKind: {
-      write: t("domains.landscape.kindWrite"),
-      read: t("domains.landscape.kindRead"),
-      reference: t("domains.landscape.kindReference"),
-      call: t("domains.landscape.kindCall"),
-    },
     status: {
       serving: t("domains.landscape.statusServing"),
       not_serving: t("domains.landscape.statusNotServing"),
@@ -205,6 +199,8 @@ function DomainLandscapeView({
     },
     legendHot: t("domains.landscape.legendHot"),
     legendCold: t("domains.landscape.legendCold"),
+    legendIntra: t("domains.landscape.legendIntra"),
+    legendCross: t("domains.landscape.legendCross"),
     mapHint: t("domains.landscape.mapHint"),
     layerLabel: t("domains.landscape.layerLabel"),
     openDomain: t("domains.landscape.openDomain"),
@@ -212,15 +208,6 @@ function DomainLandscapeView({
     previousNode: t("domains.landscape.previousNode"),
     closeInspector: t("domains.landscape.closeInspector"),
     relationSummary: t("domains.landscape.relationSummary"),
-    writers: t("domains.landscape.writers"),
-    readers: t("domains.landscape.readers"),
-    outboundReferences: t("domains.landscape.outboundReferences"),
-    channelInputs: t("domains.landscape.channelInputs"),
-    channelOutputs: t("domains.landscape.channelOutputs"),
-    noRelations: t("domains.landscape.noRelations"),
-    referenceFields: t("domains.landscape.referenceFields"),
-    focusSource: t("domains.landscape.focusSource"),
-    focusTarget: t("domains.landscape.focusTarget"),
     calls7d: t("domains.landscape.calls7d"),
     rowEstimate: t("domains.landscape.rowEstimate"),
     noRowEstimate: t("domains.landscape.noRowEstimate"),
@@ -298,10 +285,7 @@ function DomainLandscapeView({
     const nextVisibility = visibleLandscape(assets, edges, next);
     setSelection((current) => {
       if (!current) return current;
-      if (current.kind === "asset" && nextVisibility.assetIds && !nextVisibility.assetIds.has(current.id)) {
-        return null;
-      }
-      if (current.kind === "edge" && nextVisibility.edgeIds && !nextVisibility.edgeIds.has(current.id)) {
+      if (nextVisibility.assetIds && !nextVisibility.assetIds.has(current.id)) {
         return null;
       }
       return current;

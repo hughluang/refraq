@@ -6,7 +6,8 @@ import type { ReactNode } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { ATLAS_HEIGHT, ATLAS_WIDTH, layoutAtlas } from "./atlasLayout";
-import { LandscapeMap } from "./LandscapeMap";
+import { buildEdgeCurveData, LandscapeMap } from "./LandscapeMap";
+import { relationLanes } from "./relationLanes";
 import type { LandscapeCopy, LandscapeData, LandscapeSelection } from "./types";
 
 vi.mock("./useLandscapeLayout", () => ({
@@ -58,7 +59,6 @@ const copy: LandscapeCopy = {
   fitView: "Fit view",
   controls: "Graph controls",
   kind: { entity: "Business Entity", channel: "Data Channel" },
-  edgeKind: { write: "Write", read: "Read", reference: "Reference", call: "Call" },
   status: {
     serving: "Serving",
     not_serving: "Not serving",
@@ -86,6 +86,8 @@ const copy: LandscapeCopy = {
   },
   legendHot: "Hot",
   legendCold: "Cold",
+  legendIntra: "In domain",
+  legendCross: "Cross domain",
   mapHint: "Click to inspect",
   layerLabel: "Level {{depth}} domain",
   openDomain: "Business domain",
@@ -93,15 +95,6 @@ const copy: LandscapeCopy = {
   previousNode: "Back to previous node",
   closeInspector: "Close inspector",
   relationSummary: "{{total}} relations",
-  writers: "Writers",
-  readers: "Readers and inbound references",
-  outboundReferences: "Outbound references",
-  channelInputs: "Read inputs and called channels",
-  channelOutputs: "Written entities and callers",
-  noRelations: "No direct relations",
-  referenceFields: "Reference fields",
-  focusSource: "Focus source",
-  focusTarget: "Focus target",
   calls7d: "Calls, 7d",
   rowEstimate: "Estimated rows",
   noRowEstimate: "No snapshot",
@@ -124,8 +117,6 @@ const sampleData: LandscapeData = {
     { id: '["ch-sync","write","ent-order"]', source: "ch-sync", target: "ent-order", kind: "write", attributes: [] },
   ],
 };
-
-const referenceEdge = sampleData.edges[0];
 
 function wrap(ui: ReactNode) {
   return <MantineProvider>{ui}</MantineProvider>;
@@ -172,9 +163,9 @@ describe("LandscapeMap GPU Atlas", () => {
     fireEvent.pointerLeave(canvas.parentElement!);
     expect(container.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
 
-    // Click root domain title in overlay to open domain
+    // Clicking root domain title in overlay does not navigate into domain
     fireEvent.click(container.querySelector("[data-domain-label='dom-sales']")!);
-    expect(onOpenDomain).toHaveBeenCalledWith("dom-sales");
+    expect(onOpenDomain).not.toHaveBeenCalled();
 
     // Click Order asset node on canvas
     const orderPt = expectedLayout.points.get("ent-order")!;
@@ -201,7 +192,8 @@ describe("LandscapeMap GPU Atlas", () => {
     const inspector = screen.getByRole("complementary", { name: "Order" });
     expect(within(inspector).getByText("Customer order")).toBeTruthy();
     expect(within(inspector).getByText("Calls, 7d").parentElement?.textContent).toContain("4");
-    expect(within(inspector).getByText(/InvoiceId/)).toBeTruthy();
+    expect(within(inspector).queryByText(/InvoiceId/)).toBeNull();
+    expect(inspector.querySelectorAll("section")).toHaveLength(0);
     expect(within(inspector).getByRole("link", { name: /Open details/ }).getAttribute("href")).toBe("/console/entities/ent-order");
 
     // Highlighted neighborhood names are shown in the overlay and clickable
@@ -231,7 +223,7 @@ describe("LandscapeMap GPU Atlas", () => {
     expect(onSelect).toHaveBeenLastCalledWith({ kind: "asset", id: "ent-order" });
   });
 
-  it("inspects a reference edge and shows heat and cold in the heat lens", () => {
+  it("shows heat and cold in the heat lens", () => {
     const onSelect = vi.fn();
     const { rerender } = render(
       wrap(
@@ -241,7 +233,7 @@ describe("LandscapeMap GPU Atlas", () => {
           lens="lineage"
           relationFilter="all"
           focusRevision={0}
-          selection={{ kind: "edge", id: referenceEdge.id }}
+          selection={null}
           onSelect={onSelect}
           onOpenDomain={vi.fn()}
           onOpenUncategorized={vi.fn()}
@@ -249,10 +241,6 @@ describe("LandscapeMap GPU Atlas", () => {
       ),
     );
 
-    const inspector = screen.getByRole("complementary", { name: "Order Reference Invoice" });
-    expect(within(inspector).getByText(/InvoiceId/)).toBeTruthy();
-    fireEvent.click(within(inspector).getByRole("button", { name: /Focus target/ }));
-    expect(onSelect).toHaveBeenCalledWith({ kind: "asset", id: "ent-invoice" });
     expect(screen.queryByText("Hot")).toBeNull();
 
     rerender(
@@ -272,6 +260,84 @@ describe("LandscapeMap GPU Atlas", () => {
     );
     expect(screen.getByText("Hot")).toBeTruthy();
     expect(screen.getByText("Cold")).toBeTruthy();
+  });
+
+  it("does not inspect a relation curve on hover or click", () => {
+    const onSelect = vi.fn();
+    const expectedLayout = layoutAtlas(sampleData.domains, sampleData.assets, sampleData.edges);
+    const { container } = render(
+      wrap(
+        <LandscapeMap
+          {...sampleData}
+          copy={copy}
+          lens="lineage"
+          relationFilter="all"
+          focusRevision={0}
+          selection={null}
+          onSelect={onSelect}
+          onOpenDomain={vi.fn()}
+          onOpenUncategorized={vi.fn()}
+        />,
+      ),
+    );
+
+    const canvas = screen.getByRole("img", { name: "Domain landscape" });
+    const edge = sampleData.edges[1];
+    const from = expectedLayout.points.get(edge.source)!;
+    const to = expectedLayout.points.get(edge.target)!;
+    const glyph = expectedLayout.glyphs.get(edge.target)!;
+    const curve = buildEdgeCurveData(from, to, edge, relationLanes(sampleData.edges).get(edge)!, glyph.symbolRadius);
+    const nodeHitRadius = (id: string) => Math.max(9, (expectedLayout.glyphs.get(id)?.symbolRadius ?? 6) + 4);
+    let hit: { x: number; y: number } | null = null;
+    for (let i = 1; i <= 16 && !hit; i++) {
+      const t = i / 17;
+      const u = 1 - t;
+      const x = u * u * u * curve.p0.x + 3 * u * u * t * curve.c1.x + 3 * u * t * t * curve.c2.x + t * t * t * curve.p3.x;
+      const y = u * u * u * curve.p0.y + 3 * u * u * t * curve.c1.y + 3 * u * t * t * curve.c2.y + t * t * t * curve.p3.y;
+      const onNode = [...expectedLayout.points.entries()].some(
+        ([id, point]) => Math.hypot(point.x - x, point.y - y) <= nodeHitRadius(id),
+      );
+      if (!onNode) hit = { x, y };
+    }
+    expect(hit).not.toBeNull();
+
+    fireEvent.pointerMove(canvas, { clientX: hit!.x, clientY: hit!.y });
+    expect(container.querySelector("[role='tooltip']")).toBeNull();
+    fireEvent.click(canvas, { clientX: hit!.x, clientY: hit!.y });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("draws in-domain and cross-domain relations as separate solid legend marks", () => {
+    render(
+      wrap(
+        <LandscapeMap
+          {...sampleData}
+          copy={copy}
+          lens="lineage"
+          relationFilter="all"
+          focusRevision={0}
+          selection={null}
+          onSelect={vi.fn()}
+          onOpenDomain={vi.fn()}
+          onOpenUncategorized={vi.fn()}
+        />,
+      ),
+    );
+
+    const legend = screen.getByRole("group", { name: "Graph controls" });
+    expect(within(legend).getByText("In domain")).toBeTruthy();
+    expect(within(legend).getByText("Cross domain")).toBeTruthy();
+    expect(within(legend).queryByText("Write")).toBeNull();
+    const relationMarks = [...legend.querySelectorAll("svg")].filter(
+      svg => svg.getAttribute("viewBox") === "0 0 20 10",
+    );
+    expect(relationMarks).toHaveLength(2);
+    for (const mark of relationMarks) {
+      expect(mark.querySelector("path")?.getAttribute("stroke-dasharray")).toBeNull();
+    }
+    expect(relationMarks[1]?.querySelector("path")?.getAttribute("stroke-width")).toBe("1.5");
+    expect(relationMarks[1]?.querySelector("path")?.getAttribute("stroke")).toBe("#868e96");
   });
 
   it("ignores pointer picks for assets filtered out by relation kind", () => {

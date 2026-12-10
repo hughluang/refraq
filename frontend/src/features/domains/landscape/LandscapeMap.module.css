@@ -99,11 +99,6 @@
   transition: opacity 320ms ease, filter 320ms ease;
 }
 
-.overviewDetail .domainLabelTarget {
-  cursor: pointer;
-  pointer-events: all;
-}
-
 .selectionLabel {
   cursor: pointer;
   pointer-events: all;
@@ -322,68 +317,6 @@
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-}
-
-.relationGroup {
-  margin: 0 0 8px;
-}
-
-.relationGroup h3 {
-  margin: 0 0 3px;
-  color: var(--atlas-soft);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.relationGroup ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.relationGroup li + li {
-  margin-top: 2px;
-}
-
-.relationGroup button,
-.edgeActions button {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  padding: 3px 4px;
-  color: var(--atlas-ink);
-  font: inherit;
-  font-size: 12px;
-  text-align: start;
-  cursor: pointer;
-}
-
-.relationGroup button:hover,
-.edgeActions button:hover {
-  background: var(--atlas-hover);
-}
-
-.relationGroup em,
-.fieldTags {
-  color: var(--atlas-soft);
-  font-size: 10px;
-  font-style: normal;
-}
-
-.fieldTags {
-  margin: 1px 0 0 4px;
-}
-
-.edgeActions {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
 }
 
 .inspectSummary {

@@ -103,30 +103,26 @@ export function parseCssColor(raw: string, fallback: Rgba = [0.5, 0.5, 0.5, 1]):
   return resolveWithCanvas(s) ?? fallback;
 }
 
-const EDGE_KIND_COLOR = {
-  light: {
-    write: "#0f766e",
-    read: "#0369a1",
-    reference: "#4338ca",
-    call: "#7e22ce",
-  },
-  dark: {
-    write: "#5eead4",
-    read: "#7dd3fc",
-    reference: "#c7d2fe",
-    call: "#e9d5ff",
-  },
+const EDGE_CROSS = {
+  light: "#868e96",
+  dark: "#909296",
 } as const;
 
-export function edgeKindColor(
-  kind: keyof (typeof EDGE_KIND_COLOR)["light"],
-  scheme: "light" | "dark",
-): string {
-  return EDGE_KIND_COLOR[scheme][kind];
+export function edgeCrossColor(scheme: "light" | "dark"): string {
+  return EDGE_CROSS[scheme];
 }
 
-export function edgeKindDashed(kind: keyof (typeof EDGE_KIND_COLOR)["light"]): boolean {
-  return kind === "reference" || kind === "call";
+export function relationLineAppearance(
+  sourceRoot: string | null,
+  targetRoot: string | null,
+  domainInk: string,
+  scheme: "light" | "dark",
+): { crossDomain: boolean; stroke: string } {
+  const crossDomain = sourceRoot !== targetRoot;
+  return {
+    crossDomain,
+    stroke: crossDomain ? edgeCrossColor(scheme) : domainInk,
+  };
 }
 
 export function readAtlasThemeTokens(rootEl: HTMLElement | null, scheme: "light" | "dark"): AtlasThemeTokens {
