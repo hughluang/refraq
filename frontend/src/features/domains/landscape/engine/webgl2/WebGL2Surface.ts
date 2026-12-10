@@ -250,7 +250,7 @@ class WebGL2Surface implements GpuSurface {
     const gl = this.gl;
     gl.bindVertexArray(this.edgeVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeVbo);
-    const stride = 13 * 4;
+    const stride = 12 * 4;
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
     gl.enableVertexAttribArray(1);
@@ -264,9 +264,9 @@ class WebGL2Surface implements GpuSurface {
     gl.enableVertexAttribArray(5);
     gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 7 * 4);
     gl.enableVertexAttribArray(6);
-    gl.vertexAttribPointer(6, 4, gl.FLOAT, false, stride, 8 * 4);
+    gl.vertexAttribPointer(6, 3, gl.FLOAT, false, stride, 8 * 4);
     gl.enableVertexAttribArray(7);
-    gl.vertexAttribPointer(7, 1, gl.FLOAT, false, stride, 12 * 4);
+    gl.vertexAttribPointer(7, 1, gl.FLOAT, false, stride, 11 * 4);
     gl.bindVertexArray(null);
   }
 
@@ -552,6 +552,7 @@ class WebGL2Surface implements GpuSurface {
       gl.uniform1f(gl.getUniformLocation(this.edgeProg, "u_scale"), transform.scale);
       gl.uniform1f(gl.getUniformLocation(this.edgeProg, "u_time"), timeSec);
       gl.uniform1f(gl.getUniformLocation(this.edgeProg, "u_hasFlow"), hasActiveFlow ? 1 : 0);
+      gl.uniform4fv(gl.getUniformLocation(this.edgeProg, "u_groundColor"), this.groundRgba);
       gl.uniform4fv(gl.getUniformLocation(this.edgeProg, "u_activeColor"), this.activeRgba);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.edgeStateTex);

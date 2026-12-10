@@ -155,15 +155,15 @@ function evalCubicTangent(p0: Point, c1: Point, c2: Point, p3: Point, t: number)
 
 /**
  * Tessellates cubic Bezier edges into indexed-free triangle ribbons.
- * Stride per vertex (13 floats):
- *   x, y, nx, ny, side, t, edgeIdx, width, r, g, b, baseAlpha, dashed
+ * Stride per vertex (12 floats):
+ *   x, y, nx, ny, side, t, edgeIdx, width, r, g, b, cross
  */
 export function buildEdgeRibbonBuffer(
   edges: EdgeCurveData[],
   edgeColors: Array<[number, number, number, number]>,
   segmentsPerCurve = 24,
 ): { floats: Float32Array; vertexCount: number } {
-  const stride = 13;
+  const stride = 12;
   const trisPerCurve = segmentsPerCurve * 2;
   const vertsPerCurve = trisPerCurve * 3;
   const floats = new Float32Array(edges.length * vertsPerCurve * stride);
@@ -179,8 +179,7 @@ export function buildEdgeRibbonBuffer(
     edgeIdx: number,
     width: number,
     rgba: [number, number, number, number],
-    alpha: number,
-    dashed: number,
+    cross: number,
   ) => {
     floats[ptr++] = x;
     floats[ptr++] = y;
@@ -193,15 +192,14 @@ export function buildEdgeRibbonBuffer(
     floats[ptr++] = rgba[0];
     floats[ptr++] = rgba[1];
     floats[ptr++] = rgba[2];
-    floats[ptr++] = alpha;
-    floats[ptr++] = dashed;
+    floats[ptr++] = cross;
   };
 
   for (let ei = 0; ei < edges.length; ei++) {
     const item = edges[ei];
     const rgba = edgeColors[ei];
     const width = 1.15;
-    const dashed = item.dashed ? 1 : 0;
+    const cross = item.crossDomain ? 1 : 0;
     const pts: Array<{ p: Point; n: Point; t: number }> = [];
 
     for (let s = 0; s <= segmentsPerCurve; s++) {
@@ -216,13 +214,13 @@ export function buildEdgeRibbonBuffer(
       const a = pts[s];
       const b = pts[s + 1];
       // Triangle 1: (a-, a+, b-)
-      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, -1, a.t, ei, width, rgba, item.baseAlpha, dashed);
-      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, 1, a.t, ei, width, rgba, item.baseAlpha, dashed);
-      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, -1, b.t, ei, width, rgba, item.baseAlpha, dashed);
+      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, -1, a.t, ei, width, rgba, cross);
+      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, 1, a.t, ei, width, rgba, cross);
+      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, -1, b.t, ei, width, rgba, cross);
       // Triangle 2: (a+, b+, b-)
-      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, 1, a.t, ei, width, rgba, item.baseAlpha, dashed);
-      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, 1, b.t, ei, width, rgba, item.baseAlpha, dashed);
-      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, -1, b.t, ei, width, rgba, item.baseAlpha, dashed);
+      pushVertex(a.p.x, a.p.y, a.n.x, a.n.y, 1, a.t, ei, width, rgba, cross);
+      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, 1, b.t, ei, width, rgba, cross);
+      pushVertex(b.p.x, b.p.y, b.n.x, b.n.y, -1, b.t, ei, width, rgba, cross);
     }
   }
 

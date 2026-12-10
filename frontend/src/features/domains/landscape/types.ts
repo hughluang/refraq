@@ -47,7 +47,6 @@ export type LandscapeFilter =
 
 export type LandscapeSelection =
   | { kind: "asset"; id: string }
-  | { kind: "edge"; id: string }
   | null;
 
 export type LandscapeCopy = {
@@ -57,7 +56,6 @@ export type LandscapeCopy = {
   fitView: string;
   controls: string;
   kind: Record<Asset["kind"], string>;
-  edgeKind: Record<EdgeKind, string>;
   status: Record<AssetStatus, string>;
   uncategorized: string;
   loading: string;
@@ -69,6 +67,8 @@ export type LandscapeCopy = {
   filter: Record<LandscapeFilter, string>;
   legendHot: string;
   legendCold: string;
+  legendIntra: string;
+  legendCross: string;
   mapHint: string;
   layerLabel: string;
   openDomain: string;
@@ -76,15 +76,6 @@ export type LandscapeCopy = {
   previousNode: string;
   closeInspector: string;
   relationSummary: string;
-  writers: string;
-  readers: string;
-  outboundReferences: string;
-  channelInputs: string;
-  channelOutputs: string;
-  noRelations: string;
-  referenceFields: string;
-  focusSource: string;
-  focusTarget: string;
   calls7d: string;
   rowEstimate: string;
   noRowEstimate: string;

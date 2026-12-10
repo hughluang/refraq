@@ -11,9 +11,8 @@ export type EdgeCurveData = {
   c2: Point;
   p3: Point;
   bounds: Box;
-  dashed: boolean;
   stroke: string;
-  baseAlpha: number;
+  crossDomain: boolean;
 };
 
 export type LensGlyph = {
