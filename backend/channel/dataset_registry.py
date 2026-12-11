@@ -42,9 +42,6 @@ from backend.core.staging_types import StagingColumnType
 from backend.core.time import utc_now
 from backend.entity.datasets import (
     any_row_exists,
-    append_chunks,
-    append_from_dataset,
-    column_types,
     drop_relation,
     iter_dataset_chunks,
     list_dataset_relations,
@@ -724,22 +721,6 @@ class DatasetRegistry:
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
 
-        target_relation = postgres_relation(target)
-        source_relation = postgres_relation(source)
-        if target_relation is not None and source_relation is not None:
-            try:
-                row_count, size = append_from_dataset(
-                    target_relation,
-                    source_relation,
-                    on_size=on_size,
-                )
-            except Exception:
-                target.size_bytes = prior_size
-                self._store.save(target)
-                raise
-            columns = target.columns if target.columns else list(source.columns)
-            return self._ready(target, columns=columns, row_count=row_count, size=size)
-
         if target.columns and [
             (col["name"], col.get("normalized_type")) for col in target.columns
         ] != [
@@ -796,26 +777,6 @@ class DatasetRegistry:
             self._store.save(target)
             if self._store.used_bytes() >= _limit_bytes():
                 raise DatasetQuotaExceeded()
-
-        target_relation = postgres_relation(target)
-        if target_relation is not None:
-            try:
-                row_count, size = append_chunks(
-                    target_relation,
-                    [_pg_column(column) for column in columns],
-                    _reject_temporal_values(columns, chunks),
-                    on_chunk_size=on_chunk,
-                )
-                stored_columns = (
-                    target.columns
-                    if target.columns
-                    else _with_normalized_types(column_types(target_relation), columns)
-                )
-            except Exception:
-                target.size_bytes = prior_size
-                self._store.save(target)
-                raise
-            return self._ready(target, columns=stored_columns, row_count=row_count, size=size)
 
         incoming_meta = column_metadata_from_specs(columns)
         if target.columns and [
@@ -1168,10 +1129,6 @@ def _reject_temporal_target(columns: Sequence[DatasetColumnSpec]) -> None:
             )
 
 
-def _pg_column(column: DatasetColumnSpec) -> tuple[str, str]:
-    return column.name, column.staging_type.postgres_type()
-
-
 def postgres_relation(record: DatasetRecord) -> str | None:
     """Physical PostgreSQL relation when the payload still lives in the database."""
     if record.storage_kind == "pg_unlogged" and record.relation:
@@ -1239,21 +1196,3 @@ def reset_dataset_store() -> None:
     with _buffer_lock:
         _buffer_ids.clear()
 
-
-def _with_normalized_types(
-    columns: list[dict[str, str]], specs: Sequence[DatasetColumnSpec]
-) -> list[dict[str, Any]]:
-    by_name = {spec.name: spec for spec in specs}
-    stored: list[dict[str, Any]] = []
-    for column in columns:
-        spec = by_name[column["name"]]
-        stored.append(
-            {
-                **column,
-                "normalized_type": spec.normalized_type,
-                "temporal_kind": spec.temporal_kind,
-                "precision": spec.precision if spec.temporal_kind else None,
-                "nullable": spec.nullable,
-            }
-        )
-    return stored

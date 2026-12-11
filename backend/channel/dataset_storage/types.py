@@ -16,6 +16,7 @@ __all__ = [
     "arrow_schema_for_columns",
     "column_metadata_from_specs",
     "decode_arrow_table_rows",
+    "encode_json_cell",
     "encode_rows_to_batch",
     "pg_type_for_column",
 ]
@@ -161,6 +162,15 @@ def column_metadata_from_specs(specs: Sequence[Any]) -> list[dict[str, Any]]:
     return result
 
 
+def encode_json_cell(value: Any) -> str:
+    """Encode one decoded JSON value as compact JSON text.
+
+    ``None`` is not a cell here. Callers store a missing cell as SQL NULL
+    and do not call this function.
+    """
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def _coerce_write_cell(value: Any, col: Any, arrow_type: pa.DataType) -> Any:
     if value is None:
         return None
@@ -172,9 +182,7 @@ def _coerce_write_cell(value: Any, col: Any, arrow_type: pa.DataType) -> Any:
     if normalized == "decimal":
         return str(value)
     if normalized == "json":
-        if isinstance(value, str):
-            return value
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return encode_json_cell(value)
     if pa.types.is_binary(arrow_type) or pa.types.is_large_binary(arrow_type):
         if isinstance(value, memoryview):
             return bytes(value)
@@ -249,10 +257,7 @@ def _decode_read_cell(value: Any, col: Mapping[str, Any]) -> Any:
         return None
     normalized = str(col.get("normalized_type") or "string")
     if normalized == "json" and isinstance(value, str):
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            return value
+        return json.loads(value)
     if normalized == "decimal" and isinstance(value, str):
         return Decimal(value)
     if normalized == "time" and isinstance(value, str):

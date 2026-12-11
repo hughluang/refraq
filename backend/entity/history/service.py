@@ -2,9 +2,7 @@
 
 ``read_history`` is the interactive page. ``read_incremental`` is the
 commit-order page the platform System Identity consumes.
-``materialize_incremental_dataset`` lands commit-order pages directly into a
-``channel_dataset`` table on one entity-database connection, re-evaluating
-System Identity policy per page.
+``iter_incremental_dataset_chunks`` streams the same scan as decoded rows.
 """
 
 from __future__ import annotations
@@ -34,16 +32,6 @@ from backend.entity.change_log import (
 )
 from backend.entity.changes import ChangeLogOff
 from backend.entity.data.sql import set_write_timeouts
-from backend.entity.datasets import (
-    analyze_on,
-    copy_rows_on,
-    create_net_stage_on,
-    create_table_on,
-    drop_relation,
-    drop_relation_on,
-    net_stage_relation,
-    relation_size_on,
-)
 from backend.entity.entity_db import get_entity_engine
 from backend.entity.errors import (
     EntityChangeLogQueryUnsupported,
@@ -55,7 +43,6 @@ from backend.entity.history.cursor import HistoryLookup, resolve_history_lookup
 from backend.entity.history.incremental import (
     CHANGES_DATASET_COLUMNS,
     CHANGES_DATASET_NET_COLUMNS,
-    DATASET_COLUMN_PG_TYPES,
     ChangesDatasetColumn,
     ChangesDatasetShape,
     IncrementalEvent,
@@ -66,7 +53,6 @@ from backend.entity.history.incremental import (
     execute_net_nosides_page,
     execute_nosides_dataset_page,
     execute_with_sides_page,
-    finalize_net_dataset,
     format_dataset_rows,
     normalize_dataset_columns,
     select_net_final_rows,
@@ -84,7 +70,6 @@ __all__ = [
     "HistoryEvent",
     "HistoryPage",
     "HistorySide",
-    "IncrementalDatasetResult",
     "IncrementalEvent",
     "IncrementalGroupingUnsafe",
     "IncrementalPage",
@@ -92,7 +77,6 @@ __all__ = [
     "IncrementalChunkStream",
     "clear_cell",
     "iter_incremental_dataset_chunks",
-    "materialize_incremental_dataset",
     "normalize_dataset_columns",
     "read_history",
     "read_incremental",
@@ -149,16 +133,6 @@ class IncrementalPage:
     """
 
     events: list[IncrementalEvent]
-    progress: IncrementalPosition | None
-    has_more: bool
-
-
-@dataclass(frozen=True, slots=True)
-class IncrementalDatasetResult:
-    """Materialized row count, storage size, scan position, and overflow flag."""
-
-    row_count: int
-    size_bytes: int
     progress: IncrementalPosition | None
     has_more: bool
 
@@ -305,187 +279,6 @@ def read_incremental(
     return IncrementalPage(events=events, progress=progress, has_more=has_more)
 
 
-def materialize_incremental_dataset(
-    entity_id: str,
-    relation: str,
-    *,
-    after: IncrementalPosition | None,
-    bound: int,
-    limit: int,
-    columns: Sequence[str] | None = None,
-    shape: ChangesDatasetShape = "entries",
-    sources: Collection[str] | None = None,
-    page_size: int = _INCREMENTAL_BATCH_SIZE,
-    before_page: Callable[[], int | None] | None = None,
-    on_page_size: Callable[[int], None] | None = None,
-) -> IncrementalDatasetResult:
-    """Materialize bounded incremental Change Log rows into ``relation``.
-
-    Uses short per-page transactions on the entity database and caches compiled
-    System Identity plans across pages while ``(access_revision, head_version_id)``
-    and active grant expiries remain unchanged.
-    """
-    if limit < 1:
-        raise ValueError("limit must be at least 1")
-    if page_size < 1:
-        raise ValueError("page_size must be at least 1")
-    selected = normalize_dataset_columns(columns, shape=shape)
-    pg_columns = [(col, DATASET_COLUMN_PG_TYPES[col]) for col in selected]
-
-    row_count = 0
-    scanned = 0
-    progress: IncrementalPosition | None = None
-    has_more = False
-    cursor_commit = None if after is None else after.commit_seq
-    user = ensure_system_user(get_user_store())
-    cache = _PagePlanCache(entity_id=entity_id, columns=selected, shape=shape)
-    stage_relation = net_stage_relation(relation) if shape == "net" else ""
-    stage_created = False
-
-    with get_entity_engine().begin() as conn:
-        if before_page is not None:
-            rem_ms = before_page()
-            if rem_ms is not None:
-                set_write_timeouts(conn, max(1, int(rem_ms)))
-        copy_columns = create_table_on(conn, relation, pg_columns)
-        if shape == "net":
-            create_net_stage_on(conn, stage_relation)
-            stage_created = True
-
-    try:
-        while scanned < limit:
-            if scanned > 0 and before_page is not None:
-                before_page()
-
-            plan = cache.resolve(user)
-            effective_page_size = (
-                _NOSIDES_BATCH_SIZE
-                if not plan.want_sides and page_size == _INCREMENTAL_BATCH_SIZE
-                else page_size
-            )
-            batch_limit = min(effective_page_size, limit - scanned)
-
-            with get_entity_engine().begin() as conn:
-                if before_page is not None:
-                    rem_ms = before_page()
-                    if rem_ms is not None:
-                        set_write_timeouts(conn, max(1, int(rem_ms)))
-                effective = read_effective(conn, entity_id)
-                if effective is None or not effective.recording:
-                    raise ChangeLogOff()
-
-                if shape == "net":
-                    if not plan.want_sides:
-                        summary = execute_net_nosides_page(
-                            conn,
-                            plan,
-                            entity_id=entity_id,
-                            net_stage_relation=stage_relation,
-                            after_commit=cursor_commit,
-                            bound_commit=bound,
-                            page_limit=batch_limit,
-                            base_ord=scanned,
-                            sources=sources,
-                        )
-                    else:
-                        summary, raw_events = execute_with_sides_page(
-                            conn,
-                            plan,
-                            entity_id=entity_id,
-                            after_commit=cursor_commit,
-                            bound_commit=bound,
-                            page_limit=batch_limit,
-                            sources=sources,
-                        )
-                        upsert_net_events(
-                            conn, stage_relation, raw_events, base_ord=scanned
-                        )
-                elif not plan.want_sides:
-                    summary, inserted = execute_nosides_dataset_page(
-                        conn,
-                        plan,
-                        entity_id=entity_id,
-                        relation=relation,
-                        after_commit=cursor_commit,
-                        bound_commit=bound,
-                        page_limit=batch_limit,
-                        base_ord=row_count,
-                        sources=sources,
-                    )
-                    row_count += inserted
-                else:
-                    summary, raw_events = execute_with_sides_page(
-                        conn,
-                        plan,
-                        entity_id=entity_id,
-                        after_commit=cursor_commit,
-                        bound_commit=bound,
-                        page_limit=batch_limit,
-                        sources=sources,
-                    )
-                    rows = format_dataset_rows(raw_events, selected)
-                    if rows:
-                        copy_rows_on(
-                            conn,
-                            relation,
-                            copy_columns,
-                            rows,
-                            start_ord=row_count + 1,
-                        )
-                        row_count += len(rows)
-
-                page_bytes = relation_size_on(conn, relation)
-                if shape == "net":
-                    page_bytes += relation_size_on(conn, stage_relation)
-
-            if summary.scanned_count == 0:
-                has_more = False
-                break
-
-            assert summary.last_commit_seq is not None
-            assert summary.last_seq is not None
-            progress = IncrementalPosition(
-                commit_seq=summary.last_commit_seq,
-                seq=summary.last_seq,
-            )
-            cursor_commit = summary.last_commit_seq
-            scanned += summary.scanned_count
-            has_more = summary.has_more
-            if on_page_size is not None:
-                on_page_size(page_bytes)
-            if not summary.has_more:
-                break
-
-        with get_entity_engine().begin() as conn:
-            if before_page is not None:
-                rem_ms = before_page()
-                if rem_ms is not None:
-                    set_write_timeouts(conn, max(1, int(rem_ms)))
-            if shape == "net":
-                row_count = finalize_net_dataset(
-                    conn, stage_relation, relation, selected
-                )
-                drop_relation_on(conn, stage_relation)
-                stage_created = False
-            analyze_on(conn, relation)
-            size = relation_size_on(conn, relation)
-        if shape == "net" and on_page_size is not None:
-            on_page_size(size)
-    finally:
-        if stage_created:
-            try:
-                drop_relation(stage_relation)
-            except Exception:  # noqa: BLE001
-                pass
-
-    return IncrementalDatasetResult(
-        row_count=row_count,
-        size_bytes=size,
-        progress=progress,
-        has_more=has_more,
-    )
-
-
 @dataclass
 class IncrementalChunkStream:
     """Row chunks from one incremental scan, filled when ``chunks`` is exhausted."""
@@ -547,7 +340,6 @@ def iter_incremental_dataset_chunks(
                     else page_size
                 )
                 batch_limit = min(effective_page_size, limit - scanned)
-                page_rows: list[tuple[Any, ...]] = []
                 with conn.begin():
                     if before_page is not None:
                         rem_ms = before_page()
@@ -583,17 +375,14 @@ def iter_incremental_dataset_chunks(
                                 conn, stage, raw_events, base_ord=scanned
                             )
                     elif not plan.want_sides:
-                        summary, _inserted = execute_nosides_dataset_page(
+                        summary, page_rows = execute_nosides_dataset_page(
                             conn,
                             plan,
                             entity_id=entity_id,
-                            relation=None,
                             after_commit=cursor_commit,
                             bound_commit=bound,
                             page_limit=batch_limit,
-                            base_ord=row_count,
                             sources=sources,
-                            collect_rows=page_rows,
                         )
                     else:
                         summary, raw_events = execute_with_sides_page(
