@@ -18,19 +18,24 @@ import { SearchIcon } from "@/components/icons";
 import { ApiError } from "@/lib/api";
 import { problemMessage } from "@/lib/problem";
 
-import { fetchDomainLandscape } from "./api";
+import { fetchDomainLandscape, fetchDomainLandscapeActivity } from "./api";
 import { DomainIcon } from "./DomainIcon";
 import styles from "./DomainLandscape.module.css";
 import { LandscapeMap } from "./landscape/LandscapeMap";
 import { visibleLandscape } from "./landscape/lens";
 import type {
+  AssetActivity,
   LandscapeCopy,
   LandscapeData,
   LandscapeFilter,
   LandscapeLens,
   LandscapeSelection,
 } from "./landscape/types";
-import type { DomainLandscapeResponse, DomainTreeResponse } from "./types";
+import type {
+  DomainLandscapeActivityResponse,
+  DomainLandscapeResponse,
+  DomainTreeResponse,
+} from "./types";
 
 type Props = {
   treeSnapshot: DomainTreeResponse | null;
@@ -42,6 +47,12 @@ type LoadResult = {
   treeSnapshot: Props["treeSnapshot"];
   attempt: number;
 } & ({ data: LandscapeData } | { error: unknown });
+
+type ActivityResult = {
+  treeSnapshot: Props["treeSnapshot"];
+  attempt: number;
+  activityAttempt: number;
+} & ({ byId: Map<string, AssetActivity> } | { error: unknown });
 
 const LENSES: LandscapeLens[] = ["lineage", "heat", "volume"];
 const FILTERS: LandscapeFilter[] = [
@@ -66,10 +77,10 @@ function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): Land
       kind: asset.kind,
       domainId: asset.domain_id,
       status: asset.status,
-      calls7d: asset.calls_7d,
-      rowEstimate: asset.row_estimate,
-      runs7d: asset.runs_7d,
-      rowsWritten7d: asset.rows_written_7d,
+      calls7d: 0,
+      rowEstimate: null,
+      runs7d: 0,
+      rowsWritten7d: 0,
     })),
     edges: edges.map(({ source, target, kind, attributes }) => ({
       id: JSON.stringify([source, kind, target]),
@@ -81,6 +92,20 @@ function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): Land
   };
 }
 
+function mapActivity({ assets }: DomainLandscapeActivityResponse): Map<string, AssetActivity> {
+  return new Map(
+    assets.map((item) => [
+      item.id,
+      {
+        calls7d: item.calls_7d,
+        rowEstimate: item.row_estimate,
+        runs7d: item.runs_7d,
+        rowsWritten7d: item.rows_written_7d,
+      },
+    ]),
+  );
+}
+
 export function DomainLandscape({
   treeSnapshot,
   onSelectDomain,
@@ -88,7 +113,9 @@ export function DomainLandscape({
 }: Props) {
   const t = useTranslate();
   const [result, setResult] = useState<LoadResult>();
+  const [activityResult, setActivityResult] = useState<ActivityResult>();
   const [attempt, setAttempt] = useState(0);
+  const [activityAttempt, setActivityAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -107,6 +134,24 @@ export function DomainLandscape({
     );
     return () => controller.abort();
   }, [treeSnapshot, attempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const request = { treeSnapshot, attempt, activityAttempt };
+    void fetchDomainLandscapeActivity({ signal: controller.signal }).then(
+      (response) => {
+        if (!controller.signal.aborted) {
+          setActivityResult({ ...request, byId: mapActivity(response) });
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          setActivityResult({ ...request, error });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [treeSnapshot, attempt, activityAttempt]);
 
   if (!result || result.treeSnapshot !== treeSnapshot || result.attempt !== attempt) {
     return (
@@ -136,9 +181,28 @@ export function DomainLandscape({
     );
   }
 
+  const currentActivity =
+    activityResult &&
+    activityResult.treeSnapshot === treeSnapshot &&
+    activityResult.attempt === attempt &&
+    activityResult.activityAttempt === activityAttempt
+      ? activityResult
+      : undefined;
+
+  const activityState:
+    | { status: "loading" }
+    | { status: "ready"; byId: Map<string, AssetActivity> }
+    | { status: "error" } = !currentActivity
+    ? { status: "loading" }
+    : "error" in currentActivity
+      ? { status: "error" }
+      : { status: "ready", byId: currentActivity.byId };
+
   return (
     <DomainLandscapeView
       data={result.data}
+      activityState={activityState}
+      onRetryActivity={() => setActivityAttempt((value) => value + 1)}
       onSelectDomain={onSelectDomain}
       onSelectUncategorized={onSelectUncategorized}
     />
@@ -147,9 +211,18 @@ export function DomainLandscape({
 
 function DomainLandscapeView({
   data,
+  activityState,
+  onRetryActivity,
   onSelectDomain,
   onSelectUncategorized,
-}: Omit<Props, "treeSnapshot"> & { data: LandscapeData }) {
+}: Omit<Props, "treeSnapshot"> & {
+  data: LandscapeData;
+  activityState:
+    | { status: "loading" }
+    | { status: "ready"; byId: Map<string, AssetActivity> }
+    | { status: "error" };
+  onRetryActivity: () => void;
+}) {
   const t = useTranslate();
   const locale = useGetLocale()() ?? "en-US";
   const [selection, setSelection] = useState<LandscapeSelection>(null);
@@ -215,13 +288,30 @@ function DomainLandscapeView({
     rowsWritten7d: t("domains.landscape.rowsWritten7d"),
   }), [t]);
 
-  const { assets, domains, edges } = data;
+  const { domains, edges } = data;
+  const activityReady = activityState.status === "ready";
+  const activityById = activityState.status === "ready" ? activityState.byId : null;
+  const assets = useMemo(
+    () =>
+      activityById
+        ? data.assets.map((asset) => {
+            const metrics = activityById.get(asset.id);
+            return metrics ? { ...asset, ...metrics } : asset;
+          })
+        : data.assets,
+    [data.assets, activityById],
+  );
+  const effectiveLens: LandscapeLens = activityReady ? lens : "lineage";
+  const effectiveFilter: LandscapeFilter =
+    !activityReady && (relationFilter === "hot" || relationFilter === "cold")
+      ? "all"
+      : relationFilter;
   const byId = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets]);
   const domainsById = useMemo(() => new Map(domains.map((domain) => [domain.id, domain])), [domains]);
   const format = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const visibility = useMemo(
-    () => visibleLandscape(assets, edges, relationFilter),
-    [assets, edges, relationFilter],
+    () => visibleLandscape(assets, edges, effectiveFilter),
+    [assets, edges, effectiveFilter],
   );
 
   const searchIndex = useMemo(() => {
@@ -313,21 +403,21 @@ function DomainLandscapeView({
     0,
   );
   const coldAssets = shownAssets.filter((asset) => {
-    if (lens === "heat") {
+    if (effectiveLens === "heat") {
       return asset.kind === "entity" ? asset.calls7d <= 0 : asset.runs7d <= 0;
     }
-    if (lens === "volume") {
+    if (effectiveLens === "volume") {
       return asset.kind === "entity" ? (asset.rowEstimate ?? 0) <= 0 : asset.rowsWritten7d <= 0;
     }
     return false;
   }).length;
-  const summary = lens === "heat"
+  const summary = effectiveLens === "heat"
     ? t("domains.landscape.heatSummary", {
         calls: format.format(entityCalls),
         runs: format.format(channelRuns),
         cold: format.format(coldAssets),
       })
-    : lens === "volume"
+    : effectiveLens === "volume"
       ? t("domains.landscape.volumeSummary", {
           rows: format.format(estimatedRows),
           written: format.format(rowsWritten),
@@ -379,29 +469,57 @@ function DomainLandscapeView({
           className={styles.lens}
           size="xs"
           aria-label={copy.lensLabel}
-          value={lens}
+          value={effectiveLens}
           onChange={(value) => setLens(value as LandscapeLens)}
-          data={LENSES.map((value) => ({ value, label: copy.lens[value] }))}
+          data={LENSES.map((value) => ({
+            value,
+            label: copy.lens[value],
+            disabled: !activityReady && value !== "lineage",
+          }))}
         />
         <Select
           className={styles.relationFilter}
           aria-label={copy.filterLabel}
           size="xs"
           allowDeselect={false}
-          value={relationFilter}
+          value={effectiveFilter}
           onChange={(value) => applyFilter((value as LandscapeFilter | null) ?? "all")}
-          data={FILTERS.map((value) => ({ value, label: copy.filter[value] }))}
+          data={FILTERS.map((value) => ({
+            value,
+            label: copy.filter[value],
+            disabled: !activityReady && (value === "hot" || value === "cold"),
+          }))}
         />
-        <Text className={styles.counts} size="xs" c="dimmed">
-          {summary}
-        </Text>
+        <div className={styles.counts}>
+          <Text size="xs" c="dimmed">
+            {summary}
+          </Text>
+          {activityState.status === "loading" && (
+            <Text size="xs" c="dimmed" role="status">
+              {t("domains.landscape.activityLoading")}
+            </Text>
+          )}
+          {activityState.status === "error" && (
+            <>
+              <Text size="xs" c="red" role="status">
+                {t("domains.landscape.activityFailed")}
+              </Text>
+              <Button size="compact-xs" variant="subtle" onClick={onRetryActivity}>
+                {copy.retry}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
       <div className={styles.stage}>
         <LandscapeMap
-          {...data}
+          domains={domains}
+          assets={assets}
+          edges={edges}
           copy={copy}
-          lens={lens}
-          relationFilter={relationFilter}
+          lens={effectiveLens}
+          relationFilter={effectiveFilter}
+          activityPending={!activityReady}
           selection={selection}
           focusRevision={focusRevision}
           onSelect={(next) => {

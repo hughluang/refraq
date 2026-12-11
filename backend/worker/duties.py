@@ -40,6 +40,8 @@ from backend.entity.tasks import (
     CHANGE_LOG_TASK_NAME,
     ANALYZE_BACKFILL_SCHEDULE_KEY,
     ANALYZE_BACKFILL_TASK_NAME,
+    ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY,
+    ENTITY_ACCESS_ROLLUP_TASK_NAME,
     VERSION_RETENTION_SCHEDULE_KEY,
     VERSION_RETENTION_TASK_NAME,
     VOLUME_SNAPSHOT_SCHEDULE_KEY,
@@ -96,6 +98,12 @@ SYSTEM_DUTIES: tuple[SystemDuty, ...] = (
         "Purge Entity access logs",
         ACCESS_LOG_TASK_NAME,
         86400,
+    ),
+    SystemDuty(
+        ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY,
+        "Roll up Entity access logs hourly",
+        ENTITY_ACCESS_ROLLUP_TASK_NAME,
+        300,
     ),
     SystemDuty(
         CHANGE_LOG_SCHEDULE_KEY,

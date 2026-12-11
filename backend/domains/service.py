@@ -20,6 +20,7 @@ __all__ = [
     "DomainTransferPort",
     "DomainTreeNode",
     "DomainUsagePort",
+    "LandscapeActivity",
     "LandscapeAsset",
     "LandscapeAssetStatus",
     "LandscapeEdge",
@@ -70,6 +71,10 @@ class LandscapeAsset(TypedDict):
     kind: Literal["entity", "channel"]
     domain_id: str | None
     status: LandscapeAssetStatus
+
+
+class LandscapeActivity(TypedDict):
+    id: str
     calls_7d: int
     row_estimate: int | None
     runs_7d: int
@@ -112,6 +117,14 @@ class DomainRelationsPort(Protocol):
         include_entities: bool,
         include_channels: bool,
     ) -> tuple[list[LandscapeAsset], list[LandscapeEdge]]: ...
+
+    def build_landscape_activity(
+        self,
+        user: Any,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> list[LandscapeActivity]: ...
 
 
 class DomainTransferPort(Protocol):

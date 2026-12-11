@@ -17,7 +17,7 @@ Related boundaries:
 - Success responses use `application/json`; failures use RFC 9457 Problem Details (`application/problem+json`).
 - Authentication is a Session cookie or a **User PAT** Bearer token (`401 AUTH_UNAUTHENTICATED` when missing/invalid, `403 AUTH_FORBIDDEN` when lacking required permission).
 - Request bodies reject unknown fields (`extra="forbid"` → `422 REQUEST_INVALID`).
-- Read endpoints (`GET /domains/tree`, `GET /domains/{domain_id}`, `GET /domains/{domain_id}/relations`, `GET /domains/couplings`, `GET /domains/landscape`) accept any of `domain:read`, `entity:read`, or `channel:read`. Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12). Channel counts, nodes, and Channel-side edges require `channel:read`.
+- Read endpoints (`GET /domains/tree`, `GET /domains/{domain_id}`, `GET /domains/{domain_id}/relations`, `GET /domains/couplings`, `GET /domains/landscape`, `GET /domains/landscape/activity`) accept any of `domain:read`, `entity:read`, or `channel:read`. Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12). Channel counts, nodes, and Channel-side edges require `channel:read`.
 
 ## 3. Endpoints
 
@@ -141,16 +141,21 @@ Returns `200 { domains, assets, edges }` under the read permissions in §2.
 | Array | Item fields |
 | --- | --- |
 | `domains` | `{ id, name, parent_id }` with `parent_id: null` for root domains |
-| `assets` | `{ id, name, description, kind, domain_id, status, calls_7d, row_estimate, runs_7d, rows_written_7d }` with `kind: "entity" \| "channel"`, nullable `description`, and `domain_id: null` for unassigned assets |
+| `assets` | `{ id, name, description, kind, domain_id, status }` with `kind: "entity" \| "channel"`, nullable `description`, and `domain_id: null` for unassigned assets |
 | `edges` | `{ source, target, kind, attributes }` with `source` and `target` identifying returned assets, `kind: "reference" \| "read" \| "write" \| "call"`, and `attributes: string[]` |
 
 - The response includes the full domain hierarchy and every eligible visible asset, including isolated and unassigned assets. Eligible Entities have list status `not_serving` or `serving`. Every visible Channel is eligible, including draft and inactive Channels.
 - `status` is `serving` or `not_serving` for an Entity (`serving` when a non-deprecated serving head exists) and `active`, `inactive`, or `draft` for a Channel (`draft` when `published_version_number` is null, `inactive` when a published version exists and the Channel is not active).
-- `calls_7d` is the Entity access-log call count whose `created_at` is within the last seven days. It is `0` for a Channel and for an Entity with no such calls.
-- `row_estimate` is the latest `entity_volume_daily.row_estimate` whose day is within the last 30 days, or `null` when that Entity has no such snapshot. It is `null` for a Channel. `0` is a real estimate.
-- `runs_7d` counts succeeded and failed published Channel runs finished within the last seven days, including `subchannel` and `error` triggers and excluding draft runs, cancelled runs, skipped runs, and runs still pending retry. `rows_written_7d` sums inserted, updated, and deleted rows on the published run buckets in that window. Both are `0` for an Entity and for a Channel with no such activity. Compacted hour rows and uncompacted facts are stitched the same way as Channel Monitoring, without double-counting an hour.
 - Both ends of every edge must be visible and eligible. References use visible attributes of the source Entity's current version. Channel dependencies use the published projection when the source Channel has a published version and the draft projection otherwise.
 - There is one edge per ordered `(source, target, kind)`. For `reference`, the referencing Entity is the source and `attributes` contains its contributing fields' display names, using a field's name when its display name is absent. For `read` and `write`, the Channel is the source and the Entity is the target. For `call`, the calling Channel is the source. These three kinds return an empty `attributes` array. Activity fields do not change which edges are returned.
+
+### 3.9 `GET /domains/landscape/activity`
+
+Returns `200 { assets }` under the read permissions in §2, where each item is `{ id, calls_7d, row_estimate, runs_7d, rows_written_7d }` for the exact same eligible visible asset set as §3.8.
+
+- `calls_7d` is the Entity access-log call count on an hour-aligned seven-day window: it sums completed hourly buckets in `entity_access_hourly` whose hour starts at or after the seven-day cutoff (`ceil_hour(now - 7d)`) up to the rollup watermark, plus unrolled rows in `entity_access_logs` at or after `max(watermark, now - 7d)`. It is `0` for a Channel and for an Entity with no such calls.
+- `row_estimate` is the latest `entity_volume_daily.row_estimate` whose day is within the last 30 days, or `null` when that Entity has no such snapshot. It is `null` for a Channel. `0` is a real estimate.
+- `runs_7d` counts succeeded and failed published Channel runs finished within the last seven days, including `subchannel` and `error` triggers and excluding draft runs, cancelled runs, skipped runs, and runs still pending retry. `rows_written_7d` sums inserted, updated, and deleted rows on the published run buckets in that window. Both are `0` for an Entity and for a Channel with no such activity. Compacted hour rows and uncompacted facts are stitched the same way as Channel Monitoring, without double-counting an hour.
 
 ## 4. Problem Codes
 

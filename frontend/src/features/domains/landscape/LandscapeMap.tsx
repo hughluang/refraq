@@ -46,6 +46,7 @@ type MapProps = LandscapeData & {
   copy: LandscapeCopy;
   lens: LandscapeLens;
   relationFilter: LandscapeFilter;
+  activityPending?: boolean;
   focusRevision: number;
   selection: LandscapeSelection;
   onSelect: (selection: LandscapeSelection) => void;
@@ -249,6 +250,7 @@ function AtlasScene({
   layout,
   lens,
   relationFilter,
+  activityPending = false,
   focusRevision,
   selection,
   onSelect,
@@ -1098,16 +1100,31 @@ function AtlasScene({
           <div className={styles.metricStrip}>
             {activeAsset.kind === "entity" ? (
               <>
-                <span><em>{copy.calls7d}</em><strong>{activeAsset.calls7d.toLocaleString()}</strong></span>
+                <span>
+                  <em>{copy.calls7d}</em>
+                  <strong>{activityPending ? "—" : activeAsset.calls7d.toLocaleString()}</strong>
+                </span>
                 <span>
                   <em>{copy.rowEstimate}</em>
-                  <strong>{activeAsset.rowEstimate == null ? copy.noRowEstimate : activeAsset.rowEstimate.toLocaleString()}</strong>
+                  <strong>
+                    {activityPending
+                      ? "—"
+                      : activeAsset.rowEstimate == null
+                        ? copy.noRowEstimate
+                        : activeAsset.rowEstimate.toLocaleString()}
+                  </strong>
                 </span>
               </>
             ) : (
               <>
-                <span><em>{copy.runs7d}</em><strong>{activeAsset.runs7d.toLocaleString()}</strong></span>
-                <span><em>{copy.rowsWritten7d}</em><strong>{activeAsset.rowsWritten7d.toLocaleString()}</strong></span>
+                <span>
+                  <em>{copy.runs7d}</em>
+                  <strong>{activityPending ? "—" : activeAsset.runs7d.toLocaleString()}</strong>
+                </span>
+                <span>
+                  <em>{copy.rowsWritten7d}</em>
+                  <strong>{activityPending ? "—" : activeAsset.rowsWritten7d.toLocaleString()}</strong>
+                </span>
               </>
             )}
           </div>

@@ -27,6 +27,8 @@ from backend.entity.tasks import (
     ANALYZE_BACKFILL_SCHEDULE_KEY,
     CHANGE_LOG_SCHEDULE_KEY,
     CHANGE_LOG_TASK_NAME,
+    ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY,
+    ENTITY_ACCESS_ROLLUP_TASK_NAME,
     VERSION_RETENTION_SCHEDULE_KEY,
     VOLUME_SNAPSHOT_SCHEDULE_KEY,
     VOLUME_SNAPSHOT_TASK_NAME,
@@ -34,6 +36,7 @@ from backend.entity.tasks import (
     purge_expired_access_logs,
     purge_expired_change_logs,
     retire_entity_versions,
+    roll_entity_access_hourly,
 )
 from backend.jobs.admission import sweep_admitted_jobs
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
@@ -88,6 +91,10 @@ def _purge_access_logs() -> dict[str, int]:
     return {"deleted": purge_expired_access_logs()}
 
 
+def _rollup_entity_access_hourly() -> dict[str, int]:
+    return {"buckets": roll_entity_access_hourly()}
+
+
 def _purge_change_logs() -> dict[str, int]:
     return {"deleted": purge_expired_change_logs()}
 
@@ -107,6 +114,7 @@ def _sweep_job_admission() -> dict[str, int]:
 register_duty_effect(REAPER_SCHEDULE_KEY, _reap_stuck_jobs)
 register_duty_effect(ADMISSION_SWEEP_SCHEDULE_KEY, _sweep_job_admission)
 register_duty_effect(ACCESS_LOG_SCHEDULE_KEY, _purge_access_logs)
+register_duty_effect(ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY, _rollup_entity_access_hourly)
 register_duty_effect(CHANGE_LOG_SCHEDULE_KEY, _purge_change_logs)
 register_duty_effect(SERVICE_EVENT_SCHEDULE_KEY, _purge_service_events)
 register_duty_effect(CALL_USAGE_SCHEDULE_KEY, _purge_call_usage)
@@ -136,6 +144,11 @@ def sweep_job_admission() -> dict[str, object]:
 @shared_task(name="backend.worker.tasks.purge_access_logs")
 def purge_access_logs() -> dict[str, object]:
     return execute_system_duty(ACCESS_LOG_SCHEDULE_KEY)
+
+
+@shared_task(name=ENTITY_ACCESS_ROLLUP_TASK_NAME)
+def rollup_entity_access_hourly() -> dict[str, object]:
+    return execute_system_duty(ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY)
 
 
 @shared_task(name=CHANGE_LOG_TASK_NAME)

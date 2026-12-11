@@ -4764,6 +4764,8 @@
   "domains.landscape.noRowEstimate": "无快照",
   "domains.landscape.runs7d": "近7日运行",
   "domains.landscape.rowsWritten7d": "近7日写入行数",
+  "domains.landscape.activityLoading": "正在加载近7日活动…",
+  "domains.landscape.activityFailed": "近7日活动加载失败",
   "domains.landscape.mapHint": "点击节点透视 · 滚轮缩放 · 拖拽平移",
   "domains.landscape.layerLabel": "第 {{depth}} 层业务域",
   "domains.landscape.openDomain": "业务域",

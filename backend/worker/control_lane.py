@@ -36,6 +36,7 @@ CONTROL_TASK_NAMES: frozenset[str] = frozenset(
         "backend.worker.tasks.reap_stuck_jobs",
         "backend.worker.tasks.sweep_job_admission",
         "backend.worker.tasks.purge_access_logs",
+        "backend.worker.tasks.rollup_entity_access_hourly",
         "backend.worker.tasks.purge_change_logs",
         "backend.channel.tasks.purge_run_records",
         "backend.channel.tasks.purge_inbound_rejections",

@@ -3,6 +3,7 @@ import { apiClient } from "@/lib/api";
 import type {
   Domain,
   DomainCreateBody,
+  DomainLandscapeActivityResponse,
   DomainLandscapeResponse,
   DomainPatchBody,
   DomainRelationsResponse,
@@ -21,6 +22,12 @@ export function fetchDomainTree(init?: { signal?: AbortSignal }) {
 
 export function fetchDomainLandscape(init?: { signal?: AbortSignal }) {
   return apiClient<DomainLandscapeResponse>("/domains/landscape", {
+    signal: init?.signal,
+  });
+}
+
+export function fetchDomainLandscapeActivity(init?: { signal?: AbortSignal }) {
+  return apiClient<DomainLandscapeActivityResponse>("/domains/landscape/activity", {
     signal: init?.signal,
   });
 }
