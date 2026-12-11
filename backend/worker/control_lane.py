@@ -43,6 +43,8 @@ CONTROL_TASK_NAMES: frozenset[str] = frozenset(
         "backend.worker.tasks.purge_service_events",
         "backend.worker.tasks.purge_call_usage",
         "backend.worker.tasks.snapshot_entity_volumes",
+        "backend.worker.tasks.retire_entity_versions",
+        "backend.worker.tasks.analyze_entity_tables",
     }
 )
 

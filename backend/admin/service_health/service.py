@@ -9,7 +9,10 @@ from typing import Any, Literal, cast
 
 from backend.admin.host.errors import HostSeriesUnavailable
 from backend.admin.host.prometheus import PrometheusRead
+from backend.admin.system_parameters import resolve_int, resolve_str
+from backend.admin.system_parameters.errors import UnregisteredParameter
 from backend.admin.service_health.schemas import (
+    CapacityOut,
     ProcessSummaryOut,
     ProcessTrendOut,
     ServiceHealthOut,
@@ -264,7 +267,101 @@ def read_service_health(
         trends=trends,
         top_codes=[TopCodeOut(**item) for item in summary["top_codes"]],
         top_targets=[TopTargetOut(**item) for item in summary["top_targets"]],
+        capacity=_capacity(prom, prom_available=prom_available),
     )
+
+
+def _request_budget_ms() -> int:
+    try:
+        return resolve_int("entity_request_budget_ms").value
+    except UnregisteredParameter:
+        return 25_000
+
+
+def _lane_mode() -> str:
+    try:
+        return resolve_str("entity_query_lane_mode").value
+    except UnregisteredParameter:
+        return "observe"
+
+
+def _capacity(prom: PrometheusRead, *, prom_available: bool) -> CapacityOut:
+    from backend.core.read_gate import get_reader_gate
+    from backend.core.runtime import get_runtime_capacity
+
+    cap = get_runtime_capacity()
+    occupied, share, slow = get_reader_gate().snapshot()
+    checkout: float | None = None
+    rejects: list[TopCodeOut] = []
+    if prom_available:
+        end_unix = int(utc_now().replace(microsecond=0).timestamp())
+        try:
+            checkout_raw = prom.query_instant(
+                "histogram_quantile(0.95, sum by (le) "
+                "(rate(refraq_db_pool_checkout_wait_seconds_bucket[5m])))",
+                time=end_unix,
+            )
+            checkout = _first_prom_value(checkout_raw)
+            if checkout is not None:
+                checkout = checkout * 1000
+            reject_raw = prom.query_instant(
+                "sum by (code) (increase(refraq_capacity_rejects_total[1h]))",
+                time=end_unix,
+            )
+            rejects = _reject_codes(reject_raw)
+        except HostSeriesUnavailable:
+            checkout = None
+            rejects = []
+    return CapacityOut(
+        threads=cap.thread_tokens,
+        api_workers=cap.api_workers,
+        derived_api_workers=cap.derived_api_workers,
+        fast_pool_size=cap.reader_fast_pool_size,
+        derived_fast_pool_size=cap.derived_fast_pool_size,
+        slow_pool_size=cap.reader_slow_pool_size,
+        reader_occupied=occupied,
+        slow_occupied=slow,
+        share_limit=share,
+        target_read_rps=cap.target_read_rps,
+        target_p95_ms=cap.target_p95_ms,
+        active_query_budget=cap.active_query_budget,
+        pgbouncer_pool_size=cap.pgbouncer_pool_size,
+        request_budget_ms=_request_budget_ms(),
+        lane_mode=_lane_mode(),
+        checkout_wait_p95_ms=checkout,
+        rejects=rejects,
+    )
+
+
+def _first_prom_value(payload: dict[str, Any]) -> float | None:
+    result = payload.get("data", {}).get("result", [])
+    if not isinstance(result, list) or not result:
+        return None
+    value = result[0].get("value")
+    if not isinstance(value, list) or len(value) < 2:
+        return None
+    return _finite_float(value[1])
+
+
+def _reject_codes(payload: dict[str, Any]) -> list[TopCodeOut]:
+    result = payload.get("data", {}).get("result", [])
+    if not isinstance(result, list):
+        return []
+    found: list[TopCodeOut] = []
+    for item in result:
+        if not isinstance(item, dict):
+            continue
+        metric = item.get("metric")
+        value = item.get("value")
+        if not isinstance(metric, dict) or not isinstance(value, list) or len(value) < 2:
+            continue
+        count = _finite_float(value[1])
+        code = metric.get("code")
+        if count is None or not isinstance(code, str) or count <= 0:
+            continue
+        found.append(TopCodeOut(code=code, count=int(count)))
+    found.sort(key=lambda item: item.count, reverse=True)
+    return found
 
 
 def collect_service_health_signals(

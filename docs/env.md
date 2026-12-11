@@ -137,6 +137,10 @@ Runtime capacity (ADR 0040 / 0045) is also deployment env, not System Parameters
 | `REFRAQ_DB_POOL_TIMEOUT_SEC` | 5 | 5 | 5 | 5 |
 | `REFRAQ_DB_POOL_RECYCLE_SEC` | 1800 | 1800 | 1800 | 1800 |
 | `REFRAQ_DB_STATEMENT_TIMEOUT_MS` | 30000 | 30000 | 30000 | unset (no statement_timeout) |
+
+The entity reader does not take `statement_timeout` from this variable. Interactive entity reads set `statement_timeout` from the remaining request budget (`entity_request_budget_ms`). Owner and metadata pools still use the table above.
+
+`REFRAQ_DERIVE_CAPACITY=1` on the API sizes worker count and the fast reader pool from `REFRAQ_TARGET_READ_RPS` (50), `REFRAQ_TARGET_P95_MS` (1000), and `REFRAQ_DB_ACTIVE_QUERY_BUDGET` (24). `REFRAQ_API_WORKERS` and `REFRAQ_ENTITY_READER_POOL_SIZE` override the derived numbers. `REFRAQ_CAPACITY_STRICT=1` refuses to serve when threads cannot drive the reader pools or the workers exceed the active-query budget. `REFRAQ_PGBOUNCER_DEFAULT_POOL_SIZE` is the configured reader server-connection cap shown on Service Health. The compose template puts only `ENTITY_READER_DATABASE_URL` for api and entity-mcp through PgBouncer in transaction mode. Owner, signer, worker, and bootstrap stay on Postgres.
 | `REFRAQ_DB_CONNECT_TIMEOUT_SEC` | 5 | 5 | 5 | 5 |
 | `REFRAQ_REDIS_SOCKET_CONNECT_TIMEOUT_SEC` | 2 | 2 | 2 | 2 |
 | `REFRAQ_REDIS_SOCKET_TIMEOUT_SEC` | 3 | 3 | 3 | 3 |

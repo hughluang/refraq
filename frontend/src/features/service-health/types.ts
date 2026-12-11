@@ -36,6 +36,26 @@ export interface TopTargetItem {
   max_duration_ms: number;
 }
 
+export interface ReadCapacity {
+  threads: number;
+  api_workers: number;
+  derived_api_workers: number;
+  fast_pool_size: number;
+  derived_fast_pool_size: number;
+  slow_pool_size: number;
+  reader_occupied: number;
+  slow_occupied: number;
+  share_limit: number;
+  target_read_rps: number;
+  target_p95_ms: number;
+  active_query_budget: number;
+  pgbouncer_pool_size: number;
+  request_budget_ms: number;
+  lane_mode: string;
+  checkout_wait_p95_ms: number | null;
+  rejects: TopCodeItem[];
+}
+
 export interface ServiceHealthResponse {
   window: ServiceHealthWindow;
   prometheus_available: boolean;
@@ -43,6 +63,7 @@ export interface ServiceHealthResponse {
   trends: ProcessTrend[];
   top_codes: TopCodeItem[];
   top_targets: TopTargetItem[];
+  capacity?: ReadCapacity | null;
 }
 
 export interface ServiceEventItem {

@@ -272,6 +272,7 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         )
         with port.ddl_transaction():
             port.create_physical_table(schema, physical, definition, comment=comment)
+            port.analyze_table(schema, physical)
             port.swap_stem_view(
                 schema,
                 stem,

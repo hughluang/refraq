@@ -20,6 +20,7 @@ _ATTRIBUTE_KEYS = (
     "required",
     "unique",
     "indexed",
+    "access_patterns",
     "operators",
 )
 

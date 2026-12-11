@@ -95,6 +95,28 @@ class AdmissionActorLimitExceeded(AppError):
         return "This user already holds the admission share"
 
 
+class ReaderShareExceeded(AppError):
+    """One caller already holds its share of the entity reader pool."""
+
+    code = "ENTITY_READER_SHARE_EXCEEDED"
+    http_status = 429
+    retry_after_sec = RETRY_AFTER_DEFAULT_SEC
+
+    def _default_message(self) -> str:
+        return "This caller already holds its share of entity read capacity"
+
+
+class ReadLaneSaturated(AppError):
+    """The slow entity-read lane has no free connection."""
+
+    code = "ENTITY_READ_LANE_SATURATED"
+    http_status = 429
+    retry_after_sec = RETRY_AFTER_DEFAULT_SEC
+
+    def _default_message(self) -> str:
+        return "The slow entity read lane is full"
+
+
 class ProblemFieldError(BaseModel):
     field: str
     code: str

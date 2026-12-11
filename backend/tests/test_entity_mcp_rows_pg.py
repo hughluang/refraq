@@ -474,8 +474,10 @@ def test_two_users_see_different_rows_columns_masks_and_withheld_cells(
     assert by_key["row"]["note"].endswith("9999")
     assert raw["E-LOW"] not in json.dumps(by_key)
 
-    masked_page = _call(query_rows, masked_secret, table_name=stem)
-    assert set(masked_page) == {"items", "total", "limit", "offset"}
+    masked_page = _call(
+        query_rows, masked_secret, table_name=stem, total_mode="exact"
+    )
+    assert set(masked_page) == {"items", "total", "has_more", "limit", "offset"}
     assert masked_page["limit"] == 50
     assert masked_page["offset"] == 0
     assert masked_page["total"] == 2
@@ -506,7 +508,9 @@ def test_two_users_see_different_rows_columns_masks_and_withheld_cells(
     assert combo_low["row"]["__withheld"] == ["note"]
     assert raw["E-LOW"] not in json.dumps(combo_low)
 
-    combo_page = _call(query_rows, combo_secret, table_name=stem)
+    combo_page = _call(
+        query_rows, combo_secret, table_name=stem, total_mode="exact"
+    )
     assert combo_page["total"] == 3
     combo_by_sku = {item["sku"]: item for item in combo_page["items"]}
     assert set(combo_by_sku) == {"E-HIGH", "E-LOW", "W-HIGH"}

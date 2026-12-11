@@ -225,11 +225,11 @@ Rules:
 
 ## 7. Query
 
-Default order is `row_id ASC`. Mode is decided by whether the body contains the top-level key `after_row_id` (including JSON `null`). `after_row_id` together with `offset`, `include_total`, or `sort` → `422 REQUEST_INVALID`. Top-level `cursor` → `422 REQUEST_INVALID`.
+Default order is `row_id ASC`. Mode is decided by whether the body contains the top-level key `after_row_id` (including JSON `null`). `after_row_id` together with `offset`, `sort`, or a `total_mode` other than `none` → `422 REQUEST_INVALID`. `include_total` is ignored. Top-level `cursor` → `422 REQUEST_INVALID`.
 
 | Mode | Request | Response |
 | --- | --- | --- |
-| Offset (no `after_row_id` key) | `filters?`, `fields?`, `sort?`, `limit?`, `offset?`, `include_total?` | **Offset Page** `{ "items", "total", "limit", "offset" }`. `include_total` defaults to **true**. `false` → `total: null` and skip `COUNT` |
+| Offset (no `after_row_id` key) | `filters?`, `fields?`, `sort?`, `limit?`, `offset?`, `total_mode?` | **Offset Page** `{ "items", "total", "has_more", "limit", "offset" }`. `total_mode` is `none` (default; `total` is null and one extra row decides `has_more`), `estimated` (adds `estimated_total` from the planner), or `exact` (`total` is a count). `include_total` is ignored |
 | Keyset (key `after_row_id` present) | `filters?`, `fields?`, `limit?`, `after_row_id` (`null` = first page; integer = exclusive lower bound) | **Entity Data Keyset Page** `{ "items", "limit", "next_after_row_id" }`. Implementation fetches `limit + 1` to probe |
 
 An offset query accepts one sort, for example `"sort": {"field": "price", "direction": "desc"}`. The object requires exactly `field` and `direction`. Direction is `asc` or `desc`. Malformed sorts return `422 REQUEST_INVALID`. The field may be `row_id` or a visible attribute with a scalar type, including a reference. A JSON attribute, a hidden or unknown field, or `__withheld` returns `422 ENTITY_ROW_INVALID`. The sort field may be omitted from `fields`.
@@ -240,7 +240,7 @@ Both modes share `entity_page_limit_max` with Entity MCP `query_rows` and access
 
 Pagination validation reads the effective maximum once per query. A parameter change applies to subsequent requests without restart or another Entity bootstrap and does not cancel in-flight requests. Schema advertises the value at read time (§5). Management lists (including access grants, default 50 / maximum 200), Entity MCP `run_sql` (`entity_query_max_rows`), write limits, and internal Data Channel read limits are independent of this parameter.
 
-Page data uses one query, without artificial batching to work around a database page cap. Keyset reads `limit + 1` once, drops the probe row, and sets `next_after_row_id` from the last returned row when another page exists. With `include_total: true`, count is a separate query; one page-data query does not mean one SQL statement for the entire request.
+Page data uses one query, without artificial batching to work around a database page cap. Keyset reads `limit + 1` once, drops the probe row, and sets `next_after_row_id` from the last returned row when another page exists. `total_mode: none` also reads one extra row. `total_mode: exact` runs a separate count. One page-data query does not mean one SQL statement for the entire request.
 
 `offset` is an integer >= 0 and has no maximum. Empty `filters` is allowed. Larger pages increase database work, memory use, and response size; the configurable range is not a capacity guarantee. Wide filters with exact `total`, or `contains`, may hit `504 PLATFORM_TIMEOUT` on large tables. A large `offset` or a sort across many rows may also hit that timeout. Entity Data Keyset Page is not the platform **Cursor Page** and not a serving opaque cursor (`docs/conventions-pagination.md`).
 

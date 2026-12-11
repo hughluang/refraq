@@ -102,7 +102,12 @@ def column_sql(attr: AttributeRecord, *, table: str) -> str:
 
 
 def attr_wants_index(attr: AttributeRecord) -> bool:
-    return bool(attr.indexed) and not bool(attr.unique)
+    from backend.entity.records import effective_access_patterns
+
+    patterns = effective_access_patterns(attr)
+    if attr.unique:
+        return "prefix" in patterns or "contains" in patterns
+    return bool(patterns)
 
 
 def unique_constraint_name(table: str, column: str) -> str:
@@ -132,8 +137,8 @@ def create_table_statements(
             parts.append(f"CONSTRAINT {ident(name)} UNIQUE ({ident(attr.name)})")
     statements = [f"CREATE TABLE {qualified_table(schema, table)} ({', '.join(parts)})"]
     for attr in attributes:
-        if attr_wants_index(attr):
-            statements.append(create_index_sql(schema, table, attr.name))
+        statements.extend(index_statements(schema, table, attr))
+    statements.append(autovacuum_sql(schema, table))
     statements.extend(table_security_statements(schema, table))
     return statements
 
@@ -177,6 +182,52 @@ def create_index_sql(schema: str, table: str, column: str) -> str:
     return (
         f"CREATE INDEX {ident(index_name(table, column))} "
         f"ON {qualified_table(schema, table)} ({ident(column)})"
+    )
+
+
+def index_statements(schema: str, table: str, attr: AttributeRecord) -> list[str]:
+    """Map declared access patterns onto physical indexes.
+
+    ``exact`` and ``range`` share a btree. A unique constraint already provides
+    that btree. ``prefix`` needs byte-order collation so ``LIKE 'x%'`` can use
+    it. ``contains`` needs a trigram GIN index.
+    """
+    from backend.entity.records import effective_access_patterns
+
+    patterns = set(effective_access_patterns(attr))
+    if not patterns:
+        return []
+    text_like = attr.type in {"string", "text"}
+    statements: list[str] = []
+    qualified = qualified_table(schema, table)
+    if ("exact" in patterns or "range" in patterns) and not attr.unique:
+        statements.append(create_index_sql(schema, table, attr.name))
+    if "prefix" in patterns and text_like:
+        statements.append(
+            f"CREATE INDEX {ident(index_name(table, attr.name + '_c'))} "
+            f"ON {qualified} ({ident(attr.name)} COLLATE \"C\")"
+        )
+    if "contains" in patterns and text_like:
+        statements.append(
+            f"CREATE INDEX {ident(index_name(table, attr.name + '_trgm'))} "
+            f"ON {qualified} USING gin ({ident(attr.name)} gin_trgm_ops)"
+        )
+    return statements
+
+
+def autovacuum_sql(schema: str, table: str) -> str:
+    """Per-table vacuum thresholds for tables that are updated in place often."""
+    from backend.entity.parameters import (
+        entity_analyze_scale_percent,
+        entity_vacuum_scale_percent,
+    )
+
+    vacuum = entity_vacuum_scale_percent() / 100
+    analyze = entity_analyze_scale_percent() / 100
+    return (
+        f"ALTER TABLE {qualified_table(schema, table)} SET ("
+        f"autovacuum_vacuum_scale_factor = {vacuum:.4f}, "
+        f"autovacuum_analyze_scale_factor = {analyze:.4f})"
     )
 
 

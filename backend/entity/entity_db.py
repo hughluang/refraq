@@ -27,6 +27,7 @@ from backend.entity.ddl import ENTITY_SCHEMAS
 __all__ = [
     "get_entity_engine",
     "get_entity_reader_engine",
+    "get_entity_reader_slow_engine",
     "get_entity_signer_engine",
     "open_entity_pool_when_persistent",
     "open_entity_reader_pool_when_persistent",
@@ -158,7 +159,26 @@ def get_entity_engine() -> Engine:
 
 @lru_cache
 def get_entity_reader_engine() -> Engine:
-    return _engine(_reader_database_url())
+    cap = get_runtime_capacity()
+    return _engine(
+        _reader_database_url(),
+        pool_size=cap.reader_fast_pool_size,
+        max_overflow=0,
+        statement_timeout=False,
+    )
+
+
+@lru_cache
+def get_entity_reader_slow_engine() -> Engine:
+    """One-slot lane for queries the planner estimates as expensive."""
+    cap = get_runtime_capacity()
+    return _engine(
+        _reader_database_url(),
+        pool_size=max(1, cap.reader_slow_pool_size),
+        max_overflow=0,
+        statement_timeout=False,
+        pool_timeout=0.05,
+    )
 
 
 @lru_cache
@@ -172,7 +192,12 @@ def get_entity_signer_engine() -> Engine:
 
 
 def _engine(
-    url: str, *, pool_size: int | None = None, max_overflow: int | None = None
+    url: str,
+    *,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
+    statement_timeout: bool = True,
+    pool_timeout: float | None = None,
 ) -> Engine:
     cap = get_runtime_capacity()
     return create_engine(
@@ -180,14 +205,18 @@ def _engine(
         poolclass=ObservedQueuePool,
         pool_size=cap.entity_pool_size if pool_size is None else pool_size,
         max_overflow=cap.entity_max_overflow if max_overflow is None else max_overflow,
-        pool_timeout=cap.entity_pool_timeout_sec,
+        pool_timeout=(
+            cap.entity_pool_timeout_sec if pool_timeout is None else pool_timeout
+        ),
         pool_recycle=cap.entity_pool_recycle_sec or -1,
         pool_pre_ping=True,
-        connect_args=_connect_args(url),
+        connect_args=_connect_args(url, statement_timeout=statement_timeout),
     )
 
 
-def _connect_args(database_url: str) -> dict[str, str | int]:
+def _connect_args(
+    database_url: str, *, statement_timeout: bool = True
+) -> dict[str, str | int]:
     if not database_url.startswith("postgresql"):
         return {}
     options = [
@@ -196,7 +225,7 @@ def _connect_args(database_url: str) -> dict[str, str | int]:
         f"-c idle_in_transaction_session_timeout={_IDLE_IN_TRANSACTION_MS}",
     ]
     cap = get_runtime_capacity()
-    if cap.statement_timeout_ms is not None:
+    if statement_timeout and cap.statement_timeout_ms is not None:
         options.append(f"-c statement_timeout={int(cap.statement_timeout_ms)}")
     return {
         "options": " ".join(options),
@@ -205,7 +234,12 @@ def _connect_args(database_url: str) -> dict[str, str | int]:
 
 
 def reset_entity_engine() -> None:
-    for factory in (get_entity_engine, get_entity_reader_engine, get_entity_signer_engine):
+    for factory in (
+        get_entity_engine,
+        get_entity_reader_engine,
+        get_entity_reader_slow_engine,
+        get_entity_signer_engine,
+    ):
         engine = None
         try:
             engine = factory()

@@ -506,6 +506,16 @@ def assess_entity(
             )
 
     consumers = _build_consumers(ctx, can_see_identities=viewer.can_see_identities)
+    from backend.entity.lifecycle import latest_published_of
+    from backend.entity.monitoring.advice import advise_indexes
+    from backend.entity.store import get_entity_store
+    from backend.entity.table_name import published_attributes
+
+    published = latest_published_of(get_entity_store().list_all_versions(entity_id))
+    advice = advise_indexes(
+        entity_id,
+        published_attributes(published) if published is not None else [],
+    )
     return EntityAssessment(
         window=window,
         entity_id=ent.id,
@@ -523,6 +533,7 @@ def assess_entity(
         volume_history=vol_history,
         lineage=tuple(lineage),
         consumers=consumers,
+        index_advice=advice,
     )
 
 

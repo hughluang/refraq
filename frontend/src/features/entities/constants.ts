@@ -7,6 +7,7 @@ export const EMPTY_ATTRIBUTE: {
   required: boolean;
   unique: boolean;
   indexed: boolean;
+  access_patterns: string[];
   business_key: boolean;
   description: string;
   max_length: string;
@@ -29,6 +30,7 @@ export const EMPTY_ATTRIBUTE: {
   required: false,
   unique: false,
   indexed: false,
+  access_patterns: [],
   business_key: false,
   description: "",
   max_length: "",

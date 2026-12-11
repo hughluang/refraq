@@ -148,6 +148,36 @@ SERVICE_EVENT_WRITE_ERRORS = Counter(
     "Failed attempts to persist a Service Event",
     registry=REGISTRY,
 )
+READER_OCCUPIED = Gauge(
+    "refraq_entity_reader_occupied",
+    "Entity reader connections held by the per-caller share gate",
+    registry=REGISTRY,
+    multiprocess_mode="livesum",
+)
+READER_SHARE_LIMIT = Gauge(
+    "refraq_entity_reader_share_limit",
+    "Connections one caller may hold in the entity reader pools",
+    registry=REGISTRY,
+    multiprocess_mode="livemax",
+)
+READER_SLOW_OCCUPIED = Gauge(
+    "refraq_entity_reader_slow_occupied",
+    "Slow-lane entity reader connections in use",
+    registry=REGISTRY,
+    multiprocess_mode="livesum",
+)
+READER_FAST_LIMIT = Gauge(
+    "refraq_entity_reader_fast_limit",
+    "Fast-lane entity reader pool size for this process",
+    registry=REGISTRY,
+    multiprocess_mode="livemax",
+)
+READER_SLOW_LIMIT = Gauge(
+    "refraq_entity_reader_slow_limit",
+    "Slow-lane entity reader pool size for this process",
+    registry=REGISTRY,
+    multiprocess_mode="livemax",
+)
 
 
 def observe_pool_checkout_wait(seconds: float) -> None:
@@ -195,6 +225,18 @@ def bind_capacity_gauges() -> None:
     ENTITY_POOL_BUDGET.set(cap.entity_pool_count * cap.entity_pool_max_connections)
 
 
+def _bind_reader_gauges() -> None:
+    from backend.core.read_gate import get_reader_gate
+
+    cap = get_runtime_capacity()
+    occupied, share, slow = get_reader_gate().snapshot()
+    READER_OCCUPIED.set(occupied)
+    READER_SHARE_LIMIT.set(share)
+    READER_SLOW_OCCUPIED.set(slow)
+    READER_FAST_LIMIT.set(cap.reader_fast_pool_size)
+    READER_SLOW_LIMIT.set(cap.reader_slow_pool_size)
+
+
 def metrics_response() -> Response:
     bind_capacity_gauges()
     limiter = anyio.to_thread.current_default_thread_limiter()
@@ -204,4 +246,19 @@ def metrics_response() -> Response:
     PEEK_OCCUPIED.set(snap.occupied)
     PEEK_LIMIT.set(snap.limit)
     PEEK_SHARE_LIMIT.set(snap.share_limit)
-    return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
+    _bind_reader_gauges()
+    return Response(_render_metrics(), media_type=CONTENT_TYPE_LATEST)
+
+
+def _render_metrics() -> bytes:
+    import os
+
+    directory = os.environ.get("PROMETHEUS_MULTIPROC_DIR", "").strip()
+    if not directory:
+        return generate_latest(REGISTRY)
+    from prometheus_client import CollectorRegistry
+    from prometheus_client.multiprocess import MultiProcessCollector
+
+    registry = CollectorRegistry()
+    MultiProcessCollector(registry)
+    return generate_latest(registry)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 PillarNameOut = Literal[
     "service",
@@ -133,6 +133,13 @@ class LineageEdgeOut(BaseModel):
     schedule_interval_seconds: int | None = None
 
 
+class IndexAdviceOut(BaseModel):
+    field: str
+    op: str
+    pattern: str
+    calls: int
+
+
 class EntityMonitoringResponse(BaseModel):
     window: Literal["1h", "24h", "7d"]
     entity_id: str
@@ -150,6 +157,7 @@ class EntityMonitoringResponse(BaseModel):
     volume_history: list[VolumePointOut]
     lineage: list[LineageEdgeOut]
     consumers: list[ConsumerUsageOut]
+    index_advice: list[IndexAdviceOut] = Field(default_factory=list)
 
 
 class McpToolMetricOut(BaseModel):

@@ -31,7 +31,15 @@ def _get_row(principal: Principal, arguments: Mapping[str, Any]) -> dict[str, An
 
 def _query_rows(principal: Principal, arguments: Mapping[str, Any]) -> dict[str, Any]:
     body: dict[str, Any] = {}
-    for key in ("filters", "fields", "sort", "limit", "offset", "include_total"):
+    for key in (
+        "filters",
+        "fields",
+        "sort",
+        "limit",
+        "offset",
+        "include_total",
+        "total_mode",
+    ):
         if arguments.get(key) is not None:
             body[key] = arguments[key]
     if "after_row_id" in arguments:

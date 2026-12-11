@@ -51,8 +51,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Query rows from a single Business Entity with structured filters, "
         "projection, and sorting. Prefer this over run_sql for single-entity "
         "reads; use SQL for joins or aggregates. Supports offset pagination "
-        "or keyset pagination (after_row_id without offset, include_total, or "
-        "sort). limit defaults to 50 and is capped by a site-configurable "
+        "or keyset pagination (after_row_id without offset or total_mode). "
+        "total_mode is none, estimated, or exact; include_total is ignored. "
+        "limit defaults to 50 and is capped by a site-configurable "
         "maximum (initially 200; see describe_entity limits.page_limit_max)."
     ),
     "validate_sql": (

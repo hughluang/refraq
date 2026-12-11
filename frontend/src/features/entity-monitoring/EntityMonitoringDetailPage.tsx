@@ -344,6 +344,32 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                 </Table>
               </Paper>
 
+              {data.index_advice && data.index_advice.length > 0 ? (
+                <Paper withBorder p="md" radius="sm">
+                  <SectionHeader order={2} title={t("entityMonitoring.section.indexAdvice")} />
+                  <Table mt="sm">
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>{t("entityMonitoring.col.field")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.operation")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.pattern")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.calls")}</Table.Th>
+                      </Table.Tr>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {data.index_advice.map((item) => (
+                        <Table.Tr key={`${item.field}-${item.op}`}>
+                          <Table.Td>{item.field}</Table.Td>
+                          <Table.Td>{item.op}</Table.Td>
+                          <Table.Td>{item.pattern}</Table.Td>
+                          <Table.Td>{item.calls}</Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Paper>
+              ) : null}
+
               {data.consumers.length > 0 ? (
                 <Paper withBorder p="md" radius="sm">
                   <SectionHeader order={2} title={t("entityMonitoring.section.consumers")} />

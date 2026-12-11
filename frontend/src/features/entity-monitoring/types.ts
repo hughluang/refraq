@@ -143,6 +143,14 @@ export type EntityMonitoringResponse = {
   volume_history: VolumePoint[];
   lineage: LineageEdge[];
   consumers: ConsumerUsageRow[];
+  index_advice?: IndexAdvice[];
+};
+
+export type IndexAdvice = {
+  field: string;
+  op: string;
+  pattern: string;
+  calls: number;
 };
 
 export type McpToolMetric = {

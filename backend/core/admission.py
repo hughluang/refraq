@@ -9,6 +9,8 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from typing import TypeVar
 
+import anyio
+
 from backend.core.bulkhead import (
     ActorShareExceeded,
     CapacityExceeded,
@@ -22,6 +24,7 @@ __all__ = [
     "GUEST_ACTOR",
     "admission_cancel_fired",
     "await_admitted",
+    "await_cancellable",
     "bind_admission_cancel",
     "clear_admission_cancel",
 ]
@@ -145,6 +148,29 @@ def _reject_share(exc: ActorShareExceeded, actor_key: str) -> AdmissionActorLimi
         get_request_id() or "-",
     )
     return AdmissionActorLimitExceeded()
+
+
+async def await_cancellable(fn: Callable[[], T]) -> T:
+    """Run ``fn`` on the request thread limiter. Disconnect cancels the backend.
+
+    The worker keeps the bridge so an in-flight query can ``PQcancel`` and
+    finish its own cleanup after the HTTP task has been abandoned.
+    """
+
+    bridge = _QueryCancelBridge()
+
+    def _call() -> T:
+        _install_bridge(bridge)
+        try:
+            return fn()
+        finally:
+            _remove_bridge()
+
+    try:
+        return await anyio.to_thread.run_sync(_call, abandon_on_cancel=True)
+    except anyio.get_cancelled_exc_class():
+        bridge.fire()
+        raise
 
 
 async def await_admitted(actor_key: str, fn: Callable[[], T]) -> T:

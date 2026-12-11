@@ -43,6 +43,7 @@ export function draftsFromVersion(version: EntityVersion): AttributeDraft[] {
       required: item.required,
       unique: item.unique,
       indexed: item.indexed,
+      access_patterns: item.access_patterns ?? [],
       business_key: item.business_key,
       description: item.description ?? "",
       max_length: config.max_length != null ? String(config.max_length) : "",
@@ -79,6 +80,9 @@ export function attributesFromDrafts(
     required: item.required,
     unique: item.unique,
     indexed: item.indexed,
+    ...(item.access_patterns && item.access_patterns.length
+      ? { access_patterns: item.access_patterns }
+      : {}),
     business_key: item.business_key,
     description: item.description.trim() || null,
     config: configFromDraft(item),

@@ -122,7 +122,9 @@ def test_internal_read_keeps_its_own_probe_limit(monkeypatch, count) -> None:
     set_parameter("entity_page_limit_max", 50, actor_user_id=None)
     target = _target()
     access = SimpleNamespace(
-        target=replace(target, attributes=()), outcome=SimpleNamespace(shape=_shape(_grant(None))),
+        target=replace(target, attributes=()),
+        outcome=SimpleNamespace(shape=_shape(_grant(None))),
+        row_dependent=False,
     )
 
     @contextmanager
@@ -201,9 +203,9 @@ def test_paging_helpers_use_the_explicit_maximum(maximum) -> None:
     assert resolve_limit(None, maximum=maximum) == 50
     assert resolve_limit(1, maximum=maximum) == 1
     assert resolve_limit(maximum, maximum=maximum) == maximum
-    assert resolve_offset_query({}, maximum=maximum) == (50, 0, True)
+    assert resolve_offset_query({}, maximum=maximum) == (50, 0, "none")
     assert resolve_keyset_query({}, maximum=maximum) == (50, None)
-    assert resolve_offset_query({"limit": maximum}, maximum=maximum) == (maximum, 0, True)
+    assert resolve_offset_query({"limit": maximum}, maximum=maximum) == (maximum, 0, "none")
     assert resolve_keyset_query({"limit": maximum}, maximum=maximum) == (maximum, None)
     with pytest.raises(EntityRequestInvalid, match=f"limit must be <= {maximum}"):
         resolve_limit(maximum + 1, maximum=maximum)

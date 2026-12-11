@@ -23,6 +23,12 @@ Every HTTP request and every MCP tool call is measured once at its process bound
   - `refraq_mcp_tool_seconds{surface, tool}`.
 - Event loop health:
   - `refraq_event_loop_lag_seconds` sampled every 1 second by `loop_heartbeat()`.
+- Entity read capacity, exposed on the Service Health capacity panel from the API process:
+  - threads, API worker count, and the derived worker count
+  - fast and slow reader pool size and occupancy, and the per-caller share
+  - request budget, lane mode, target rps and p95, active-query budget, and the PgBouncer `default_pool_size`
+  - checkout-wait p95 from `refraq_db_pool_checkout_wait_seconds` when Prometheus is up
+  - capacity rejects by Problem Code from `refraq_capacity_rejects_total`
 - Each HTTP request emits one structured JSON line on `refraq.telemetry` carrying `request_id`, `process`, `surface`, `target`, `method`, `status`, `code`, `duration_ms`, `user_id`, and `actor_token_id`.
 
 ## 4. Service Event Rules

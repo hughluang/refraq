@@ -189,6 +189,15 @@ def _attribute_changes(
                 change_class="non_breaking",
             )
         )
+    if tuple(before.access_patterns) != tuple(after.access_patterns):
+        found.append(
+            ShapeChange(
+                field=f"{prefix}.access_patterns",
+                old_value=list(before.access_patterns),
+                new_value=list(after.access_patterns),
+                change_class="non_breaking",
+            )
+        )
     if before.display_name != after.display_name:
         found.append(
             ShapeChange(

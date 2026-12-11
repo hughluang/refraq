@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from backend.admin.system_parameters import resolve_int
@@ -30,6 +31,7 @@ from backend.entity.data.discovery import (
 )
 from backend.entity.data.filters import compile_filters
 from backend.entity.data.head import HeadTarget
+from backend.entity.data.observe import build_query_shape
 from backend.entity.data.paging import (
     resolve_keyset_query,
     resolve_offset_query,
@@ -56,6 +58,8 @@ from backend.entity.errors import (
     EntityRowNotFound,
 )
 from backend.entity.reference_binding import business_key_attr
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "create_many_rows",
@@ -362,7 +366,8 @@ def query_rows(
             raise EntityRequestInvalid("unknown top-level key")
         known = {
             "filters", "fields", "sort", "limit", "offset",
-            "include_total", "after_row_id", "narrow", "resolve_references",
+            "include_total", "total_mode", "after_row_id", "narrow",
+            "resolve_references",
         }
         unknown = set(body) - known
         if unknown:
@@ -373,9 +378,11 @@ def query_rows(
         keyset = "after_row_id" in body
         if keyset and "sort" in body:
             raise EntityRequestInvalid("after_row_id cannot be combined with sort")
-        if keyset and ("offset" in body or "include_total" in body):
+        if keyset and "offset" in body:
+            raise EntityRequestInvalid("after_row_id cannot be combined with offset")
+        if keyset and body.get("total_mode") not in (None, "none"):
             raise EntityRequestInvalid(
-                "after_row_id cannot be combined with offset or include_total"
+                "after_row_id cannot be combined with total_mode"
             )
         sort = resolve_sort(body, target)
         fields = _read_fields(
@@ -410,9 +417,18 @@ def query_rows(
                     access, items, fields=fields
                 )
             return response
-        limit, offset, include_total = resolve_offset_query(body, maximum=page_limit_max)
-        with data_sql.entity_read_connection(ctx) as conn:
-            items, total = data_sql.query_offset(
+        limit, offset, total_mode = resolve_offset_query(body, maximum=page_limit_max)
+        lane, cost, estimate_rows, estimate_failed = _choose_lane(
+            ctx,
+            target,
+            compiled,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            total_mode=total_mode,
+        )
+        with data_sql.entity_read_connection(ctx, lane=lane) as conn:
+            page = data_sql.query_page(
                 conn,
                 target,
                 fields=fields,
@@ -420,21 +436,90 @@ def query_rows(
                 row_dependent=row_dependent,
                 limit=limit,
                 offset=offset,
-                include_total=include_total,
+                total_mode=total_mode,
                 sort=sort,
             )
-        session.set_row_count(len(items))
+        session.set_row_count(len(page.items))
+        session.set_query_shape(
+            build_query_shape(
+                filters=filters,
+                sort=body.get("sort"),
+                limit=limit,
+                offset=offset,
+                total_mode=total_mode,
+                lane=lane,
+                estimate_cost=cost,
+                estimate_rows=(
+                    estimate_rows
+                    if estimate_rows is not None
+                    else page.estimated_total
+                ),
+                estimate_error=estimate_failed or page.estimate_failed,
+            )
+        )
         offset_response: dict[str, Any] = {
-            "items": items,
-            "total": total,
+            "items": page.items,
+            "total": page.total,
+            "has_more": page.has_more,
             "limit": limit,
             "offset": offset,
         }
+        if page.estimated_total is not None:
+            offset_response["estimated_total"] = page.estimated_total
         if resolve_refs:
             offset_response["references"] = resolve_references_for_rows(
-                access, items, fields=fields
+                access, page.items, fields=fields
             )
         return offset_response
+
+
+def _choose_lane(
+    ctx: str | None,
+    target: Any,
+    compiled: Any,
+    *,
+    limit: int,
+    offset: int,
+    sort: Any,
+    total_mode: str,
+) -> tuple[str, float | None, int | None, bool]:
+    """Observe or enforce a cost lane. A failed estimate stays on the fast lane.
+
+    The last value is true when the estimate failed. Capacity and deadline
+    errors propagate. Lane mode ``off`` does not estimate.
+    """
+    from backend.core.errors import AppError
+    from backend.entity.parameters import (
+        entity_query_cost_threshold,
+        entity_query_lane_mode,
+    )
+
+    mode = entity_query_lane_mode()
+    if mode == "off":
+        return "fast", None, None, False
+    try:
+        with data_sql.entity_read_connection(ctx) as conn:
+            cost, rows, failed = data_sql.explain_page_cost(
+                conn,
+                target,
+                compiled,
+                limit=limit,
+                offset=offset,
+                sort=sort,
+                total_mode=total_mode,
+            )
+    except AppError:
+        raise
+    except Exception:
+        logger.warning("entity lane estimate failed", exc_info=True)
+        return "fast", None, None, True
+    if (
+        mode == "enforce"
+        and cost is not None
+        and cost > entity_query_cost_threshold()
+    ):
+        return "slow", cost, rows, failed
+    return "fast", cost, rows, failed
 
 
 def update_where_rows(

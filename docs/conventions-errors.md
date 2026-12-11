@@ -74,6 +74,8 @@ Kernel codes owned by this contract:
 | `HTTP_METHOD_NOT_ALLOWED` | 405 | Wrong method on a known path |
 | `HTTP_ERROR` | other 4xx from Starlette `HTTPException` | Framework HTTP errors that are not 404/405 |
 | `PLATFORM_CAPACITY_EXCEEDED` | 503 + `Retry-After` | In-flight HTTP cap, metadata or entity pool checkout timeout, the platform database refuses a new connection, or an Entity Data API row verb runs without an entity pool (ADR 0040; `docs/api-contracts-entity-data.md`) |
+| `ENTITY_READER_SHARE_EXCEEDED` | 429 + `Retry-After` | One caller already holds its share of the entity reader pools |
+| `ENTITY_READ_LANE_SATURATED` | 429 + `Retry-After` | The slow entity-read lane has no free connection |
 | `PLATFORM_TIMEOUT` | 504 | Platform short read or short write canceled by `statement_timeout`, including Entity Data API entity-database statements (ADR 0040). Not `QUERY_TIMEOUT`. Not `ENTITY_SQL_TIMEOUT`. |
 | `ADMISSION_CAPACITY_EXCEEDED` | 503 + `Retry-After` | Admission pool full (ADR 0045) |
 | `ADMISSION_ACTOR_LIMIT_EXCEEDED` | 429 + `Retry-After` | This actor already holds the admission share (ADR 0045) |

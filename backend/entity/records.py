@@ -9,13 +9,17 @@ from typing import Any
 from backend.entity.attribute_type import resolve
 
 __all__ = [
+    "ACCESS_PATTERNS",
     "AttributeRecord",
     "BusinessEntityRecord",
     "EntityVersionRecord",
     "attribute_from_dict",
     "attribute_to_dict",
     "attribute_to_stored",
+    "effective_access_patterns",
 ]
+
+ACCESS_PATTERNS = ("exact", "range", "prefix", "contains")
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +29,7 @@ class AttributeRecord:
     required: bool = False
     unique: bool = False
     indexed: bool = False
+    access_patterns: tuple[str, ...] = ()
     business_key: bool = False
     display_name: str | None = None
     description: str | None = None
@@ -83,6 +88,7 @@ def attribute_to_dict(attr: AttributeRecord) -> dict[str, Any]:
         "required": attr.required,
         "unique": bool(attr.unique),
         "indexed": bool(attr.indexed),
+        "access_patterns": list(effective_access_patterns(attr, include_business_key=False)),
         "business_key": bool(attr.business_key),
         "description": attr.description,
         "config": resolve(attr.type).config_payload(attr),
@@ -95,6 +101,36 @@ def attribute_to_stored(attr: AttributeRecord) -> dict[str, Any]:
     if attr.attribute_id is not None:
         payload["attribute_id"] = attr.attribute_id
     return payload
+
+
+def _patterns_from_payload(payload: dict[str, Any]) -> tuple[str, ...]:
+    raw = payload.get("access_patterns")
+    if isinstance(raw, list):
+        seen: list[str] = []
+        for item in raw:
+            if isinstance(item, str) and item in ACCESS_PATTERNS and item not in seen:
+                seen.append(item)
+        if seen:
+            return tuple(seen)
+    if payload.get("indexed") is True:
+        return ("exact",)
+    return ()
+
+
+def effective_access_patterns(
+    attr: AttributeRecord, *, include_business_key: bool = True
+) -> tuple[str, ...]:
+    """Patterns the platform will index. A business key always has exact and prefix."""
+    found: list[str] = [
+        item for item in attr.access_patterns if item in ACCESS_PATTERNS
+    ]
+    if not found and attr.indexed:
+        found.append("exact")
+    if include_business_key and attr.business_key:
+        for item in ("exact", "prefix"):
+            if item not in found:
+                found.append(item)
+    return tuple(found)
 
 
 def attribute_from_dict(payload: dict[str, Any]) -> AttributeRecord:
@@ -114,6 +150,7 @@ def attribute_from_dict(payload: dict[str, Any]) -> AttributeRecord:
         required=bool(payload.get("required", False)),
         unique=bool(payload.get("unique", False)),
         indexed=bool(payload.get("indexed", False)),
+        access_patterns=_patterns_from_payload(payload),
         business_key=bool(payload.get("business_key", False)),
         display_name=str(display_name) if isinstance(display_name, str) else None,
         description=str(description) if isinstance(description, str) else None,

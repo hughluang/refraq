@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from typing import Any
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -130,6 +131,7 @@ class DataAccess:
         outcome_code: str,
         verb: str,
         duration_ms: int | None = None,
+        query_shape: dict[str, Any] | None = None,
     ) -> None:
         elapsed = (
             duration_ms
@@ -159,6 +161,7 @@ class DataAccess:
                 sql_sha256=None,
                 statement_summary=None,
                 surface=chosen,
+                query_shape=query_shape,
             )
         )
 
@@ -224,12 +227,16 @@ class DataAccessSession:
 
     access: DataAccess
     row_count: int | None = None
+    query_shape: dict[str, Any] | None = None
 
     def record_mutation(self, delta: MutationDelta) -> None:
         self.row_count = delta.mutated_rows
 
     def set_row_count(self, row_count: int | None) -> None:
         self.row_count = row_count
+
+    def set_query_shape(self, shape: dict[str, Any] | None) -> None:
+        self.query_shape = shape
 
 
 @contextmanager
@@ -249,13 +256,19 @@ def open_data_access(
     session = DataAccessSession(access=access)
     try:
         yield session
-        access.log(row_count=session.row_count, outcome_code=OUTCOME_OK, verb=verb)
+        access.log(
+            row_count=session.row_count,
+            outcome_code=OUTCOME_OK,
+            verb=verb,
+            query_shape=session.query_shape,
+        )
     except Exception as exc:
         code = getattr(exc, "code", None)
         access.log(
             row_count=None,
             outcome_code=code if isinstance(code, str) else "error",
             verb=verb,
+            query_shape=session.query_shape,
         )
         raise
 

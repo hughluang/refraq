@@ -38,6 +38,7 @@ export type EntityAttribute = {
   required: boolean;
   unique: boolean;
   indexed: boolean;
+  access_patterns?: string[];
   business_key: boolean;
   description: string | null;
   config: AttributeConfig;
@@ -65,6 +66,7 @@ export type AttributeDraft = {
   required: boolean;
   unique: boolean;
   indexed: boolean;
+  access_patterns?: string[];
   business_key: boolean;
   description: string;
   max_length: string;

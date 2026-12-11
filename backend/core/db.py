@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from functools import lru_cache
 
 from pgvector.psycopg import register_vector
@@ -14,6 +15,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
+from sqlalchemy.util import queue as sqla_queue
 
 from backend.core.config import get_settings
 from backend.core.errors import AppError, PlatformCapacityExceeded, PlatformTimeout
@@ -30,6 +32,26 @@ _PROBE_CONNECT_TIMEOUT_SEC = 2
 _PROBE_STATEMENT_TIMEOUT_MS = 2_000
 _probe_engine: Engine | None = None
 _probe_engine_lock = threading.Lock()
+_checkout_budget_sec: ContextVar[float | None] = ContextVar(
+    "refraq_checkout_budget_sec", default=None
+)
+
+
+class CheckoutBudgetExceeded(PoolTimeoutError):
+    """Checkout wait used up the caller's remaining request budget."""
+
+
+@contextmanager
+def bind_checkout_budget(seconds: float | None) -> Iterator[None]:
+    """Cap the next pool checkout on this context. ``None`` keeps the pool timeout."""
+    if seconds is None:
+        yield
+        return
+    token: Token[float | None] = _checkout_budget_sec.set(max(0.001, float(seconds)))
+    try:
+        yield
+    finally:
+        _checkout_budget_sec.reset(token)
 
 
 class Base(DeclarativeBase):
@@ -37,14 +59,44 @@ class Base(DeclarativeBase):
 
 
 class ObservedQueuePool(QueuePool):
-    """QueuePool that records checkout wait, including time blocked on a full pool."""
+    """QueuePool that records checkout wait, including time blocked on a full pool.
+
+    A context-local budget shorter than ``pool_timeout`` fails as
+    ``CheckoutBudgetExceeded`` instead of waiting out the pool timeout.
+    """
 
     def _do_get(self):  # type: ignore[no-untyped-def]
         started = time.perf_counter()
+        budget = _checkout_budget_sec.get()
         try:
-            return super()._do_get()
+            if budget is None or budget >= self._timeout:
+                return super()._do_get()
+            return self._do_get_bounded(max(0.001, budget))
         finally:
             observe_pool_checkout_wait(time.perf_counter() - started)
+
+    def _do_get_bounded(self, timeout: float):  # type: ignore[no-untyped-def]
+        use_overflow = self._max_overflow > -1
+        wait = use_overflow and self._overflow >= self._max_overflow
+        try:
+            return self._pool.get(wait, timeout)
+        except sqla_queue.Empty:
+            pass
+        if use_overflow and self._overflow >= self._max_overflow:
+            if not wait:
+                return self._do_get_bounded(timeout)
+            raise CheckoutBudgetExceeded(
+                "QueuePool checkout exceeded the request budget, "
+                "timeout %0.2f" % timeout,
+                code="3o7r",
+            )
+        if self._inc_overflow():
+            try:
+                return self._create_connection()
+            except BaseException:
+                self._dec_overflow()
+                raise
+        return self._do_get_bounded(timeout)
 
 
 def _sync_pool_gauges(engine: Engine) -> None:
@@ -177,6 +229,9 @@ def _sqlstate(exc: BaseException) -> str | None:
 
 def map_platform_db_error(exc: BaseException) -> AppError | None:
     """Translate platform-pool / platform-Postgres failures to Problem Codes."""
+    if isinstance(exc, CheckoutBudgetExceeded):
+        record_reject(PlatformTimeout.code)
+        return PlatformTimeout()
     if isinstance(exc, PoolTimeoutError):
         record_reject(PlatformCapacityExceeded.code)
         return PlatformCapacityExceeded()

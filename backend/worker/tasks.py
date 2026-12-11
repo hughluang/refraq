@@ -24,12 +24,16 @@ from backend.channel.tasks import seal_dataset_expiry, settle_orphaned_subchanne
 from backend.entity.monitoring.volume import run_entity_volume_snapshot
 from backend.entity.tasks import (
     ACCESS_LOG_SCHEDULE_KEY,
+    ANALYZE_BACKFILL_SCHEDULE_KEY,
     CHANGE_LOG_SCHEDULE_KEY,
     CHANGE_LOG_TASK_NAME,
+    VERSION_RETENTION_SCHEDULE_KEY,
     VOLUME_SNAPSHOT_SCHEDULE_KEY,
     VOLUME_SNAPSHOT_TASK_NAME,
+    analyze_unanalyzed_tables,
     purge_expired_access_logs,
     purge_expired_change_logs,
+    retire_entity_versions,
 )
 from backend.jobs.admission import sweep_admitted_jobs
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
@@ -106,7 +110,17 @@ register_duty_effect(ACCESS_LOG_SCHEDULE_KEY, _purge_access_logs)
 register_duty_effect(CHANGE_LOG_SCHEDULE_KEY, _purge_change_logs)
 register_duty_effect(SERVICE_EVENT_SCHEDULE_KEY, _purge_service_events)
 register_duty_effect(CALL_USAGE_SCHEDULE_KEY, _purge_call_usage)
+def _retire_entity_versions() -> dict[str, int]:
+    return {"dropped": retire_entity_versions()}
+
+
+def _analyze_entity_tables() -> dict[str, int]:
+    return {"analyzed": analyze_unanalyzed_tables()}
+
+
 register_duty_effect(VOLUME_SNAPSHOT_SCHEDULE_KEY, run_entity_volume_snapshot)
+register_duty_effect(VERSION_RETENTION_SCHEDULE_KEY, _retire_entity_versions)
+register_duty_effect(ANALYZE_BACKFILL_SCHEDULE_KEY, _analyze_entity_tables)
 
 
 @shared_task(name="backend.worker.tasks.reap_stuck_jobs")
@@ -142,3 +156,13 @@ def purge_call_usage() -> dict[str, object]:
 @shared_task(name=VOLUME_SNAPSHOT_TASK_NAME)
 def snapshot_entity_volumes() -> dict[str, object]:
     return execute_system_duty(VOLUME_SNAPSHOT_SCHEDULE_KEY)
+
+
+@shared_task(name="backend.worker.tasks.retire_entity_versions")
+def retire_entity_versions_task() -> dict[str, object]:
+    return execute_system_duty(VERSION_RETENTION_SCHEDULE_KEY)
+
+
+@shared_task(name="backend.worker.tasks.analyze_entity_tables")
+def analyze_entity_tables() -> dict[str, object]:
+    return execute_system_duty(ANALYZE_BACKFILL_SCHEDULE_KEY)

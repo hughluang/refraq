@@ -683,6 +683,7 @@ def test_self_reference_is_stored_as_entity_id(client: TestClient) -> None:
         "name": "Node",
         "table_name": "node",
         "business_key": None,
+        "title_attribute": None,
     }
     classified = client.post(
         f"/entities/{entity['id']}/classify",

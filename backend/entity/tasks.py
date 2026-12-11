@@ -18,13 +18,15 @@ from backend.entity.change_log import (
     list_effectives,
 )
 from backend.entity.ddl import qualified_table
-from backend.entity.kinds import KIND_EMBED
-from backend.entity.parameters import access_log_retention_days
 from backend.entity.entity_db import (
     get_entity_engine,
     open_entity_pool_when_persistent,
     reset_entity_engine,
 )
+from backend.entity.kinds import KIND_EMBED
+from backend.entity.maintenance import analyze_unanalyzed_tables
+from backend.entity.parameters import access_log_retention_days
+from backend.entity.retention import retire_entity_versions
 from backend.jobs.store import TERMINAL, append_job_log, get_job_store, mark_failed
 from backend.jobs.supervise import supervise
 
@@ -38,6 +40,10 @@ CHANGE_LOG_TASK_NAME = "backend.worker.tasks.purge_change_logs"
 CHANGE_LOG_INTERVAL_SECONDS = 86400
 VOLUME_SNAPSHOT_SCHEDULE_KEY = "system:entity-volume-snapshot"
 VOLUME_SNAPSHOT_TASK_NAME = "backend.worker.tasks.snapshot_entity_volumes"
+VERSION_RETENTION_SCHEDULE_KEY = "entity_version_retention"
+VERSION_RETENTION_TASK_NAME = "backend.worker.tasks.retire_entity_versions"
+ANALYZE_BACKFILL_SCHEDULE_KEY = "entity_analyze_backfill"
+ANALYZE_BACKFILL_TASK_NAME = "backend.worker.tasks.analyze_entity_tables"
 
 
 def purge_expired_access_logs() -> int:

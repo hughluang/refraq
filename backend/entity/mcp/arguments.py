@@ -131,7 +131,11 @@ class QueryRowsInput(BaseModel):
     )
     include_total: bool | None = Field(
         default=None,
-        description="Count total matching rows (default true; false skips counting).",
+        description="Ignored. Use total_mode.",
+    )
+    total_mode: Literal["none", "estimated", "exact"] | None = Field(
+        default=None,
+        description="none (default) returns has_more, estimated returns a planner row estimate, exact counts.",
     )
     after_row_id: int | None = Field(
         default=None,
@@ -263,6 +267,9 @@ QUERY_ROWS_FIELDS: dict[str, FieldRule] = {
     "offset": FieldRule("integer", type_message="offset must be an integer"),
     "include_total": FieldRule(
         "boolean", type_message="include_total must be a boolean"
+    ),
+    "total_mode": FieldRule(
+        "string", type_message="total_mode must be none, estimated, or exact"
     ),
     "after_row_id": FieldRule(
         "integer", type_message="after_row_id must be an integer"
