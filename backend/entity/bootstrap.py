@@ -53,6 +53,7 @@ __all__ = [
     "BootstrapPlanError",
     "acl_statements",
     "database_statements",
+    "extension_statements",
     "ensure_database",
     "main",
     "move_statements",
@@ -477,6 +478,27 @@ $fn$
 )
 
 
+def extension_statements(*, pg_trgm_schema: str | None) -> list[str]:
+    """Put ``pg_trgm`` in ``entity_data`` and try ``pg_stat_statements``.
+
+    ``public`` is revoked from PUBLIC, so an operator class left there is
+    invisible to ``refraq_entity_owner``. Convergence does not depend on
+    whether ``pgcrypto`` is already installed.
+    """
+    data = ident(ENTITY_DATA_SCHEMA)
+    statements: list[str] = []
+    if pg_trgm_schema is None:
+        statements.append(f"CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA {data}")
+    elif pg_trgm_schema != ENTITY_DATA_SCHEMA:
+        statements.append(f"ALTER EXTENSION pg_trgm SET SCHEMA {data}")
+    statements.append(
+        "DO $refraq_ext$ BEGIN "
+        "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; "
+        "EXCEPTION WHEN OTHERS THEN NULL; END $refraq_ext$"
+    )
+    return statements
+
+
 def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     """pgcrypto inside acl, key tables, and the SECURITY DEFINER functions."""
     acl = ident(ACL_SCHEMA)
@@ -484,12 +506,6 @@ def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     statements: list[str] = []
     if pgcrypto_schema is None:
         statements.append(f"CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA {acl}")
-        statements.append("CREATE EXTENSION IF NOT EXISTS pg_trgm")
-        statements.append(
-            "DO $refraq_ext$ BEGIN "
-            "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; "
-            "EXCEPTION WHEN OTHERS THEN NULL; END $refraq_ext$"
-        )
     elif pgcrypto_schema != ACL_SCHEMA:
         statements.append(f"ALTER EXTENSION pgcrypto SET SCHEMA {acl}")
     statements += [
@@ -1363,13 +1379,18 @@ def _converge(
     _apply(conn, open_entity_sql_statements())
     _retire_legacy_exposure(conn)
     _retire_open_reader(conn, existing)
-    pgcrypto_schema = conn.execute(
-        text(
-            "SELECT n.nspname FROM pg_extension e "
-            "JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pgcrypto'"
+    extension_schemas = {
+        str(name): str(schema)
+        for name, schema in conn.execute(
+            text(
+                "SELECT e.extname, n.nspname FROM pg_extension e "
+                "JOIN pg_namespace n ON n.oid = e.extnamespace "
+                "WHERE e.extname IN ('pgcrypto', 'pg_trgm')"
+            )
         )
-    ).scalar()
-    _apply(conn, acl_statements(pgcrypto_schema=pgcrypto_schema))
+    }
+    _apply(conn, extension_statements(pg_trgm_schema=extension_schemas.get("pg_trgm")))
+    _apply(conn, acl_statements(pgcrypto_schema=extension_schemas.get("pgcrypto")))
     _apply(conn, profile_page_statements())
     relations = _legacy_relations(conn, legacy_schema)
     occupied = frozenset(_relation_names(conn, ENTITY_DATA_SCHEMA, ("r", "v", "m", "p", "f")))

@@ -8,6 +8,7 @@ from backend.entity.bootstrap import (
     BootstrapPlanError,
     LegacyRelation,
     acl_statements,
+    extension_statements,
     move_statements,
     open_entity_sql_statements,
     profile_page_statements,
@@ -90,6 +91,8 @@ def test_acl_statements_are_definer_stable_and_fail_closed() -> None:
     sql = acl_statements(pgcrypto_schema=None)
     text = "\n".join(sql)
     assert "CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA \"acl\"" in text
+    assert "pg_trgm" not in text
+    assert "pg_stat_statements" not in text
     assert "slot IN (1, 2)" in text
     assert "SECURITY DEFINER STABLE PARALLEL SAFE" in text
     assert "search_path = pg_catalog, pg_temp" in text
@@ -124,6 +127,27 @@ def test_acl_statements_are_definer_stable_and_fail_closed() -> None:
     moved = "\n".join(acl_statements(pgcrypto_schema="public"))
     assert "ALTER EXTENSION pgcrypto SET SCHEMA \"acl\"" in moved
     assert "CREATE EXTENSION" not in moved
+    assert "pg_trgm" not in moved
+    assert "pg_stat_statements" not in moved
+
+
+def test_extension_statements_put_pg_trgm_in_entity_data() -> None:
+    fresh = extension_statements(pg_trgm_schema=None)
+    assert fresh[0] == 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA "entity_data"'
+    assert "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" in fresh[1]
+    assert "EXCEPTION WHEN OTHERS THEN NULL" in fresh[1]
+
+    relocated = extension_statements(pg_trgm_schema="public")
+    assert relocated[0] == 'ALTER EXTENSION pg_trgm SET SCHEMA "entity_data"'
+    assert "pg_stat_statements" in relocated[1]
+    assert "pgcrypto" not in "\n".join(relocated)
+
+    settled = extension_statements(pg_trgm_schema="entity_data")
+    assert settled == [
+        "DO $refraq_ext$ BEGIN "
+        "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; "
+        "EXCEPTION WHEN OTHERS THEN NULL; END $refraq_ext$"
+    ]
 
 
 def test_profile_page_is_definer_and_granted_only_to_the_reader() -> None:
