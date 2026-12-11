@@ -71,6 +71,138 @@ def _loads_json(raw: str | None) -> Any:
     return json.loads(raw)
 
 
+# Physical width of catalog_embeddings.embedding and of the halfvec HNSW
+# indexes (migration 0125). Matches EMBEDDING_OUTPUT_DIM. Zero-padding to
+# this width does not change cosine distance. embedding_dim keeps the
+# source width so two spaces still do not compare.
+CATALOG_EMBEDDING_WIDTH = 1024
+# Scoped neighbor search scores exactly while the scope is at or below
+# this many rows (about 40 MiB of 1024-d vectors). Above it, search uses
+# the HNSW index. Unscoped search always uses the index.
+EXACT_SCOPE_CAP = 10_000
+NEIGHBOR_CANDIDATE_MULTIPLIER = 4
+# Index tuples an ANN scan may visit. Greater than EXACT_SCOPE_CAP so a
+# scope just above the exact cutoff still walks farther than that cutoff
+# would have read, and the walk stays capped no matter how large the
+# catalog is.
+HNSW_MAX_SCAN_TUPLES = 50_000
+HNSW_INDEX_NAMES = {
+    "object": "ix_catalog_embeddings_object_hnsw",
+    "column": "ix_catalog_embeddings_column_hnsw",
+}
+
+
+def fit_catalog_embedding(values: Sequence[float]) -> tuple[list[float], int]:
+    """Return ``(stored vector, source dim)``.
+
+    Shorter vectors are zero-padded to ``CATALOG_EMBEDDING_WIDTH``. Longer
+    vectors are rejected: the HNSW expression is ``halfvec(1024)``.
+    """
+    source_dim = len(values)
+    if source_dim > CATALOG_EMBEDDING_WIDTH:
+        raise ValueError(
+            f"catalog embedding has {source_dim} dimensions; "
+            f"storage width is {CATALOG_EMBEDDING_WIDTH}"
+        )
+    stored = [float(value) for value in values]
+    if source_dim < CATALOG_EMBEDDING_WIDTH:
+        stored.extend(0.0 for _ in range(CATALOG_EMBEDDING_WIDTH - source_dim))
+    return stored, source_dim
+
+
+def _vector_literal(values: Sequence[float]) -> str:
+    return "[" + ",".join(repr(float(number)) for number in values) + "]"
+
+
+def _kind_literal(kind: str) -> str:
+    if kind not in HNSW_INDEX_NAMES:
+        raise ValueError(
+            f"catalog embedding kind must be object or column, got {kind!r}"
+        )
+    return "'" + kind + "'"
+
+
+def _neighbor_from(kind: str, *, scoped: bool) -> str:
+    if not scoped:
+        return "catalog_embeddings e"
+    if kind == "column":
+        return (
+            "catalog_embeddings e "
+            "JOIN catalog_columns c ON c.id = e.target_id "
+            "JOIN catalog_objects o ON o.id = c.object_id"
+        )
+    return "catalog_embeddings e JOIN catalog_objects o ON o.id = e.target_id"
+
+
+def _neighbor_where(kind: str, scope: str) -> str:
+    return (
+        f"e.kind = {_kind_literal(kind)}\n"
+        "              AND e.generation = :generation\n"
+        "              AND e.embedding_dim = :dim\n"
+        f"              {scope}"
+    )
+
+
+def _scope_probe_sql(kind: str, scope: str) -> str:
+    return f"""
+        SELECT 1
+        FROM {_neighbor_from(kind, scoped=True)}
+        WHERE {_neighbor_where(kind, scope)}
+        LIMIT :probe_limit
+    """
+
+
+def _exact_neighbor_sql(kind: str, scope: str) -> str:
+    return f"""
+        SELECT target_id
+        FROM (
+            SELECT e.target_id,
+                   e.embedding <=> CAST(:q AS vector({CATALOG_EMBEDDING_WIDTH})) AS d
+            FROM {_neighbor_from(kind, scoped=True)}
+            WHERE {_neighbor_where(kind, scope)}
+        ) scored
+        WHERE d < 1
+        ORDER BY d, target_id COLLATE "C"
+        LIMIT :k
+    """
+
+
+def _ann_neighbor_sql(kind: str, scope: str, *, scoped: bool) -> str:
+    width = CATALOG_EMBEDDING_WIDTH
+    return f"""
+        WITH candidates AS MATERIALIZED (
+            SELECT e.target_id, e.embedding
+            FROM {_neighbor_from(kind, scoped=scoped)}
+            WHERE {_neighbor_where(kind, scope)}
+            ORDER BY e.embedding::halfvec({width})
+                 <=> CAST(:q AS halfvec({width}))
+            LIMIT :n
+        )
+        SELECT target_id
+        FROM (
+            SELECT target_id,
+                   embedding <=> CAST(:q AS vector({width})) AS d
+            FROM candidates
+        ) scored
+        WHERE d < 1
+        ORDER BY d, target_id COLLATE "C"
+        LIMIT :k
+    """
+
+
+def _bind_expanding(
+    stmt, *, object_ids: list[str] | None, source_ids: list[str] | None
+):
+    expanding = []
+    if object_ids is not None:
+        expanding.append(bindparam("object_ids", expanding=True))
+    if source_ids is not None:
+        expanding.append(bindparam("source_ids", expanding=True))
+    if expanding:
+        return stmt.bindparams(*expanding)
+    return stmt
+
+
 def _select_joins_for_source(source_id: str):
     """Joins whose endpoints sit on this Source. Subquery — never bind every column id.
 
@@ -876,7 +1008,7 @@ class SqlCatalogStore:
                     CatalogEmbeddingRow.target_id == record.target_id,
                 )
             )
-            dim = len(record.embedding)
+            stored, source_dim = fit_catalog_embedding(record.embedding)
             if row is None:
                 session.add(
                     CatalogEmbeddingRow(
@@ -885,8 +1017,8 @@ class SqlCatalogStore:
                         target_id=record.target_id,
                         locator_key=record.locator_key,
                         content_hash=record.content_hash,
-                        embedding=record.embedding,
-                        embedding_dim=dim,
+                        embedding=stored,
+                        embedding_dim=source_dim,
                         indexed_at=record.indexed_at,
                         generation=record.generation,
                     )
@@ -894,8 +1026,8 @@ class SqlCatalogStore:
             else:
                 row.locator_key = record.locator_key
                 row.content_hash = record.content_hash
-                row.embedding = record.embedding
-                row.embedding_dim = dim
+                row.embedding = stored
+                row.embedding_dim = source_dim
                 row.indexed_at = record.indexed_at
                 row.generation = record.generation
             session.flush()
@@ -984,12 +1116,11 @@ class SqlCatalogStore:
             return []
         if source_ids is not None and not source_ids:
             return []
-        vec = "[" + ",".join(repr(float(n)) for n in query) + "]"
+        stored, source_dim = fit_catalog_embedding(query)
         params: dict[str, object] = {
-            "kind": kind,
             "generation": generation,
-            "dim": len(query),
-            "q": vec,
+            "dim": source_dim,
+            "q": _vector_literal(stored),
             "k": int(limit),
         }
         extra: list[str] = []
@@ -1006,55 +1137,42 @@ class SqlCatalogStore:
             extra.append("AND o.id IN :object_ids")
             params["object_ids"] = list(object_ids)
         scope = " ".join(extra)
-        if not extra:
-            scored_from = """
-                SELECT target_id, embedding <=> CAST(:q AS vector) AS d
-                FROM catalog_embeddings
-                WHERE kind = :kind
-                  AND generation = :generation
-                  AND embedding_dim = :dim
-            """
-        elif kind == "column":
-            scored_from = f"""
-                SELECT e.target_id, e.embedding <=> CAST(:q AS vector) AS d
-                FROM catalog_embeddings e
-                JOIN catalog_columns c ON c.id = e.target_id
-                JOIN catalog_objects o ON o.id = c.object_id
-                WHERE e.kind = :kind
-                  AND e.generation = :generation
-                  AND e.embedding_dim = :dim
-                  {scope}
-            """
-        else:
-            scored_from = f"""
-                SELECT e.target_id, e.embedding <=> CAST(:q AS vector) AS d
-                FROM catalog_embeddings e
-                JOIN catalog_objects o ON o.id = e.target_id
-                WHERE e.kind = :kind
-                  AND e.generation = :generation
-                  AND e.embedding_dim = :dim
-                  {scope}
-            """
-        stmt = text(
-            f"""
-            WITH scored AS MATERIALIZED (
-                {scored_from}
-            )
-            SELECT target_id
-            FROM scored
-            WHERE d < 1
-            ORDER BY d, target_id COLLATE "C"
-            LIMIT :k
-            """
-        )
-        expanding = []
-        if object_ids is not None:
-            expanding.append(bindparam("object_ids", expanding=True))
-        if source_ids is not None:
-            expanding.append(bindparam("source_ids", expanding=True))
-        if expanding:
-            stmt = stmt.bindparams(*expanding)
+        scoped = bool(extra)
+        bound_ids = list(object_ids) if object_ids is not None else None
+        bound_sources = list(source_ids) if source_ids is not None else None
         with session_scope() as session:
+            use_ann = not scoped
+            if scoped:
+                probe = _bind_expanding(
+                    text(_scope_probe_sql(kind, scope)),
+                    object_ids=bound_ids,
+                    source_ids=bound_sources,
+                )
+                found = session.execute(
+                    probe,
+                    {**params, "probe_limit": EXACT_SCOPE_CAP + 1},
+                ).all()
+                use_ann = len(found) > EXACT_SCOPE_CAP
+            if use_ann:
+                candidate_limit = NEIGHBOR_CANDIDATE_MULTIPLIER * int(limit)
+                session.execute(
+                    text(
+                        """
+                        SELECT set_config('hnsw.ef_search', :ef, true),
+                               set_config('hnsw.iterative_scan', 'relaxed_order', true),
+                               set_config('hnsw.max_scan_tuples', :scan, true)
+                        """
+                    ),
+                    {
+                        "ef": str(candidate_limit),
+                        "scan": str(HNSW_MAX_SCAN_TUPLES),
+                    },
+                ).one()
+                stmt = text(_ann_neighbor_sql(kind, scope, scoped=scoped))
+                params = {**params, "n": candidate_limit}
+            else:
+                stmt = text(_exact_neighbor_sql(kind, scope))
+            stmt = _bind_expanding(stmt, object_ids=bound_ids, source_ids=bound_sources)
             rows = session.execute(stmt, params).all()
             return [str(row[0]) for row in rows]
 

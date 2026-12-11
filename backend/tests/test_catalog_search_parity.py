@@ -537,3 +537,179 @@ def test_sql_nearest_embeddings_filters_match_memory(
     assert sql["object_ids_a"] == ["obj_a_tbl"]
     assert sql["object_ids_empty"] == []
     assert sql["cols_object_ids_a"] == ["col_obj_a_tbl_id"]
+
+
+def test_fit_catalog_embedding_pads_and_rejects() -> None:
+    from backend.admin.model_services.openai_compat import EMBEDDING_OUTPUT_DIM
+    from backend.metadata.catalog.store.sql import (
+        CATALOG_EMBEDDING_WIDTH,
+        fit_catalog_embedding,
+    )
+
+    assert CATALOG_EMBEDDING_WIDTH == EMBEDDING_OUTPUT_DIM
+    stored, source_dim = fit_catalog_embedding([1.0, 0.0])
+    assert source_dim == 2
+    assert len(stored) == CATALOG_EMBEDDING_WIDTH
+    assert stored[:2] == [1.0, 0.0]
+    assert stored[2:] == [0.0] * (CATALOG_EMBEDDING_WIDTH - 2)
+    with pytest.raises(ValueError):
+        fit_catalog_embedding([0.0] * (CATALOG_EMBEDDING_WIDTH + 1))
+
+
+def test_pgvector_version_gate_accepts_0_8() -> None:
+    from importlib import import_module
+
+    migration = import_module("backend.alembic.versions.0125_catalog_embeddings_hnsw")
+    assert migration._version_at_least("0.8.6", (0, 8))
+    assert migration._version_at_least("0.8", (0, 8))
+    assert migration._version_at_least("0.8.0", (0, 8))
+    assert not migration._version_at_least("0.7.9", (0, 8))
+    assert not migration._version_at_least("", (0, 8))
+
+
+@pytest.mark.skipif(not _postgres_available(), reason="Postgres not available")
+def test_sql_unscoped_neighbor_plan_uses_hnsw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The unscoped candidate query is an HNSW index scan.
+
+    A handful of rows is cheaper as a btree filter plus sort, and the heap
+    itself is only toast pointers, so seq scan stays cheap until the kind
+    is large. Disable those two paths and seed enough rows that the HNSW
+    index is the plan the executor can use.
+    """
+    from backend.metadata.catalog.store.sql import (
+        HNSW_INDEX_NAMES,
+        _ann_neighbor_sql,
+        _vector_literal,
+        fit_catalog_embedding,
+    )
+
+    _activate(monkeypatch, "sql")
+    stored, source_dim = fit_catalog_embedding([1.0, 0.0])
+    literal = _vector_literal(stored)
+    params = {
+        "generation": 1,
+        "dim": source_dim,
+        "q": literal,
+        "n": 40,
+        "k": 10,
+    }
+    engine = create_engine(INTEGRATION_DATABASE_URL)
+    with engine.begin() as conn:
+        for kind in HNSW_INDEX_NAMES:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO catalog_embeddings (
+                        id, kind, target_id, locator_key, content_hash,
+                        embedding, embedding_dim, indexed_at, generation
+                    )
+                    SELECT :kind || i, :kind, :kind || i, 'loc', 'h',
+                           CAST(:emb AS vector), :dim, now(), 1
+                    FROM generate_series(1, 1000) AS s(i)
+                    """
+                ),
+                {"kind": kind, "emb": literal, "dim": source_dim},
+            )
+        conn.execute(text("ANALYZE catalog_embeddings"))
+        conn.execute(text("SET LOCAL enable_seqscan = off"))
+        conn.execute(text("SET LOCAL enable_bitmapscan = off"))
+        for kind, index_name in HNSW_INDEX_NAMES.items():
+            plan = "\n".join(
+                conn.execute(
+                    text("EXPLAIN " + _ann_neighbor_sql(kind, "", scoped=False)),
+                    params,
+                ).scalars()
+            )
+            assert index_name in plan
+            assert "Index Scan" in plan
+    engine.dispose()
+
+
+@pytest.mark.skipif(not _postgres_available(), reason="Postgres not available")
+def test_sql_scoped_ann_matches_memory_when_scope_exceeds_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.metadata.catalog.store import get_catalog_store
+    from backend.metadata.catalog.store import sql as sql_store
+
+    _activate(monkeypatch, "memory")
+    memory = _seed_filtered_neighbor_fixture(get_catalog_store())
+    _activate(monkeypatch, "sql")
+    monkeypatch.setattr(sql_store, "EXACT_SCOPE_CAP", 0)
+    sql = _seed_filtered_neighbor_fixture(get_catalog_store())
+    assert sql == memory
+
+
+@pytest.mark.skipif(not _postgres_available(), reason="Postgres not available")
+def test_sql_short_embedding_is_stored_at_index_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.metadata.catalog.embedding import CatalogEmbeddingRecord
+    from backend.metadata.catalog.store import get_catalog_store
+    from backend.metadata.catalog.store.sql import CATALOG_EMBEDDING_WIDTH
+
+    _activate(monkeypatch, "sql")
+    store = get_catalog_store()
+    now = _now()
+    near = [0.0] * 768
+    near[0] = 1.0
+    far = [0.0] * 768
+    far[0] = 0.6
+    far[1] = 0.8
+    short = [1.0, 0.0]
+    for target_id, vec in (
+        ("pad_near", near),
+        ("pad_far", far),
+        ("pad_short", short),
+    ):
+        store.upsert_embedding(
+            CatalogEmbeddingRecord(
+                id=f"emb_{target_id}",
+                kind="object",
+                target_id=target_id,
+                locator_key=f"loc/{target_id}",
+                content_hash="pad",
+                embedding=vec,
+                indexed_at=now,
+                generation=3,
+            )
+        )
+    with pytest.raises(ValueError):
+        store.upsert_embedding(
+            CatalogEmbeddingRecord(
+                id="emb_too_wide",
+                kind="object",
+                target_id="pad_wide",
+                locator_key="loc/pad_wide",
+                content_hash="pad",
+                embedding=[0.0] * (CATALOG_EMBEDDING_WIDTH + 1),
+                indexed_at=now,
+                generation=3,
+            )
+        )
+    ids = store.nearest_embeddings(
+        kind="object",
+        query=near,
+        limit=5,
+        generation=3,
+    )
+    assert ids == ["pad_near", "pad_far"]
+    stored = store.get_embedding(kind="object", target_id="pad_near")
+    assert stored is not None
+    assert len(stored.embedding) == CATALOG_EMBEDDING_WIDTH
+    assert stored.embedding[768:] == [0.0] * (CATALOG_EMBEDDING_WIDTH - 768)
+    engine = create_engine(INTEGRATION_DATABASE_URL)
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT embedding_dim, vector_dims(embedding)
+                FROM catalog_embeddings
+                WHERE target_id = 'pad_near'
+                """
+            )
+        ).one()
+    engine.dispose()
+    assert (row.embedding_dim, row.vector_dims) == (768, CATALOG_EMBEDDING_WIDTH)
