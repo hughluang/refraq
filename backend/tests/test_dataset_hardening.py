@@ -9,12 +9,20 @@ from urllib.parse import unquote, urlparse
 
 import pytest
 
+# dataset_bindings imports node_support while the node package is still loading.
+from backend.channel import nodes as _channel_nodes  # noqa: F401
 from backend.channel.dataset_bindings import bind_entity_query, validate_dataset_bindings
 from backend.channel.dataset_registry import (
+    DatasetColumnSpec,
     DatasetRecord,
+    DatasetRegistry,
     MemoryDatasetStore,
+    reset_dataset_store,
 )
 from backend.channel.dataset_storage.local import LocalFileDatasetStorage
+from backend.channel.dataset_storage.types import encode_json_cell
+from backend.entity.history.incremental import IncrementalEvent, format_dataset_rows
+from backend.entity.history.project import HistorySide
 from backend.entity.statements import execute_entity_statement
 
 _COLUMNS = [{"name": "n", "normalized_type": "integer", "type": "integer"}]
@@ -104,6 +112,187 @@ def test_small_bind_uses_parameters_for_recursive_dml(
     assert bound.params[3] == [None, 3]
     assert bound.params[4:] == ("x", "y")
     assert bound.sql.count("%s") == 6
+
+
+def test_format_dataset_rows_returns_decoded_json_cells() -> None:
+    visible = HistorySide(state="visible", values={"sku": "PO2610280084"})
+    event = IncrementalEvent(
+        sequence=1,
+        commit_seq=1,
+        operation="insert",
+        occurred_at="2026-12-07T22:27:44Z",
+        source="user",
+        subject=None,
+        physical_table="orders",
+        version_id="v1",
+        version_number=1,
+        before=HistorySide(state="absent"),
+        after=visible,
+        business_key_name="sku",
+    )
+    rows = format_dataset_rows([event], ("business_key", "before", "after"))
+    assert rows == [
+        (
+            "PO2610280084",
+            {"state": "absent"},
+            {"state": "visible", "values": {"sku": "PO2610280084"}},
+        )
+    ]
+
+
+def test_json_binding_encodes_every_python_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    columns = [
+        {"name": "business_key", "normalized_type": "json", "type": "jsonb"},
+        {"name": "shaped", "normalized_type": "json", "type": "jsonb"},
+        {"name": "number", "normalized_type": "json", "type": "jsonb"},
+    ]
+    record = _record(columns=columns, row_count=2, size_bytes=64)
+    page = [
+        (1, {"business_key": "PO2610280084", "shaped": "null", "number": "123456"}),
+        (2, {"business_key": "UT2012110234\x1f10", "shaped": "true", "number": 123456}),
+    ]
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.DatasetRegistry.iter_chunks",
+        lambda *_args, **_kwargs: iter([page]),
+    )
+    bound = bind_entity_query("SELECT business_key FROM items", {"items": record})
+    assert bound.prepare is None
+    assert bound.params is not None
+    assert bound.params[1] == [
+        '"PO2610280084"',
+        encode_json_cell("UT2012110234\x1f10"),
+    ]
+    assert bound.params[2] == ['"null"', '"true"']
+    assert bound.params[3] == ['"123456"', "123456"]
+    assert encode_json_cell("UT2012110234\x1f10") == '"UT2012110234\\u001f10"'
+
+
+class _Copy:
+    def __init__(self) -> None:
+        self.rows: list[tuple[object, ...]] = []
+
+    def write_row(self, row: tuple[object, ...]) -> None:
+        self.rows.append(row)
+
+    def __enter__(self) -> _Copy:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+class _Cursor:
+    def __init__(self) -> None:
+        self.copied = _Copy()
+        self.sql = ""
+
+    def copy(self, sql: str) -> _Copy:
+        self.sql = sql
+        return self.copied
+
+    def __enter__(self) -> _Cursor:
+        return self
+
+    def __exit__(self, *_args: object) -> bool:
+        return False
+
+
+class _Raw:
+    def __init__(self) -> None:
+        self.cursor_obj = _Cursor()
+
+    def cursor(self) -> _Cursor:
+        return self.cursor_obj
+
+
+class _Conn:
+    def __init__(self) -> None:
+        self.raw = _Raw()
+        self.connection = SimpleNamespace(driver_connection=self.raw)
+        self.statements: list[str] = []
+
+    def exec_driver_sql(self, sql: str) -> None:
+        self.statements.append(sql)
+
+
+def test_large_json_binding_encodes_copy_cells(monkeypatch: pytest.MonkeyPatch) -> None:
+    columns = [
+        {"name": "business_key", "normalized_type": "json", "type": "jsonb"},
+        {"name": "shaped", "normalized_type": "json", "type": "jsonb"},
+    ]
+    record = _record(columns=columns, row_count=2, size_bytes=64)
+    page = [
+        (1, {"business_key": "PO2610280084", "shaped": None}),
+        (2, {"business_key": "123456", "shaped": {"a": 1}}),
+    ]
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.DatasetRegistry.iter_chunks",
+        lambda *_args, **_kwargs: iter([page]),
+    )
+    monkeypatch.setattr("backend.channel.dataset_bindings.SMALL_BINDING_MAX_ROWS", 1)
+    bound = bind_entity_query("SELECT business_key FROM items", {"items": record})
+    assert bound.prepare is not None
+    conn = _Conn()
+    bound.prepare(conn)
+    assert "jsonb" in conn.statements[0]
+    assert conn.raw.cursor_obj.copied.rows == [
+        (1, '"PO2610280084"', None),
+        (2, '"123456"', '{"a":1}'),
+    ]
+
+
+def test_append_buffer_dataset_does_not_retype_json_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.channel_dataset_max_total_gb", lambda: 100
+    )
+    monkeypatch.setattr(
+        "backend.channel.dataset_registry.channel_dataset_max_active_count", lambda: 5000
+    )
+    reset_dataset_store()
+    storage = LocalFileDatasetStorage(tmp_path.as_uri())
+    registry = DatasetRegistry(MemoryDatasetStore(), storage)
+    try:
+        source = registry.create_from_chunks(
+            job_id="job_json",
+            node_id="n1",
+            seq=1,
+            columns=[DatasetColumnSpec("business_key", "json")],
+            chunks=[[("PO2610280084",), ("123456",), ("null",), (123456,), (None,)]],
+        )
+        registry.append_buffer_dataset(
+            job_id="job_json",
+            buffer_name="buf",
+            node_id="buf",
+            seq=1,
+            source_id=source.id,
+        )
+        second = registry.append_buffer_dataset(
+            job_id="job_json",
+            buffer_name="buf",
+            node_id="buf",
+            seq=2,
+            source_id=source.id,
+        )
+        rows = registry.read_page(second, after_ord=0, limit=20)
+    finally:
+        reset_dataset_store()
+    keys = [row["business_key"] for row in rows]
+    assert keys == [
+        "PO2610280084",
+        "123456",
+        "null",
+        123456,
+        None,
+        "PO2610280084",
+        "123456",
+        "null",
+        123456,
+        None,
+    ]
+    assert all(isinstance(item, str) for item in keys[:3])
+    assert isinstance(keys[3], int)
 
 
 def test_compact_keeps_the_buffer_when_registry_save_fails(tmp_path: Path) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -179,8 +178,6 @@ def _normalized(kinds: set[str]) -> str:
 def _cell(value: Any, normalized: str) -> Any:
     if value is None:
         return None
-    if normalized == "json":
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if normalized == "number" and isinstance(value, int) and not isinstance(value, bool):
         return float(value)
     return value

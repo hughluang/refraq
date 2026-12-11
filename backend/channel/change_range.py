@@ -1,7 +1,7 @@
 """Checkpointed Change Log range for Read Changes and Changes Dataset.
 
 Recording, purge-mark validity, start, bound, and proposal live here.
-Open and read/land do not propose. The caller proposes after it succeeds.
+Open and read do not propose. The caller proposes after it succeeds.
 """
 
 from __future__ import annotations
@@ -23,12 +23,10 @@ from backend.entity.heads import get_entity_head
 from backend.entity.history.service import (
     ChangesDatasetShape,
     IncrementalChunkStream,
-    IncrementalDatasetResult,
     IncrementalGroupingUnsafe,
     IncrementalPage,
     IncrementalPosition,
     iter_incremental_dataset_chunks,
-    materialize_incremental_dataset,
     read_incremental,
 )
 
@@ -39,7 +37,6 @@ __all__ = [
     "ChangeRange",
     "ChangeRangeError",
     "iter_change_range_chunks",
-    "land_change_range",
     "open_change_range",
     "propose_change_range",
     "read_change_range",
@@ -200,47 +197,6 @@ def iter_change_range_chunks(
 
     holder.chunks = _chunks()
     return holder
-
-
-def land_change_range(
-    opened: ChangeRange,
-    relation: str,
-    *,
-    limit: int,
-    columns: Sequence[str] | None = None,
-    shape: ChangesDatasetShape = "entries",
-    sources: Collection[str] | None = None,
-    page_size: int = 10_000,
-    before_page: Callable[[], int | None] | None = None,
-    on_page_size: Callable[[int], None] | None = None,
-) -> IncrementalDatasetResult:
-    """Materialize ``opened`` into ``relation`` with opening/closing purge checks."""
-    cursor = (
-        None
-        if opened.after is None
-        else IncrementalPosition(
-            commit_seq=opened.after.xact, seq=opened.after.seq
-        )
-    )
-    mark_before = purge_mark(opened.entity_id)
-    with _range_errors():
-        result = materialize_incremental_dataset(
-            opened.entity_id,
-            relation,
-            after=cursor,
-            bound=opened.bound,
-            limit=limit,
-            columns=columns,
-            shape=shape,
-            sources=sources,
-            page_size=page_size,
-            before_page=before_page,
-            on_page_size=on_page_size,
-        )
-    mark_after = purge_mark(opened.entity_id)
-    if _purge_moved_past_start(opened.after, mark_before, mark_after):
-        raise ChangeRangeError("CHANNEL_CHECKPOINT_INVALID", _INVALID)
-    return result
 
 
 def propose_change_range(

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -19,7 +18,7 @@ from backend.channel.dataset_registry import (
     get_dataset_store,
     postgres_relation,
 )
-from backend.channel.dataset_storage.types import pg_type_for_column
+from backend.channel.dataset_storage.types import encode_json_cell, pg_type_for_column
 from backend.channel.node_support import render_field
 from backend.channel.nodes.spec import EngineHooks, NodeResult, Problem
 from backend.entity.datasets import ORD_COLUMN
@@ -353,8 +352,8 @@ def _empty_dataset_select(cols: list[dict[str, Any]]) -> str:
 def _param_cell(value: Any, col: Mapping[str, Any]) -> Any:
     if value is None:
         return None
-    if str(col.get("normalized_type")) == "json" and not isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if str(col.get("normalized_type")) == "json":
+        return encode_json_cell(value)
     if str(col.get("normalized_type")) == "binary" and not isinstance(value, (bytes, bytearray)):
         return bytes(value)
     return value
@@ -397,8 +396,8 @@ def _create_and_copy_temp_table(
 def _copy_cell(value: Any, col: Mapping[str, Any]) -> Any:
     if value is None:
         return None
-    if str(col.get("normalized_type")) == "json" and not isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if str(col.get("normalized_type")) == "json":
+        return encode_json_cell(value)
     return value
 
 

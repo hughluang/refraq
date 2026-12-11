@@ -382,6 +382,58 @@ def test_dataset_bindings_tiered_unnest_vs_temp_table_on_commit_drop(
     assert leftover == 0
 
 
+def test_string_json_cells_bind_into_jsonb(
+    external_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.channel.dataset_bindings import bind_entity_query
+
+    registry = DatasetRegistry(SqlDatasetStore())
+    record = registry.create_from_chunks(
+        job_id="job_json_bind",
+        node_id="n1",
+        seq=1,
+        columns=[DatasetColumnSpec("business_key", "json")],
+        chunks=[
+            [
+                ("PO2610280084",),
+                ("UT2012110234\x1f10",),
+                ("123456",),
+                ("null",),
+                (123456,),
+                (None,),
+            ]
+        ],
+    )
+    sql = "SELECT business_key FROM keys ORDER BY _ord"
+    expected = [
+        {"business_key": "PO2610280084"},
+        {"business_key": "UT2012110234\x1f10"},
+        {"business_key": "123456"},
+        {"business_key": "null"},
+        {"business_key": 123456},
+        {"business_key": None},
+    ]
+
+    small = bind_entity_query(sql, {"keys": record})
+    assert small.prepare is None
+    out_small = execute_entity_statement(
+        small.sql, timeout_sec=30, max_rows=20, params=small.params
+    )
+    assert out_small.rows == expected
+
+    monkeypatch.setattr("backend.channel.dataset_bindings.SMALL_BINDING_MAX_ROWS", 1)
+    large = bind_entity_query(sql, {"keys": record})
+    assert large.prepare is not None
+    out_large = execute_entity_statement(
+        large.sql,
+        timeout_sec=30,
+        max_rows=20,
+        params=large.params,
+        prepare=large.prepare,
+    )
+    assert out_large.rows == expected
+
+
 def test_dual_read_and_purge_legacy_pg_unlogged_and_external_parquet(
     external_env: Path,
 ) -> None:
