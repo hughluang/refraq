@@ -283,10 +283,16 @@ def test_landscape_contains_uncategorized_assets_and_effective_edges(
     assert by_id[caller["id"]]["status"] == "inactive"
     assert by_id[callee["id"]]["status"] == "draft"
     assert by_id[standalone["id"]]["status"] == "draft"
-    assert by_id[isolated["id"]]["calls_7d"] == 0
-    assert by_id[isolated["id"]]["row_estimate"] is None
-    assert by_id[caller["id"]]["runs_7d"] == 0
-    assert by_id[caller["id"]]["rows_written_7d"] == 0
+    assert "calls_7d" not in by_id[isolated["id"]]
+    assert "row_estimate" not in by_id[isolated["id"]]
+
+    act = client.get("/domains/landscape/activity").json()
+    act_by_id = {item["id"]: item for item in act["assets"]}
+    assert set(act_by_id) == set(by_id)
+    assert act_by_id[isolated["id"]]["calls_7d"] == 0
+    assert act_by_id[isolated["id"]]["row_estimate"] is None
+    assert act_by_id[caller["id"]]["runs_7d"] == 0
+    assert act_by_id[caller["id"]]["rows_written_7d"] == 0
 
 
 def test_landscape_reports_readiness_heat_and_volume(client: TestClient) -> None:
@@ -429,19 +435,23 @@ def test_landscape_reports_readiness_heat_and_volume(client: TestClient) -> None
     data = client.get("/domains/landscape").json()
     by_id = {item["id"]: item for item in data["assets"]}
     assert by_id[hot["id"]]["status"] == "serving"
-    assert by_id[hot["id"]]["calls_7d"] == 2
-    assert by_id[hot["id"]]["row_estimate"] == 1250
-    assert by_id[hot["id"]]["runs_7d"] == 0
     assert by_id[stale["id"]]["status"] == "not_serving"
-    assert by_id[stale["id"]]["calls_7d"] == 0
-    assert by_id[stale["id"]]["row_estimate"] is None
     assert by_id[active["id"]]["status"] == "active"
-    assert by_id[active["id"]]["calls_7d"] == 0
-    assert by_id[active["id"]]["row_estimate"] is None
-    assert by_id[active["id"]]["runs_7d"] == 2
-    assert by_id[active["id"]]["rows_written_7d"] == 7
     assert by_id[draft["id"]]["status"] == "draft"
-    assert by_id[draft["id"]]["runs_7d"] == 0
+
+    act = client.get("/domains/landscape/activity").json()
+    act_by_id = {item["id"]: item for item in act["assets"]}
+    assert set(act_by_id) == set(by_id)
+    assert act_by_id[hot["id"]]["calls_7d"] == 2
+    assert act_by_id[hot["id"]]["row_estimate"] == 1250
+    assert act_by_id[hot["id"]]["runs_7d"] == 0
+    assert act_by_id[stale["id"]]["calls_7d"] == 0
+    assert act_by_id[stale["id"]]["row_estimate"] is None
+    assert act_by_id[active["id"]]["calls_7d"] == 0
+    assert act_by_id[active["id"]]["row_estimate"] is None
+    assert act_by_id[active["id"]]["runs_7d"] == 2
+    assert act_by_id[active["id"]]["rows_written_7d"] == 7
+    assert act_by_id[draft["id"]]["runs_7d"] == 0
 
 
 def test_landscape_filters_hidden_objects_and_reference_attributes(
@@ -1680,8 +1690,12 @@ def test_sql_relations_couplings_transfer_and_slice04_readers_pg(
         assert by_id[e2.id]["status"] == "not_serving"
         assert by_id[ch1.id]["status"] == "draft"
         assert by_id[ch2.id]["status"] == "active"
-        assert by_id[e1.id]["row_estimate"] is None
-        assert by_id[ch2.id]["runs_7d"] == 0
+        act_rows = rel_adapter.build_landscape_activity(
+            admin_user, include_entities=True, include_channels=True
+        )
+        act_by_id = {row["id"]: row for row in act_rows}
+        assert act_by_id[e1.id]["row_estimate"] is None
+        assert act_by_id[ch2.id]["runs_7d"] == 0
         assert {(edge["source"], edge["target"], edge["kind"]) for edge in edges} == {
             (e2.id, e1.id, "reference"),
             (ch1.id, e2.id, "write"),

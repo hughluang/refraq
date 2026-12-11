@@ -180,6 +180,10 @@ class LandscapeAssetOut(BaseModel):
     kind: Literal["entity", "channel"]
     domain_id: str | None
     status: Literal["serving", "not_serving", "active", "inactive", "draft"]
+
+
+class LandscapeActivityOut(BaseModel):
+    id: str
     calls_7d: int = 0
     row_estimate: int | None = None
     runs_7d: int = 0
@@ -197,3 +201,7 @@ class DomainLandscapeResponse(BaseModel):
     domains: list[LandscapeDomainOut]
     assets: list[LandscapeAssetOut]
     edges: list[LandscapeEdgeOut]
+
+
+class DomainLandscapeActivityResponse(BaseModel):
+    assets: list[LandscapeActivityOut]

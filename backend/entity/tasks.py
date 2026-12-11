@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 _SUMMARY_MAX = 400
 ACCESS_LOG_SCHEDULE_KEY = "entity_access_log_retention"
 ACCESS_LOG_TASK_NAME = "backend.worker.tasks.purge_access_logs"
+ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY = "entity_access_hourly_rollup"
+ENTITY_ACCESS_ROLLUP_TASK_NAME = "backend.worker.tasks.rollup_entity_access_hourly"
 CHANGE_LOG_SCHEDULE_KEY = "entity_change_log_retention"
 CHANGE_LOG_TASK_NAME = "backend.worker.tasks.purge_change_logs"
 CHANGE_LOG_INTERVAL_SECONDS = 86400
@@ -50,6 +52,11 @@ def purge_expired_access_logs() -> int:
     """Delete access-log rows older than the retention parameter."""
     cutoff = utc_now() - timedelta(days=access_log_retention_days())
     return get_access_store().delete_logs_before(cutoff)
+
+
+def roll_entity_access_hourly() -> int:
+    """Roll completed hours of entity access logs into entity_access_hourly."""
+    return get_access_store().roll_hourly()
 
 
 def purge_expired_change_logs() -> int:

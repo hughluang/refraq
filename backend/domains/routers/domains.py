@@ -20,6 +20,7 @@ from backend.domains.schemas.domains import (
     DomainCouplingOut,
     DomainCouplingsResponse,
     DomainCreateRequest,
+    DomainLandscapeActivityResponse,
     DomainLandscapeResponse,
     DomainOut,
     DomainPatchRequest,
@@ -31,6 +32,7 @@ from backend.domains.schemas.domains import (
     DomainTransferResponse,
     DomainTreeNodeOut,
     DomainTreeResponse,
+    LandscapeActivityOut,
     LandscapeAssetOut,
     LandscapeDomainOut,
     LandscapeEdgeOut,
@@ -160,6 +162,23 @@ def http_domain_landscape(
         ],
         assets=[LandscapeAssetOut.model_validate(row) for row in assets],
         edges=[LandscapeEdgeOut.model_validate(row) for row in edges],
+    )
+
+
+@router.get("/domains/landscape/activity", response_model=DomainLandscapeActivityResponse)
+def http_domain_landscape_activity(
+    user: UserRecord = Depends(require_domain_read_access),
+    roles: RoleStore = Depends(get_role_store),
+    relations: DomainRelationsPort = Depends(get_domain_relations_port),
+) -> DomainLandscapeActivityResponse:
+    perms = resolve_user_permissions(user, roles)
+    rows = relations.build_landscape_activity(
+        user,
+        include_entities=permissions_include(perms, "entity:read"),
+        include_channels=permissions_include(perms, "channel:read"),
+    )
+    return DomainLandscapeActivityResponse(
+        assets=[LandscapeActivityOut.model_validate(row) for row in rows],
     )
 
 

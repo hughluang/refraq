@@ -49,6 +49,7 @@ const apiMocks = vi.hoisted(() => ({
   deleteDomain: vi.fn(),
   reorderDomains: vi.fn(),
   fetchDomainLandscape: vi.fn(),
+  fetchDomainLandscapeActivity: vi.fn(),
   fetchDomainRelations: vi.fn(),
 }));
 
@@ -163,6 +164,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   apiMocks.fetchDomainLandscape.mockReset();
+  apiMocks.fetchDomainLandscapeActivity.mockReset();
+  apiMocks.fetchDomainLandscapeActivity.mockResolvedValue({ assets: [] });
   canWriteMock = true;
 });
 
@@ -433,10 +436,6 @@ function landscapeAsset(
 ): DomainLandscapeResponse["assets"][number] {
   return {
     status: asset.kind === "entity" ? "serving" : "draft",
-    calls_7d: 0,
-    row_estimate: null,
-    runs_7d: 0,
-    rows_written_7d: 0,
     ...asset,
   };
 }
@@ -541,6 +540,51 @@ describe("DomainLandscape", () => {
     expect(screen.queryByText("No visible entities or channels to show.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("No visible entities or channels to show.")).toBeTruthy();
+  });
+
+  it("renders structure while activity is pending and retries failed activity without hiding the map", async () => {
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    let resolvePending!: (val: { assets: [] }) => void;
+    apiMocks.fetchDomainLandscapeActivity.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePending = resolve;
+      }),
+    );
+
+    const { rerender } = render(
+      <DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
+      { wrapper: wrap },
+    );
+
+    expect(await screen.findByText("Objects 2 · Relations 1")).toBeTruthy();
+    expect(screen.getByText("Loading 7d activity…")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "7d Heat" }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: "Volume" }) as HTMLInputElement).disabled).toBe(true);
+
+    resolvePending({ assets: [] });
+    await screen.findByRole("radio", { name: "7d Heat" });
+    expect((screen.getByRole("radio", { name: "7d Heat" }) as HTMLInputElement).disabled).toBe(false);
+
+    apiMocks.fetchDomainLandscapeActivity
+      .mockRejectedValueOnce(new Error("Activity timeout"))
+      .mockResolvedValueOnce({
+        assets: [
+          { id: "ent-order", calls_7d: 5, row_estimate: 100, runs_7d: 0, rows_written_7d: 0 },
+          { id: "ent-customer", calls_7d: 0, row_estimate: null, runs_7d: 0, rows_written_7d: 0 },
+        ],
+      });
+
+    rerender(
+      <DomainLandscape treeSnapshot={{ ...sampleTree, uncategorized_entity_count: 99 }} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
+    );
+
+    expect(await screen.findByText("7d activity unavailable")).toBeTruthy();
+    expect(screen.getByText("Objects 2 · Relations 1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const heatRadio = await screen.findByRole("radio", { name: "7d Heat" });
+    await screen.findByText("Objects 2 · Relations 1");
+    fireEvent.click(heatRadio);
+    expect(await screen.findByText("5 entity calls · 0 channel runs · 1 cold")).toBeTruthy();
   });
 });
 

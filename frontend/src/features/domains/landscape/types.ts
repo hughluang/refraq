@@ -6,6 +6,13 @@ export type Domain = {
 
 export type AssetStatus = "serving" | "not_serving" | "active" | "inactive" | "draft";
 
+export type AssetActivity = {
+  calls7d: number;
+  rowEstimate: number | null;
+  runs7d: number;
+  rowsWritten7d: number;
+};
+
 export type Asset = {
   id: string;
   name: string;

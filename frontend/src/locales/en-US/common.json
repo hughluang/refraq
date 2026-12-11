@@ -4764,6 +4764,8 @@
   "domains.landscape.noRowEstimate": "No snapshot",
   "domains.landscape.runs7d": "Runs, 7d",
   "domains.landscape.rowsWritten7d": "Rows written, 7d",
+  "domains.landscape.activityLoading": "Loading 7d activity…",
+  "domains.landscape.activityFailed": "7d activity unavailable",
   "domains.landscape.mapHint": "Click a node to inspect · Scroll to zoom · Drag to pan",
   "domains.landscape.layerLabel": "Level {{depth}} domain",
   "domains.landscape.openDomain": "Business domain",

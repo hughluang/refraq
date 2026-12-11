@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,18 +12,22 @@ from functools import lru_cache
 from typing import Protocol
 
 from sqlalchemy import case, delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.pagination import apply_offset_page, apply_sql_page
+from backend.core.time import utc_now
 from backend.entity.access.errors import EntityAccessKeyDup
 from backend.entity.access.models import (
     AccessGrantRow,
     AccessProfileRow,
     AccessRestrictionRow,
+    EntityAccessHourlyRow,
     EntityAccessLogRow,
+    EntityAccessRollupStateRow,
     PolicyRevisionRow,
     PresentationLadderRow,
     ProfileViewBindingRow,
@@ -45,6 +49,20 @@ from backend.entity.access.records import (
     WRITE_VERBS,
     infer_surface,
 )
+
+
+_ROLLUP_STATE_KEY = "hourly"
+_ROLLUP_GRACE = timedelta(minutes=5)
+_ROLLUP_CHUNK = timedelta(hours=24)
+
+
+def _truncate_hour(ts: datetime) -> datetime:
+    return ts.replace(minute=0, second=0, microsecond=0)
+
+
+def _ceil_hour(ts: datetime) -> datetime:
+    floor = _truncate_hour(ts)
+    return floor if ts == floor else floor + timedelta(hours=1)
 
 
 def _stored_surface(surface: str, verb: str) -> str:
@@ -142,6 +160,8 @@ class AccessStore(Protocol):
 
     def delete_logs_before(self, instant: datetime) -> int: ...
 
+    def roll_hourly(self, now: datetime | None = None) -> int: ...
+
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]: ...
 
     def aggregate_log_facts(
@@ -182,6 +202,8 @@ class MemoryAccessStore:
         self._restrictions: dict[str, RestrictionRecord] = {}
         self._bindings: dict[tuple[str, str], BindingRecord] = {}
         self._logs: list[AccessLogRecord] = []
+        self._hourly: dict[tuple[str, datetime, str, str, str], int] = {}
+        self._rolled_through: datetime | None = None
 
     @contextmanager
     def transaction(self) -> Iterator[Session | None]:
@@ -361,11 +383,42 @@ class MemoryAccessStore:
             return [item for item in self._logs if item.request_id == request_id]
 
     def delete_logs_before(self, instant: datetime) -> int:
+        cutoff_hour = _truncate_hour(instant)
         with self._lock:
             kept = [item for item in self._logs if item.created_at >= instant]
             removed = len(self._logs) - len(kept)
             self._logs = kept
+            stale_keys = [k for k in self._hourly if k[1] < cutoff_hour]
+            for k in stale_keys:
+                del self._hourly[k]
             return removed
+
+    def roll_hourly(self, now: datetime | None = None) -> int:
+        effective_now = now or utc_now()
+        upper = _truncate_hour(effective_now - _ROLLUP_GRACE)
+        with self._lock:
+            if self._rolled_through is not None:
+                start = self._rolled_through
+            elif self._logs:
+                start = _truncate_hour(min(item.created_at for item in self._logs))
+            else:
+                return 0
+            if start >= upper:
+                return 0
+            buckets: dict[tuple[str, datetime, str, str, str], int] = {}
+            for item in self._logs:
+                if start <= item.created_at < upper:
+                    key = (
+                        item.entity_id,
+                        _truncate_hour(item.created_at),
+                        _stored_surface(item.surface, item.verb),
+                        item.verb,
+                        item.outcome_code,
+                    )
+                    buckets[key] = buckets.get(key, 0) + 1
+            self._hourly.update(buckets)
+            self._rolled_through = upper
+            return len(buckets)
 
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
         wanted = set(entity_ids)
@@ -532,10 +585,17 @@ class MemoryAccessStore:
         wanted = set(entity_ids)
         if not wanted:
             return {}
+        since_hour = _ceil_hour(since)
         counts: dict[str, int] = {}
         with self._lock:
+            rolled_through = self._rolled_through
+            if rolled_through is not None and rolled_through > since_hour:
+                for (eid, hour, _surf, _verb, _outcome), calls in self._hourly.items():
+                    if eid in wanted and since_hour <= hour < rolled_through:
+                        counts[eid] = counts.get(eid, 0) + calls
+            tail_since = max(rolled_through, since) if rolled_through is not None else since
             for item in self._logs:
-                if item.entity_id in wanted and item.created_at >= since:
+                if item.entity_id in wanted and item.created_at >= tail_since:
                     counts[item.entity_id] = counts.get(item.entity_id, 0) + 1
         return counts
 
@@ -960,13 +1020,94 @@ class SqlAccessStore:
         return self._run(read)
 
     def delete_logs_before(self, instant: datetime) -> int:
+        cutoff_hour = _truncate_hour(instant)
+
         def write(session: Session) -> int:
             result = session.execute(
                 delete(EntityAccessLogRow).where(EntityAccessLogRow.created_at < instant)
             )
+            session.execute(
+                delete(EntityAccessHourlyRow).where(
+                    EntityAccessHourlyRow.hour < cutoff_hour
+                )
+            )
             return int(result.rowcount or 0)
 
         return self._run(write)
+
+    def roll_hourly(self, now: datetime | None = None) -> int:
+        effective_now = now or utc_now()
+        upper = _truncate_hour(effective_now - _ROLLUP_GRACE)
+        total_buckets = 0
+
+        def step(session: Session) -> tuple[int, bool]:
+            state = session.get(EntityAccessRollupStateRow, _ROLLUP_STATE_KEY)
+            if state is not None:
+                start = state.rolled_through
+            else:
+                min_ts = session.scalar(select(func.min(EntityAccessLogRow.created_at)))
+                if min_ts is None:
+                    return 0, False
+                start = _truncate_hour(min_ts)
+            if start >= upper:
+                return 0, False
+            chunk_end = min(start + _ROLLUP_CHUNK, upper)
+            hour_expr = func.date_trunc("hour", EntityAccessLogRow.created_at).label(
+                "hour"
+            )
+            select_stmt = (
+                select(
+                    EntityAccessLogRow.entity_id,
+                    hour_expr,
+                    EntityAccessLogRow.surface,
+                    EntityAccessLogRow.verb,
+                    EntityAccessLogRow.outcome_code,
+                    func.count().label("calls"),
+                )
+                .where(
+                    EntityAccessLogRow.created_at >= start,
+                    EntityAccessLogRow.created_at < chunk_end,
+                )
+                .group_by(
+                    EntityAccessLogRow.entity_id,
+                    hour_expr,
+                    EntityAccessLogRow.surface,
+                    EntityAccessLogRow.verb,
+                    EntityAccessLogRow.outcome_code,
+                )
+            )
+            stmt = pg_insert(EntityAccessHourlyRow).from_select(
+                ["entity_id", "hour", "surface", "verb", "outcome_code", "calls"],
+                select_stmt,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[
+                    "entity_id",
+                    "hour",
+                    "surface",
+                    "verb",
+                    "outcome_code",
+                ],
+                set_={"calls": stmt.excluded.calls},
+            )
+            res = session.execute(stmt)
+            if state is None:
+                session.add(
+                    EntityAccessRollupStateRow(
+                        key=_ROLLUP_STATE_KEY,
+                        rolled_through=chunk_end,
+                    )
+                )
+            else:
+                state.rolled_through = chunk_end
+            return int(res.rowcount or 0), chunk_end < upper
+
+        while True:
+            written, more = self._run(step)
+            total_buckets += written
+            if not more:
+                break
+        return total_buckets
 
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
         wanted = list(dict.fromkeys(entity_ids))
@@ -1201,20 +1342,43 @@ class SqlAccessStore:
         wanted = list(dict.fromkeys(entity_ids))
         if not wanted:
             return {}
+        since_hour = _ceil_hour(since)
 
         def read(session: Session) -> dict[str, int]:
-            rows = session.execute(
+            state = session.get(EntityAccessRollupStateRow, _ROLLUP_STATE_KEY)
+            rolled_through = state.rolled_through if state is not None else None
+            totals: dict[str, int] = {}
+            if rolled_through is not None and rolled_through > since_hour:
+                hourly_rows = session.execute(
+                    select(
+                        EntityAccessHourlyRow.entity_id,
+                        func.sum(EntityAccessHourlyRow.calls).label("cnt"),
+                    )
+                    .where(
+                        EntityAccessHourlyRow.hour >= since_hour,
+                        EntityAccessHourlyRow.hour < rolled_through,
+                        EntityAccessHourlyRow.entity_id.in_(wanted),
+                    )
+                    .group_by(EntityAccessHourlyRow.entity_id)
+                ).all()
+                for row in hourly_rows:
+                    totals[str(row.entity_id)] = int(row.cnt or 0)
+            tail_since = max(rolled_through, since) if rolled_through is not None else since
+            tail_rows = session.execute(
                 select(
                     EntityAccessLogRow.entity_id,
                     func.count().label("cnt"),
                 )
                 .where(
                     EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
+                    EntityAccessLogRow.created_at >= tail_since,
                 )
                 .group_by(EntityAccessLogRow.entity_id)
             ).all()
-            return {str(row.entity_id): int(row.cnt) for row in rows}
+            for row in tail_rows:
+                eid = str(row.entity_id)
+                totals[eid] = totals.get(eid, 0) + int(row.cnt)
+            return totals
 
         return self._run(read)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -133,3 +133,24 @@ class EntityAccessLogRow(Base):
     statement_summary: Mapped[str | None] = mapped_column(String(200), nullable=True)
     surface: Mapped[str] = mapped_column(String(16), nullable=False, default="data_api")
     query_shape: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+
+
+class EntityAccessHourlyRow(Base):
+    __tablename__ = "entity_access_hourly"
+    __table_args__ = (
+        Index("ix_entity_access_hourly_hour_entity", "hour", "entity_id"),
+    )
+
+    entity_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hour: Mapped[datetime] = mapped_column(UtcDateTime, primary_key=True)
+    surface: Mapped[str] = mapped_column(String(16), primary_key=True)
+    verb: Mapped[str] = mapped_column(String(32), primary_key=True)
+    outcome_code: Mapped[str] = mapped_column(String(64), primary_key=True)
+    calls: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class EntityAccessRollupStateRow(Base):
+    __tablename__ = "entity_access_rollup_state"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    rolled_through: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)

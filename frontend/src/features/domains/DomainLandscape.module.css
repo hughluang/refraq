@@ -42,6 +42,9 @@
 
 .counts {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
 }
 
 .glyph {

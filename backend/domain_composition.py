@@ -15,6 +15,7 @@ from backend.channel.store import ChannelSummary, get_channel_store
 from backend.core.time import utc_now
 from backend.domains.service import (
     DomainRelationsPayload,
+    LandscapeActivity,
     LandscapeAsset,
     LandscapeEdge,
     LandscapeEdgeKind,
@@ -593,14 +594,13 @@ class _DomainRelations:
             for (src_dom, tgt_dom), bucket in sorted(counts.items())
         ]
 
-    def build_landscape(
+    def _landscape_scope(
         self,
-        user: object,
+        user: UserRecord,
         *,
         include_entities: bool,
         include_channels: bool,
-    ) -> tuple[list[LandscapeAsset], list[LandscapeEdge]]:
-        assert isinstance(user, UserRecord)
+    ) -> tuple[list[Any], list[ChannelSummary], frozenset[str], bool, set[str]]:
         entities = (
             [
                 entity
@@ -619,26 +619,27 @@ class _DomainRelations:
         if entity_ids and not sees_every:
             visible_entity_ids = _visible_entity_ids(user, entity_ids)
         channel_ids = {channel.id for channel in channels}
-        now = utc_now()
-        since = now - _LANDSCAPE_ACTIVITY_WINDOW
-        visible_ids = sorted(visible_entity_ids)
+        return entities, channels, visible_entity_ids, sees_every, channel_ids
+
+    def build_landscape(
+        self,
+        user: object,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> tuple[list[LandscapeAsset], list[LandscapeEdge]]:
+        assert isinstance(user, UserRecord)
+        entities, channels, visible_entity_ids, sees_every, channel_ids = (
+            self._landscape_scope(
+                user,
+                include_entities=include_entities,
+                include_channels=include_channels,
+            )
+        )
         serving_ids = (
             set(get_entity_store().serving_head_ids(visible_entity_ids))
-            if visible_ids
+            if visible_entity_ids
             else set()
-        )
-        calls_7d = (
-            get_access_store().count_calls_by_entity(visible_ids, since=since)
-            if visible_ids
-            else {}
-        )
-        row_estimates = _latest_row_estimates(visible_ids, now=now)
-        activity = (
-            get_stats_store().summarize_published_activity(
-                frozenset(channel_ids), since=since
-            )
-            if channel_ids
-            else {}
         )
 
         assets: list[LandscapeAsset] = [
@@ -649,10 +650,6 @@ class _DomainRelations:
                 "kind": "entity",
                 "domain_id": entity.domain_id,
                 "status": "serving" if entity.id in serving_ids else "not_serving",
-                "calls_7d": calls_7d.get(entity.id, 0),
-                "row_estimate": row_estimates.get(entity.id),
-                "runs_7d": 0,
-                "rows_written_7d": 0,
             }
             for entity in entities
             if entity.id in visible_entity_ids
@@ -665,10 +662,6 @@ class _DomainRelations:
                 "kind": "channel",
                 "domain_id": channel.domain_id,
                 "status": _channel_landscape_status(channel),
-                "calls_7d": 0,
-                "row_estimate": None,
-                "runs_7d": activity.get(channel.id, (0, 0))[0],
-                "rows_written_7d": activity.get(channel.id, (0, 0))[1],
             }
             for channel in channels
         )
@@ -720,6 +713,59 @@ class _DomainRelations:
             for (source, target, kind), attributes in sorted(edge_attributes.items())
         ]
         return sorted(assets, key=lambda asset: asset["id"]), edges
+
+    def build_landscape_activity(
+        self,
+        user: object,
+        *,
+        include_entities: bool,
+        include_channels: bool,
+    ) -> list[LandscapeActivity]:
+        assert isinstance(user, UserRecord)
+        _entities, _channels, visible_entity_ids, _sees_every, channel_ids = (
+            self._landscape_scope(
+                user,
+                include_entities=include_entities,
+                include_channels=include_channels,
+            )
+        )
+        now = utc_now()
+        since = now - _LANDSCAPE_ACTIVITY_WINDOW
+        visible_ids = sorted(visible_entity_ids)
+        calls_7d = (
+            get_access_store().count_calls_by_entity(visible_ids, since=since)
+            if visible_ids
+            else {}
+        )
+        row_estimates = _latest_row_estimates(visible_ids, now=now)
+        activity = (
+            get_stats_store().summarize_published_activity(
+                frozenset(channel_ids), since=since
+            )
+            if channel_ids
+            else {}
+        )
+        rows: list[LandscapeActivity] = [
+            {
+                "id": entity_id,
+                "calls_7d": calls_7d.get(entity_id, 0),
+                "row_estimate": row_estimates.get(entity_id),
+                "runs_7d": 0,
+                "rows_written_7d": 0,
+            }
+            for entity_id in visible_ids
+        ]
+        rows.extend(
+            {
+                "id": channel_id,
+                "calls_7d": 0,
+                "row_estimate": None,
+                "runs_7d": activity.get(channel_id, (0, 0))[0],
+                "rows_written_7d": activity.get(channel_id, (0, 0))[1],
+            }
+            for channel_id in channel_ids
+        )
+        return sorted(rows, key=lambda row: row["id"])
 
 
 def bind_domain_ports() -> None:
