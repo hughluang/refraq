@@ -153,6 +153,7 @@ class AccessLogRecord:
     sql_sha256: str | None = None
     statement_summary: str | None = None
     surface: str = ""
+    query_shape: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

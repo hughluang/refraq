@@ -22,6 +22,18 @@ services:
       - effective_cache_size=3GB
       - -c
       - work_mem=16MB
+      - -c
+      - shared_preload_libraries=pg_stat_statements,auto_explain
+      - -c
+      - pg_stat_statements.track=all
+      - -c
+      - auto_explain.log_min_duration=5000
+      - -c
+      - auto_explain.log_nested_statements=on
+      - -c
+      - auto_explain.log_analyze=on
+      - -c
+      - auto_explain.log_buffers=on
     environment:
       POSTGRES_USER: refraq
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -58,6 +70,22 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Transaction-mode pool for refraq_reader only. Owner, signer, and worker
+  # stay on postgres because they use session-level advisory locks.
+  pgbouncer:
+    image: edoburu/pgbouncer:1.23.1-p0
+    environment:
+      DATABASE_URL: postgresql://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@postgres:5432/refraq_entity
+      POOL_MODE: transaction
+      MAX_PREPARED_STATEMENTS: "200"
+      DEFAULT_POOL_SIZE: "24"
+      MAX_CLIENT_CONN: "500"
+      AUTH_TYPE: scram-sha-256
+      LISTEN_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   redis:
     image: redis:7-alpine
     volumes:
@@ -81,8 +109,15 @@ services:
       TZ: UTC
       DATABASE_URL: postgresql+psycopg://refraq:${POSTGRES_PASSWORD}@postgres:5432/refraq
       ENTITY_DATABASE_URL: postgresql+psycopg://refraq_entity_owner:${ENTITY_OWNER_PASSWORD:?set ENTITY_OWNER_PASSWORD}@postgres:5432/refraq_entity
-      ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@postgres:5432/refraq_entity
+      ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@pgbouncer:5432/refraq_entity
       REDIS_URL: redis://redis:6379/0
+      REFRAQ_DERIVE_CAPACITY: "1"
+      REFRAQ_CAPACITY_STRICT: "1"
+      REFRAQ_TARGET_READ_RPS: "50"
+      REFRAQ_TARGET_P95_MS: "1000"
+      REFRAQ_DB_ACTIVE_QUERY_BUDGET: "24"
+      REFRAQ_PGBOUNCER_DEFAULT_POOL_SIZE: "24"
+      PROMETHEUS_MULTIPROC_DIR: /tmp/refraq-prometheus
       CELERY_BROKER_URL: redis://redis:6379/2
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
       ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET}
@@ -96,6 +131,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_started
       redis:
         condition: service_healthy
       ensure-entity-db:
@@ -204,12 +241,14 @@ services:
       TZ: UTC
       DATABASE_URL: postgresql+psycopg://refraq:${POSTGRES_PASSWORD}@postgres:5432/refraq
       REDIS_URL: redis://redis:6379/0
-      ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@postgres:5432/refraq_entity
+      ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@pgbouncer:5432/refraq_entity
       ENTITY_SIGNER_DATABASE_URL: postgresql+psycopg://refraq_signer:${ENTITY_SIGNER_PASSWORD:?set ENTITY_SIGNER_PASSWORD}@postgres:5432/refraq_entity
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
     depends_on:
       postgres:
         condition: service_healthy
+      pgbouncer:
+        condition: service_started
       redis:
         condition: service_healthy
       ensure-entity-db:

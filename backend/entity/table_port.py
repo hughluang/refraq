@@ -73,6 +73,10 @@ class EntityTablePort(Protocol):
 
     def execute_ddl(self, statements: list[str]) -> None: ...
 
+    def analyze_table(self, schema: str, table: str) -> None: ...
+
+    def drop_retired_table(self, schema: str, table: str) -> None: ...
+
     def ddl_transaction(self) -> Iterator[None]: ...
 
     def probe_ready(self) -> bool: ...
@@ -198,6 +202,24 @@ class RecordingEntityTablePort:
         with self._lock:
             self.statements.extend(statements)
 
+    def analyze_table(self, schema: str, table: str) -> None:
+        key = (schema, table)
+        with self._lock:
+            if key not in self._tables:
+                raise EntityTableNameConflict(table)
+            self._analyzed[key] = True
+            self.statements.append(f"ANALYZE {qualified_table(schema, table)}")
+
+    def drop_retired_table(self, schema: str, table: str) -> None:
+        key = (schema, table)
+        with self._lock:
+            if any(target == table for (_schema, _stem), target in self._views.items()):
+                raise EntityTableNameConflict(table)
+            self._tables.pop(key, None)
+            self._row_counts.pop(key, None)
+            self._analyzed.pop(key, None)
+            self.statements.append(f"DROP TABLE {qualified_table(schema, table)}")
+
     @contextmanager
     def ddl_transaction(self) -> Iterator[None]:
         """One critical section. A failure restores tables, views, and statements."""
@@ -300,6 +322,26 @@ class PostgresEntityTablePort:
 
         self._run(write)
 
+    def analyze_table(self, schema: str, table: str) -> None:
+        qualified = qualified_table(schema, table)
+
+        def write(conn: object) -> None:
+            conn.execute(text(f"ANALYZE {qualified}"))  # type: ignore[union-attr]
+
+        self._run(write)
+
+    def drop_retired_table(self, schema: str, table: str) -> None:
+        """Drop a retired physical table even when it has rows.
+
+        Refuses when a stem view or a profile view still reads the table.
+        """
+        engine = get_entity_engine()
+        with engine.begin() as conn:
+            if _view_depends_on(conn, schema, table):
+                raise EntityTableNameConflict(table)
+            qualified = qualified_table(schema, table)
+            conn.execute(text(f"DROP TABLE IF EXISTS {qualified}"))
+
     @contextmanager
     def ddl_transaction(self) -> Iterator[None]:
         """Join table create, stem swap, and profile views on one connection."""
@@ -337,6 +379,9 @@ class PostgresEntityTablePort:
         try:
             with get_entity_engine().connect() as conn:
                 conn.execute(text("SELECT 1"))
+            from backend.entity.maintenance import schedule_analyze_backfill
+
+            schedule_analyze_backfill()
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -373,6 +418,30 @@ def _lock_and_assert_empty(conn: object, qualified: str) -> None:
     )
     if nonempty:
         raise EntityTableHasRows(qualified)
+
+
+def _view_depends_on(conn: object, schema: str, table: str) -> bool:
+    found = conn.execute(  # type: ignore[union-attr]
+        text(
+            "SELECT 1 "
+            "FROM pg_depend dep "
+            "JOIN pg_rewrite rule ON rule.oid = dep.objid "
+            "JOIN pg_class view_rel ON view_rel.oid = rule.ev_class "
+            "JOIN pg_namespace view_ns ON view_ns.oid = view_rel.relnamespace "
+            "JOIN pg_class table_rel ON table_rel.oid = dep.refobjid "
+            "JOIN pg_namespace table_ns ON table_ns.oid = table_rel.relnamespace "
+            "WHERE dep.classid = 'pg_rewrite'::regclass "
+            "AND dep.refclassid = 'pg_class'::regclass "
+            "AND table_ns.nspname = :schema "
+            "AND table_rel.relname = :table "
+            "AND view_rel.relkind = 'v' "
+            "AND view_ns.nspname IN (:schema, :access_schema) "
+            "AND view_rel.oid <> table_rel.oid "
+            "LIMIT 1"
+        ),
+        {"schema": schema, "table": table, "access_schema": ENTITY_ACCESS_SCHEMA},
+    ).scalar()
+    return found is not None
 
 
 def _profile_views_on_table(conn: object, schema: str, table: str) -> list[str]:

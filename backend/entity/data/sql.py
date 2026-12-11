@@ -11,18 +11,29 @@ caller presents written rows through its read view.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
+from backend.core.admission import bind_admission_cancel, clear_admission_cancel
 from backend.core.config import get_settings
-from backend.core.db import map_platform_db_error
-from backend.core.errors import PlatformCapacityExceeded
+from backend.core.db import bind_checkout_budget, map_platform_db_error
+from backend.core.errors import (
+    AppError,
+    PlatformCapacityExceeded,
+    PlatformTimeout,
+    ReadLaneSaturated,
+)
+from backend.core.metrics import record_reject
+from backend.core.read_gate import current_reader_actor, get_reader_gate
+from backend.entity.data.deadline import deadline_active, remaining_ms
 from backend.entity.attribute_type import resolve
 from backend.entity.data.capabilities import ROW_WRITE_LIMIT
 from backend.entity.data.filters import CompiledFilter
@@ -37,7 +48,11 @@ from backend.entity.ddl import (
     ident,
     qualified_table,
 )
-from backend.entity.entity_db import get_entity_engine, get_entity_reader_engine
+from backend.entity.entity_db import (
+    get_entity_engine,
+    get_entity_reader_engine,
+    get_entity_reader_slow_engine,
+)
 from backend.entity.errors import (
     EntityNotServing,
     EntityRowConflict,
@@ -45,6 +60,8 @@ from backend.entity.errors import (
     EntityRowLimitExceeded,
     EntityRowNotFound,
 )
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "analyze_write_stage",
@@ -107,31 +124,78 @@ def entity_connection() -> Iterator[Connection]:
         raise _translate(exc) from exc
 
 
+def _statement_budget_ms(explicit: int | None) -> int | None:
+    if deadline_active():
+        left = remaining_ms()
+        if explicit is None:
+            return left
+        return min(left, max(1, int(explicit)))
+    if explicit is None:
+        return None
+    return max(1, int(explicit))
+
+
+def _bind_reader_cancel(conn: Connection) -> None:
+    fairy = getattr(conn, "connection", None)
+    raw = getattr(fairy, "driver_connection", None) or getattr(
+        fairy, "dbapi_connection", None
+    )
+    cancel = getattr(raw, "cancel", None)
+    if not callable(cancel):
+        return
+    if not bind_admission_cancel(cancel):
+        raise PlatformTimeout()
+
+
 @contextmanager
 def entity_read_connection(
     ctx: str | None,
     *,
     statement_timeout_ms: int | None = None,
+    lane: str = "fast",
 ) -> Iterator[Connection]:
     """``refraq_reader`` connection with the signed access context set for this transaction.
 
     Profile views are granted only to the reader role; the owner cannot select them.
+    ``lane="slow"`` takes the single slow-lane slot and fails immediately when it
+    is already held. Checkout wait and ``statement_timeout`` use the request
+    deadline when one is active.
     """
-    engine = require_entity_reader_capacity()
+    gate = get_reader_gate()
+    slow = False
     try:
-        with engine.begin() as conn:
-            conn.execute(
-                text("SELECT set_config('app.ctx', :token, true)"),
-                {"token": ctx or ""},
-            )
-            if statement_timeout_ms is not None:
-                conn.execute(
-                    text("SELECT set_config('statement_timeout', :ms, true)"),
-                    {"ms": str(max(1, int(statement_timeout_ms)))},
-                )
-            yield conn
+        with gate.hold(current_reader_actor()):
+            if lane == "slow":
+                if not gate.try_slow():
+                    record_reject(ReadLaneSaturated.code)
+                    raise ReadLaneSaturated()
+                slow = True
+                engine = get_entity_reader_slow_engine()
+            else:
+                engine = require_entity_reader_capacity()
+            timeout_ms = _statement_budget_ms(statement_timeout_ms)
+            checkout = (remaining_ms() / 1000.0) if deadline_active() else None
+            with bind_checkout_budget(checkout):
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("SELECT set_config('app.ctx', :token, true)"),
+                        {"token": ctx or ""},
+                    )
+                    if timeout_ms is not None:
+                        conn.execute(
+                            text("SELECT set_config('statement_timeout', :ms, true)"),
+                            {"ms": str(timeout_ms)},
+                        )
+                    _bind_reader_cancel(conn)
+                    try:
+                        yield conn
+                    finally:
+                        clear_admission_cancel()
     except Exception as exc:
         raise _translate(exc) from exc
+    finally:
+        if slow:
+            gate.release_slow()
 
 
 def _read_from(target: HeadTarget) -> str:
@@ -709,6 +773,143 @@ def select_stored_matching(
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class PageResult:
+    items: list[dict[str, Any]]
+    total: int | None
+    has_more: bool
+    estimated_total: int | None = None
+    estimate_failed: bool = False
+
+
+def query_page(
+    conn: Connection,
+    target: HeadTarget,
+    *,
+    fields: list[str],
+    compiled: CompiledFilter | None,
+    row_dependent: bool,
+    limit: int,
+    offset: int,
+    total_mode: Literal["none", "estimated", "exact"],
+    sort: RowSort = RowSort(),
+) -> PageResult:
+    """One page. ``none`` probes one extra row; ``exact`` counts; ``estimated`` asks the planner."""
+    if total_mode == "exact":
+        items, total = query_offset(
+            conn,
+            target,
+            fields=fields,
+            compiled=compiled,
+            row_dependent=row_dependent,
+            limit=limit,
+            offset=offset,
+            include_total=True,
+            sort=sort,
+        )
+        has_more = total is not None and offset + len(items) < total
+        return PageResult(items, total, has_more, None)
+    items, _total = query_offset(
+        conn,
+        target,
+        fields=fields,
+        compiled=compiled,
+        row_dependent=row_dependent,
+        limit=limit + 1,
+        offset=offset,
+        include_total=False,
+        sort=sort,
+    )
+    has_more = len(items) > limit
+    page = items[:limit]
+    estimated: int | None = None
+    estimate_failed = False
+    if total_mode == "estimated":
+        _, estimated, estimate_failed = _estimate_count(conn, target, compiled)
+    return PageResult(page, None, has_more, estimated, estimate_failed)
+
+
+def explain_page_cost(
+    conn: Connection,
+    target: HeadTarget,
+    compiled: CompiledFilter | None,
+    *,
+    limit: int,
+    offset: int,
+    sort: RowSort,
+    total_mode: str,
+) -> tuple[float | None, int | None, bool]:
+    """Planner cost of the page (and of an exact count, when one will run).
+
+    The third value is true when an estimate failed and the page cost is missing
+    or incomplete. ``AppError`` still propagates.
+    """
+    page_sql = (
+        f"SELECT total_cost, plan_rows FROM "
+        f"{qualified_table(ENTITY_ACCESS_SCHEMA, 'profile_page_estimate')}("
+        "CAST(:_view AS regclass), CAST(:_cols AS text[]), :_limit, :_offset, "
+        "CAST(:_after AS bigint), CAST(:_filter AS jsonb), :_order_by, :_order_dir)"
+    )
+    try:
+        row = conn.execute(
+            text(page_sql),
+            {
+                "_view": _read_from(target),
+                "_cols": ["row_id"],
+                "_limit": int(limit),
+                "_offset": int(offset),
+                "_after": None,
+                "_filter": None if compiled is None else compiled.profile_json,
+                "_order_by": sort.field,
+                "_order_dir": "desc" if sort.descending else "asc",
+            },
+        ).one()
+    except Exception as exc:
+        mapped = map_platform_db_error(exc)
+        if mapped is not None:
+            raise mapped from exc
+        logger.warning("entity page cost estimate failed", exc_info=True)
+        return None, None, True
+    cost = None if row[0] is None else float(row[0])
+    rows = None if row[1] is None else max(0, int(float(row[1])))
+    failed = False
+    if total_mode == "exact":
+        count_cost, count_rows, count_failed = _estimate_count(conn, target, compiled)
+        failed = count_failed
+        if count_cost is not None and (cost is None or count_cost > cost):
+            cost = count_cost
+        if rows is None:
+            rows = count_rows
+    return cost, rows, failed
+
+
+def _estimate_count(
+    conn: Connection, target: HeadTarget, compiled: CompiledFilter | None
+) -> tuple[float | None, int | None, bool]:
+    sql = (
+        f"SELECT total_cost, plan_rows FROM "
+        f"{qualified_table(ENTITY_ACCESS_SCHEMA, 'profile_count_estimate')}("
+        "CAST(:_view AS regclass), CAST(:_filter AS jsonb))"
+    )
+    try:
+        row = conn.execute(
+            text(sql),
+            {
+                "_view": _read_from(target),
+                "_filter": None if compiled is None else compiled.profile_json,
+            },
+        ).one()
+    except Exception as exc:
+        mapped = map_platform_db_error(exc)
+        if mapped is not None:
+            raise mapped from exc
+        logger.warning("entity count estimate failed", exc_info=True)
+        return None, None, True
+    cost = None if row[0] is None else float(row[0])
+    rows = None if row[1] is None else max(0, int(float(row[1])))
+    return cost, rows, False
+
+
 def query_offset(
     conn: Connection,
     target: HeadTarget,
@@ -944,9 +1145,7 @@ def _returning_cols(
 
 
 def _translate(exc: BaseException) -> BaseException:
-    if isinstance(exc, (EntityRowNotFound, EntityRowConflict, EntityRowInvalid,
-                        EntityRowLimitExceeded, EntityNotServing,
-                        PlatformCapacityExceeded)):
+    if isinstance(exc, AppError):
         return exc
     mapped = map_platform_db_error(exc)
     if mapped is not None:

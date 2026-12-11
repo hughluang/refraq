@@ -95,6 +95,27 @@ def validate_shape(
     return cleaned_attrs
 
 
+def _clean_patterns(attr: AttributeRecord) -> tuple[str, ...]:
+    from backend.entity.records import ACCESS_PATTERNS, effective_access_patterns
+
+    raw = attr.access_patterns
+    unknown = [item for item in raw if item not in ACCESS_PATTERNS]
+    if unknown:
+        listed = ", ".join(unknown)
+        raise EntityAttributeInvalid(
+            f"Attribute '{attr.name}' has unknown access pattern(s): {listed}"
+        )
+    patterns = effective_access_patterns(attr, include_business_key=False)
+    if attr.type not in {"string", "text"} and (
+        "prefix" in patterns or "contains" in patterns
+    ):
+        raise EntityAttributeInvalid(
+            f"Attribute '{attr.name}' of type {attr.type} "
+            "cannot declare prefix or contains"
+        )
+    return patterns
+
+
 def _validate_attribute(
     attr: AttributeRecord,
     *,
@@ -110,6 +131,7 @@ def _validate_attribute(
         required=bool(attr.required),
         unique=bool(attr.unique),
         indexed=bool(attr.indexed),
+        access_patterns=_clean_patterns(attr),
         business_key=bool(attr.business_key),
     )
     return resolve(attribute_type).clean(prepared)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -21,6 +22,58 @@ def _env_int(name: str, default: int) -> int:
     if raw is None or not str(raw).strip():
         return default
     return int(raw)
+
+
+def derive_read_layout(
+    *,
+    target_rps: int,
+    target_p95_ms: int,
+    active_query_budget: int,
+    threads_per_process: int,
+    slow_per_process: int = 1,
+) -> tuple[int, int]:
+    """Return ``(api_workers, fast_pool_per_process)`` from the capacity target.
+
+    Little's law sizes concurrent reads as ``rps * p95``. The database active-query
+    budget is the hard cap: each worker keeps one slow-lane connection, and the
+    rest of the budget is split across fast-lane pools.
+    """
+    concurrent = max(1, math.ceil(target_rps * max(1, target_p95_ms) / 1000))
+    threads = max(1, threads_per_process)
+    slow = max(0, slow_per_process)
+    by_threads = max(1, math.ceil(concurrent / threads))
+    by_budget = max(1, active_query_budget // max(1, 1 + slow))
+    workers = max(1, min(by_threads, by_budget))
+    remaining = max(workers, active_query_budget - workers * slow)
+    fast_each = max(1, remaining // workers)
+    return workers, fast_each
+
+
+def validate_runtime_capacity(cap: RuntimeCapacity) -> None:
+    """Refuse a layout whose threads cannot drive the reader pools they open.
+
+    Called from the official API entry. ``REFRAQ_CAPACITY_STRICT=1`` also
+    refuses from the HTTP lifespan so a mis-sized replica does not serve.
+    """
+    if cap.role not in ("api", "entity_mcp"):
+        return
+    needed = cap.reader_fast_pool_size
+    if cap.role == "api":
+        needed += cap.reader_slow_pool_size
+    if cap.thread_tokens < needed:
+        raise RuntimeError(
+            "runtime capacity: thread_tokens "
+            f"({cap.thread_tokens}) is below the entity reader connections "
+            f"this process can hold ({needed})"
+        )
+    if cap.role == "api":
+        held = cap.api_workers * needed
+        if held > cap.active_query_budget:
+            raise RuntimeError(
+                "runtime capacity: api workers * reader connections "
+                f"({held}) exceed the active query budget "
+                f"({cap.active_query_budget})"
+            )
 
 
 def _admission_share(slots: int, configured: int) -> int:
@@ -63,6 +116,15 @@ class RuntimeCapacity:
     entity_max_overflow: int
     entity_pool_timeout_sec: float
     entity_pool_recycle_sec: int
+    api_workers: int = 1
+    reader_fast_pool_size: int = 4
+    reader_slow_pool_size: int = 1
+    target_read_rps: int = 50
+    target_p95_ms: int = 1000
+    active_query_budget: int = 24
+    derived_api_workers: int = 1
+    derived_fast_pool_size: int = 4
+    pgbouncer_pool_size: int = 24
 
     @property
     def pool_max_connections(self) -> int:
@@ -205,6 +267,32 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
     statement_timeout_ms = max(0, _env_int("REFRAQ_DB_STATEMENT_TIMEOUT_MS", 30_000))
     if statement_timeout_ms == 0:
         statement_timeout_ms = None
+    target_rps = max(1, _env_int("REFRAQ_TARGET_READ_RPS", 50))
+    target_p95_ms = max(1, _env_int("REFRAQ_TARGET_P95_MS", 1000))
+    active_query_budget = max(2, _env_int("REFRAQ_DB_ACTIVE_QUERY_BUDGET", 24))
+    pgbouncer_pool_size = max(
+        1, _env_int("REFRAQ_PGBOUNCER_DEFAULT_POOL_SIZE", active_query_budget)
+    )
+    slow_default = 1 if role == "api" else 0
+    derived_workers, derived_fast = derive_read_layout(
+        target_rps=target_rps,
+        target_p95_ms=target_p95_ms,
+        active_query_budget=active_query_budget,
+        threads_per_process=thread_tokens,
+        slow_per_process=slow_default,
+    )
+    derive = (
+        role == "api" and os.environ.get("REFRAQ_DERIVE_CAPACITY", "").strip() == "1"
+    )
+    reader_fast = derived_fast if derive else entity_pool_size
+    if os.environ.get("REFRAQ_ENTITY_READER_POOL_SIZE", "").strip():
+        reader_fast = max(1, _env_int("REFRAQ_ENTITY_READER_POOL_SIZE", reader_fast))
+    api_workers = derived_workers if derive else 1
+    if os.environ.get("REFRAQ_API_WORKERS", "").strip():
+        api_workers = max(1, _env_int("REFRAQ_API_WORKERS", api_workers))
+    if role != "api":
+        api_workers = 1
+    reader_slow = slow_default
     return RuntimeCapacity(
         role=role,
         pool_size=pool_size,
@@ -227,6 +315,15 @@ def _from_env(role: ProcessRole) -> RuntimeCapacity:
         entity_max_overflow=entity_max_overflow,
         entity_pool_timeout_sec=entity_pool_timeout_sec,
         entity_pool_recycle_sec=entity_pool_recycle_sec,
+        api_workers=api_workers,
+        reader_fast_pool_size=reader_fast,
+        reader_slow_pool_size=reader_slow,
+        target_read_rps=target_rps,
+        target_p95_ms=target_p95_ms,
+        active_query_budget=active_query_budget,
+        derived_api_workers=derived_workers,
+        derived_fast_pool_size=derived_fast,
+        pgbouncer_pool_size=pgbouncer_pool_size,
     )
 
 

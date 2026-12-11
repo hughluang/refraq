@@ -38,6 +38,10 @@ from backend.entity.tasks import (
     CHANGE_LOG_INTERVAL_SECONDS,
     CHANGE_LOG_SCHEDULE_KEY,
     CHANGE_LOG_TASK_NAME,
+    ANALYZE_BACKFILL_SCHEDULE_KEY,
+    ANALYZE_BACKFILL_TASK_NAME,
+    VERSION_RETENTION_SCHEDULE_KEY,
+    VERSION_RETENTION_TASK_NAME,
     VOLUME_SNAPSHOT_SCHEDULE_KEY,
     VOLUME_SNAPSHOT_TASK_NAME,
 )
@@ -133,6 +137,18 @@ SYSTEM_DUTIES: tuple[SystemDuty, ...] = (
         VOLUME_SNAPSHOT_SCHEDULE_KEY,
         "Snapshot entity volumes",
         VOLUME_SNAPSHOT_TASK_NAME,
+        86400,
+    ),
+    SystemDuty(
+        VERSION_RETENTION_SCHEDULE_KEY,
+        "Retire superseded entity versions",
+        VERSION_RETENTION_TASK_NAME,
+        86400,
+    ),
+    SystemDuty(
+        ANALYZE_BACKFILL_SCHEDULE_KEY,
+        "Analyze entity tables",
+        ANALYZE_BACKFILL_TASK_NAME,
         86400,
     ),
 )

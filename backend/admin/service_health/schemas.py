@@ -42,6 +42,26 @@ class TopTargetOut(BaseModel):
     max_duration_ms: int
 
 
+class CapacityOut(BaseModel):
+    threads: int
+    api_workers: int
+    derived_api_workers: int
+    fast_pool_size: int
+    derived_fast_pool_size: int
+    slow_pool_size: int
+    reader_occupied: int
+    slow_occupied: int
+    share_limit: int
+    target_read_rps: int
+    target_p95_ms: int
+    active_query_budget: int
+    pgbouncer_pool_size: int
+    request_budget_ms: int
+    lane_mode: str
+    checkout_wait_p95_ms: float | None = None
+    rejects: list[TopCodeOut] = []
+
+
 class ServiceHealthOut(BaseModel):
     window: Literal["1h", "24h"]
     prometheus_available: bool
@@ -49,6 +69,7 @@ class ServiceHealthOut(BaseModel):
     trends: list[ProcessTrendOut]
     top_codes: list[TopCodeOut]
     top_targets: list[TopTargetOut]
+    capacity: CapacityOut | None = None
 
 
 class ServiceEventOut(BaseModel):

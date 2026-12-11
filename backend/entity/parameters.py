@@ -6,13 +6,29 @@ dotted names are not registered.
 
 from __future__ import annotations
 
-from backend.admin.system_parameters import IntConstraint, ParameterSpec, resolve_int
+from backend.admin.system_parameters import (
+    IntConstraint,
+    ParameterSpec,
+    StringEnumConstraint,
+    resolve_int,
+    resolve_str,
+)
+from backend.admin.system_parameters.errors import UnregisteredParameter
+from backend.core.read_gate import bind_reader_share_percent
 
 __all__ = [
     "ENTITY_PARAMETER_SPECS",
     "access_log_retention_days",
+    "entity_analyze_scale_percent",
+    "entity_query_cost_threshold",
+    "entity_query_lane_mode",
     "entity_query_max_rows",
     "entity_query_timeout_sec",
+    "entity_reader_actor_share_percent",
+    "entity_request_budget_ms",
+    "entity_vacuum_scale_percent",
+    "entity_version_retention_count",
+    "entity_version_retention_days",
     "max_profile_combinations",
 ]
 
@@ -72,6 +88,94 @@ ENTITY_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         label_key="settings.parameter.entity_page_limit_max.label",
         help_key="settings.parameter.entity_page_limit_max.help",
     ),
+    ParameterSpec(
+        key="entity_request_budget_ms",
+        constraint=IntConstraint(minimum=1000, maximum=120_000),
+        seed=25_000,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_request_budget_ms.apply",
+        label_key="settings.parameter.entity_request_budget_ms.label",
+        help_key="settings.parameter.entity_request_budget_ms.help",
+    ),
+    ParameterSpec(
+        key="entity_reader_actor_share_percent",
+        constraint=IntConstraint(minimum=1, maximum=100),
+        seed=50,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_reader_actor_share_percent.apply",
+        label_key="settings.parameter.entity_reader_actor_share_percent.label",
+        help_key="settings.parameter.entity_reader_actor_share_percent.help",
+    ),
+    ParameterSpec(
+        key="entity_query_lane_mode",
+        constraint=StringEnumConstraint(("off", "observe", "enforce")),
+        seed="observe",
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_query_lane_mode.apply",
+        label_key="settings.parameter.entity_query_lane_mode.label",
+        help_key="settings.parameter.entity_query_lane_mode.help",
+    ),
+    ParameterSpec(
+        key="entity_query_cost_threshold",
+        constraint=IntConstraint(minimum=1, maximum=1_000_000_000),
+        seed=100_000,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_query_cost_threshold.apply",
+        label_key="settings.parameter.entity_query_cost_threshold.label",
+        help_key="settings.parameter.entity_query_cost_threshold.help",
+    ),
+    ParameterSpec(
+        key="entity_version_retention_count",
+        constraint=IntConstraint(minimum=0, maximum=10),
+        seed=1,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_version_retention_count.apply",
+        label_key="settings.parameter.entity_version_retention_count.label",
+        help_key="settings.parameter.entity_version_retention_count.help",
+    ),
+    ParameterSpec(
+        key="entity_version_retention_days",
+        constraint=IntConstraint(minimum=1, maximum=3650),
+        seed=7,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_version_retention_days.apply",
+        label_key="settings.parameter.entity_version_retention_days.label",
+        help_key="settings.parameter.entity_version_retention_days.help",
+    ),
+    ParameterSpec(
+        key="entity_vacuum_scale_percent",
+        constraint=IntConstraint(minimum=1, maximum=20),
+        seed=2,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_vacuum_scale_percent.apply",
+        label_key="settings.parameter.entity_vacuum_scale_percent.label",
+        help_key="settings.parameter.entity_vacuum_scale_percent.help",
+    ),
+    ParameterSpec(
+        key="entity_analyze_scale_percent",
+        constraint=IntConstraint(minimum=1, maximum=20),
+        seed=1,
+        owner="entity",
+        group="entity",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.entity_analyze_scale_percent.apply",
+        label_key="settings.parameter.entity_analyze_scale_percent.label",
+        help_key="settings.parameter.entity_analyze_scale_percent.help",
+    ),
 )
 
 
@@ -89,3 +193,52 @@ def entity_query_timeout_sec() -> int:
 
 def entity_query_max_rows() -> int:
     return resolve_int("entity_query_max_rows").value
+
+
+def _int_or(key: str, seed: int) -> int:
+    try:
+        return resolve_int(key).value
+    except UnregisteredParameter:
+        return seed
+
+
+def _str_or(key: str, seed: str) -> str:
+    try:
+        return resolve_str(key).value
+    except UnregisteredParameter:
+        return seed
+
+
+def entity_request_budget_ms() -> int:
+    return _int_or("entity_request_budget_ms", 25_000)
+
+
+def entity_reader_actor_share_percent() -> int:
+    return _int_or("entity_reader_actor_share_percent", 50)
+
+
+def entity_query_lane_mode() -> str:
+    return _str_or("entity_query_lane_mode", "observe")
+
+
+def entity_query_cost_threshold() -> int:
+    return _int_or("entity_query_cost_threshold", 100_000)
+
+
+def entity_version_retention_count() -> int:
+    return _int_or("entity_version_retention_count", 1)
+
+
+def entity_version_retention_days() -> int:
+    return _int_or("entity_version_retention_days", 7)
+
+
+def entity_vacuum_scale_percent() -> int:
+    return _int_or("entity_vacuum_scale_percent", 2)
+
+
+def entity_analyze_scale_percent() -> int:
+    return _int_or("entity_analyze_scale_percent", 1)
+
+
+bind_reader_share_percent(entity_reader_actor_share_percent)

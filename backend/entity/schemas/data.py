@@ -159,6 +159,7 @@ class SchemaAttributeOut(BaseModel):
     required: bool
     unique: bool
     indexed: bool
+    access_patterns: list[str] = Field(default_factory=list)
     business_key: bool
     description: str | None = None
     config: dict[str, Any]
@@ -293,6 +294,7 @@ class EntityDataQueryRequest(BaseModel):
     limit: int | None = None
     offset: int | None = None
     include_total: bool | None = None
+    total_mode: Literal["none", "estimated", "exact"] | None = None
     after_row_id: int | None = None
     narrow: SchemaNarrowIn | None = None
     resolve_references: bool = False

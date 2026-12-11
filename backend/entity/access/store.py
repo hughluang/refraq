@@ -1470,6 +1470,7 @@ def _log(row: EntityAccessLogRow) -> AccessLogRecord:
         sql_sha256=row.sql_sha256,
         statement_summary=row.statement_summary,
         surface=row.surface or infer_surface(row.verb),
+        query_shape=row.query_shape,
     )
 
 
@@ -1493,6 +1494,7 @@ def _log_row(record: AccessLogRecord) -> EntityAccessLogRow:
         sql_sha256=record.sql_sha256,
         statement_summary=record.statement_summary,
         surface=_stored_surface(record.surface, record.verb),
+        query_shape=record.query_shape,
     )
 
 

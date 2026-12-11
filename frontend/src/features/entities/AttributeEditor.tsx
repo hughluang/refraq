@@ -541,6 +541,33 @@ export function AttributeEditor({
                 updateDraft({ indexed: event.currentTarget.checked })
               }
             />
+            {(["exact", "range", "prefix", "contains"] as const).map((pattern) => (
+              <SwitchField
+                key={pattern}
+                editable={
+                  pattern === "exact" ||
+                  pattern === "range" ||
+                  draft.type === "string" ||
+                  draft.type === "text"
+                }
+                label={t(`entities.fields.accessPattern.${pattern}`)}
+                checked={(draft.access_patterns ?? []).includes(pattern)}
+                onChange={(event) => {
+                  const current = new Set(draft.access_patterns ?? []);
+                  if (event.currentTarget.checked) current.add(pattern);
+                  else current.delete(pattern);
+                  const accessPatterns = (
+                    ["exact", "range", "prefix", "contains"] as const
+                  ).filter((item) => current.has(item));
+                  updateDraft({
+                    access_patterns: [...accessPatterns],
+                    indexed:
+                      accessPatterns.includes("exact") ||
+                      accessPatterns.includes("range"),
+                  });
+                }}
+              />
+            ))}
             <SwitchField
               editable
               label={t("entities.fields.businessKey")}

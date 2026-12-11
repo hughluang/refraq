@@ -38,6 +38,9 @@ def attribute_payload(
 ) -> dict[str, Any]:
     """Stored attribute shape, plus read-only reference and dictionary fields."""
     payload = attribute_to_dict(attr)
+    from backend.entity.records import effective_access_patterns
+
+    payload["access_patterns"] = list(effective_access_patterns(attr))
     payload["attribute_id"] = attribute_id
     reads = resolve(attr.type).reads
     if "target" in reads:

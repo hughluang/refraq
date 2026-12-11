@@ -66,17 +66,20 @@ def resolve_limit(raw: Any, *, maximum: int) -> int:
 
 def resolve_offset_query(
     body: dict[str, Any], *, maximum: int
-) -> tuple[int, int, bool]:
+) -> tuple[int, int, str]:
+    """Return ``(limit, offset, total_mode)``. ``include_total`` is ignored."""
     limit = resolve_limit(body.get("limit"), maximum=maximum)
     offset_raw = body.get("offset", 0)
     if offset_raw is None:
         offset_raw = 0
     if isinstance(offset_raw, bool) or not isinstance(offset_raw, int) or offset_raw < 0:
         raise EntityRequestInvalid("offset must be an integer >= 0")
-    include_total = body.get("include_total", True)
-    if not isinstance(include_total, bool):
-        raise EntityRequestInvalid("include_total must be a boolean")
-    return limit, offset_raw, include_total
+    mode = body.get("total_mode", "none")
+    if mode is None:
+        mode = "none"
+    if mode not in ("none", "estimated", "exact"):
+        raise EntityRequestInvalid("total_mode must be none, estimated, or exact")
+    return limit, offset_raw, str(mode)
 
 
 def resolve_keyset_query(

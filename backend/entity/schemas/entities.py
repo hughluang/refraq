@@ -53,6 +53,7 @@ class AttributeIn(BaseModel):
     required: bool = False
     unique: bool = False
     indexed: bool = False
+    access_patterns: list[str] = Field(default_factory=list)
     business_key: bool = False
     description: str | None = None
     config: dict[str, Any] | None = None
@@ -126,6 +127,7 @@ class AttributeOut(BaseModel):
     required: bool
     unique: bool = False
     indexed: bool = False
+    access_patterns: list[str] = Field(default_factory=list)
     business_key: bool = False
     description: str | None = None
     config: dict[str, Any]

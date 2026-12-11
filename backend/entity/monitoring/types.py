@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from backend.entity.monitoring.advice import IndexAdvice
+
 Window = Literal["1h", "24h", "7d"]
 AccessVerb = Literal[
     "schema",
@@ -197,6 +199,7 @@ class EntityAssessment:
     volume_history: tuple[VolumePoint, ...]
     lineage: tuple[LineageEdge, ...]
     consumers: tuple[ConsumerUsageRow, ...]
+    index_advice: tuple[IndexAdvice, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

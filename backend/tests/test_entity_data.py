@@ -186,7 +186,9 @@ def test_large_pages_follow_live_parameter_and_internal_read_limit(data_client) 
     assert client.post(url, json={"limit": 201}).status_code == 422
     set_parameter("entity_page_limit_max", 1000, actor_user_id=None)
     for limit in (201, 1000):
-        response = client.post(url, json={"limit": limit, "offset": 10})
+        response = client.post(
+            url, json={"limit": limit, "offset": 10, "total_mode": "exact"}
+        )
         assert response.status_code == 200, response.text
         assert len(response.json()["items"]) == min(limit, 640)
         assert response.json()["total"] == 650
@@ -301,7 +303,10 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
 
     offset = client.post(
         f"/entities/{stem}/query",
-        json={"filters": {"field": "sku", "op": "eq", "value": "A1"}},
+        json={
+            "filters": {"field": "sku", "op": "eq", "value": "A1"},
+            "total_mode": "exact",
+        },
     )
     assert offset.status_code == 200
     page = offset.json()
@@ -394,7 +399,10 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     )
     assert created.status_code == 201, created.text
 
-    listed = client.post(f"/entities/{stem}/query", json={"limit": 50, "offset": 0})
+    listed = client.post(
+        f"/entities/{stem}/query",
+        json={"limit": 50, "offset": 0, "total_mode": "exact"},
+    )
     assert listed.status_code == 200, listed.text
     page = listed.json()
     ordered = [item["sku"] for item in page["items"]]
@@ -407,7 +415,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
 
     last = client.post(
         f"/entities/{stem}/query",
-        json={"limit": limit, "offset": last_offset},
+        json={"limit": limit, "offset": last_offset, "total_mode": "exact"},
     )
     assert last.status_code == 200, last.text
     assert last.json()["offset"] == last_offset
@@ -427,7 +435,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
 
     deep = client.post(
         f"/entities/{stem}/query",
-        json={"limit": limit, "offset": 10001},
+        json={"limit": limit, "offset": 10001, "total_mode": "exact"},
     )
     assert deep.status_code == 200, deep.text
     assert deep.json()["items"] == []
@@ -450,6 +458,7 @@ def test_offset_sort_applies_to_the_filtered_set_before_paging(data_client) -> N
         "filters": {"field": "flag", "op": "eq", "value": True},
         "fields": ["sku"],
         "limit": 2,
+        "total_mode": "exact",
     }
     for direction, expected in [
         ("asc", ["two", "first ten", "second ten", "empty"]),
@@ -462,7 +471,10 @@ def test_offset_sort_applies_to_the_filtered_set_before_paging(data_client) -> N
             assert response.status_code == 200, response.text
             assert response.json() == {
                 "items": [{"sku": name} for name in expected[offset:offset + 2]],
-                "limit": 2, "offset": offset, "total": 4,
+                "limit": 2,
+                "offset": offset,
+                "total": 4,
+                "has_more": offset + 2 < 4,
             }
 
     reverse_ids = client.post(f"/entities/{stem}/query", json={
@@ -612,7 +624,8 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
                 "field": "supplier_code",
                 "op": "contains",
                 "value": "S",
-            }
+            },
+            "total_mode": "exact",
         },
     )
     assert contains.status_code == 200, contains.text
@@ -620,7 +633,10 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
 
     blank_match = client.post(
         f"/entities/{material_stem}/query",
-        json={"filters": {"field": "sku", "op": "eq", "value": ""}},
+        json={
+            "filters": {"field": "sku", "op": "eq", "value": ""},
+            "total_mode": "exact",
+        },
     )
     assert blank_match.status_code == 200, blank_match.text
     assert blank_match.json()["total"] == 0

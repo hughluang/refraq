@@ -107,6 +107,9 @@ def _attribute_out(
     truncate_codes: bool = True,
 ) -> dict[str, Any]:
     payload = attribute_to_dict(attr)
+    from backend.entity.records import effective_access_patterns
+
+    payload["access_patterns"] = list(effective_access_patterns(attr))
     spec = resolve(attr.type)
     payload["operators"] = _operators(attr, target)
     payload["upsert_key"] = upsert_key_for(attr)

@@ -226,6 +226,77 @@ export function ServiceHealthPage() {
           )}
         </Paper>
 
+        {health?.capacity ? (
+          <Paper withBorder p="md" radius="sm">
+            <SectionHeader order={2} title={t("services.section.capacity")} />
+            <StatStrip
+              items={[
+                {
+                  id: "threads",
+                  label: t("services.capacity.threads"),
+                  value: String(health.capacity.threads),
+                },
+                {
+                  id: "workers",
+                  label: t("services.capacity.workers"),
+                  value: `${health.capacity.api_workers}`,
+                  unit: `derived ${health.capacity.derived_api_workers}`,
+                },
+                {
+                  id: "fast",
+                  label: t("services.capacity.fast"),
+                  value: `${health.capacity.reader_occupied}/${health.capacity.fast_pool_size}`,
+                  unit: `derived ${health.capacity.derived_fast_pool_size}`,
+                },
+                {
+                  id: "slow",
+                  label: t("services.capacity.slow"),
+                  value: `${health.capacity.slow_occupied}/${health.capacity.slow_pool_size}`,
+                },
+              ]}
+            />
+            <StatStrip
+              items={[
+                {
+                  id: "share",
+                  label: t("services.capacity.share"),
+                  value: String(health.capacity.share_limit),
+                },
+                {
+                  id: "budget",
+                  label: t("services.capacity.budget"),
+                  value: `${health.capacity.request_budget_ms}ms`,
+                  unit: health.capacity.lane_mode,
+                },
+                {
+                  id: "target",
+                  label: t("services.capacity.target"),
+                  value: `${health.capacity.target_read_rps} rps`,
+                  unit: `p95 ${health.capacity.target_p95_ms}ms / budget ${health.capacity.active_query_budget}`,
+                },
+                {
+                  id: "checkout",
+                  label: t("services.capacity.checkout"),
+                  value:
+                    health.capacity.checkout_wait_p95_ms == null
+                      ? "—"
+                      : `${Math.round(health.capacity.checkout_wait_p95_ms)}ms`,
+                  unit: `PgBouncer ${health.capacity.pgbouncer_pool_size}`,
+                },
+              ]}
+            />
+            {health.capacity.rejects.length > 0 ? (
+              <Group gap="xs" wrap="wrap" mt="sm">
+                {health.capacity.rejects.map((item) => (
+                  <Badge key={item.code} variant="light" tt="none">
+                    {item.code} {item.count}
+                  </Badge>
+                ))}
+              </Group>
+            ) : null}
+          </Paper>
+        ) : null}
+
         {health && health.top_codes.length > 0 ? (
           <Paper withBorder p="md" radius="sm">
             <SectionHeader order={2} title={t("services.section.topErrors")} />

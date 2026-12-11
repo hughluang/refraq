@@ -484,6 +484,12 @@ def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     statements: list[str] = []
     if pgcrypto_schema is None:
         statements.append(f"CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA {acl}")
+        statements.append("CREATE EXTENSION IF NOT EXISTS pg_trgm")
+        statements.append(
+            "DO $refraq_ext$ BEGIN "
+            "CREATE EXTENSION IF NOT EXISTS pg_stat_statements; "
+            "EXCEPTION WHEN OTHERS THEN NULL; END $refraq_ext$"
+        )
     elif pgcrypto_schema != ACL_SCHEMA:
         statements.append(f"ALTER EXTENSION pgcrypto SET SCHEMA {acl}")
     statements += [
@@ -1020,6 +1026,86 @@ $fn$
 """.strip()
 
 
+_ESTIMATE_BODY = """
+  query text;
+  plan_text text;
+  plan jsonb;
+  skip_filter boolean;
+BEGIN
+  __QUERY_CALL__
+  skip_filter := p_filter IS NULL
+    OR jsonb_typeof(p_filter) = 'null'
+    OR p_filter = '{}'::jsonb;
+  IF skip_filter THEN
+    EXECUTE 'EXPLAIN (FORMAT JSON) ' || query INTO plan_text;
+  ELSE
+    EXECUTE 'EXPLAIN (FORMAT JSON) ' || query INTO plan_text USING p_filter;
+  END IF;
+  plan := plan_text::jsonb;
+  total_cost := (plan->0->'Plan'->>'Total Cost')::numeric;
+  plan_rows := (plan->0->'Plan'->>'Plan Rows')::numeric;
+  RETURN;
+END
+"""
+
+
+_PROFILE_PAGE_ESTIMATE_FN = (
+    """
+CREATE OR REPLACE FUNCTION entity_access.profile_page_estimate(
+  p_view regclass,
+  p_columns text[],
+  p_limit integer,
+  p_offset integer,
+  p_after bigint,
+  p_filter jsonb,
+  p_sort_column text DEFAULT 'row_id',
+  p_sort_direction text DEFAULT 'asc',
+  OUT total_cost numeric,
+  OUT plan_rows numeric
+) RETURNS record
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+"""
+    + _ESTIMATE_BODY.replace(
+        "__QUERY_CALL__",
+        """query := entity_access.profile_page_sql(
+    p_view, p_columns, p_limit, p_offset, p_after, p_filter,
+    p_sort_column, p_sort_direction
+  );""",
+    )
+    + """
+$fn$
+"""
+).strip()
+
+
+_PROFILE_COUNT_ESTIMATE_FN = (
+    """
+CREATE OR REPLACE FUNCTION entity_access.profile_count_estimate(
+  p_view regclass,
+  p_filter jsonb,
+  OUT total_cost numeric,
+  OUT plan_rows numeric
+) RETURNS record
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+"""
+    + _ESTIMATE_BODY.replace(
+        "__QUERY_CALL__",
+        "query := entity_access.profile_count_sql(p_view, p_filter);",
+    )
+    + """
+$fn$
+"""
+).strip()
+
+
 def profile_page_statements() -> list[str]:
     """Exposure-owner page function. The reader passes a view, not a SQL string."""
     body = (
@@ -1036,6 +1122,8 @@ def profile_page_statements() -> list[str]:
         f"entity_access.profile_page({page_args})",
         "entity_access.profile_count_sql(regclass, jsonb)",
         "entity_access.profile_count(regclass, jsonb)",
+        f"entity_access.profile_page_estimate({page_args})",
+        "entity_access.profile_count_estimate(regclass, jsonb)",
     )
     statements = [
         "DROP FUNCTION IF EXISTS entity_access.profile_page(regclass, text[], integer, integer, bigint, jsonb)",
@@ -1045,6 +1133,8 @@ def profile_page_statements() -> list[str]:
         _PROFILE_PAGE_FN,
         _PROFILE_COUNT_SQL_FN,
         _PROFILE_COUNT_FN,
+        _PROFILE_PAGE_ESTIMATE_FN,
+        _PROFILE_COUNT_ESTIMATE_FN,
     ]
     for signature in signatures:
         statements.append(f"ALTER FUNCTION {signature} OWNER TO {exposure}")
@@ -1067,6 +1157,14 @@ def profile_page_statements() -> list[str]:
     )
     statements.append(
         "GRANT EXECUTE ON FUNCTION entity_access.profile_count(regclass, jsonb) "
+        f"TO {reader}"
+    )
+    statements.append(
+        f"GRANT EXECUTE ON FUNCTION entity_access.profile_page_estimate({page_args}) "
+        f"TO {reader}"
+    )
+    statements.append(
+        "GRANT EXECUTE ON FUNCTION entity_access.profile_count_estimate(regclass, jsonb) "
         f"TO {reader}"
     )
     return statements
