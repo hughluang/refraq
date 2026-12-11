@@ -100,6 +100,17 @@ def test_prefix_index_uses_c_collation() -> None:
     assert "CREATE INDEX" in sql
 
 
+def test_contains_index_names_the_entity_data_opclass() -> None:
+    attr = AttributeRecord(
+        name="title",
+        type="string",
+        max_length=64,
+        access_patterns=("contains",),
+    )
+    sql = "\n".join(index_statements("entity_data", "orders", attr))
+    assert 'USING gin ("title" "entity_data".gin_trgm_ops)' in sql
+
+
 def test_retention_keeps_serving_and_publishing() -> None:
     now = utc_now()
     old = now - timedelta(days=30)

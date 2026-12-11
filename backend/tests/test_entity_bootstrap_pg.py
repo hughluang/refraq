@@ -26,8 +26,11 @@ from backend.entity.ddl import (
     EXPOSURE_OWNER_ROLE,
     READER_ROLE,
     SIGNER_ROLE,
+    create_table_statements,
     table_security_statements,
 )
+from backend.entity.records import AttributeRecord
+from backend.tests.entity_pg import bootstrapped_entity_database
 
 pytestmark = pytest.mark.integration
 
@@ -875,3 +878,105 @@ def _assert_parallel_acl_and_barrier_scan(admin_url: str, reader_url: str) -> No
     finally:
         reader.dispose()
         admin.dispose()
+
+
+def _extension_schema(conn: Connection, name: str) -> str | None:
+    found = conn.execute(
+        text(
+            "SELECT n.nspname FROM pg_extension e "
+            "JOIN pg_namespace n ON n.oid = e.extnamespace "
+            "WHERE e.extname = :name"
+        ),
+        {"name": name},
+    ).scalar()
+    return None if found is None else str(found)
+
+
+def test_contains_index_publishes_without_public_usage() -> None:
+    if not _postgres_available():
+        pytest.skip("Postgres not available (start: docker compose up -d)")
+
+    with bootstrapped_entity_database(_MAINTENANCE_DATABASE_URL, "refraq_trgm") as urls:
+        admin = create_engine(urls.admin_url)
+        owner = create_engine(urls.owner_url)
+        reader = create_engine(urls.reader_url)
+        try:
+            with admin.begin() as conn:
+                assert _extension_schema(conn, "pg_trgm") == "entity_data"
+                assert _extension_schema(conn, "pgcrypto") == "acl"
+                conn.execute(text("ALTER EXTENSION pg_trgm SET SCHEMA public"))
+            run_bootstrap(urls.admin_url, urls.owner_url, urls.reader_url, urls.signer_url)
+            with admin.begin() as conn:
+                assert _extension_schema(conn, "pg_trgm") == "entity_data"
+                conn.execute(text("DROP EXTENSION pg_trgm"))
+            run_bootstrap(urls.admin_url, urls.owner_url, urls.reader_url, urls.signer_url)
+            with admin.connect() as conn:
+                assert _extension_schema(conn, "pg_trgm") == "entity_data"
+                assert _extension_schema(conn, "pgcrypto") == "acl"
+
+            title = AttributeRecord(
+                name="title",
+                type="string",
+                max_length=64,
+                access_patterns=("contains",),
+            )
+            with owner.begin() as conn:
+                conn.execute(text("SELECT set_config('search_path', 'pg_catalog', true)"))
+                visible = conn.execute(
+                    text("SELECT has_schema_privilege(current_user, 'public', 'USAGE')")
+                ).scalar_one()
+                assert visible is False
+                for statement in create_table_statements("entity_data", "trgm_probe", [title]):
+                    conn.execute(text(statement))
+                conn.execute(
+                    text(
+                        "INSERT INTO entity_data.trgm_probe (title) "
+                        "VALUES ('alpha'), ('beta')"
+                    )
+                )
+            with admin.begin() as conn:
+                conn.execute(
+                    text(
+                        "CREATE VIEW entity_access.trgm_probe "
+                        "WITH (security_barrier = true, security_invoker = false) AS "
+                        "SELECT row_id, title FROM entity_data.trgm_probe"
+                    )
+                )
+                conn.execute(
+                    text(
+                        'ALTER VIEW entity_access.trgm_probe '
+                        'OWNER TO "refraq_exposure_owner"'
+                    )
+                )
+                conn.execute(
+                    text('GRANT SELECT ON entity_access.trgm_probe TO "refraq_reader"')
+                )
+                conn.execute(text('SET LOCAL ROLE "refraq_exposure_owner"'))
+                conn.execute(
+                    text("SELECT set_config('search_path', 'pg_catalog, pg_temp', true)")
+                )
+                conn.execute(text("SET LOCAL enable_seqscan = off"))
+                plan = "\n".join(
+                    conn.execute(
+                        text(
+                            "EXPLAIN SELECT row_id FROM entity_data.trgm_probe "
+                            "WHERE title ILIKE '%alp%'"
+                        )
+                    ).scalars()
+                )
+                assert "Bitmap" in plan or "Index" in plan, plan
+            with reader.begin() as conn:
+                rows = conn.execute(
+                    text(
+                        "SELECT row_id FROM entity_access.profile_page("
+                        "'entity_access.trgm_probe'::regclass, ARRAY['row_id'], "
+                        "10, 0, NULL, "
+                        "CAST(:filt AS jsonb)) AS page(row_id bigint)"
+                    ),
+                    {"filt": '{"field":"title","op":"contains","value":"alp"}'},
+                ).scalars().all()
+                assert [int(row) for row in rows] == [1]
+        finally:
+            reader.dispose()
+            owner.dispose()
+            admin.dispose()

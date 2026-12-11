@@ -210,7 +210,8 @@ def index_statements(schema: str, table: str, attr: AttributeRecord) -> list[str
     if "contains" in patterns and text_like:
         statements.append(
             f"CREATE INDEX {ident(index_name(table, attr.name + '_trgm'))} "
-            f"ON {qualified} USING gin ({ident(attr.name)} gin_trgm_ops)"
+            f"ON {qualified} USING gin "
+            f"({ident(attr.name)} {ident(ENTITY_DATA_SCHEMA)}.gin_trgm_ops)"
         )
     return statements
 
