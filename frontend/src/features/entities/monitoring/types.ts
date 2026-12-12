@@ -10,6 +10,8 @@ export type PillarName =
 
 export type PillarStatus = "healthy" | "attention" | "unhealthy" | "unknown";
 
+export type OutcomeClass = "service" | "caller";
+
 export type EvidenceLink = {
   kind: "access_logs" | "service_events";
   entity_id?: string | null;
@@ -45,6 +47,8 @@ export type EntityHealthRow = {
   pillars: Record<PillarName, PillarReading>;
   request_count: number;
   error_count: number;
+  service_errors: number;
+  caller_rejects: number;
   p95_duration_ms: number | null;
 };
 
@@ -85,6 +89,8 @@ export type FleetMonitoringResponse = {
   mcp_call_count: number;
   channel_io_count: number;
   error_count: number;
+  service_errors: number;
+  caller_rejects: number;
   access_pending_rejects: number;
   p95_duration_ms: number | null;
   pillar_summary: PillarIssueSummary[];
@@ -110,12 +116,15 @@ export type VolumePoint = {
 export type CodeBreakdown = {
   code: string;
   count: number;
+  classification: OutcomeClass;
 };
 
 export type SurfaceBreakdown = {
   surface: string;
   calls: number;
   errors: number;
+  service_errors: number;
+  caller_rejects: number;
 };
 
 export type LineageEdge = {
@@ -136,6 +145,8 @@ export type EntityMonitoringResponse = {
   pillars: Record<PillarName, PillarReading>;
   request_count: number;
   error_count: number;
+  service_errors: number;
+  caller_rejects: number;
   p95_duration_ms: number | null;
   by_surface: SurfaceBreakdown[];
   top_codes: CodeBreakdown[];
@@ -160,6 +171,10 @@ export type McpToolMetric = {
   error_rate: number;
   p95_ms: number | null;
   top_codes: CodeBreakdown[];
+  service_errors: number;
+  caller_rejects: number;
+  service_error_rate: number;
+  caller_reject_rate: number;
 };
 
 export type McpSqlDigest = {
@@ -190,6 +205,8 @@ export type McpMonitoringResponse = {
   tools_list_ttl_ms: number;
   total_calls: number;
   error_calls: number;
+  service_errors: number;
+  caller_rejects: number;
   p95_ms: number | null;
   tools: McpToolMetric[];
   rejections: CodeBreakdown[];

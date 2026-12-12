@@ -262,6 +262,8 @@ def test_service_pillar_ignores_client_4xx_errors():
     service_4xx = evaluate_pillars(ctx_4xx)[ent.id]["service"]
     assert service_4xx.status == "healthy"
     assert service_4xx.detail["errors"] == 0
+    assert service_4xx.detail["service_errors"] == 0
+    assert service_4xx.detail["caller_rejects"] == 8
 
     ctx_5xx = PillarContext(
         now=now,
@@ -284,3 +286,5 @@ def test_service_pillar_ignores_client_4xx_errors():
     assert service_5xx.status == "attention"
     assert service_5xx.reason_code == "ERRORS_OBSERVED"
     assert service_5xx.detail["errors"] == 1
+    assert service_5xx.detail["service_errors"] == 1
+    assert service_5xx.detail["caller_rejects"] == 0

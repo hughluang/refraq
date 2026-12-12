@@ -18,7 +18,11 @@ from sqlalchemy.pool import StaticPool
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY, seed_roles
 from backend.admin.security import hash_password
-from backend.admin.service_health.usage import observe_call_usage, summarize_call_usage
+from backend.admin.service_health.usage import (
+    observe_call_usage,
+    reset_call_usage_store,
+    summarize_call_usage,
+)
 from backend.admin.user_store import get_user_store
 from backend.core.db import Base
 from backend.core.telemetry import (
@@ -50,6 +54,7 @@ from backend.entity.monitoring import (
     collect_entity_health_signals,
     viewer_for,
 )
+from backend.entity.monitoring.policy import classify_entity_outcome
 from backend.entity.records import AttributeRecord
 from backend.entity.service import create_entity
 from backend.main import app
@@ -173,6 +178,147 @@ def test_assess_fleet_and_entity_pillars_and_outcome_ok_regression() -> None:
     signals = collect_entity_health_signals(admin_user, frozenset({"entity:read"}))
     issue = next(signal for signal in signals if signal["id"] == f"entity_issue_{eid}")
     assert issue["href"] == f"/console/monitoring/entities/{eid}"
+
+
+def test_classify_entity_outcome_keeps_serving_failures_as_service() -> None:
+    assert classify_entity_outcome("ENTITY_NOT_SERVING") == "service"
+    assert classify_entity_outcome("ENTITY_ACCESS_PENDING") == "service"
+    assert classify_entity_outcome("ENTITY_SQL_TIMEOUT") == "service"
+    assert classify_entity_outcome("ENTITY_SQL_FAILED") == "service"
+    assert classify_entity_outcome("PLATFORM_CAPACITY_EXCEEDED") == "service"
+    assert classify_entity_outcome("ENTITY_DEPRECATED") == "caller"
+    assert classify_entity_outcome("ENTITY_ACCESS_COMBINATION_LIMIT") == "caller"
+    assert classify_entity_outcome("ENTITY_SQL_CANCELLED") == "caller"
+    assert classify_entity_outcome("entity_row_conflict") == "caller"
+    assert classify_entity_outcome("AUTH_FORBIDDEN") == "caller"
+
+
+def test_service_and_caller_counts_stay_split_on_entity_and_fleet() -> None:
+    admin_id, _ = _create_user("mon_split", SUPER_ADMIN_KEY)
+    admin_user = get_user_store().get_by_id(admin_id)
+    assert admin_user is not None
+    eid = _create_sample_entity(admin_id, "SplitBeta")
+    acc = get_access_store()
+    now = utc_now()
+
+    def _log(log_id: str, outcome: str, verb: str = "query") -> None:
+        acc.append_log(
+            AccessLogRecord(
+                id=log_id,
+                created_at=now - timedelta(minutes=1),
+                user_id=admin_id,
+                pat_id=None,
+                request_id=log_id,
+                entity_id=eid,
+                verb=verb,
+                surface="data_api",
+                effective_grant_ids=[],
+                narrowing=None,
+                view_name=None,
+                policy_revision=1,
+                row_count=0,
+                outcome_code=outcome,
+                preview_subject_user_id=None,
+                duration_ms=10,
+                sql_sha256=None,
+                statement_summary=None,
+            )
+        )
+
+    for idx in range(4):
+        _log(f"split_ok_{idx}", OUTCOME_OK)
+    for idx in range(5):
+        _log(f"split_pending_{idx}", "ENTITY_ACCESS_PENDING")
+    _log("split_conflict", "ENTITY_ROW_CONFLICT", verb="create")
+
+    viewer = viewer_for(admin_user)
+    detail = assess_entity(viewer, eid, window="1h")
+    assert detail.request_count == 10
+    assert detail.service_errors == 5
+    assert detail.caller_rejects == 1
+    assert detail.error_count == 6
+    assert detail.pillars["service"].sli_value == 0.5
+    assert detail.pillars["service"].status == "attention"
+    assert detail.pillars["service"].detail["service_errors"] == 5
+    assert detail.pillars["service"].detail["errors"] == 5
+    assert detail.pillars["service"].detail["caller_rejects"] == 1
+    assert detail.pillars["quality"].detail["failed_writes"] == 1
+    surface = detail.by_surface[0]
+    assert surface.surface == "data_api"
+    assert surface.calls == 10
+    assert surface.errors == 6
+    assert surface.service_errors == 5
+    assert surface.caller_rejects == 1
+    codes = {item.code: item for item in detail.top_codes}
+    assert codes["ENTITY_ACCESS_PENDING"].count == 5
+    assert codes["ENTITY_ACCESS_PENDING"].classification == "service"
+    assert codes["ENTITY_ROW_CONFLICT"].count == 1
+    assert codes["ENTITY_ROW_CONFLICT"].classification == "caller"
+
+    fleet = assess_fleet(viewer, window="1h", limit=50, offset=0)
+    row = next(item for item in fleet.items if item.entity_id == eid)
+    assert row.service_errors == 5
+    assert row.caller_rejects == 1
+    assert row.error_count == 6
+    assert fleet.service_errors == 5
+    assert fleet.caller_rejects == 1
+    assert fleet.error_count == 6
+
+
+def test_entity_mcp_sql_invalid_stays_caller_attention() -> None:
+    reset_call_usage_store()
+    admin_id, _ = _create_user("mon_mcp_sql", SUPER_ADMIN_KEY)
+    admin_user = get_user_store().get_by_id(admin_id)
+    assert admin_user is not None
+    bind_call_observers([observe_call_usage])
+    bind_process_liveness_port(
+        FakeProcessLiveness(
+            EntityMcpLiveness(
+                probe_status="ready",
+                probe_target="http://127.0.0.1:8002/readyz",
+                prom_up=True,
+            )
+        )
+    )
+    set_telemetry_actor(user_id=admin_id, actor_token_id=None, credential_kind="session")
+    try:
+        for _idx in range(13):
+            record_mcp_tool_result(
+                surface="entity_mcp",
+                tool="run_sql",
+                seconds=0.01,
+                outcome="ok",
+                message="ok",
+            )
+        for _idx in range(7):
+            record_mcp_tool_result(
+                surface="entity_mcp",
+                tool="run_sql",
+                seconds=0.02,
+                outcome="ENTITY_SQL_INVALID",
+                message="invalid",
+            )
+        mcp = assess_entity_mcp(viewer_for(admin_user), window="1h")
+    finally:
+        set_telemetry_actor(user_id=None, actor_token_id=None, credential_kind=None)
+        bind_call_observers([])
+        bind_process_liveness_port(None)
+        reset_call_usage_store()
+
+    assert mcp.total_calls == 20
+    assert mcp.service_errors == 0
+    assert mcp.caller_rejects == 7
+    assert mcp.error_calls == 7
+    assert mcp.status == "attention"
+    assert "MCP_SQL_INVALID_HIGH" in mcp.reasons
+    assert "MCP_TOOL_HIGH_ERROR_RATE" not in mcp.reasons
+    tool = next(item for item in mcp.tools if item.tool == "run_sql")
+    assert tool.calls == 20
+    assert tool.service_errors == 0
+    assert tool.caller_rejects == 7
+    assert tool.service_error_rate == 0
+    classified = {item.code: item.classification for item in tool.top_codes}
+    assert classified["ENTITY_SQL_INVALID"] == "caller"
 
 
 def test_entity_health_signals_link_to_monitoring_and_mcp_tab() -> None:

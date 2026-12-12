@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from backend.admin.service_health import OutcomeClass
+
 PillarNameOut = Literal[
     "service",
     "freshness",
@@ -52,6 +54,8 @@ class EntityHealthRowOut(BaseModel):
     pillars: dict[PillarNameOut, PillarReadingOut]
     request_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     p95_duration_ms: int | None = None
 
 
@@ -92,6 +96,8 @@ class FleetMonitoringResponse(BaseModel):
     mcp_call_count: int
     channel_io_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     access_pending_rejects: int
     p95_duration_ms: int | None = None
     pillar_summary: list[PillarIssueSummaryOut]
@@ -117,12 +123,15 @@ class VolumePointOut(BaseModel):
 class CodeBreakdownOut(BaseModel):
     code: str
     count: int
+    classification: OutcomeClass
 
 
 class SurfaceBreakdownOut(BaseModel):
     surface: str
     calls: int
     errors: int
+    service_errors: int
+    caller_rejects: int
 
 
 class LineageEdgeOut(BaseModel):
@@ -150,6 +159,8 @@ class EntityMonitoringResponse(BaseModel):
     pillars: dict[PillarNameOut, PillarReadingOut]
     request_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     p95_duration_ms: int | None = None
     by_surface: list[SurfaceBreakdownOut]
     top_codes: list[CodeBreakdownOut]
@@ -167,6 +178,10 @@ class McpToolMetricOut(BaseModel):
     error_rate: float
     p95_ms: int | None = None
     top_codes: list[CodeBreakdownOut]
+    service_errors: int
+    caller_rejects: int
+    service_error_rate: float
+    caller_reject_rate: float
 
 
 class McpSqlDigestOut(BaseModel):
@@ -197,6 +212,8 @@ class McpMonitoringResponse(BaseModel):
     tools_list_ttl_ms: int
     total_calls: int
     error_calls: int
+    service_errors: int
+    caller_rejects: int
     p95_ms: int | None = None
     tools: list[McpToolMetricOut]
     rejections: list[CodeBreakdownOut]

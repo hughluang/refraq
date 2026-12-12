@@ -21,6 +21,7 @@ from backend.entity.monitoring.policy import (
     SERVICE_MIN_SAMPLES,
     SERVICE_P95_UNHEALTHY_MS,
     VOLUME_DROP_RATIO,
+    classify_entity_outcome,
 )
 from backend.entity.monitoring.types import (
     EvidenceLink,
@@ -30,22 +31,6 @@ from backend.entity.monitoring.types import (
 )
 from backend.entity.monitoring.volume import VolumeSnapshotRecord
 from backend.entity.state import derive_entity_state, status_of
-
-SERVICE_CLIENT_ERROR_CODES = frozenset(
-    {
-        "REQUEST_INVALID",
-        "ENTITY_ROW_INVALID",
-        "ENTITY_ROW_NOT_FOUND",
-        "ENTITY_ROW_CONFLICT",
-        "ENTITY_ROW_WRITE_FAILED",
-        "ENTITY_ROW_LIMIT_EXCEEDED",
-        "ENTITY_SQL_INVALID",
-        "ENTITY_ACCESS_WRITE_DENIED",
-        "ENTITY_CHANGE_LOG_QUERY_UNSUPPORTED",
-        "ENTITY_NOT_FOUND",
-        "ENTITY_NOT_SERVING",
-    }
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,13 +54,16 @@ def _read_service(ctx: PillarContext) -> dict[str, PillarReading]:
     for ent in ctx.entities:
         rows = ctx.counts_by_entity.get(ent.id, [])
         total = sum(r.count for r in rows)
-        errors = sum(
-            r.count
-            for r in rows
-            if r.outcome_code != OUTCOME_OK
-            and r.outcome_code not in SERVICE_CLIENT_ERROR_CODES
-        )
-        err_rate = (errors / total) if total > 0 else 0.0
+        service_errors = 0
+        caller_rejects = 0
+        for row in rows:
+            if row.outcome_code == OUTCOME_OK:
+                continue
+            if classify_entity_outcome(row.outcome_code) == "caller":
+                caller_rejects += row.count
+            else:
+                service_errors += row.count
+        err_rate = (service_errors / total) if total > 0 else 0.0
         p95 = ctx.log_facts.p95_by_entity_ms.get(ent.id)
         pending_views = ent.id in ctx.pending_view_ids
 
@@ -90,7 +78,7 @@ def _read_service(ctx: PillarContext) -> dict[str, PillarReading]:
         elif p95 is not None and p95 >= SERVICE_P95_UNHEALTHY_MS:
             status = "unhealthy"
             reason = "HIGH_LATENCY_P95"
-        elif errors > 0:
+        elif service_errors > 0:
             status = "attention"
             reason = "ERRORS_OBSERVED"
 
@@ -102,14 +90,16 @@ def _read_service(ctx: PillarContext) -> dict[str, PillarReading]:
             reason_code=reason,
             detail={
                 "calls": total,
-                "errors": errors,
+                "errors": service_errors,
+                "service_errors": service_errors,
+                "caller_rejects": caller_rejects,
                 "p95_ms": p95,
                 "views_pending": pending_views,
             },
             evidence=EvidenceLink(
                 kind="access_logs",
                 entity_id=ent.id,
-                outcome="error" if errors > 0 else None,
+                outcome="error" if service_errors > 0 else None,
             ),
         )
     return out

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from backend.admin.service_health import OutcomeClass
 from backend.entity.monitoring.advice import IndexAdvice
 
 Window = Literal["1h", "24h", "7d"]
@@ -93,6 +94,8 @@ class EntityHealthRow:
     pillars: dict[PillarName, PillarReading]
     request_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     p95_duration_ms: int | None
 
 
@@ -135,6 +138,8 @@ class FleetAssessment:
     mcp_call_count: int
     channel_io_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     access_pending_rejects: int
     p95_duration_ms: int | None
     pillar_summary: tuple[PillarIssueSummary, ...]
@@ -163,6 +168,7 @@ class VolumePoint:
 class CodeBreakdown:
     code: str
     count: int
+    classification: OutcomeClass
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +176,8 @@ class SurfaceBreakdown:
     surface: str
     calls: int
     errors: int
+    service_errors: int
+    caller_rejects: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +200,8 @@ class EntityAssessment:
     pillars: dict[PillarName, PillarReading]
     request_count: int
     error_count: int
+    service_errors: int
+    caller_rejects: int
     p95_duration_ms: int | None
     by_surface: tuple[SurfaceBreakdown, ...]
     top_codes: tuple[CodeBreakdown, ...]
@@ -210,6 +220,10 @@ class McpToolMetric:
     error_rate: float
     p95_ms: int | None
     top_codes: tuple[CodeBreakdown, ...]
+    service_errors: int
+    caller_rejects: int
+    service_error_rate: float
+    caller_reject_rate: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +257,8 @@ class McpAssessment:
     tools_list_ttl_ms: int
     total_calls: int
     error_calls: int
+    service_errors: int
+    caller_rejects: int
     p95_ms: int | None
     tools: tuple[McpToolMetric, ...]
     rejections: tuple[CodeBreakdown, ...]

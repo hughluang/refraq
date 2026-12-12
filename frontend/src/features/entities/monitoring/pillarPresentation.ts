@@ -1,7 +1,7 @@
 import type { Tone } from "@/components/display/statusTone";
 import { toneMantineColor } from "@/components/display/statusTone";
 
-import type { PillarName, PillarStatus } from "./types";
+import type { OutcomeClass, PillarName, PillarStatus } from "./types";
 
 export const PILLAR_ORDER: readonly PillarName[] = [
   "service",
@@ -29,6 +29,16 @@ export function pillarLabelKey(pillar: PillarName): string {
 
 export function pillarStatusLabelKey(status: PillarStatus): string {
   return `entityMonitoring.status.${status}`;
+}
+
+export function outcomeClassColor(classification: OutcomeClass): string {
+  return classification === "caller" ? "orange" : "red";
+}
+
+export function outcomeClassLabelKey(classification: OutcomeClass): string {
+  return classification === "caller"
+    ? "entityMonitoring.classification.caller"
+    : "entityMonitoring.classification.service";
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
