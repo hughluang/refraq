@@ -34,6 +34,8 @@ import { AccessLogsPanel } from "./AccessLogsPanel";
 import { fetchFleetMonitoring, fetchMcpMonitoring } from "./api";
 import {
   formatDurationMs,
+  outcomeClassColor,
+  outcomeClassLabelKey,
   PILLAR_ORDER,
   pillarColor,
   pillarLabelKey,
@@ -303,7 +305,7 @@ export function EntityMonitoringPage() {
 
                   <ListTable
                     embedded
-                    columnCount={6}
+                    columnCount={7}
                     emptyMessage={t("entityMonitoring.entities.empty")}
                     list={{
                       presentation: {
@@ -327,7 +329,8 @@ export function EntityMonitoringPage() {
                         <Table.Th>{t("entityMonitoring.col.status")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.col.pillars")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.col.requests")}</Table.Th>
-                        <Table.Th>{t("entityMonitoring.col.errors")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.serviceErrors")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.callerRejects")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.col.p95")}</Table.Th>
                       </Table.Tr>
                     }
@@ -370,7 +373,8 @@ export function EntityMonitoringPage() {
                           </Group>
                         </Table.Td>
                         <Table.Td>{item.request_count}</Table.Td>
-                        <Table.Td>{item.error_count}</Table.Td>
+                        <Table.Td>{item.service_errors}</Table.Td>
+                        <Table.Td>{item.caller_rejects}</Table.Td>
                         <Table.Td>{formatDurationMs(item.p95_duration_ms)}</Table.Td>
                       </Table.Tr>
                     ))}
@@ -447,15 +451,25 @@ export function EntityMonitoringPage() {
                         value: mcp.total_calls,
                       },
                       {
-                        id: "errors",
-                        label: t("entityMonitoring.col.errors"),
-                        value: mcp.error_calls,
-                        tone: mcp.error_calls > 0 ? "danger" : "neutral",
-                      },
-                      {
                         id: "p95",
                         label: t("entityMonitoring.col.p95"),
                         value: formatDurationMs(mcp.p95_ms),
+                      },
+                    ]}
+                  />
+                  <StatStrip
+                    items={[
+                      {
+                        id: "serviceErrors",
+                        label: t("entityMonitoring.col.serviceErrors"),
+                        value: mcp.service_errors,
+                        tone: mcp.service_errors > 0 ? "danger" : "neutral",
+                      },
+                      {
+                        id: "callerRejects",
+                        label: t("entityMonitoring.col.callerRejects"),
+                        value: mcp.caller_rejects,
+                        tone: mcp.caller_rejects > 0 ? "warning" : "neutral",
                       },
                     ]}
                   />
@@ -468,8 +482,9 @@ export function EntityMonitoringPage() {
                       <Table.Tr>
                         <Table.Th>{t("entityMonitoring.mcp.col.tool")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.col.calls")}</Table.Th>
-                        <Table.Th>{t("entityMonitoring.col.errors")}</Table.Th>
-                        <Table.Th>{t("entityMonitoring.mcp.col.errorRate")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.serviceErrors")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.callerRejects")}</Table.Th>
+                        <Table.Th>{t("entityMonitoring.col.serviceErrorRate")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.col.p95")}</Table.Th>
                         <Table.Th>{t("entityMonitoring.mcp.col.topCodes")}</Table.Th>
                       </Table.Tr>
@@ -481,14 +496,21 @@ export function EntityMonitoringPage() {
                             <Code>{tool.tool}</Code>
                           </Table.Td>
                           <Table.Td>{tool.calls}</Table.Td>
-                          <Table.Td>{tool.errors}</Table.Td>
-                          <Table.Td>{(tool.error_rate * 100).toFixed(1)}%</Table.Td>
+                          <Table.Td>{tool.service_errors}</Table.Td>
+                          <Table.Td>{tool.caller_rejects}</Table.Td>
+                          <Table.Td>{(tool.service_error_rate * 100).toFixed(1)}%</Table.Td>
                           <Table.Td>{formatDurationMs(tool.p95_ms)}</Table.Td>
                           <Table.Td>
                             <Group gap={4}>
                               {tool.top_codes.map((c) => (
-                                <Badge key={c.code} size="xs" variant="light" color="orange">
-                                  {c.code} ({c.count})
+                                <Badge
+                                  key={c.code}
+                                  size="xs"
+                                  variant="light"
+                                  color={outcomeClassColor(c.classification)}
+                                  tt="none"
+                                >
+                                  {c.code} ({c.count}) · {t(outcomeClassLabelKey(c.classification))}
                                 </Badge>
                               ))}
                             </Group>
@@ -504,8 +526,13 @@ export function EntityMonitoringPage() {
                     <SectionHeader order={2} title={t("entityMonitoring.mcp.rejections")} />
                     <Group gap="xs" mt="sm" wrap="wrap">
                       {mcp.rejections.map((r) => (
-                        <Badge key={r.code} variant="light" color="red" tt="none">
-                          {r.code} ({r.count})
+                        <Badge
+                          key={r.code}
+                          variant="light"
+                          color={outcomeClassColor(r.classification)}
+                          tt="none"
+                        >
+                          {r.code} ({r.count}) · {t(outcomeClassLabelKey(r.classification))}
                         </Badge>
                       ))}
                     </Group>

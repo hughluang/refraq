@@ -28,12 +28,22 @@ import { AccessLogsPanel } from "./AccessLogsPanel";
 import { fetchEntityMonitoring } from "./api";
 import {
   formatDurationMs,
+  outcomeClassColor,
+  outcomeClassLabelKey,
   PILLAR_ORDER,
   pillarColor,
   pillarLabelKey,
   pillarStatusLabelKey,
 } from "./pillarPresentation";
 import type { EntityMonitoringResponse, MonitoringWindow } from "./types";
+
+function accessLogsHref(entityId: string, outcome?: string | null): string {
+  const params = new URLSearchParams();
+  params.set("tab", "logs");
+  params.set("entity_id", entityId);
+  if (outcome) params.set("outcome", outcome);
+  return `${entityMonitoringRoutes.list}?${params.toString()}`;
+}
 
 type Props = {
   entityId: string;
@@ -140,18 +150,22 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                       value: data.request_count,
                     },
                     {
-                      id: "errors",
-                      label: t("entityMonitoring.col.errors"),
-                      value: data.error_count,
-                      tone: data.error_count > 0 ? "danger" : "neutral",
+                      id: "serviceErrors",
+                      label: t("entityMonitoring.col.serviceErrors"),
+                      value: data.service_errors,
+                      tone: data.service_errors > 0 ? "danger" : "neutral",
                     },
                     {
-                      id: "p95",
-                      label: t("entityMonitoring.col.p95"),
-                      value: formatDurationMs(data.p95_duration_ms),
+                      id: "callerRejects",
+                      label: t("entityMonitoring.col.callerRejects"),
+                      value: data.caller_rejects,
+                      tone: data.caller_rejects > 0 ? "warning" : "neutral",
                     },
                   ]}
                 />
+                <Text size="sm" mt="sm">
+                  {t("entityMonitoring.col.p95")}: {formatDurationMs(data.p95_duration_ms)}
+                </Text>
               </Paper>
 
               <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }} spacing="sm">
@@ -168,6 +182,15 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                       <Text size="sm" mt="xs">
                         SLI: {r.sli_value != null ? `${r.sli_value} ${r.sli_unit ?? ""}` : "—"}
                       </Text>
+                      {p === "service" ? (
+                        <Text size="xs" c="dimmed" mt={4}>
+                          {t("entityMonitoring.col.serviceErrors")}:{" "}
+                          {String(r.detail.service_errors ?? 0)} / {String(r.detail.calls ?? 0)}
+                          {" · "}
+                          {t("entityMonitoring.col.callerRejects")}:{" "}
+                          {String(r.detail.caller_rejects ?? 0)}
+                        </Text>
+                      ) : null}
                       {r.reason_code ? (
                         <Text size="xs" c="dimmed" mt={4}>
                           {r.reason_code}
@@ -178,7 +201,7 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                       r.evidence.entity_id ? (
                         <Text size="xs" mt={4}>
                           <ConsoleLink
-                            href={`${entityMonitoringRoutes.list}?tab=logs&entity_id=${encodeURIComponent(r.evidence.entity_id)}`}
+                            href={accessLogsHref(r.evidence.entity_id, r.evidence.outcome)}
                           >
                             {t("entityMonitoring.evidence.accessLogs")}
                           </ConsoleLink>
@@ -200,7 +223,8 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                     <Table.Tr>
                       <Table.Th>{t("entityMonitoring.detail.surface")}</Table.Th>
                       <Table.Th>{t("entityMonitoring.col.calls")}</Table.Th>
-                      <Table.Th>{t("entityMonitoring.col.errors")}</Table.Th>
+                      <Table.Th>{t("entityMonitoring.col.serviceErrors")}</Table.Th>
+                      <Table.Th>{t("entityMonitoring.col.callerRejects")}</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
@@ -208,7 +232,8 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                       <Table.Tr key={s.surface}>
                         <Table.Td>{s.surface}</Table.Td>
                         <Table.Td>{s.calls}</Table.Td>
-                        <Table.Td>{s.errors}</Table.Td>
+                        <Table.Td>{s.service_errors}</Table.Td>
+                        <Table.Td>{s.caller_rejects}</Table.Td>
                       </Table.Tr>
                     ))}
                   </Table.Tbody>
@@ -240,8 +265,13 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                   <SectionHeader order={2} title={t("entityMonitoring.mcp.col.topCodes")} />
                   <Group gap="xs" mt="sm">
                     {data.top_codes.map((c) => (
-                      <Badge key={c.code} variant="light" color="red" tt="none">
-                        {c.code} ({c.count})
+                      <Badge
+                        key={c.code}
+                        variant="light"
+                        color={outcomeClassColor(c.classification)}
+                        tt="none"
+                      >
+                        {c.code} ({c.count}) · {t(outcomeClassLabelKey(c.classification))}
                       </Badge>
                     ))}
                   </Group>

@@ -27,7 +27,7 @@ import {
 import type {
   EntityAccessLogDetail,
   EntityAccessLogPage,
-  EntityMonitoringDetail,
+  EntityMonitoringResponse,
   FleetMonitoringResponse,
   McpMonitoringResponse,
   PillarReading,
@@ -110,6 +110,8 @@ const sampleFleet: FleetMonitoringResponse = {
   slo_attainment: 0.9,
   p95_duration_ms: 120,
   error_count: 3,
+  service_errors: 2,
+  caller_rejects: 1,
   pillar_summary: [
     { pillar: "service", healthy_count: 0, attention_count: 0, unhealthy_count: 1, unknown_count: 0 },
     { pillar: "freshness", healthy_count: 0, attention_count: 0, unhealthy_count: 0, unknown_count: 1 },
@@ -127,6 +129,8 @@ const sampleFleet: FleetMonitoringResponse = {
       overall_status: "unhealthy",
       request_count: 25,
       error_count: 3,
+      service_errors: 2,
+      caller_rejects: 1,
       p95_duration_ms: 120,
       pillars: {
         service: mkReading("service", "unhealthy", "HIGH_ERROR_RATE"),
@@ -142,20 +146,22 @@ const sampleFleet: FleetMonitoringResponse = {
   consumers: [],
 };
 
-const sampleDetail: EntityMonitoringDetail = {
+const sampleDetail: EntityMonitoringResponse = {
   window: "1h",
   entity_id: "ent_1",
   name: "Orders",
   table_name: "orders",
   domain_id: null,
   overall_status: "unhealthy",
-  serving_state: "serving",
-  views_pending: false,
   request_count: 25,
   error_count: 3,
+  service_errors: 2,
+  caller_rejects: 1,
   p95_duration_ms: 120,
   pillars: sampleFleet.items[0].pillars,
-  by_surface: [{ surface: "data_api", calls: 25, errors: 3 }],
+  by_surface: [
+    { surface: "data_api", calls: 25, errors: 3, service_errors: 2, caller_rejects: 1 },
+  ],
   series: [{ ts: "2026-12-03T09:00:00Z", calls: 25, errors: 3 }],
   top_codes: [],
   volume_history: [],
@@ -175,6 +181,8 @@ const sampleMcp: McpMonitoringResponse = {
   tools_list_ttl_ms: 5000,
   total_calls: 10,
   error_calls: 1,
+  service_errors: 1,
+  caller_rejects: 0,
   p95_ms: 45,
   tools: [],
   rejections: [],
@@ -277,6 +285,62 @@ describe("entity-monitoring", () => {
     expect(screen.getByText("Orders")).toBeTruthy();
   });
 
+  it("shows service errors apart from caller rejects on the detail page", async () => {
+    useSessionStore.setState({ user: makeUser(["entity:read"]) });
+    vi.spyOn(api, "fetchEntityMonitoring").mockResolvedValue({
+      ...sampleDetail,
+      request_count: 10,
+      error_count: 6,
+      service_errors: 5,
+      caller_rejects: 1,
+      pillars: {
+        ...sampleDetail.pillars,
+        service: {
+          ...sampleDetail.pillars.service,
+          status: "attention",
+          sli_value: 0.5,
+          sli_unit: "ratio",
+          reason_code: "ERRORS_OBSERVED",
+          detail: {
+            calls: 10,
+            errors: 5,
+            service_errors: 5,
+            caller_rejects: 1,
+          },
+        },
+      },
+      by_surface: [
+        {
+          surface: "data_api",
+          calls: 10,
+          errors: 6,
+          service_errors: 5,
+          caller_rejects: 1,
+        },
+      ],
+      top_codes: [
+        { code: "ENTITY_ACCESS_PENDING", count: 5, classification: "service" },
+        { code: "ENTITY_ROW_CONFLICT", count: 1, classification: "caller" },
+      ],
+    });
+
+    render(<EntityMonitoringDetailPage entityId="ent_1" />, { wrapper });
+
+    await screen.findByText("Orders");
+    expect(screen.getAllByText("entityMonitoring.col.serviceErrors").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("entityMonitoring.col.callerRejects").length).toBeGreaterThan(0);
+    expect(screen.getByText(/5 \/ 10/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "entityMonitoring.pillar.service" }));
+    expect(
+      screen.getByText("ENTITY_ACCESS_PENDING (5) · entityMonitoring.classification.service"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("ENTITY_ROW_CONFLICT (1) · entityMonitoring.classification.caller"),
+    ).toBeTruthy();
+    expect(screen.getByText("data_api")).toBeTruthy();
+  });
+
   it("renders detail page and hides access logs tab without entity:access_manage", async () => {
     useSessionStore.setState({ user: makeUser(["entity:read"]) });
     vi.spyOn(api, "fetchEntityMonitoring").mockResolvedValue(sampleDetail);
@@ -297,13 +361,15 @@ describe("entity-monitoring", () => {
         ...sampleDetail.pillars,
         service: {
           ...sampleDetail.pillars.service,
-          evidence: { kind: "access_logs", entity_id: "ent_1" },
+          evidence: { kind: "access_logs", entity_id: "ent_1", outcome: "error" },
         },
       },
     });
     render(<EntityMonitoringDetailPage entityId="ent_1" />, { wrapper });
     const logs = await screen.findByRole("link", { name: "entityMonitoring.evidence.accessLogs" });
-    expect(logs.getAttribute("href")).toBe("/console/monitoring/entities?tab=logs&entity_id=ent_1");
+    expect(logs.getAttribute("href")).toBe(
+      "/console/monitoring/entities?tab=logs&entity_id=ent_1&outcome=error",
+    );
     const record = screen.getByRole("link", { name: "entityMonitoring.detail.openEntity" });
     expect(record.getAttribute("href")).toBe("/console/entities/ent_1");
   });

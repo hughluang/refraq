@@ -32,6 +32,7 @@ from backend.entity.monitoring.policy import (
     MCP_SQL_INVALID_RATIO_ATTENTION,
     MCP_TOOL_ERROR_RATE_UNHEALTHY,
     MCP_TOOL_MIN_SAMPLES,
+    classify_entity_outcome,
     redact_consumer,
     worst_status,
 )
@@ -242,6 +243,22 @@ def _evaluate_fleet(
     return _fleet_memo.get(key, _compute)
 
 
+def _split_outcome_counts(rows: list[LogVerbOutcomeCount]) -> tuple[int, int, int]:
+    """Return calls, service errors, and caller rejects. ``ok`` is neither."""
+    calls = 0
+    service_errors = 0
+    caller_rejects = 0
+    for row in rows:
+        calls += row.count
+        if row.outcome_code == OUTCOME_OK:
+            continue
+        if classify_entity_outcome(row.outcome_code) == "caller":
+            caller_rejects += row.count
+        else:
+            service_errors += row.count
+    return calls, service_errors, caller_rejects
+
+
 def assess_fleet(
     viewer: Viewer,
     *,
@@ -279,6 +296,8 @@ def assess_fleet(
     mcp_call_count = 0
     channel_io_count = 0
     error_count = 0
+    service_errors = 0
+    caller_rejects = 0
     access_pending_rejects = 0
     for c in ctx.log_facts.counts:
         surf = c.surface or infer_surface(c.verb)
@@ -292,6 +311,10 @@ def assess_fleet(
             api_read_count += c.count
         if c.outcome_code != OUTCOME_OK:
             error_count += c.count
+            if classify_entity_outcome(c.outcome_code) == "caller":
+                caller_rejects += c.count
+            else:
+                service_errors += c.count
             if c.outcome_code == "ENTITY_ACCESS_PENDING":
                 access_pending_rejects += c.count
 
@@ -356,8 +379,7 @@ def assess_fleet(
             continue
 
         ecounts = ctx.counts_by_entity.get(ent.id, [])
-        req_cnt = sum(r.count for r in ecounts)
-        err_cnt = sum(r.count for r in ecounts if r.outcome_code != OUTCOME_OK)
+        req_cnt, svc_cnt, caller_cnt = _split_outcome_counts(ecounts)
         rows.append(
             EntityHealthRow(
                 entity_id=ent.id,
@@ -367,7 +389,9 @@ def assess_fleet(
                 overall_status=overall,
                 pillars=readings,
                 request_count=req_cnt,
-                error_count=err_cnt,
+                error_count=svc_cnt + caller_cnt,
+                service_errors=svc_cnt,
+                caller_rejects=caller_cnt,
                 p95_duration_ms=ctx.log_facts.p95_by_entity_ms.get(ent.id),
             )
         )
@@ -414,6 +438,8 @@ def assess_fleet(
         mcp_call_count=mcp_call_count,
         channel_io_count=channel_io_count,
         error_count=error_count,
+        service_errors=service_errors,
+        caller_rejects=caller_rejects,
         access_pending_rejects=access_pending_rejects,
         p95_duration_ms=ctx.log_facts.p95_overall_ms,
         pillar_summary=tuple(pillar_summary),
@@ -443,25 +469,38 @@ def assess_entity(
     overall = worst_status(list(readings.values()))
 
     ecounts = ctx.counts_by_entity.get(entity_id, [])
-    req_cnt = sum(r.count for r in ecounts)
-    err_cnt = sum(r.count for r in ecounts if r.outcome_code != OUTCOME_OK)
+    req_cnt, svc_cnt, caller_cnt = _split_outcome_counts(ecounts)
 
     surf_map: dict[str, list[int]] = {}
     code_map: dict[str, int] = {}
     for c in ecounts:
         surf = c.surface or infer_surface(c.verb)
-        se = surf_map.setdefault(surf, [0, 0])
+        se = surf_map.setdefault(surf, [0, 0, 0])
         se[0] += c.count
-        if c.outcome_code != OUTCOME_OK:
+        if c.outcome_code == OUTCOME_OK:
+            continue
+        if classify_entity_outcome(c.outcome_code) == "caller":
+            se[2] += c.count
+        else:
             se[1] += c.count
-            code_map[c.outcome_code] = code_map.get(c.outcome_code, 0) + c.count
+        code_map[c.outcome_code] = code_map.get(c.outcome_code, 0) + c.count
 
     by_surface = tuple(
-        SurfaceBreakdown(surface=s, calls=v[0], errors=v[1])
+        SurfaceBreakdown(
+            surface=s,
+            calls=v[0],
+            errors=v[1] + v[2],
+            service_errors=v[1],
+            caller_rejects=v[2],
+        )
         for s, v in sorted(surf_map.items())
     )
     top_codes = tuple(
-        CodeBreakdown(code=k, count=v)
+        CodeBreakdown(
+            code=k,
+            count=v,
+            classification=classify_entity_outcome(k),
+        )
         for k, v in sorted(code_map.items(), key=lambda kv: kv[1], reverse=True)[:10]
     )
 
@@ -538,7 +577,9 @@ def assess_entity(
         overall_status=overall,
         pillars=readings,
         request_count=req_cnt,
-        error_count=err_cnt,
+        error_count=svc_cnt + caller_cnt,
+        service_errors=svc_cnt,
+        caller_rejects=caller_cnt,
         p95_duration_ms=ctx.log_facts.p95_by_entity_ms.get(entity_id),
         by_surface=by_surface,
         top_codes=top_codes,
@@ -559,7 +600,12 @@ def assess_entity_mcp(
     now = utc_now()
     since = now - _window_delta(window)
     liveness = read_entity_mcp_liveness()
-    usage = summarize_call_usage("entity_mcp", since, until=now)
+    usage = summarize_call_usage(
+        "entity_mcp",
+        since,
+        until=now,
+        classify=classify_entity_outcome,
+    )
 
     sql_calls = 0
     validate_calls = 0
@@ -576,13 +622,27 @@ def assess_entity_mcp(
                 errors=t.errors,
                 error_rate=t.error_rate,
                 p95_ms=t.p95_ms,
-                top_codes=tuple(CodeBreakdown(code=k, count=v) for k, v in t.top_codes),
+                top_codes=tuple(
+                    CodeBreakdown(
+                        code=k,
+                        count=v,
+                        classification=classify_entity_outcome(k),
+                    )
+                    for k, v in t.top_codes
+                ),
+                service_errors=t.service_errors,
+                caller_rejects=t.caller_rejects,
+                service_error_rate=t.service_error_rate,
+                caller_reject_rate=t.caller_reject_rate,
             )
         )
 
     code_map = dict(usage.codes)
     sql_invalid_calls = code_map.get("ENTITY_SQL_INVALID", 0)
-    rejections = tuple(CodeBreakdown(code=k, count=v) for k, v in usage.codes[:12])
+    rejections = tuple(
+        CodeBreakdown(code=k, count=v, classification=classify_entity_outcome(k))
+        for k, v in usage.codes[:12]
+    )
 
     clients = tuple(
         ConsumerUsageRow(
@@ -644,7 +704,8 @@ def assess_entity_mcp(
         status = "unhealthy"
         reasons.append("ENTITY_MCP_UNREACHABLE")
     if any(
-        t.calls >= MCP_TOOL_MIN_SAMPLES and t.error_rate >= MCP_TOOL_ERROR_RATE_UNHEALTHY
+        t.calls >= MCP_TOOL_MIN_SAMPLES
+        and t.service_error_rate >= MCP_TOOL_ERROR_RATE_UNHEALTHY
         for t in tools
     ):
         status = "unhealthy"
@@ -676,6 +737,8 @@ def assess_entity_mcp(
         tools_list_ttl_ms=TOOLS_LIST_TTL_MS,
         total_calls=usage.total,
         error_calls=usage.errors,
+        service_errors=usage.service_errors,
+        caller_rejects=usage.caller_rejects,
         p95_ms=usage.p95_ms,
         tools=tuple(tools),
         rejections=rejections,

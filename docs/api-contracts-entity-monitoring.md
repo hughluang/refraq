@@ -30,9 +30,9 @@ Response `200`:
 - `window`, `visible_total`, `healthy_count`, `attention_count`, `unhealthy_count`, `unknown_count`
 - `serving_count`, `not_serving_count`, `publish_failed_count`, `views_pending_count`
 - `entity_mcp_status` (`"ready"` | `"unreachable"` | `"in_process"`), `entity_mcp_inconsistent` (`boolean`)
-- `slo_attainment` (`number | null`), `p95_duration_ms` (`number | null`), `error_count` (`number`)
+- `slo_attainment` (`number | null`), `p95_duration_ms` (`number | null`), `error_count` (`number`), `service_errors` (`number`), `caller_rejects` (`number`). `error_count` is `service_errors + caller_rejects` (`docs/business-entity-monitoring.md` §3.1)
 - `pillar_issue_counts`: `{ [pillar]: number }`
-- `items`: paged `EntityMonitoringSummary[]` (`entity_id`, `name`, `domain_id`, `overall_status`, `pillars`, `request_count`, `error_count`, `p95_duration_ms`, `serving_state`, `views_pending`)
+- `items`: paged `EntityMonitoringSummary[]` (`entity_id`, `name`, `domain_id`, `overall_status`, `pillars`, `request_count`, `error_count`, `service_errors`, `caller_rejects`, `p95_duration_ms`, `serving_state`, `views_pending`)
 - `total`: total matching Entities before pagination
 - `top_consumers`: `ConsumerSummary[]` (identities redacted unless caller holds `entity:access_manage`)
 
@@ -44,8 +44,10 @@ Returns `404 ENTITY_NOT_FOUND` when the Entity does not exist or is not visible 
 Response `200`:
 
 - `entity_id`, `name`, `domain_id`, `window`, `overall_status`, `serving_state`, `views_pending`
-- `pillars`: `{ [pillar]: PillarReading }` (`status`, `sli_value`, `reason_code`, `detail`, `evidence`)
-- `by_surface`: `SurfaceMetrics[]` (`data_api`, `entity_mcp`, `channel`)
+- `request_count`, `error_count`, `service_errors`, `caller_rejects`, `p95_duration_ms`. `error_count` is `service_errors + caller_rejects`
+- `pillars`: `{ [pillar]: PillarReading }` (`status`, `sli_value`, `reason_code`, `detail`, `evidence`). For `service`, `sli_value` is the service-error ratio, `detail.service_errors` is that numerator, `detail.errors` equals `detail.service_errors`, and `detail.caller_rejects` is the caller count
+- `by_surface`: `SurfaceMetrics[]` (`surface`, `calls`, `errors`, `service_errors`, `caller_rejects`) for `data_api`, `entity_mcp`, and `channel`. `errors` is `service_errors + caller_rejects`
+- `top_codes`: `{ code, count, classification }[]` where `classification` is `"service"` | `"caller"`
 - `series`: `TimeSeriesPoint[]` (`ts`, `calls`, `errors`, `p95_duration_ms`)
 - `volume_history`: `VolumeSnapshotPoint[]` (`day`, `row_estimate`, `delta_pct`)
 - `lineage`: `LineageEdge[]` (`direction`: `"upstream"` | `"downstream"`, `kind`, `id`, `name`, `schedule_interval_seconds`)
@@ -58,13 +60,12 @@ Query parameters: `window` (`"1h"` (default) | `"24h"` | `"7d"`).
 Response `200`:
 
 - `window`, `endpoint_status`, `probe_status`, `prom_up`, `inconsistent`, `probe_url`
-- `total_calls`, `error_count`, `error_rate`, `p95_duration_ms`
-- `tools`: `McpToolMetric[]`
-- `rejections`: `{ capacity_exceeded, admission_rejected, sql_invalid }`
+- `total_calls`, `error_calls`, `service_errors`, `caller_rejects`, `p95_ms`. `error_calls` is `service_errors + caller_rejects`. Tool `unhealthy` (`MCP_TOOL_HIGH_ERROR_RATE`) uses each tool's `service_error_rate`, not `error_calls`
+- `tools`: `McpToolMetric[]` (`tool`, `calls`, `errors`, `service_errors`, `caller_rejects`, `error_rate`, `service_error_rate`, `caller_reject_rate`, `p95_ms`, `top_codes`). Each `top_codes` item is `{ code, count, classification }` with `classification` `"service"` | `"caller"`
+- `rejections`: `{ code, count, classification }[]` where `classification` is `"service"` | `"caller"`
 - `clients`: `McpClientSummary[]` (identities redacted unless caller holds `entity:access_manage`)
 - `sql_profile`: `{ run_sql_count, validate_sql_count, invalid_count, invalid_share }`
 - `series`: `TimeSeriesPoint[]`
-- `top_codes`: `{ code, count }[]`
 - `top_entities`: `{ entity_id, name, calls, errors }[]`
 
 ## 6. `GET /entities/access-logs`

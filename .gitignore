@@ -38,3 +38,4 @@ docs/adr/
 docs/product-core/
 /scripts/
 .scratch/
+.biztest/

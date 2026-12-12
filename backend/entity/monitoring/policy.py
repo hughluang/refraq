@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from backend.admin.service_health import OutcomeClass
 from backend.entity.monitoring.types import (
     ConsumerUsageRow,
     PillarReading,
@@ -34,6 +35,39 @@ MCP_ADMISSION_CODES = frozenset(
         "PLATFORM_CAPACITY_EXCEEDED",
     }
 )
+
+# Caller rejects do not burn the Service SLI. Serving, admission, timeout,
+# and unknown codes stay service errors (including ENTITY_NOT_SERVING and
+# ENTITY_ACCESS_PENDING).
+_CALLER_EXACT_CODES = frozenset(
+    {
+        "ENTITY_ROW_CONFLICT",
+        "ENTITY_ROW_WRITE_FAILED",
+        "ENTITY_ROW_LIMIT_EXCEEDED",
+        "ENTITY_SQL_CANCELLED",
+        "ENTITY_ACCESS_WRITE_DENIED",
+        "ENTITY_ACCESS_COMBINATION_LIMIT",
+        "ENTITY_DEPRECATED",
+    }
+)
+_CALLER_SUFFIXES = (
+    "_INVALID",
+    "_NOT_FOUND",
+    "_REQUIRED",
+    "_UNSUPPORTED",
+)
+
+
+def classify_entity_outcome(code: str) -> OutcomeClass:
+    """Classify one Entity outcome code as a caller reject or a service error."""
+    normalized = (code or "").strip().upper()
+    if normalized.startswith("AUTH_"):
+        return "caller"
+    if normalized in _CALLER_EXACT_CODES:
+        return "caller"
+    if normalized.endswith(_CALLER_SUFFIXES):
+        return "caller"
+    return "service"
 
 def worst_status(readings: list[PillarReading] | tuple[PillarReading, ...]) -> PillarStatus:
     """Worst known scored pillar. Unknown is missing evidence and does not outrank healthy."""
