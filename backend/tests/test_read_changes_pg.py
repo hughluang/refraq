@@ -384,6 +384,47 @@ def test_commit_sequences_are_per_entity(change_log_database) -> None:
     assert capture_bound(right_id) == 1
 
 
+def test_inspect_change_logs_matches_capture_bound_across_empty_and_purged_entities(
+    change_log_database,
+) -> None:
+    from backend.entity.changes import inspect_change_logs
+
+    engine = get_entity_engine()
+    empty_id, _empty = _arm(engine)
+    active_id, active = _arm(engine)
+    purged_id, purged = _arm(engine)
+
+    with engine.begin() as conn:
+        _insert(conn, active, "a1")
+    with engine.begin() as conn:
+        _insert(conn, active, "a2")
+    with engine.begin() as conn:
+        _insert(conn, purged, "p1")
+    with engine.begin() as conn:
+        _insert(conn, purged, "p2")
+    with engine.begin() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT commit_seq FROM entity_change_log.entry "
+                "WHERE entity_id = :entity_id ORDER BY commit_seq"
+            ),
+            {"entity_id": purged_id},
+        ).all()
+        first_commit = int(rows[0][0])
+        conn.execute(
+            text(
+                "DELETE FROM entity_change_log.entry "
+                "WHERE entity_id = :entity_id AND commit_seq = :commit_seq"
+            ),
+            {"entity_id": purged_id, "commit_seq": first_commit},
+        )
+
+    inspected = inspect_change_logs([empty_id, active_id, purged_id])
+    assert inspected[empty_id].capture_bound == capture_bound(empty_id) == 0
+    assert inspected[active_id].capture_bound == capture_bound(active_id) == 2
+    assert inspected[purged_id].capture_bound == capture_bound(purged_id) == 2
+
+
 def test_a_legacy_cursor_maps_onto_the_commit_sequence(change_log_database) -> None:
     engine = get_entity_engine()
     entity_id, table = _arm(engine)

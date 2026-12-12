@@ -193,6 +193,18 @@ class MemoryJobStore:
                 return None
             return record
 
+    def get_many(self, job_ids: Sequence[str]) -> dict[str, JobRecord]:
+        ids = list(dict.fromkeys(job_ids))
+        if not ids:
+            return {}
+        found: dict[str, JobRecord] = {}
+        with self._lock:
+            for job_id in ids:
+                record = self._by_id.get(job_id)
+                if record is not None:
+                    found[job_id] = record
+        return found
+
     def delete(self, job_id: str) -> None:
         """Remove one Job row. Callers that still need the run delete that first."""
         with self._lock:
@@ -463,6 +475,18 @@ class SqlJobStore:
         with session_scope() as owned:
             row = owned.get(JobRow, job_id)
             return _job_if_visible(row, access_stamps)
+
+    def get_many(self, job_ids: Sequence[str]) -> dict[str, JobRecord]:
+        ids = list(dict.fromkeys(job_ids))
+        if not ids:
+            return {}
+        with session_scope() as session:
+            rows = (
+                session.execute(select(JobRow).where(JobRow.id.in_(ids)))
+                .scalars()
+                .all()
+            )
+            return {row.id: _row_to_job(row) for row in rows}
 
     def delete(self, job_id: str) -> None:
         """Remove one Job row. Not an HTTP delete."""

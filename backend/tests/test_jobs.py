@@ -464,3 +464,17 @@ def test_startup_unknown_does_not_abandon_shared_slot(
     assert stored is not None
     assert stored.status == "running"
     occupancy.on_worker_shutdown()
+
+
+def test_get_many_matches_get() -> None:
+    from backend.jobs.store import create_queued_job, get_job_store
+
+    first = create_queued_job(kind="structure", input={"source_id": "src_1"})
+    second = create_queued_job(kind="structure", input={"source_id": "src_2"})
+    store = get_job_store()
+
+    assert store.get_many([]) == {}
+    all_jobs = store.get_many([first.id, second.id, "job_missing"])
+    assert set(all_jobs) == {first.id, second.id}
+    assert all_jobs[first.id] == store.get(first.id)
+    assert all_jobs[second.id] == store.get(second.id)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -620,3 +620,48 @@ def test_an_entity_assessment_failure_is_not_an_empty_link_list(
     monkeypatch.setattr("backend.channel.monitoring.service.assess_entity", _boom)
     with pytest.raises(RuntimeError, match="entity monitor down"):
         assess_channel("chn_ent", user=user)
+
+
+def test_assess_fleet_avoids_duplicate_slice_and_fact_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.channel.stats_store import get_stats_store
+
+    _publish("chn_reads", "Reads", "trigger.manual")
+    real_store = get_stats_store()
+    slice_calls: list[tuple[datetime, str]] = []
+    fact_calls: list[datetime] = []
+
+    class _CountingStats:
+        def read_slices(
+            self,
+            *,
+            channel_ids: frozenset[str] | None,
+            since: datetime,
+            bucket: str,
+        ):
+            slice_calls.append((since, bucket))
+            return real_store.read_slices(
+                channel_ids=channel_ids, since=since, bucket=bucket
+            )
+
+        def list_facts(
+            self, *, since: datetime, channel_ids: frozenset[str] | None
+        ):
+            fact_calls.append(since)
+            return real_store.list_facts(since=since, channel_ids=channel_ids)
+
+    monkeypatch.setattr("backend.channel.monitoring.service.get_stats_store", lambda: _CountingStats())
+
+    for window in ("30d", "24h"):
+        slice_calls.clear()
+        fact_calls.clear()
+        assess_fleet(window=window, now=datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc))
+        assert len(slice_calls) == 2
+        assert fact_calls == []
+
+    slice_calls.clear()
+    fact_calls.clear()
+    assess_fleet(window="7d", now=datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc))
+    assert len(slice_calls) == 3
+    assert fact_calls == []

@@ -208,13 +208,17 @@ def _build(
     since_24 = truncate_hour(now) - timedelta(hours=23)
     window_since, window_bucket = _window_bounds(window, now)
     stats = get_stats_store()
-    facts = stats.list_facts(since=since_30, channel_ids=ids)
     wide = stats.read_slices(channel_ids=ids, since=since_30, bucket="day")
     recent = stats.read_slices(channel_ids=ids, since=since_24, bucket="hour")
-    shown = stats.read_slices(channel_ids=ids, since=window_since, bucket=window_bucket)
+    if (window_since, window_bucket) == (since_30, "day"):
+        shown = wide
+    elif (window_since, window_bucket) == (since_24, "hour"):
+        shown = recent
+    else:
+        shown = stats.read_slices(channel_ids=ids, since=window_since, bucket=window_bucket)
     logs = _change_logs(graphs)
     by_fact: dict[str, list[RunFact]] = defaultdict(list)
-    for fact in facts:
+    for fact in wide.facts:
         by_fact[fact.channel_id].append(fact)
     rows: list[_Row] = []
     for record in channels:

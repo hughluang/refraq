@@ -535,31 +535,36 @@ def inspect_states(
             (int(row["commit_seq"]), int(row["seq"])),
             bound,
         )
-    bounds = conn.execute(
+    bounds = _capture_bounds(conn, ids)
+    for entity_id, bound in bounds.items():
+        recording, purge, _bound = found[entity_id]
+        found[entity_id] = (recording, purge, bound)
+    return found
+
+
+def _capture_bounds(conn: Connection, entity_ids: Sequence[str]) -> dict[str, int]:
+    """Greatest committed sequence per entity via per-entity backward index lookup."""
+    ids = [_entity_id(entity_id) for entity_id in entity_ids]
+    rows = conn.execute(
         text(
-            "SELECT entity_id, COALESCE(MAX(commit_seq), 0) AS capture_bound "
-            f"FROM {_entry_table()} WHERE entity_id IN :ids GROUP BY entity_id"
-        ).bindparams(bindparam("ids", expanding=True)),
+            "SELECT ids.entity_id, COALESCE(top.commit_seq, 0) AS capture_bound "
+            "FROM unnest(CAST(:ids AS text[])) AS ids(entity_id) "
+            "LEFT JOIN LATERAL ("
+            f"SELECT e.commit_seq FROM {_entry_table()} AS e "
+            "WHERE e.entity_id = ids.entity_id AND e.commit_seq IS NOT NULL "
+            "ORDER BY e.commit_seq DESC "
+            "LIMIT 1"
+            ") AS top ON true"
+        ),
         {"ids": ids},
     ).mappings()
-    for row in bounds:
-        entity_id = str(row["entity_id"])
-        recording, purge, _bound = found[entity_id]
-        found[entity_id] = (recording, purge, int(row["capture_bound"]))
-    return found
+    return {str(row["entity_id"]): int(row["capture_bound"]) for row in rows}
 
 
 def max_commit_seq(conn: Connection, entity_id: str) -> int:
     """Greatest committed sequence on this entity, or 0 when none is visible."""
     entity_id = _entity_id(entity_id)
-    value = conn.execute(
-        text(
-            "SELECT COALESCE(MAX(commit_seq), 0) "
-            f"FROM {_entry_table()} WHERE entity_id = :entity_id"
-        ),
-        {"entity_id": entity_id},
-    ).scalar_one()
-    return int(value)
+    return _capture_bounds(conn, [entity_id])[entity_id]
 
 
 def map_legacy_cursor(
