@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This document defines **Account Center** rules: the current User’s self-service Console surface for profile, local password change, UI locale, **Display Timezone**, and **User PAT** management. MCP discovery and endpoint pages belong to Console Module `mcp`, not to Account Center.
+This document defines **Account Center** rules: the current User’s self-service Console surface for profile, local password change, UI locale, **Display Timezone**, and **User PAT** management. MCP discovery and endpoint pages belong to the global MCP utility (`mcp`), not to Account Center.
 
 Related:
 
@@ -12,15 +12,15 @@ Related:
 - Entity MCP endpoint: `docs/api-contracts-entity-mcp.md`
 - Terminology: `docs/glossary.md`
 
-Platform system parameters remain under Console Module `settings` (`docs/api-contracts-settings.md`); they are not Account Center.
+Platform Settings (`settings`) in Platform management presents System Parameters (`docs/api-contracts-settings.md`); they are not Account Center preferences.
 
 ## 2. Decision
 
-- Account Center is a Console page at `/console/account`, entered from the header username menu.
-- It is registered in Console Module Identity as identity-only (`routes.list` null, `routes.show` `/console/account`) and does **not** appear in the sidebar navigation tree.
+- The top-bar account menu opens Account Center at `/console/account` (`account.show`).
+- `account` and `tokens` are identity-only modules with `routes.list` set to `null`. Neither appears in a workspace or in `utilities`.
 - Any authenticated User with Console access may open Account Center; no extra permission is required for the shell, profile, password, locale, or Display Timezone self-service (`actions.show` → `console:access`).
-- **User PAT** create/list/deactivate/restore/soft-delete remains gated by `tokens:read` / `tokens:write` and is embedded as a section inside Account Center (not a sidebar nav item; module `routes.list` is null).
-- Account Center keeps one link to `/console/mcp`. That link does not render endpoint cards, a tool table, or a client configuration, and it does not request `/mcp/catalog` or `/mcp/entity/catalog`. Console Module `mcp` is opened with `console:access` only. It is not gated on `tokens:read` or `tokens:write`.
+- Account Center embeds **User PAT** management. Listing requires `tokens:read`; create, deactivate, restore, and soft-delete require `tokens:write`.
+- Account Center links to the same `/console/mcp` overview as the top bar. It does not render endpoint cards, a tool table, or a client configuration, and does not request `/mcp/metadata/catalog` or `/mcp/entity/catalog`. The MCP utility requires `console:access` only, not `tokens:read` or `tokens:write`.
 - The page may show an in-page table of contents for two self-service jobs: profile (identity, locale, Display Timezone, and local password change) and User PAT. The directory stays visible beside the form, highlights the job in view, and jumps on click. That is findability on one form page, not Account Center secondary navigation and not a Console Navigation item: it does not write a URL hash or History entry, and does not add routes. Refresh returns to the top of `/console/account`. The tokens entry is shown only when the User PAT section is shown (`tokens:read`). The directory is not an MCP section.
 - Self-service mutates **only the caller’s** User; admin `/users` APIs continue to manage other Users via `users:*`.
 - `GET /account/groups` returns only the caller’s own User Group memberships. Authentication is enough; `users:read` is not required. It is not the admin membership editor, it does not accept another User id, and it does not add a section to the Account Center page.

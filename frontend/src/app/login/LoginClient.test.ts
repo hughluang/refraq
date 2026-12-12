@@ -58,7 +58,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => search.params,
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({
     logoUrl: null,
     brandName: "Refraq",

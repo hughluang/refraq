@@ -16,13 +16,13 @@ import {
 } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ChannelList } from "@/features/channels/ChannelList";
-import type { Channel, ChannelFacets } from "@/features/channels/types";
+import { ChannelList } from "@/features/channels/definitions/ChannelList";
+import type { Channel, ChannelFacets } from "@/features/channels/definitions/types";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
 import { RecordDomainControl } from "@/features/domains/RecordDomainControl";
 import type { DomainTreeNode } from "@/features/domains/types";
-import { EntityList } from "@/features/entities/EntityList";
-import type { BusinessEntity, EntityFacets } from "@/features/entities/types";
+import { EntityList } from "@/features/entities/definitions/EntityList";
+import type { BusinessEntity, EntityFacets } from "@/features/entities/definitions/types";
 import en from "@/locales/en-US/common.json";
 
 const permissionState = vi.hoisted(() => ({
@@ -138,23 +138,23 @@ vi.mock("@/components/layout/PageChrome", () => ({
 }));
 
 vi.mock("@/features/domains/api", () => domainApiMocks);
-vi.mock("@/features/entities/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/features/entities/api")>();
+vi.mock("@/features/entities/definitions/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/entities/definitions/api")>();
   return { ...actual, ...entityApiMocks };
 });
-vi.mock("@/features/entities/entityListFilter", async (importOriginal) => {
+vi.mock("@/features/entities/definitions/entityListFilter", async (importOriginal) => {
   const actual = await importOriginal<
-    typeof import("@/features/entities/entityListFilter")
+    typeof import("@/features/entities/definitions/entityListFilter")
   >();
   return { ...actual, ...entityFilterMocks };
 });
-vi.mock("@/features/channels/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/features/channels/api")>();
+vi.mock("@/features/channels/definitions/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/features/channels/definitions/api")>();
   return { ...actual, ...channelApiMocks };
 });
-vi.mock("@/features/channels/channelListFilter", async (importOriginal) => {
+vi.mock("@/features/channels/definitions/channelListFilter", async (importOriginal) => {
   const actual = await importOriginal<
-    typeof import("@/features/channels/channelListFilter")
+    typeof import("@/features/channels/definitions/channelListFilter")
   >();
   return { ...actual, ...channelFilterMocks };
 });

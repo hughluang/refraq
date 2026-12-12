@@ -1,8 +1,32 @@
 import { expect, test } from "@playwright/test";
-import type { HostRead, HostSample, HostSpan } from "../src/features/host/types";
 import { GENERATED_MODULE_CATALOG } from "../src/features/console/module-identity/generated-catalog";
+import type { NavigationResponse } from "../src/features/console/navigation/types";
+import type { HostRead, HostSample, HostSpan } from "../src/features/platform/host/types";
 import { expectAccessible } from "./axe";
+import en from "../src/locales/en-US/common.json";
 import zh from "../src/locales/zh-CN/common.json";
+
+const hostNavigation: NavigationResponse = {
+  sections: [
+    {
+      id: "platform",
+      label_key: "layout.section.platform",
+      workspaces: [
+        {
+          id: "platform",
+          label_key: "layout.workspace.platform",
+          icon: "settings",
+          route: "/console/host",
+          modules: [
+            { id: "host", label_key: "host.title", route: "/console/host" },
+            { id: "services", label_key: "services.title", route: "/console/services" },
+          ],
+        },
+      ],
+    },
+  ],
+  utilities: [{ id: "mcp", label_key: "mcp.title", route: "/console/mcp" }],
+};
 
 const end = "2026-11-12T00:00:00Z";
 const services = ["postgres", "redis", "api", "worker", "beat", "mcp", "entity-mcp", "web"];
@@ -43,7 +67,7 @@ test.beforeEach(async ({ page, context, baseURL }) => {
       body = { user };
     }
     else if (url.pathname === "/api/console/module-identities") body = { modules: GENERATED_MODULE_CATALOG };
-    else if (url.pathname === "/api/console/navigation") body = { groups: [{ id: "operations", label_key: "layout.navGroup.operations", modules: [{ id: "host", label_key: "host.title", route: "/console/host" }] }] };
+    else if (url.pathname === "/api/console/navigation") body = hostNavigation;
     else if (url.pathname === "/api/host") body = fixture((url.searchParams.get("span") ?? "day") as HostSpan);
     else if (url.pathname === "/api/time-zones") body = { items: [{ id: "UTC", aliases: [] }] };
     else throw new Error(`Unexpected Host fixture request: ${route.request().method()} ${url.pathname}`);
@@ -204,7 +228,14 @@ test("tablet rail navigation and system scheme retain the complete Host surface"
   await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "dark");
   await page.getByRole("heading", { level: 1 }).focus();
   await page.keyboard.press("[");
-  await expect(page.getByRole("button", { name: "Expand navigation", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: en["layout.nav.expand"], exact: true })).toBeVisible();
+  const rail = page.getByRole("navigation", { name: en["layout.nav.label"], exact: true });
+  const platform = rail.getByRole("link", { name: en["layout.workspace.platform"], exact: true });
+  await expect(platform).toHaveAttribute("href", "/console/host");
+  await expect(platform).toHaveAttribute("aria-current", "location");
+  const modules = page.getByRole("navigation", { name: en["layout.workspace.platform"], exact: true });
+  await expect(modules.getByRole("link", { name: en["host.title"], exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(modules.getByRole("link", { name: en["services.title"], exact: true })).toHaveAttribute("href", "/console/services");
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", "light");
   expect(await page.locator("[data-page-scroll]").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);

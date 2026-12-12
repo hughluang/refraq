@@ -216,7 +216,7 @@ Current `frontend/.env.example` defines:
 
 - `NEXT_PUBLIC_REFRAQ_API_BASE_URL=/api`
 - `REFRAQ_API_UPSTREAM=http://127.0.0.1:8000`
-- `REFRAQ_MCP_UPSTREAM=http://127.0.0.1:8001` (web Route Handler streams `/mcp` here; never expose `readyz`)
+- `REFRAQ_MCP_UPSTREAM=http://127.0.0.1:8001` (web Route Handler streams `/mcp/metadata` here; never expose `readyz`)
 - `REFRAQ_ENTITY_MCP_UPSTREAM=http://127.0.0.1:8002` (web Route Handler streams `/mcp/entity` here; timeout 305s; never expose `readyz`)
 - `NEXT_PUBLIC_DEFAULT_LOCALE=en-US`
 
@@ -253,20 +253,23 @@ Image tags live in the stamped Release compose, not in `.env`. A leftover `REFRA
 - Metadata MCP process: `127.0.0.1:8001` (`python -m backend.metadata.mcp_http`)
 - Entity MCP process: `127.0.0.1:8002` (`python -m backend.entity.mcp.http`)
 - browser API base URL: `/api` (same-origin)
-- browser Metadata MCP URL: `{origin}/mcp` (same-origin; the MCP workspace copies this)
-- browser Entity MCP URL: `{origin}/mcp/entity` (same-origin; the MCP workspace copies this)
+- public Entity Data API base: `{origin}/api/data/v1` (API process `/data/v1`; OAuth resource `{origin}/api/data`)
+- browser Metadata MCP URL: `{origin}/mcp/metadata` (same-origin; copy from the MCP utility at `/console/mcp/metadata`)
+- browser Entity MCP URL: `{origin}/mcp/entity` (same-origin; copy from the MCP utility at `/console/mcp/entity`)
 - browser OpenAPI UI: `{origin}/docs` (Swagger UI; Next.js rewrite to the API)
 - browser OpenAPI spec: `{origin}/openapi.json` (same-origin rewrite; Swagger loads this path)
 - Next.js rewrite upstream: `http://127.0.0.1:8000` (dev)
-- Next.js `/mcp` stream upstream: `http://127.0.0.1:8001` (`REFRAQ_MCP_UPSTREAM`)
+- Next.js `/mcp/metadata` stream upstream: `http://127.0.0.1:8001` (`REFRAQ_MCP_UPSTREAM`)
 - Next.js `/mcp/entity` stream upstream: `http://127.0.0.1:8002` (`REFRAQ_ENTITY_MCP_UPSTREAM`); proxy timeout 305s
 - Next.js server-rendering API upstream: `http://127.0.0.1:8000` (dev)
 
 The browser talks to the backend through a Next.js rewrite so the session cookie is set on the frontend origin and `proxy.ts` can see `refraq_sid`. Server-only rendering code calls the same upstream directly through `REFRAQ_API_UPSTREAM`; it does not make a loopback request to the Next.js server. URLs emitted into HTML remain browser-facing same-origin paths and never expose this internal upstream. ReDoc is disabled. `/api/docs` may still reach Swagger via the generic `/api/:path*` rewrite; operators should use `/docs` and `/openapi.json` on the web origin.
 
-Swagger Try it out uses OpenAPI `servers: [{"url": "/api"}]` so browser calls go to `{origin}/api/...` (rewrite strips `/api` before the API process). Protected operations document HTTP Bearer for a User PAT via Authorize (`Authorization: Bearer`). Session cookie auth is unchanged: after Console login on the same origin, Try it out also sends `refraq_sid` on same-origin `/api` requests. Do not paste the HttpOnly session cookie into Authorize.
+Swagger Try it out uses OpenAPI `servers: [{"url": "/api"}]` so browser calls go to `{origin}/api/...` (rewrite strips `/api` before the API process). Authorize accepts a User PAT or a Delegated Access Token for the target resource (`Authorization: Bearer`). Session cookie auth is unchanged: after Console login on the same origin, Try it out also sends `refraq_sid` on same-origin `/api` requests. Do not paste the HttpOnly session cookie into Authorize.
 
-Site compose exposes only the web service to browsers; the API stays on the internal network and must be named `api`. The Metadata MCP process is the same api image with `python -m backend.metadata.mcp_http`; compose names it `mcp` and does **not** publish its port. The Entity MCP process is the same image with `python -m backend.entity.mcp.http`; compose names it `entity-mcp` and does **not** publish its port. Web streams `{origin}/mcp` to `REFRAQ_MCP_UPSTREAM` (`http://mcp:8001` on site) and `{origin}/mcp/entity` to `REFRAQ_ENTITY_MCP_UPSTREAM` (`http://entity-mcp:8002` on site, timeout 305s). Process `readyz` is compose-internal only. The MCP workspace copies the Console origin plus `/mcp` and the Console origin plus `/mcp/entity`. There is no second public hostname. The host port defaults to `3001` (`REFRAQ_WEB_PORT`) so a local Console on `127.0.0.1:3000` can keep running. Bind local `next dev` to `127.0.0.1` so the office network cannot open the sandbox Console.
+Site compose exposes only the web service to browsers; the API stays on the internal network and must be named `api`. The Metadata MCP process is the same api image with `python -m backend.metadata.mcp_http`; compose names it `mcp` and does **not** publish its port. The Entity MCP process is the same image with `python -m backend.entity.mcp.http`; compose names it `entity-mcp` and does **not** publish its port.
+
+Web streams `{origin}/mcp/metadata` to `REFRAQ_MCP_UPSTREAM` (`http://mcp:8001` on site) and `{origin}/mcp/entity` to `REFRAQ_ENTITY_MCP_UPSTREAM` (`http://entity-mcp:8002` on site, timeout 305s). Both upstreams receive the same path as the public request. The root `/mcp` is not served. Process `readyz` is compose-internal only. There is no second public hostname. The host port defaults to `3001` (`REFRAQ_WEB_PORT`) so a local Console on `127.0.0.1:3000` can keep running. Bind local `next dev` to `127.0.0.1` so the office network cannot open the sandbox Console.
 
 Session cookie `Secure` follows browser-facing HTTPS. The web `proxy.ts` hop for `/api` overwrites `X-Forwarded-Proto` from `REFRAQ_BROWSER_FACING_PROTO` (default `http`) and `X-Forwarded-Host` from `REFRAQ_BROWSER_FACING_HOST` when set, otherwise from a loopback request Host; it does not pass through client-supplied public Hosts. The API then reads those stamped headers (then a loopback request Host). `REFRAQ_ENV=prod` does not force `Secure`. HTTP sites must keep the Session; set `REFRAQ_BROWSER_FACING_PROTO=https` on web when TLS terminates in front of the Console. Set `REFRAQ_BROWSER_FACING_HOST` on web and API to the browser-facing Console host when it is not loopback.
 
@@ -314,7 +317,7 @@ The optional deployer-supplied backend settings `REFRAQ_MIRROR_TARGET`, `REFRAQ_
 
 - `NEXT_PUBLIC_REFRAQ_API_BASE_URL` (browser-facing base; default `/api`)
 - `REFRAQ_API_UPSTREAM` (internal backend origin; build-time rewrite target and runtime server-rendering target; never exposed to browser code)
-- `REFRAQ_MCP_UPSTREAM` (internal Metadata MCP origin; runtime stream target for `/mcp` only; never `readyz`)
+- `REFRAQ_MCP_UPSTREAM` (internal Metadata MCP origin; runtime stream target for `/mcp/metadata` only; never `readyz`)
 - `REFRAQ_ENTITY_MCP_UPSTREAM` (internal Entity MCP origin; runtime stream target for `/mcp/entity` only; default `http://127.0.0.1:8002`; timeout 305s; never `readyz`)
 - `NEXT_PUBLIC_DEFAULT_LOCALE`
 - `REFRAQ_BROWSER_FACING_PROTO` (`http` | `https`; default `http`) — stamped onto `/api` rewrite as `X-Forwarded-Proto` for Session `Secure`; set `https` when TLS terminates in front of the Console
@@ -393,7 +396,7 @@ Start it with the rest of the local stack (`docker compose up`). Realm import is
 
 These fixture passwords are local-only. Do not reuse them outside development.
 
-Console configuration (Administration → Identity Providers):
+Console configuration (Platform → Identity & access → Identity providers):
 
 - Issuer and client values from the table
 - Scopes `openid`, `profile`, `email`

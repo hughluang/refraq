@@ -12,14 +12,15 @@ Management Console UI for refraq. Management Foundation (login, session, RBAC) i
 
 ## Layout
 
-- `src/app/` — routes only (`/login`, `/403`, `/console/**`)
-- `src/features/` — resource UI slices (e.g. users, roles)
+- `src/app/` — routes only. Console route groups organize pages by workspace without adding URL segments. The root Console layout owns the shell.
+- `src/features/` — domain implementation. Entity and Channel monitoring live in their own domains even though both appear in the Monitoring & jobs workspace (`operations`).
+- `src/features/console/` — module identities, navigation response and shared monitoring links. The backend registers workspace membership and resolves each landing page by permission.
 - `src/providers/` — Refine auth/data/access/i18n/notification bridges
 - `src/components/` — shared layout and feedback UI
 - `src/components/icons.tsx` — console icon set (Tabler, default size and stroke)
 - `src/components/display/` — collection frame (`ListTable`, `ListToolbar`, `RowActions`)
 - `src/components/layout/CommandPalette.tsx` — command palette
-- `src/theme/` — product theme (semantic tones, motion, radius, component defaults). Site Branding still supplies only the brand palette (`src/features/branding/theme.ts`)
+- `src/theme/` — product theme (semantic tones, motion, radius, component defaults). Site Branding still supplies only the brand palette (`src/features/platform/branding/theme.ts`)
 - `src/lib/` — API helper
 - `src/locales/` — translation dictionaries
 

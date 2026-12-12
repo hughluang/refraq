@@ -1,9 +1,9 @@
+import { isMcpPublicPath } from "@/lib/mcp-paths";
+
 const PROTOCOL_VERSION = "2026-07-28";
 const PROTOCOL_VERSION_META = "io.modelcontextprotocol/protocolVersion";
 const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities";
 const EXECUTION_META = "io.refraq/execution";
-
-const ENDPOINTS = new Set(["/mcp", "/mcp/entity"]);
 
 let nextRequestId = 1;
 
@@ -244,7 +244,7 @@ async function postMcp(
   signal?: AbortSignal,
   write = false,
 ): Promise<Classified> {
-  if (!ENDPOINTS.has(endpoint)) return { status: "unavailable" };
+  if (!isMcpPublicPath(endpoint)) return { status: "unavailable" };
   const id = nextRequestId;
   nextRequestId += 1;
   let response: Response;

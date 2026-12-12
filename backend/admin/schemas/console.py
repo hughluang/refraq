@@ -6,6 +6,7 @@ from typing import Any, List, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.admin.console.catalog import ModuleIdentity
 from backend.core.time import Instant
 
 
@@ -15,14 +16,23 @@ class NavigationModuleResponse(BaseModel):
     route: str
 
 
-class NavigationGroupResponse(BaseModel):
+class NavigationWorkspaceResponse(BaseModel):
     id: str
     label_key: str
-    modules: list[NavigationModuleResponse] = Field(default_factory=list)
+    icon: str
+    route: str
+    modules: list[NavigationModuleResponse]
+
+
+class NavigationSectionResponse(BaseModel):
+    id: str
+    label_key: str | None
+    workspaces: list[NavigationWorkspaceResponse]
 
 
 class NavigationResponse(BaseModel):
-    groups: list[NavigationGroupResponse] = Field(default_factory=list)
+    sections: list[NavigationSectionResponse]
+    utilities: list[NavigationModuleResponse]
 
 
 class RouteAliasResponse(BaseModel):
@@ -57,6 +67,10 @@ class ModuleIdentityResponse(BaseModel):
 
 class ModuleIdentitiesResponse(BaseModel):
     modules: list[ModuleIdentityResponse] = Field(default_factory=list)
+
+    @classmethod
+    def from_catalog(cls, modules: tuple[ModuleIdentity, ...]) -> ModuleIdentitiesResponse:
+        return cls.model_validate({"modules": modules}, from_attributes=True)
 
 
 class DashboardWindowSpecOut(BaseModel):

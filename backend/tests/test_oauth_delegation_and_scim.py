@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import jwt
+import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
@@ -18,6 +19,7 @@ from starlette.testclient import TestClient as StarletteTestClient
 
 from backend.admin.federation.binding_store import get_binding_store
 from backend.admin.federation.errors import SsoAssertionRejected, SsoProviderUnavailable
+from backend.admin.federation.http_port import get_default_oidc_http
 from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.federation.provider_store import get_provider_store
 from backend.admin.federation.spec import GroupMappingSpec, OidcConfig, ProviderRecord
@@ -98,6 +100,11 @@ def _make_rsa_keypair(kid: str) -> tuple[object, dict[str, object]]:
     public_jwk["use"] = "sig"
     public_jwk["alg"] = "RS256"
     return private_key, public_jwk
+
+
+@pytest.fixture(autouse=True)
+def _enable_site_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REFRAQ_SKIP_SEED", "0")
 
 
 def _admin_headers(client: TestClient) -> dict[str, str]:
@@ -356,7 +363,6 @@ def test_id_jag_private_key_jwt_headless_jit_group_sync_and_replay() -> None:
         except OAuthTokenError as exc:
             assert exc.error == "invalid_grant"
 
-        # Cross-surface isolation: entity_mcp token works on /mcp/entity, rejected on /mcp and /api
         principal = resolve_bearer_principal(
             f"Bearer {result.access_token}",
             surface=ResourceSurface.ENTITY_MCP,
@@ -375,15 +381,15 @@ def test_id_jag_private_key_jwt_headless_jit_group_sync_and_replay() -> None:
 
         with StarletteTestClient(create_metadata_mcp_app()) as meta_mcp:
             denied = meta_mcp.post(
-                "/mcp",
+                "/mcp/metadata",
                 headers={"Authorization": f"Bearer {result.access_token}"},
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             )
             assert denied.status_code == 401
             assert "resource_metadata=" in denied.headers.get("www-authenticate", "")
-            assert "/.well-known/oauth-protected-resource/mcp" in denied.headers.get(
-                "www-authenticate", ""
-            )
+            assert "/.well-known/oauth-protected-resource/mcp/metadata" in denied.headers[
+                "www-authenticate"
+            ]
 
 
 def test_rfc8693_discovery_and_worker_thread_source_access_ceiling() -> None:
@@ -391,6 +397,7 @@ def test_rfc8693_discovery_and_worker_thread_source_access_ceiling() -> None:
         # Discovery endpoints
         as_meta = client.get("/.well-known/oauth-authorization-server")
         assert as_meta.status_code == 200
+        assert as_meta.json()["issuer"].endswith("/api/oauth")
         assert as_meta.json()["token_endpoint"].endswith("/api/oauth/token")
         assert "urn:ietf:params:oauth:grant-profile:id-jag" in as_meta.json()[
             "authorization_grant_profiles_supported"
@@ -399,6 +406,16 @@ def test_rfc8693_discovery_and_worker_thread_source_access_ceiling() -> None:
         pr_meta = client.get("/.well-known/oauth-protected-resource/mcp/entity")
         assert pr_meta.status_code == 200
         assert pr_meta.json()["resource"].endswith("/mcp/entity")
+
+        discovery = "/.well-known/oauth-protected-resource"
+        assert client.get(f"{discovery}/mcp").status_code == 404
+        assert client.get(f"{discovery}/api/data/v1").status_code == 404
+        metadata = client.get(f"{discovery}/mcp/metadata").json()
+        assert metadata["resource"].endswith("/mcp/metadata")
+        data = client.get(f"{discovery}/api/data").json()
+        assert data["resource"].endswith("/api/data")
+        assert data["authorization_servers"] == [as_meta.json()["issuer"]]
+        assert data["scopes_supported"] == ["entity:data_read", "entity:data_write"]
 
         # Entity MCP unauthenticated 401 advertises RFC 9728 resource_metadata
         with StarletteTestClient(create_entity_mcp_app()) as entity_mcp:
@@ -892,8 +909,17 @@ def test_oauth_client_catalog_and_surface_scope_validation() -> None:
         cat = client.get("/oauth-clients/catalog")
         assert cat.status_code == 200, cat.text
         surfaces = {item["id"]: item for item in cat.json()["surfaces"]}
+        assert surfaces["metadata_mcp"]["path"] == "/mcp/metadata"
+        data_api = surfaces["data_api"]
+        assert data_api["path"] == "/api/data"
+        assert data_api["resource_uri"] == surfaces["api"]["resource_uri"] + "/data"
+        assert data_api["metadata_uri"] == surfaces["api"]["metadata_uri"] + "/data"
+        assert [scope["key"] for scope in data_api["scopes"]] == [
+            "entity:data_read", "entity:data_write"
+        ]
         assert [s["key"] for s in surfaces["entity_mcp"]["scopes"]] == ["entity:data_read"]
         assert "sources:read" in [s["key"] for s in surfaces["metadata_mcp"]["scopes"]]
+        assert "entity:data_read" in [s["key"] for s in surfaces["api"]["scopes"]]
         assert "console:access" not in [s["key"] for s in surfaces["api"]["scopes"]]
 
         # Surface/scope mismatch rejected with 422
@@ -927,6 +953,122 @@ def test_oauth_client_catalog_and_surface_scope_validation() -> None:
         oc = ok.json()["oauth_client"]
         assert oc["provider_name"] == "Catalog IdP"
         assert oc["provider_issuer"] == issuer
+        invalid = client.patch(
+            f"/oauth-clients/{oc['id']}",
+            json={"allowed_surfaces": ["data_api"], "allowed_scopes": ["entity:read"]},
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["code"] == "OAUTH_CLIENT_CONFIG_INVALID"
+
+
+def test_data_api_and_management_delegations_are_not_interchangeable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with TestClient(app) as client:
+        _admin_headers(client)
+        permissions = ["entity:data_read", "entity:data_write", "entity:read"]
+        role = _create_role("consumer", "Consumer", permissions)
+        provider = _seed_provider(default_role_id=role.id)
+        registration = client.post(
+            "/oauth-clients",
+            json={
+                "name": "Data consumer",
+                "provider_id": provider.id,
+                "token_endpoint_auth_method": "client_secret_post",
+                "allowed_grant_types": [GRANT_TYPE_TOKEN_EXCHANGE],
+                "allowed_subject_audiences": ["consumer-app"],
+                "allowed_surfaces": ["api", "data_api"],
+                "allowed_scopes": permissions,
+            },
+        )
+        assert registration.status_code == 201, registration.text
+        client.cookies.clear()
+        private_key, public_key = _make_rsa_keypair("consumer-key")
+        issuer = provider.issuer
+        http = StaticOidcAdapter(
+            get_responses={
+                f"{issuer}/.well-known/openid-configuration": {
+                    "issuer": issuer,
+                    "authorization_endpoint": f"{issuer}/authorize",
+                    "token_endpoint": f"{issuer}/token",
+                    "jwks_uri": f"{issuer}/jwks.json",
+                },
+                f"{issuer}/jwks.json": {"keys": [public_key]},
+            }
+        )
+        monkeypatch.setitem(app.dependency_overrides, get_default_oidc_http, lambda: http)
+        now = int(time.time())
+        subject_token = jwt.encode(
+            {
+                "iss": issuer,
+                "sub": "consumer-subject",
+                "aud": "consumer-app",
+                "preferred_username": "consumer",
+                "groups": ["/dept/sales"],
+                "iat": now,
+                "exp": now + 120,
+            },
+            private_key,
+            algorithm="RS256",
+            headers={"kid": "consumer-key"},
+        )
+        grant = {
+            "grant_type": GRANT_TYPE_TOKEN_EXCHANGE,
+            "client_id": registration.json()["oauth_client"]["client_id"],
+            "client_secret": registration.json()["client_secret"],
+            "subject_token": subject_token,
+        }
+        discovery = "/.well-known/oauth-protected-resource"
+        api_uri = client.get(f"{discovery}/api").json()["resource"]
+        data_uri = client.get(f"{discovery}/api/data").json()["resource"]
+        for target in ({}, {"resource": f"{data_uri}/v1"}):
+            invalid = client.post("/oauth/token", data={**grant, **target})
+            assert invalid.status_code == 400
+            assert invalid.json()["error"] == "invalid_target"
+
+        def authorize(resource: str, scope: str, expected: str) -> dict[str, str]:
+            response = client.post(
+                "/oauth/token", data={**grant, "resource": resource, "scope": scope}
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["scope"] == expected
+            return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+        read = "entity:data_read"
+        api = authorize(api_uri, read, read)
+        data = authorize(data_uri, read, read)
+        assert client.get("/entities/summaries", headers=api).status_code == 200
+        assert client.get("/entities/summaries", headers=data).status_code == 401
+        for path in ("/data/v1/domains", "/data/v1/entities"):
+            assert client.post(path, headers=data, json={}).status_code == 200
+            assert client.post(path, headers=api, json={}).status_code == 401
+
+        create = "/data/v1/entities/missing_table/create"
+        assert client.post(create, headers=api, json={}).status_code == 401
+        assert client.post(create, headers=data, json={}).status_code == 403
+        writer = authorize(
+            data_uri, " ".join(permissions), "entity:data_read entity:data_write"
+        )
+        missing = client.post(create, headers=writer, json={})
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "ENTITY_NOT_FOUND"
+
+
+def test_multi_resource_token_is_invalid_on_both_http_surfaces() -> None:
+    with TestClient(app) as client:
+        user = get_user_store().get_by_account(get_settings().initial_admin_account)
+        assert user is not None
+        _, secret = get_oauth_runtime_store().issue_token(
+            user_id=user.id,
+            client_id="mixed-client",
+            provider_id="mixed-provider",
+            scopes=("entity:data_read",),
+            surfaces=("api", "data_api"),
+            ttl_sec=60,
+        )
+        headers = {"Authorization": f"Bearer {secret}"}
+        assert client.get("/entities/summaries", headers=headers).status_code == 401
+        assert client.post("/data/v1/entities", headers=headers, json={}).status_code == 401
 
 
 def test_oauth_client_secret_accepts_both_basic_and_post() -> None:

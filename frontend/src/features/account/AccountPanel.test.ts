@@ -56,11 +56,11 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
-vi.mock("@/features/tokens/TokenList", () => ({
+vi.mock("@/features/account/tokens/TokenList", () => ({
   TokenList: () => createElement("div", null, "tokens-section"),
 }));
 
@@ -200,7 +200,7 @@ describe("AccountPanel failures", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
     const paths = api.mock.calls.map((call) => call[0]);
-    expect(paths).not.toContain("/mcp/catalog");
+    expect(paths).not.toContain("/mcp/metadata/catalog");
     expect(paths).not.toContain("/mcp/entity/catalog");
   });
 });

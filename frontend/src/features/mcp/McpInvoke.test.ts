@@ -49,7 +49,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -311,14 +311,14 @@ function verifyPat() {
 }
 
 async function renderMetadata() {
-  const { default: Layout } = await import("@/app/console/mcp/layout");
+  const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
   const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
   return render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 }
 
 async function discover() {
   fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-  expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+  expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 }
 
 async function selectTool(qualified: string) {
@@ -373,7 +373,7 @@ describe("MCP explicit read invocation", () => {
     expect(screen.queryByRole("textbox", { name: "Arguments" })).toBeNull();
     expect(screen.queryByText("WrappedString")).toBeNull();
 
-    const panel = await selectTool("/mcp run_sql");
+    const panel = await selectTool("/mcp/metadata run_sql");
     expect(within(panel).queryByText(/"statement"/)).toBeNull();
     fireEvent.click(within(panel).getByText("Input schema"));
     expect(within(panel).getByText(/"statement"/)).toBeTruthy();
@@ -393,9 +393,9 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
 
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(screen.getByText("Arguments are empty.")).toBeTruthy();
     expect(editor().getAttribute("aria-invalid")).toBe("true");
     const errorId = screen.getByText("Arguments are empty.").closest(".mantine-InputWrapper-error")?.id;
@@ -403,13 +403,13 @@ describe("MCP explicit read invocation", () => {
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("   ");
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(screen.getByText("Arguments are empty.")).toBeTruthy();
     expect(editor().value).toBe("   ");
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("{");
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(screen.getByText(/Arguments are not valid JSON\./)).toBeTruthy();
     expect(document.body.textContent).toMatch(/position 1/);
     expect(callPosts()).toHaveLength(0);
@@ -439,15 +439,15 @@ describe("MCP explicit read invocation", () => {
     ];
     for (const item of cases) {
       typeArguments(item.value);
-      run("/mcp run_sql");
+      run("/mcp/metadata run_sql");
       expect(screen.getByText(item.reason)).toBeTruthy();
       expect(callPosts()).toHaveLength(0);
     }
 
-    await selectTool("/mcp count_rows");
+    await selectTool("/mcp/metadata count_rows");
     expect(editor().value).toBe("");
     typeArguments('{"label":"a","n":"x"}');
-    run("/mcp count_rows");
+    run("/mcp/metadata count_rows");
     expect(screen.getByText(/arguments\.n must be number/)).toBeTruthy();
     expect(callPosts()).toHaveLength(0);
     expect(document.body.textContent).not.toMatch(/will succeed/i);
@@ -467,14 +467,14 @@ describe("MCP explicit read invocation", () => {
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
 
-    const unknownTool = screen.getByRole("listitem", { name: "/mcp search_sources" });
+    const unknownTool = screen.getByRole("listitem", { name: "/mcp/metadata search_sources" });
     expect(within(unknownTool).getByText("Execution class is not published.")).toBeTruthy();
     expect(document.body.textContent).not.toContain("mcp.execution.lookup");
     for (const name of [
-      "/mcp search_sources",
-      "/mcp hint_only",
-      "/mcp blank_class",
-      "/mcp get_object",
+      "/mcp/metadata search_sources",
+      "/mcp/metadata hint_only",
+      "/mcp/metadata blank_class",
+      "/mcp/metadata get_object",
     ]) {
       await selectTool(name);
       expect(screen.queryByRole("button", { name: /^Run / })).toBeNull();
@@ -482,23 +482,23 @@ describe("MCP explicit read invocation", () => {
     }
     expect(callPosts()).toHaveLength(0);
 
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments('{"object_id":"held-write"}');
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(callPosts()).toHaveLength(0);
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByRole("dialog").textContent).not.toContain(PAT);
 
-    await selectTool("/mcp run_sql");
-    expect(screen.getByRole("button", { name: "Run /mcp run_sql" })).toBeTruthy();
+    await selectTool("/mcp/metadata run_sql");
+    expect(screen.getByRole("button", { name: "Run /mcp/metadata run_sql" })).toBeTruthy();
     typeArguments('{"statement":"select 1","limit":1}');
     expect(callPosts()).toHaveLength(0);
     expect(document.body.textContent).not.toMatch(/will succeed/i);
 
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(callPosts()).toHaveLength(1);
     expect(captured).toBeTruthy();
-    expect(captured?.url).toBe(`${ORIGIN}/mcp`);
+    expect(captured?.url).toBe(`${ORIGIN}/mcp/metadata`);
     const init = captured?.init as RequestInit;
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("omit");
@@ -563,10 +563,10 @@ describe("MCP explicit read invocation", () => {
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
 
-    await selectTool("/mcp loose_tool");
+    await selectTool("/mcp/metadata loose_tool");
     typeArguments('{"q":"yesterday"}');
     expect(document.body.textContent).not.toMatch(/will succeed/i);
-    run("/mcp loose_tool");
+    run("/mcp/metadata loose_tool");
     expect(await screen.findByRole("region", { name: DOMAIN_ERROR })).toBeTruthy();
     expect(document.body.textContent).toContain("QUERY_REJECTED");
     expect(document.body.textContent).toContain("statement is not allowed");
@@ -577,15 +577,15 @@ describe("MCP explicit read invocation", () => {
     };
     expect(loose.params.arguments).toEqual({ q: "yesterday" });
 
-    await selectTool("/mcp bare_tool");
-    const panel = screen.getByRole("region", { name: "Arguments for /mcp bare_tool" });
+    await selectTool("/mcp/metadata bare_tool");
+    const panel = screen.getByRole("region", { name: "Arguments for /mcp/metadata bare_tool" });
     fireEvent.click(within(panel).getByText("Input schema"));
     expect(within(panel).getByText("Input schema is not published.")).toBeTruthy();
     expect(within(panel).queryByText("{}")).toBeNull();
     expect(editor().value).toBe("");
     expect(document.body.textContent).not.toContain("QUERY_REJECTED");
     typeArguments('{"z":true}');
-    run("/mcp bare_tool");
+    run("/mcp/metadata bare_tool");
     expect((await screen.findByRole("region", { name: DOMAIN_ERROR })).textContent).toContain("BARE_REJECTED");
     expect(document.body.textContent).toContain("server remains authority");
     expect(callPosts()).toHaveLength(2);
@@ -603,16 +603,16 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
 
     const result = await screen.findByRole("region", { name: "Tool result" });
     expect(result.textContent).toContain("snap-marker");
     expect(within(result).getByText('{"statement":"select 1"}')).toBeTruthy();
 
     typeArguments("{");
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(screen.getByText(/Arguments are not valid JSON\./)).toBeTruthy();
     expect(editor().value).toBe("{");
     expect(within(result).getByText('{"statement":"select 1"}')).toBeTruthy();
@@ -627,9 +627,9 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
 
     const result = await screen.findByRole("region", { name: "Tool result" });
     expect(result.style.overflow).toBe("auto");
@@ -667,10 +667,10 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
 
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     const text = await screen.findByRole("region", { name: "Tool text" });
     expect(text.textContent).toContain("not json at all");
     expect(screen.queryByRole("region", { name: "Decoded JSON" })).toBeNull();
@@ -678,7 +678,7 @@ describe("MCP explicit read invocation", () => {
     expect(screen.getByRole("region", { name: "Protocol payload" }).textContent).toContain("not json at all");
 
     step = 1;
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     const empty = await screen.findByRole("region", { name: "Decoded JSON" });
     expect(empty.textContent).toContain('"rows"');
     expect(empty.textContent).toContain("[]");
@@ -690,7 +690,7 @@ describe("MCP explicit read invocation", () => {
     expect(screen.queryByRole("region", { name: PROTOCOL_ERROR })).toBeNull();
 
     step = 2;
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     const withheld = await screen.findByRole("region", { name: "Decoded JSON" });
     expect(withheld.textContent).toContain("__withheld");
     expect(withheld.textContent).toContain("***");
@@ -798,13 +798,13 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
 
     for (const item of cases) {
       callResponder = item.respond;
       const before = callPosts().length;
-      run("/mcp run_sql");
+      run("/mcp/metadata run_sql");
       expect(await screen.findByRole("region", { name: item.region })).toBeTruthy();
       for (const name of item.absent) {
         expect(screen.queryByRole("region", { name })).toBeNull();
@@ -849,15 +849,15 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
 
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Decoded JSON" })).textContent).toContain("sse-row");
     expect(callPosts()).toHaveLength(1);
 
     mode = "cut";
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: TRANSPORT_FAILURE })).toBeTruthy();
     expect(document.body.textContent).not.toContain("sse-cut-marker");
     expect(screen.queryByRole("region", { name: "Tool result" })).toBeNull();
@@ -868,19 +868,19 @@ describe("MCP explicit read invocation", () => {
     expect(callPosts()).toHaveLength(2);
 
     mode = "interrupted";
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: TRANSPORT_FAILURE })).toBeTruthy();
     expect(document.body.textContent).not.toContain("sse-cut-marker");
     expect(callPosts()).toHaveLength(3);
 
     mode = "mismatch";
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: TRANSPORT_FAILURE })).toBeTruthy();
     expect(document.body.textContent).not.toContain("wrong-id-marker");
     expect(callPosts()).toHaveLength(4);
 
     mode = "garbage";
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: TRANSPORT_FAILURE })).toBeTruthy();
     expect(screen.queryByRole("region", { name: HTTP_FAILURE })).toBeNull();
     expect(callPosts()).toHaveLength(5);
@@ -921,9 +921,9 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"unique-statement-06"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain(
       "unique-result-marker-06",
     );
@@ -938,7 +938,7 @@ describe("MCP explicit read invocation", () => {
     expect(document.querySelector("a[download]")).toBeNull();
 
     unauthenticated = true;
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(
       await screen.findByText(
         "That personal access token was not accepted. The Console session stays signed in.",
@@ -966,27 +966,27 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain("kept-marker");
 
-    await selectTool("/mcp bare_tool");
+    await selectTool("/mcp/metadata bare_tool");
     expect(editor().value).toBe("");
     expect(document.body.textContent).not.toContain("kept-marker");
 
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     expect(editor().value).toBe("");
     typeArguments('{"statement":"select 1"}');
     hold = true;
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(callPosts()).toHaveLength(2);
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpEntityDetail")).McpEntityDetail),
         ),
@@ -1010,14 +1010,14 @@ describe("MCP explicit read invocation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
     expect(document.body.textContent).not.toContain("late-endpoint-marker");
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
   });
 
   it("drops a late tools/call when the User PAT changes and when a persisted page is restored", async () => {
@@ -1033,9 +1033,9 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain("pat-marker");
 
     act(() => {
@@ -1045,7 +1045,7 @@ describe("MCP explicit read invocation", () => {
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
 
     hold = true;
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     fireEvent.change(screen.getByLabelText("Personal access token"), { target: { value: `${PAT}-edited` } });
     expect(screen.queryByRole("textbox", { name: "Arguments" })).toBeNull();
     expect(document.body.textContent).not.toContain("pat-marker");
@@ -1059,14 +1059,14 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     expect(await screen.findByRole("button", { name: "Discover tools" })).toBeTruthy();
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     expect(editor().value).toBe("");
     expect(document.body.textContent).not.toContain("pat-marker");
     expect(document.body.textContent).not.toContain("late-pat-marker");
 
     hold = false;
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain("pat-marker");
     act(() => {
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
@@ -1084,9 +1084,9 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain(
       "roundtrip-marker",
     );
@@ -1097,7 +1097,7 @@ describe("MCP explicit read invocation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpOverview),
         ),
@@ -1110,7 +1110,7 @@ describe("MCP explicit read invocation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
@@ -1122,7 +1122,7 @@ describe("MCP explicit read invocation", () => {
     expect(editor().value).toBe('{"statement":"select 1"}');
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
     expect(callPosts()).toHaveLength(calls);
-    expect(screen.getByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(screen.getByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
   });
 
   it("qualifies the two run_sql tools by endpoint and keeps entity validate_sql distinct", async () => {
@@ -1137,14 +1137,14 @@ describe("MCP explicit read invocation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain(
       "metadata-sql-marker",
     );
     expect(seen.at(-1)).toMatchObject({
-      url: `${ORIGIN}/mcp`,
+      url: `${ORIGIN}/mcp/metadata`,
       name: "run_sql",
       arguments: { statement: "select 1" },
     });
@@ -1153,7 +1153,7 @@ describe("MCP explicit read invocation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpEntityDetail")).McpEntityDetail),
         ),
@@ -1165,7 +1165,7 @@ describe("MCP explicit read invocation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
     expect(await screen.findByRole("listitem", { name: "/mcp/entity validate_sql" })).toBeTruthy();
     expect(screen.getByRole("listitem", { name: "/mcp/entity run_sql" })).toBeTruthy();
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
 
     await selectTool("/mcp/entity validate_sql");
     typeArguments('{"query":"select 1"}');

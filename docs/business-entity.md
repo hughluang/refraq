@@ -4,7 +4,7 @@
 
 This document defines the **Business Entity** definition surface: how a reusable business thing is declared, what meaning its declaration must carry, how an unpublished version is saved, how **Publish** creates that version's **Entity Table**, how a published Entity is locked and iterated, how an Entity is deprecated, and how a never-published definition is deleted. It defines the authorization, Console, and audit rules for that surface, and the Entity-owned semantic index used by `search_entities`. The definition surface is Console HTTP. The Metadata **MCP endpoint** does not expose Business Entity. Who may read or write which rows and attributes of Entity data is **Entity Access Control** (`docs/business-entity-access.md`). Read-only consumption of that data, including Entity SQL and `search_entities`, is the **Entity MCP endpoint** (`docs/api-contracts-entity-mcp.md`).
 
-Mapping a source column onto an attribute, transforming values, channel load, and recording lineage belong to a **Data Channel**. Synchronous head-table schema discovery and row read/write belong to the **Entity Data API** (`docs/api-contracts-entity-data.md`). Both may write the same head table. The stored row is not tagged with provenance. An equal update does not write. The entity **Change Log**, not the row, carries the source.
+Mapping a source column onto an attribute, transforming values, channel load, and recording lineage belong to a **Data Channel**. The **Entity Data API** (`docs/api-contracts-entity-data.md`) exposes serving Entity discovery, head-table schemas, and synchronous row reads and writes under `/api/data/v1`. Definition and lifecycle operations stay under `/api/entities`. Both the Data Channel and the Data API may write the same head table. The stored row is not tagged with provenance. An equal update does not write. The entity **Change Log**, not the row, carries the source.
 
 Related boundaries:
 
@@ -241,14 +241,16 @@ It is refused while a **Data Channel** references any version, rejected with `EN
 | `entity:write` | Create and save unpublished definitions, publish, open versions, deprecate, delete a never-published definition, assign or clear the Entity's **Business Domain**, and replace the Entity's Tags, including an inline Tag name; create, update, and delete **Dictionaries**. Inline Tag creation does not require `tag:write` |
 | `entity:drop_table` | Enqueue an **Entity Table** drop (§5) |
 | `entity:access_manage` | Manage presentation ladders, **Access Profile**s, **Access Grant**s, and **Access Restriction**s (`docs/business-entity-access.md`) |
-| `entity:data_read` | Master switch for **Entity Data API** schema, get, and query (`docs/api-contracts-entity-data.md`); data is reached only through an effective **Access Grant** |
+| `entity:data_read` | Master switch for **Entity Data API** discovery, schema, dictionary codes, get, and query (`docs/api-contracts-entity-data.md`); data is reached only through an effective **Access Grant** |
 | `entity:data_write` | Master switch for Entity Data API write verbs; always required together with `entity:data_read`; a write is reached only through an attributing **Access Grant** |
 
 `entity:drop_table` is in the Permission catalog and is not seeded onto the `operator` **Role**. It is not implied by `entity:write`. `entity:access_manage` is not seeded onto `operator` and is not implied by `entity:write`. `entity:data_read` and `entity:data_write` are not seeded onto `operator`, are held by `super_admin` by default, and are not implied by `entity:read` / `entity:write` (or the reverse). No Permission, including those of `super_admin`, bypasses **Access Grant**s for Entity data.
 
 ## 7. Management Console
 
-Business Entity management mounts as Console module `entities` under nav group `entity`. **Dictionary** management mounts as Console module `dictionaries` in that same group. Neither is mounted under the `metadata` nav group, which covers Sources, catalog browsing, and Type Mappings.
+The Business entities workspace (`business-entities`) in Data products (`data-products`) contains `entities` (`/console/entities`) followed by `dictionaries` (`/console/dictionaries`). The Entity list and show pages accept any of `entity:read`, `entity:data_read`, or `entity:access_manage`. Dictionary list and show require `entity:read`. Each HTTP operation still checks its own permissions.
+
+Data browsing and access management are part of the Entity record, not separate modules or a consumption workspace. Entity monitoring belongs to Monitoring & jobs (`operations`).
 
 The Console presents definitions, versions with stored publish status, and attributes. Entity status and version publish status are different facts. Each fact appears once on a screen.
 
@@ -275,8 +277,6 @@ Page actions:
 
 The record also carries an access control tab and a data page; their rules are `docs/business-entity-access.md` §19. The version tab shows physical table names only to `entity:write` holders.
 
-Where a **Data Channel** module mounts is out of scope for this document.
-
 ## 8. Semantic Index
 
 Entity owns the text it submits, the rows in `entity_embeddings`, and the ready bit on `entity_index_state`. Both tables live on the platform metadata database. They are not stored in the entity database and they are not Catalog embedding rows. `entity` does not import `metadata`.
@@ -285,7 +285,7 @@ The projected text is `table_name`, `name`, `description`, and Tag names, in ass
 
 A name change, a description change, a Tag assignment change, a Tag rename, a successful publish that moves the serving head, and deprecation delete that Entity's projection row immediately and enqueue one `entity_embed` sweep. The delete does not call the model. Authoring and publication do not wait for the model. A stale head, content hash, generation, or processing contract cannot become the current row.
 
-`entity_embed` is a Job kind minted only by the site **Scheduled Task** `entity_embed:site`, including run-now from Model Service HTTP and from Operations. It is not created by `POST /jobs` and not by MCP. Summary is `entity_embed`. `trigger_kind` is `schedule`. Input is empty. Default cadence is daily `0 3 * * *`, evaluated in the site `schedule_timezone` (the parameter seed is UTC). The row is undeletable. The sweep and the Catalog `catalog_embed` sweep do not wait for each other.
+`entity_embed` is a Job kind minted only by the site **Scheduled Task** `entity_embed:site`, including run-now from Model Service HTTP and from Schedules in Monitoring & jobs. It is not created by `POST /jobs` and not by MCP. Summary is `entity_embed`. `trigger_kind` is `schedule`. Input is empty. Default cadence is daily `0 3 * * *`, evaluated in the site `schedule_timezone` (the parameter seed is UTC). The row is undeletable. The sweep and the Catalog `catalog_embed` sweep do not wait for each other.
 
 The runner takes a site-wide lock named `entity_embed`. Contention ends that Job `succeeded` with `outcome=skipped` and `reason=already_active`. No in-use service (`no_service`), a closed purpose (`closed`), a generation change (`generation_changed`), or a control-revision change (`aborted`) is the same skip and does not set ready.
 

@@ -687,12 +687,12 @@ def _verify_idp_jwt(
     return claims
 
 
-def _resolve_target_surfaces(
+def _resolve_target_surface(
     *,
     origin: VerifiedOrigin,
     resource_param: str | None,
     client: OAuthClientRecord,
-) -> tuple[ResourceSurface, ...]:
+) -> ResourceSurface:
     if resource_param:
         surface = origin.match_resource_uri(resource_param)
         if surface is None or surface.value not in client.allowed_surfaces:
@@ -700,9 +700,9 @@ def _resolve_target_surfaces(
                 "invalid_target",
                 "Requested resource URI is not permitted for this client",
             )
-        return (surface,)
+        return surface
     if len(client.allowed_surfaces) == 1:
-        return (ResourceSurface(client.allowed_surfaces[0]),)
+        return ResourceSurface(client.allowed_surfaces[0])
     raise OAuthTokenError(
         "invalid_target",
         "resource parameter is required when client allows multiple surfaces",
@@ -758,7 +758,7 @@ def exchange_delegated_token(
             "invalid_grant", "Identity provider metadata is invalid"
         ) from exc
 
-    surfaces = _resolve_target_surfaces(
+    surface = _resolve_target_surface(
         origin=origin, resource_param=req.resource, client=client
     )
 
@@ -784,12 +784,13 @@ def exchange_delegated_token(
                 "invalid_grant", "ID-JAG client_id does not match authenticated client"
             )
         claim_resource = claims.get("resource")
-        if isinstance(claim_resource, str) and claim_resource:
-            matched = origin.match_resource_uri(claim_resource)
-            if matched is None or matched not in surfaces:
-                raise OAuthTokenError(
-                    "invalid_target", "ID-JAG resource does not match requested target"
-                )
+        if "resource" in claims and (
+            not isinstance(claim_resource, str)
+            or origin.match_resource_uri(claim_resource) is not surface
+        ):
+            raise OAuthTokenError(
+                "invalid_target", "ID-JAG resource does not match requested target"
+            )
         jti = str(claims["jti"])
         ttl = min(max(int(float(claims["exp"]) - time.time()) + 30, 30), _MAX_JTI_TTL_SEC)
         if not runtime.consume_jti_once("id_jag", provider.issuer, jti, ttl):
@@ -828,14 +829,8 @@ def exchange_delegated_token(
 
     role = roles.get_by_id(user.role_id) if user.role_id else None
     user_perms = frozenset(effective_permissions(role)) if role is not None else frozenset()
-    surface_ceiling: set[str] = set()
-    for surface in surfaces:
-        surface_ceiling.update(surface.ceiling)
-
     permitted = (
-        user_perms
-        & frozenset(client.allowed_scopes)
-        & frozenset(surface_ceiling)
+        user_perms & frozenset(client.allowed_scopes) & surface.ceiling
     ) - FORBIDDEN_DELEGATED_SCOPES
 
     if req.scope:
@@ -853,13 +848,12 @@ def exchange_delegated_token(
 
     ttl_sec = client.token_ttl_sec or oauth_access_token_ttl_sec()
     sorted_scopes = tuple(sorted(granted))
-    surface_names = tuple(surface.value for surface in surfaces)
     token_record, plaintext = runtime.issue_token(
         user_id=user.id,
         client_id=client.client_id,
         provider_id=provider.id,
         scopes=sorted_scopes,
-        surfaces=surface_names,
+        surfaces=(surface.value,),
         ttl_sec=ttl_sec,
     )
     clients.touch_last_used(client.id)
@@ -875,7 +869,7 @@ def exchange_delegated_token(
             "client_id": client.client_id,
             "provider_id": provider.id,
             "grant_type": req.grant_type,
-            "surfaces": list(surface_names),
+            "surfaces": [surface.value],
             "scopes": list(sorted_scopes),
         },
     )
@@ -923,6 +917,7 @@ def build_delegation_catalog(origin: VerifiedOrigin | None) -> dict[str, Any]:
         ResourceSurface.ENTITY_MCP,
         ResourceSurface.METADATA_MCP,
         ResourceSurface.API,
+        ResourceSurface.DATA_API,
     ):
         allowed = surface.ceiling - FORBIDDEN_DELEGATED_SCOPES
         scopes = [

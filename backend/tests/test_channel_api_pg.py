@@ -571,7 +571,7 @@ def test_merge_entity_reads_write_a_third_entity(channel_client: TestClient) -> 
         ):
             for row in rows:
                 created = channel_client.post(
-                    f"/entities/{table}/create", json={"values": row}
+                    f"/data/v1/entities/{table}/create", json={"values": row}
                 )
                 assert created.status_code == 201, created.text
 
@@ -686,7 +686,7 @@ def test_merge_entity_reads_write_a_third_entity(channel_client: TestClient) -> 
         assert finished["outcome"] == "completed"
         del names_id, prices_id
 
-        queried = channel_client.post(f"/entities/{target}/query", json={})
+        queried = channel_client.post(f"/data/v1/entities/{target}/query", json={})
         assert queried.status_code == 200, queried.text
         rows = queried.json()["items"]
         assert len(rows) == 1
@@ -975,7 +975,7 @@ def test_test_run_is_a_recorded_run_and_writes(channel_client: TestClient) -> No
             attributes=[_string_attr("code", business_key=True), _string_attr("name")],
         )
         created_row = channel_client.post(
-            f"/entities/{table}/create", json={"values": {"code": "A", "name": "Bolt"}}
+            f"/data/v1/entities/{table}/create", json={"values": {"code": "A", "name": "Bolt"}}
         )
         assert created_row.status_code == 201, created_row.text
         created = channel_client.post(
@@ -1045,7 +1045,7 @@ def test_test_run_is_a_recorded_run_and_writes(channel_client: TestClient) -> No
         assert by_node["nd_write"]["output_preview"]["updated"] == 1
         assert by_node["nd_write"]["output_preview"]["inserted"] == 1
         assert by_node["nd_sql"]["started_at"].endswith("Z")
-        queried = channel_client.post(f"/entities/{table}/query", json={})
+        queried = channel_client.post(f"/data/v1/entities/{table}/query", json={})
         assert queried.status_code == 200, queried.text
         items = queried.json()["items"]
         assert len(items) == 2

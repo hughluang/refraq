@@ -1,17 +1,17 @@
-import { listDictionaries, getDictionary } from "@/features/dictionaries/api";
-import type { Dictionary } from "@/features/dictionaries/types";
-import { getEntity, listEntities } from "@/features/entities/api";
-import type { EntityStatus } from "@/features/entities/publishStatus";
-import type { BusinessEntity } from "@/features/entities/types";
-import { getRole, listRoles } from "@/features/roles/api";
-import type { RoleRow } from "@/features/roles/types";
-import { listCatalogSources } from "@/features/sources/api/catalog";
-import { getSource, listSources } from "@/features/sources/api/sources";
-import type { Source } from "@/features/sources/types";
-import { getUser, getUserGroup, listUserGroups } from "@/features/subjects/api";
-import type { UserGroup } from "@/features/subjects/types";
-import { listUsers } from "@/features/users/api";
-import type { UserRow } from "@/features/users/types";
+import { listDictionaries, getDictionary } from "@/features/entities/dictionaries/api";
+import type { Dictionary } from "@/features/entities/dictionaries/types";
+import { getEntity, listEntities } from "@/features/entities/definitions/api";
+import type { EntityStatus } from "@/features/entities/definitions/publishStatus";
+import type { BusinessEntity } from "@/features/entities/definitions/types";
+import { getRole, listRoles } from "@/features/identity/roles/api";
+import type { RoleRow } from "@/features/identity/roles/types";
+import { listCatalogSources } from "@/features/metadata/catalog/api/catalog";
+import { getSource, listSources } from "@/features/metadata/sources/api/sources";
+import type { Source } from "@/features/metadata/sources/types";
+import { getUser, getUserGroup, listUserGroups } from "@/features/identity/subjects/api";
+import type { UserGroup } from "@/features/identity/subjects/types";
+import { listUsers } from "@/features/identity/users/api";
+import type { UserRow } from "@/features/identity/users/types";
 
 export const RECORD_PICKER_LIMIT = 20;
 

@@ -10,9 +10,9 @@ import type { ReactNode } from "react";
 import { AppProviders } from "@/app/providers";
 import { LocaleLegacyBridge } from "@/components/LocaleLegacyBridge";
 import { MantineColorSchemeScript } from "@/components/MantineColorSchemeScript";
-import { BrandingProvider } from "@/features/branding/BrandingProvider";
-import { browserAssetUrl, resolveBranding } from "@/features/branding/resolve";
-import { getServerBranding } from "@/features/branding/server";
+import { BrandingProvider } from "@/features/platform/branding/BrandingProvider";
+import { browserAssetUrl, resolveBranding } from "@/features/platform/branding/resolve";
+import { getServerBranding } from "@/features/platform/branding/server";
 import { AppI18nProvider } from "@/providers/app-i18n-provider";
 import {
   getDefaultLocale,

@@ -7,9 +7,9 @@ import { useEffect, useState } from "react";
 
 import { FormDialog } from "@/components/form/FormDialog";
 import { NumberField } from "@/components/form/NumberField";
-import { listChannels } from "@/features/channels/api";
-import { listEntities } from "@/features/entities/api";
-import { listSources } from "@/features/sources/api/sources";
+import { listChannels } from "@/features/channels/definitions/api";
+import { listEntities } from "@/features/entities/definitions/api";
+import { listSources } from "@/features/metadata/sources/api/sources";
 import type { LayoutItem } from "@/features/dashboard/types";
 
 type Draft = Record<string, string>;

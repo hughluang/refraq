@@ -5,7 +5,7 @@ import { useTranslate } from "@refinedev/core";
 import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
 import { fetchJobFacets } from "@/features/dashboard/api";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
-import { listJobs } from "@/features/jobs/api";
+import { listJobs } from "@/features/operations/jobs/api";
 
 import { frameState, shortInstant, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 

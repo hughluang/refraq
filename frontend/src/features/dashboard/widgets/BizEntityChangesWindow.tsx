@@ -3,7 +3,7 @@
 import { useTranslate } from "@refinedev/core";
 
 import { SignalList, WidgetFrame } from "@/components/observation";
-import { listEntityChangeLog } from "@/features/entities/api";
+import { listEntityChangeLog } from "@/features/entities/definitions/api";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 
 import {

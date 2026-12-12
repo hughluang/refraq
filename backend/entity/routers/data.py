@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from backend.admin.deps import get_actor_token_id, get_current_user, require_permission
+from backend.admin.deps import (
+    bind_resource_surface,
+    get_actor_token_id,
+    get_current_user,
+    require_permission,
+)
+from backend.admin.principal import ResourceSurface
 from backend.admin.user_store import UserRecord
 from backend.core.admission import await_cancellable
 from backend.core.read_gate import bind_reader_actor, reset_reader_actor
@@ -55,8 +61,12 @@ async def _bind_actor_token(
 
 
 router = APIRouter(
+    prefix="/data/v1",
     tags=["entity-data"],
-    dependencies=[Depends(_bind_actor_token)],
+    dependencies=[
+        Depends(bind_resource_surface(ResourceSurface.DATA_API)),
+        Depends(_bind_actor_token),
+    ],
 )
 
 
@@ -83,7 +93,7 @@ async def _json_object(request: Request) -> dict[str, Any]:
 
 
 @router.post(
-    "/entity-data/domains",
+    "/domains",
     response_model=EntityDataDomainsResponse,
     openapi_extra=_request_body_openapi(EntityDataDomainsRequest),
 )
@@ -96,7 +106,7 @@ async def http_entity_data_domains(
 
 
 @router.post(
-    "/entity-data/entities",
+    "/entities",
     response_model=EntityDataEntitiesResponse,
     openapi_extra=_request_body_openapi(EntityDataEntitiesRequest),
 )

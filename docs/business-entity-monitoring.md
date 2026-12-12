@@ -1,8 +1,10 @@
-# refraq Business Rules: Entity Monitoring Center
+# refraq Business Rules: Entity Monitoring
 
 ## 1. Purpose
 
 Defines Phase 1 of the **Entity Monitoring** domain (`backend/entity/monitoring/`): six observability pillars for Business Entities, **Entity MCP** operational health, **Call Usage Ledger** aggregation, consumer ranking, identity redaction, and **Entity Access Log** evidence inspection.
+
+The first module in Monitoring & jobs (`operations`) under Governance & operations (`governance-operations`) is `entity-monitoring`. Its list (`/console/monitoring/entities`) and detail (`/console/monitoring/entities/:id`) require any of `entity:read`, `entity:access_manage`, or `entity:data_read`.
 
 ## 2. Core Design: Entity Assessment
 

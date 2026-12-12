@@ -40,7 +40,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => nav.params,
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 

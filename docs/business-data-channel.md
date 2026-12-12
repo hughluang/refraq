@@ -498,7 +498,7 @@ Synced rows use:
 | `running_timeout_sec` | null |
 | `enabled` | the channel's activation switch (§3.6) |
 
-There is no schedule create facade for Data Channels. Operations shows these rows read-only. Run-now on them is refused because they are locked; the manual trigger is the way to run now.
+There is no schedule create facade for Data Channels. The Schedules module (`schedules`) in Monitoring & jobs shows these rows read-only. Run-now on them is refused because they are locked; the manual trigger is the way to run now.
 
 ### 7.3 When Versus What
 
@@ -543,7 +543,7 @@ The operations are get, set, delete, set-if-absent, and compare-and-set. There i
 
 ## 9. Source Mirrors And Change Logs
 
-Metadata manages **Source Mirrors** through explicit Catalog enablement and Operations. Data Channel publication governs only workflow versions. Read Changes and Changes Dataset read Business Entity Change Logs, using Channel checkpoints for processing progress. The separate Source Mirror lifecycle is defined in `docs/business-source-mirrors.md` and `docs/api-contracts-source-mirrors.md`.
+Metadata manages **Source Mirrors** through Catalog and Source mirrors in the Data access workspace. Data Channel publication governs only workflow versions. Read Changes and Changes Dataset read Business Entity Change Logs, using Channel checkpoints for processing progress. The separate Source Mirror lifecycle is defined in `docs/business-source-mirrors.md` and `docs/api-contracts-source-mirrors.md`.
 
 ## 10. Unattended First
 
@@ -598,6 +598,10 @@ Draft and published-version reads include `source_displays`. A Source the reader
 Channel schedule rows are locked, so `jobs:run` only observes them.
 
 ## 12. Management Console
+
+The Data channels workspace (`data-channels`) in Data products (`data-products`) contains `channels` (`/console/channels`) followed by Global variables (`channel-variables`, `/console/channels/variables`). Both list pages require `channel:read`. The latter lists site-wide **Global Variable**s, not a single channel's **Channel Variable**s. Run detail (`/console/channels/:id/runs/:jobId`) is a `channels.show` alias.
+
+Channel monitoring (`channel-monitoring`, `/console/monitoring/channels`) belongs to Monitoring & jobs (`operations`). The Integration resources workspace (`integrations`) in Platform contains `http-accounts`, `webhooks`, `email-accounts`, `inbound-credentials`, and `model-services`, each with its own list permission.
 
 The Data Channel editor is a record authoring surface (`docs/ui-console-record-form.md`): create, show, and edit share one layout, and node configuration panels follow the record-form conventions. The canvas edits the draft. The channel page shows the activation switch, the version list, the run list, and that channel's **Channel Variable**s. A run-list row shows the run's status, start time, and duration; a failed row also shows the failed node when `failed_node_id` is set and the error sentence from the run detail, and a cancelled row shows the run detail's stop text when `stopped_node_id` is set and that error sentence when one is present. The Console names a problem by the node's display name, and by the two endpoint names when the problem names an edge. It validates the graph on screen and has no separate validate action. When `keep_succeeded_runs` is off and the trigger is an **Inbound Trigger**, the Console states that an accepted request leaves no run record. Where the module mounts in Console Navigation is outside this document.
 

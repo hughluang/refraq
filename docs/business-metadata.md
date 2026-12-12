@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This document defines the **metadata foundation** phase for refraq: Sources (with embedded reachability for database kinds), metadata ingestion, catalog browsing, semantics and join enrichment, controlled read-only query, Management Console mounts under the `metadata` nav group, MCP exposure, and the companion system base required to operate that surface safely.
+This document defines the **metadata foundation** phase for refraq: Sources (with embedded reachability for database kinds), metadata ingestion, catalog browsing, semantics and join enrichment, controlled read-only query, the Data access workspace in the Management Console, MCP exposure, and the companion system base required to operate that surface safely.
 
 **Job** and **Scheduled Task** are platform mechanisms, not Metadata business objects. Their rules live in `docs/business-jobs.md` and `docs/business-scheduled-tasks.md`. This document keeps only the Source/structure facades that use those mechanisms.
 
@@ -27,7 +27,7 @@ Foundation P0 delivered people, permissions, and Console mount contract. Product
 
 1. **Productize into refraq** — Source registration, ingestion, catalog, MCP, and companion base live in this repository; external `dbmeta` is design reference only.
 2. **Empty rebuild** — do not migrate or dual-read legacy `dbmeta` data; operators re-register Sources and re-collect.
-3. **Phase north star** — metadata capability face comparable to structure + semantics + join + controlled query, plus companion base (secrets, Celery worker/beat, User PAT, management audit, permissions, `metadata` nav). **Job** / **Scheduled Task** delivered with that companion base remain platform mechanisms; Console modules `jobs` / `schedules` mount under **Operations**, not Metadata.
+3. **Phase north star** — metadata capability face comparable to structure + semantics + join + controlled query, plus companion base (secrets, Celery worker/beat, User PAT, management audit, permissions, Data access). **Job** and **Scheduled Task** remain platform mechanisms. Their Console modules belong to Monitoring & jobs.
 4. **Deliver in slices A→B→C→D** with companion base started alongside A — not a single big-bang milestone.
 5. **Defer** Entity, Serving, Access marketplace, Client management, and Console P1 cosmetics (scope/search/theme/notifications).
 6. **Source is the catalog owner** — not limited to enterprise systems; `kind` leaves room for later non-live origins (for example CSV).
@@ -39,7 +39,7 @@ Foundation P0 delivered people, permissions, and Console mount contract. Product
 3. **Long work never blocks the API process** — enqueue **Jobs**; workers execute.
 4. **Credentials are secrets** — the whole access document is encrypted at rest in Postgres; read APIs strip `x-secret` fields; write/edit APIs may return the ordinary access tree, never the separate capture credential; never written to a **System Parameter** or logs.
 5. **Backend Permission catalog is authoritative** for Console, REST, and MCP.
-6. **HTTP MCP authenticates a User via User PAT only**, not a Session cookie, not an anonymous service key, and not a Client in this phase. Catalog HTTP (`GET /mcp/catalog` and `GET /mcp/entity/catalog`) still accepts Session or PAT.
+6. **HTTP MCP authenticates a User** with a User PAT or a Delegated Access Token for the requested MCP endpoint, never a Session cookie or anonymous service key. The HTTP catalogs (`GET /mcp/metadata/catalog` and `GET /mcp/entity/catalog`) accept a Session, User PAT, or delegated token for `api` on the API process.
 7. **Write honesty** for semantics and joins — evidence-backed join edges; incomplete understanding stays incomplete (open questions allowed); do not invent business meaning.
 8. **Controlled query is read-only** with platform guards, not a general SQL console.
 9. **Kind extensibility** — slice A implements Source `kind=database` only; other Source kinds are planned extension points, not delivered in this phase.
@@ -118,7 +118,7 @@ Rules:
 - Workers load reachability from the Source identified in Job `input`; `input` does not carry endpoint material.
 - Successful structure Jobs write/refresh **Catalog Objects** on that Source and produce at most one **Structure Diff**. **Job result** envelope: `{ "schema": "structure.diff.v1", "class", "counts", "structure_diff_id" }`. Failed or cancelled Jobs write neither result nor Diff. An unexpected runner abort (including catalog persist) ends the Job `failed` with `JOB_EXECUTION_FAILED` so occupancy does not keep a false `RUNNING`. The structure runner honors a cooperative terminal stamp (`JOB_RUNNING_TIMEOUT`, `JOB_WORKER_LOST`) before applying a catalog snapshot. A `cancelled` Job is stopped by killing its child process, so the snapshot is not applied.
 - Successful join-detection Jobs parse stored SQL definitions and insert missing join edges for that Source (first attester `sql_lineage` on **Join Change** when this Job inserts the row). **Job result** envelope: `{ "schema": "join_detection.v1", "objects_eligible", "objects_parsed", "objects_parse_failed", "joins_upserted", "joins_deleted_stale", "joins_skipped_unresolved", "joins_skipped_unresolved_alias", "joins_skipped_unresolved_external", "joins_skipped_unresolved_object", "joins_skipped_unresolved_column", "joins_skipped_protected", "joins_skipped_rejected" }`. `joins_upserted` is the number of join rows this Job actually inserted (equal to **Join Change** create events it appended), not the count of pairs planned after the join-graph baseline. `joins_deleted_stale` is always `0`. `joins_skipped_unresolved` equals the sum of the four attribution counters. Failed or cancelled Jobs write neither result nor join-graph mutation (success-only commit). Joins are read from queries inside each stored definition. A query starts at SELECT, WITH, UPDATE, DELETE, or MERGE; DDL wrappers and other procedural text are not parsed as statements. Single-quoted string contents are read with the same rules, so dynamic SQL is included; double-quoted identifiers are not. A query that fails to tokenize, fails to parse, is accepted only as an opaque command, or stops on a token that can only continue that query counts as a tokenize or parse failure. Those per-object counts and unresolved endpoints are counters, not Job failure. Joins from queries that did parse are still committed. Stored definitions are left unchanged. The Job run log records one WARN per such object with tokenize/parse type counts (no SQL text) and an info line of eligible / parsed / parse_failed / upserted / unresolved attribution counts when the Job succeeds. Catalog persist failure, an unusable Source, an unusable access secret (`JOB_SECRET_MISSING`), and errors other than tokenize/parse still fail the Job with no graph mutation. The runner honors the same cooperative `failed` stamp before applying a join-detection plan. A `cancelled` Job is stopped by killing its child process, so the plan is not applied.
-- Related Jobs hang on the **schedule** (`GET /schedules/{id}/jobs`), not on Source. Structure Diff browse is a Source-scoped Console page (`/console/sources/:id/structure-diffs`, `metadata:read`). Global Job observe is **Operations** `jobs`. Source related-schedules **workbench** is `/console/sources/:id/schedules` (facade create plus manage), not a Source Job list.
+- Related Jobs hang on the **schedule** (`GET /schedules/{id}/jobs`), not on Source. The Source list opens the Structure Diff tab on the Source record at `/console/sources/:id?tab=diffs`. Reading the data requires `metadata:read` on that Source. Monitoring & jobs contains the global Job list and the Source-specific schedule page (`/console/sources/:id/schedules`), which creates and manages schedules rather than listing Source Jobs.
 - Facade create/list: closed `work_kind` catalog is `structure` \| `join_detection`; several schedules of each kind may target one Source. Default names `structure · {source_key}` and `join_detection · {source_key}` (not unique); keys `structure:{source_id}:{schedule_id}` and `join_detection:{source_id}:{schedule_id}` (facade convention). Patch / delete / run-now are by schedule id on `/schedules/{id}` (mechanism HTTP). Run-now mints the Job kind stored on that schedule.
 - Creating a database Source seeds one schedule of each kind (product default cadences). Operators may add more, disable, or delete including the last one of a kind; zero schedules of a kind is allowed until the next mutating Source update, which inserts the product-default schedule for each missing kind (disabled schedules of that kind count as present). That ensure writes `schedule.create` for the PATCH User; `PATCH /sources/{id}` includes inserted rows as `schedules` only when it actually inserted. Create and GET still omit them. It is not a process-start scan and not **Foundation Upgrade**.
 - Create writes `last_run_at=now` and stores `next_run_at` as the next legal commitment (or null if created disabled). Run-now does not move those fields.
@@ -185,7 +185,7 @@ Planned shape only; no Attachment APIs, ORM, or Console flows in this phase:
 
 | Slice | Business delivery |
 | --- | --- |
-| **Companion base** (with A) | User PAT; Source access-blob encryption; Celery worker/beat; Permission catalog extensions; `metadata` Console nav group; management-plane audit. **Job** / **Scheduled Task** are platform mechanisms delivered alongside (see `docs/business-jobs.md`, `docs/business-scheduled-tasks.md`); their Console modules mount under **Operations**, not Metadata. |
+| **Companion base** (with A) | User PAT; Source access-blob encryption; Celery worker/beat; Permission catalog extensions; Data access workspace; management-plane audit. **Job** / **Scheduled Task** are platform mechanisms delivered alongside (see `docs/business-jobs.md`, `docs/business-scheduled-tasks.md`); their Console modules belong to Monitoring & jobs. |
 | **A** | Source CRUD for `kind=database` (embedded reachability); PostgreSQL + MSSQL + Oracle structure collection; Console browse; MCP read-only structure tools |
 | **B** | Object/column business name and description read/write via API and MCP |
 | **C** | Join graph with evidence threshold for writes |
@@ -205,7 +205,7 @@ Fixed catalog additions (exact strings are normative for Roles UI):
 | `sources:read` | List and view Sources the caller can open (projected `access`, Connector Spec). `GET /sources` also admits `sources:access_manage` for identity rows |
 | `sources:write` | Create/update/disable Sources; hard-delete disabled Sources subject to capture continuity; replace/clear capture credentials and configure snapshot windows; replace full ordinary `access`; fetch full access for edit; run Source reachability tests; creating a database Source, or a mutating update of one with a missing product-default schedule kind, also inserts the matching product-default **Scheduled Task** |
 | `sources:data_read` | Read all columns of all admitted mirror tables/history in a Source; Role capability intersected with viewer-or-higher membership; not granted by catalog visibility or mirror administration |
-| `mirror:read` | Read global Operations mirror metadata, not rows |
+| `mirror:read` | Read global Source Mirror metadata, not rows |
 | `mirror:write` | Manage mirror lifecycle/recovery, not rows |
 | `sources:access_manage` | Manage **Source Membership**s and **Source Access Level**s. Not a level. Not implied by `sources:read`, `sources:write`, or `metadata:*`. Not seeded onto `operator`. A Role that effectively holds it cannot be an Identity Provider default Role |
 | `metadata:read` | Browse Catalog Objects, columns, DDL, semantics, and joins on Sources the caller can read, and read global **Type Mapping** |
@@ -221,7 +221,7 @@ Rules:
 - Structure facades (`POST/GET /sources/{id}/schedules`, `POST /schedules/{id}/run`, `GET /schedules/{id}/jobs`) require `jobs:run`, defined in `docs/business-jobs.md` (not a Metadata-owned permission), and `jobs:run` on that Source (§6.1).
 - Seeded `super_admin` receives the full current catalog **by identity**; Foundation Upgrade ensures the System Role row exists but does not grant access by rewriting a stored permission list. `super_admin` is `maintainer` on every Source by identity and has no stored **Source Membership**.
 - Seeded `operator` does **not** receive `sources:write`, `sources:access_manage`, `metadata:write`, `jobs:run`, `query:run`, `catalog:sample`, `tokens:*`, or `audit:read` by default.
-- Nav visibility for modules uses each module’s `list` action Permission (same Console Module contract as Foundation). Sources navigation requires `sources:read`. The console page gate also admits `sources:access_manage` on the Source list and show routes (§7).
+- Console Navigation uses each module’s `actions.list` requirement. Either `sources:read` or `sources:access_manage` makes Sources visible and permits the list and show pages (§7).
 
 ### 6.1 Source Access
 
@@ -245,7 +245,7 @@ The Role check on a route stays first. A missing Role key is forbidden even when
 
 Catalog reads and writes, **Structure Diff**, **Controlled Query**, **Catalog Sample**, Catalog Search, and the Source schedule facade use the same check on the Source those records resolve to. Catalog Search ranks only over Sources where the caller holds `metadata:read`, in both ranking paths. An empty visible set is an empty page before any scan. HTTP Catalog Search of a `source_id` the caller cannot read is an empty page. An explicit **Join Path** target the caller cannot read is the unknown-object code, and an open-ended path stays inside the start Source's graph.
 
-Operations Job and schedule lists include a Source-bound row when the caller holds `jobs:run` on that row's Source. A row with no Source stamp keeps the Role rule. The stamp is opaque, is not a Source foreign key, and is distinct from `owner_ref`. Get, logs, and cancel of a stamped Job are `404` `JOB_NOT_FOUND` when the stamp is outside the caller's `jobs:run` set, including when the caller has a level that does not include `jobs:run`. `GET` of a stamped schedule the caller cannot `jobs:run` is that schedule's not-found code, including when a level is held without that key. Update, delete, and run-now when the caller has a level and lacks `jobs:run` are `403` `AUTH_FORBIDDEN`.
+The global Job and schedule lists in Monitoring & jobs include a Source-bound row when the caller holds `jobs:run` on that row's Source. A row with no Source stamp keeps the Role rule. The stamp is opaque, is not a Source foreign key, and is distinct from `owner_ref`. Get, logs, and cancel of a stamped Job are `404` `JOB_NOT_FOUND` when the stamp is outside the caller's `jobs:run` set, including when the caller has a level that does not include `jobs:run`. `GET` of a stamped schedule the caller cannot `jobs:run` is that schedule's not-found code, including when a level is held without that key. Update, delete, and run-now when the caller has a level and lacks `jobs:run` are `403` `AUTH_FORBIDDEN`.
 
 **Type Mapping** stays global: `metadata:read` and `metadata:write` on the Role, with no Source check. The audit list is not filtered by Source. Source capture configuration does not add a Source Mirror list (§4.1.1). MCP `search_sources` returns Sources where the caller holds `sources:read` and does not add identity rows for `sources:access_manage`. New data/mirror permissions are not automatically granted to existing custom Roles or `operator`.
 
@@ -253,17 +253,16 @@ The membership migration inserts one every-Source `maintainer` membership for ea
 
 HTTP shapes and codes: `docs/api-contracts-sources.md`, `docs/api-contracts-metadata.md`, `docs/api-contracts-metadata-mcp.md`, `docs/api-contracts-jobs.md`, `docs/api-contracts-schedules.md`.
 
-## 7. Console Modules (`metadata` Group)
+## 7. Console Modules in Data Access
 
-Group id: `metadata`.
+The Data access workspace (`data-access`) in Data products (`data-products`) presents these modules in order. The first visible module supplies the workspace's landing route.
 
-Initial modules (ids stable):
-
-| Module id | Purpose | list permission |
-| --- | --- | --- |
-| `sources` | Source registration, reachability, members, and **Structure Diff** on the record | `sources:read` |
-| `catalog` | Browse Catalog Objects / columns; object detail at `/console/catalog/:id` (`show` → `metadata:read`) for full semantics, structure facts, Catalog Sample, joins, and DDL | `metadata:read` |
-| `type-mappings` | Global **Type Mapping** list; PATCH non-seed target only (no create/delete) → `metadata:write` | `metadata:read` |
+| Module id | List route | Purpose | List permission |
+| --- | --- | --- | --- |
+| `sources` | `/console/sources` | Source registration, reachability, members, and **Structure Diff** on the record | `sources:read` or `sources:access_manage` |
+| `catalog` | `/console/catalog` | Browse Catalog Objects and columns; open object detail at `/console/catalog/:id` | `metadata:read` |
+| `mirrors` | `/console/mirrors` | Inspect **Source Mirror** state and evidence (`docs/business-source-mirrors.md`) | `mirror:read` |
+| `type-mappings` | `/console/type-mappings` | Global **Type Mapping** list; PATCH non-seed target only (no create/delete) with `metadata:write` | `metadata:read` |
 
 The catalog object detail page is the Console semantics maintenance surface: it exposes the admitted object/column semantics model (§10), structure facts (PK/FK/indexes/comments), **Catalog Sample** when the actor has `catalog:sample` on that Source, and join graph / path exploration. List remains the Source-scoped browse entry; deep links use the `show` route so readers with `metadata:read` on that Source can open detail without needing `metadata:write`.
 
@@ -271,13 +270,13 @@ Source routes are create `/console/sources/new`, show `/console/sources/:id`, an
 
 The Source form groups the engine-specific endpoint, catalog scope, authentication and supported advanced settings. An editor can test the saved connection directly. Editing the connection explicitly loads its full access document. A change to Source details or capture configuration sends only the changed fields. Testing an edited connection checks the draft independently of saving. The separate capture credential and snapshot window follow the rules in section 4.1.1.
 
-**Structure Diff** is not a new sidebar module. Classification is read on **Structure Diff**, not on Job list/detail chrome.
+Both **Structure Diff** paths are `sources.show` aliases, not separate modules. Classification is read on **Structure Diff**, not on Job list/detail chrome.
 
-Sources keep a **related schedules** workbench at `/console/sources/:id/schedules` (toolbar create plus the same row actions as Operations `schedules`; `jobs:run` on that Source; not a sidebar module and not `sources.show`). Global Job observe and domain **Scheduled Task** lists live under **Operations** (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`), not this group.
+The Source link to related schedules opens `/console/sources/:id/schedules`. This is `schedules.show` in Monitoring & jobs (`operations`), not `sources.show`. It requires `jobs:run` on that Source and adds toolbar create to the row actions available on the global **Scheduled Task** list. The same workspace contains the global **Job** list (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`).
 
-The Source record has a Members tab. `sources:access_manage` can edit it. A `maintainer` on that Source sees it read-only. The level control is `viewer`, `steward`, or `maintainer` and is not a Role selector. The Source list page header has an every-Source membership action for `sources:access_manage`. The User record shows that User's effective Source access read-only (`users:read`). Navigation still requires `sources:read`. The page gate admits `sources:access_manage` on the list and on show, including the structure-diff aliases. Create, edit, and delete stay `sources:write`. An identity row stays in display mode so an edit does not submit an empty access document. An empty Source list with no active search or engine filter states that a fresh site leaves Sources to `super_admin` until an administrator assigns a membership or someone registers a Source.
+The Source record has a Members tab. `sources:access_manage` can edit it. A `maintainer` on that Source sees it read-only. The level control is `viewer`, `steward`, or `maintainer` and is not a Role selector. The Source list page header has an every-Source membership action for `sources:access_manage`. The User record shows that User's effective Source access read-only (`users:read`). The same alternatives that admit the Source list also admit show and its structure-diff aliases. Create, edit, and delete stay `sources:write`. An identity row stays in display mode so an edit does not submit an empty access document. An empty Source list with no active search or engine filter states that a fresh site leaves Sources to `super_admin` until an administrator assigns a membership or someone registers a Source.
 
-User PAT management is **not** in this group; see `docs/business-user-tokens.md` and **Account Center** (`docs/business-account.md`) — module `tokens` is identity-only and not a sidebar entry.
+**Account Center** embeds User PAT management through the identity-only module `tokens` (`docs/business-user-tokens.md`, `docs/business-account.md`). The global MCP utility is independent of Data access and Account Center.
 
 ## 8. Access Blob Storage
 
@@ -581,12 +580,12 @@ Console, MCP, Catalog Sample, and a Data Channel live Source query use this guar
 
 ## 12. MCP
 
-- MCP tools are a first-class product surface backed by the same domain services and Permissions as HTTP APIs. They use the PAT User's **Source Access** (§6.1). `search_sources` lists Sources where that User holds `sources:read` and does not add identity rows for `sources:access_manage`. A locator on a Source the caller cannot open uses the same not-found code as an unknown locator.
+- MCP tools use the same domain services and Permissions as HTTP APIs. They apply the authenticated User's **Source Access** (§6.1). `search_sources` lists Sources where that User holds `sources:read` and does not add identity rows for `sources:access_manage`. A locator on a Source the caller cannot open uses the same not-found code as an unknown locator.
 - Metadata MCP is the agent **inquiry and living-registry** face (catalog, admitted semantics, joins, controlled query). Server `instructions` and scene `prompts` are product surface. It is not a system-operations face: Job and Scheduled Task observe/mutate stay Console / HTTP.
 - `get_object` is the aggregate read (columns + DDL + object semantics). Cheaper projections `get_object_semantics`, `get_object_columns`, and `get_object_ddl` are admitted. HTTP object detail stays one page.
 - Last-write-wins on semantics. Each applied object or column semantics write appends **Semantics Change** (old/new values) visible on the Catalog Object. Agents cannot clear via MCP; HTTP present-null still clears and still appends.
-- The product port is Console-origin `/mcp` (independent MCP process). HTTP MCP authenticates a **User PAT** in the `Authorization` header only. Session is not an MCP caller.
-- Agent `tools/list` and `GET /mcp/catalog` return the same Permission-cropped catalog. The Console surface for MCP is module `mcp` (`/console/mcp`), not Account Center.
+- Metadata MCP serves `POST /mcp/metadata` on the Console origin through an independent process. `Authorization: Bearer` accepts a **User PAT** or a **Delegated Access Token** bound to `{origin}/mcp/metadata` (`docs/business-oauth-delegation.md`). The root `/mcp` is not served.
+- Agent `tools/list` and `GET /mcp/metadata/catalog` use the same catalog, filtered by Permission. Delegated scopes can narrow the tool list. The global MCP utility (`mcp`, `/console/mcp`) links to the Metadata endpoint page at `/console/mcp/metadata`.
 - Contract detail: `docs/api-contracts-metadata-mcp.md`. Topology: `docs/architecture.md`, `docs/env.md`.
 
 ## 13. Management Audit
@@ -609,8 +608,8 @@ Full platform audit of every login/Settings/Users path is out of scope for this 
 
 ## 14. Success Criteria (Phase)
 
-1. An authorized User can register database Sources (with embedded reachability) for PostgreSQL, MSSQL, and Oracle under Console group `metadata`; registration seeds structure and join-detection **Scheduled Task**s; they can create additional Source-targeted **Scheduled Task**s and run-now **Jobs**, and browse Catalog Objects under each Source.
-2. MCP clients using a User PAT can exercise slice-appropriate tools; mutating calls are attributable to that User in audit.
+1. An authorized User can register database Sources (with embedded reachability) for PostgreSQL, MSSQL, and Oracle in the Data access workspace; registration seeds structure and join-detection **Scheduled Task**s; they can create additional Source-targeted **Scheduled Task**s and run-now **Jobs**, and browse Catalog Objects under each Source.
+2. MCP clients using a User PAT or a Metadata MCP Delegated Access Token can invoke permitted tools; mutating calls are attributable to that User in audit.
 3. Source access blobs are never stored or logged in plaintext; long-running Jobs do not block the API process.
 4. Roles can grant read-only metadata access without granting Source write, query, or PAT management.
 5. Documentation under `docs/` matches behavior; refraq is the sole authoritative registry (no `dbmeta` dual-read).

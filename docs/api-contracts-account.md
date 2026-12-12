@@ -6,7 +6,9 @@ Self-service endpoints for the current authenticated **User** (Account Center). 
 
 Business rules: `docs/business-account.md`.
 
-Related: `docs/api-contracts-auth.md` (Current User Summary), `docs/api-contracts-tokens.md` (PAT section in the UI). Account Center links to Console Module `mcp` (`/console/mcp`) and does not call `GET /mcp/catalog` or `GET /mcp/entity/catalog`.
+The Console account menu opens `/console/account` (`account.show`, `console:access`). The identity-only modules `account` and `tokens` do not appear in Console Navigation. Account Center links to the global MCP utility (`mcp`, `/console/mcp`) and does not call `GET /mcp/metadata/catalog` or `GET /mcp/entity/catalog`.
+
+Related: `docs/api-contracts-auth.md` (Current User Summary), `docs/api-contracts-tokens.md` (PAT section in the UI).
 
 ## 2. Transport
 

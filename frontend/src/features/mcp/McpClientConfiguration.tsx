@@ -10,13 +10,13 @@ import { FormSection } from "@/components/form/FormSection";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import {
-  ENTITY_MCP_PUBLIC_PATH,
   mcpCatalogPath,
   mcpClientConfig,
   type McpCatalog,
   type McpCatalogTool,
 } from "@/features/mcp/mcp-api";
 import { apiClient } from "@/lib/api";
+import { ENTITY_MCP_PUBLIC_PATH } from "@/lib/mcp-paths";
 import { copyText } from "@/lib/copy-text";
 
 export function McpClientConfiguration({ publicPath }: { publicPath: string }) {

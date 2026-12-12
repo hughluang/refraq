@@ -34,7 +34,7 @@ import { patchAccountProfile } from "@/features/account/api";
 const PROFILE_FORM_ID = "account-profile-form";
 import { PasswordSection } from "@/features/account/PasswordSection";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
-import { TokenList } from "@/features/tokens/TokenList";
+import { TokenList } from "@/features/account/tokens/TokenList";
 import { FOLLOW_BROWSER_TIMEZONE } from "@/providers/display-timezone-catalog";
 import { loadTimeZones, type TimeZoneItem } from "@/providers/time-zones";
 import {

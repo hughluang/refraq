@@ -6,7 +6,7 @@ import {
   userGroupRecordAdapter,
   userRecordAdapter,
 } from "@/components/form/recordPickerAdapters";
-import { listChannels } from "@/features/channels/api";
+import { listChannels } from "@/features/channels/definitions/api";
 import { fetchDomainTree } from "@/features/domains/api";
 import { flattenDomainTree } from "@/features/domains/types";
 import { listTags } from "@/features/tags/api";

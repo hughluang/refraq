@@ -8,6 +8,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { mcpCatalogPath } from "@/features/mcp/mcp-api";
+import { requestToolsCall, requestToolsList } from "@/features/mcp/mcp-tools-list";
 import en from "@/locales/en-US/common.json";
 import {
   resetSessionStoreForTests,
@@ -48,7 +50,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -175,7 +177,7 @@ function metadataTools(id: unknown) {
 }
 
 async function renderMetadata() {
-  const { default: Layout } = await import("@/app/console/mcp/layout");
+  const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
   const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
   return render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 }
@@ -278,6 +280,13 @@ describe("MCP live tools/list discovery", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not resolve a catalog or send tools requests for the retired root", async () => {
+    expect(() => mcpCatalogPath("/mcp")).toThrow("Unknown MCP endpoint");
+    await requestToolsList("/mcp", "unused");
+    await requestToolsCall("/mcp", "unused", "search_sources", {});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("lists the selected endpoint's tools only after the user asks", async () => {
     await renderMetadata();
 
@@ -296,15 +305,15 @@ describe("MCP live tools/list discovery", () => {
     expect(toolsListCalls()).toHaveLength(0);
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(await screen.findByText("Catalog copy of run sql.")).toBeTruthy();
-    expect(api).toHaveBeenCalledWith("/mcp/catalog");
+    expect(api).toHaveBeenCalledWith("/mcp/metadata/catalog");
 
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
 
-    const runSql = await screen.findByRole("listitem", { name: "/mcp run_sql" });
+    const runSql = await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" });
     expect(within(runSql).getByText("Run controlled SQL.")).toBeTruthy();
     expect(within(runSql).queryByText(/"statement"/)).toBeNull();
-    fireEvent.click(within(runSql).getByRole("button", { name: "Select /mcp run_sql" }));
-    const inspector = screen.getByRole("region", { name: "Arguments for /mcp run_sql" });
+    fireEvent.click(within(runSql).getByRole("button", { name: "Select /mcp/metadata run_sql" }));
+    const inspector = screen.getByRole("region", { name: "Arguments for /mcp/metadata run_sql" });
     expect(within(inspector).queryByText(/"statement"/)).toBeNull();
     fireEvent.click(within(inspector).getByText("Input schema"));
     expect(within(inspector).getByText(/"statement"/)).toBeTruthy();
@@ -312,12 +321,12 @@ describe("MCP live tools/list discovery", () => {
     expect(within(runSql).queryByText("Catalog copy of run sql.")).toBeNull();
     expect(within(runSql).queryByText("write")).toBeNull();
 
-    const writeTool = screen.getByRole("listitem", { name: "/mcp set_object_semantics" });
+    const writeTool = screen.getByRole("listitem", { name: "/mcp/metadata set_object_semantics" });
     expect(within(writeTool).getByText("Write object semantics.")).toBeTruthy();
     expect(within(writeTool).queryByText(/"object_id"/)).toBeNull();
     expect(within(writeTool).getByText("write")).toBeTruthy();
 
-    const unclassified = screen.getByRole("listitem", { name: "/mcp search_sources" });
+    const unclassified = screen.getByRole("listitem", { name: "/mcp/metadata search_sources" });
     expect(within(unclassified).getByText("Find sources.")).toBeTruthy();
     expect(within(unclassified).queryByText(/"keywords"/)).toBeNull();
     expect(within(unclassified).getByText("Execution class is not published.")).toBeTruthy();
@@ -328,7 +337,7 @@ describe("MCP live tools/list discovery", () => {
 
     const listed = toolsListCalls();
     expect(listed).toHaveLength(1);
-    expect(String(listed[0][0])).toBe(`${ORIGIN}/mcp`);
+    expect(String(listed[0][0])).toBe(`${ORIGIN}/mcp/metadata`);
     const init = listed[0][1] as RequestInit;
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("omit");
@@ -379,13 +388,13 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           await renderEntityDetail(),
         ),
@@ -394,7 +403,7 @@ describe("MCP live tools/list discovery", () => {
 
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
     expect(screen.getByText("Selected endpoint /mcp/entity")).toBeTruthy();
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(toolsListCalls()).toHaveLength(1);
 
@@ -403,7 +412,7 @@ describe("MCP live tools/list discovery", () => {
     expect(within(entitySql).getByText("Run entity SQL.")).toBeTruthy();
     expect(within(entitySql).queryByText(/"query"/)).toBeNull();
     expect(within(entitySql).getByText("read")).toBeTruthy();
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText(/"statement"/)).toBeNull();
 
     const entityCall = toolsListCalls().at(-1);
@@ -419,13 +428,13 @@ describe("MCP live tools/list discovery", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByText(/"statement"/)).toBeNull();
     expect(screen.queryByRole("listitem", { name: "/mcp/entity run_sql" })).toBeNull();
@@ -433,7 +442,7 @@ describe("MCP live tools/list discovery", () => {
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
 
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
     expect(screen.queryByRole("listitem", { name: "/mcp/entity run_sql" })).toBeNull();
   });
 
@@ -442,19 +451,19 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           await renderEntityDetail(),
         ),
       ),
     );
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByText(/"statement"/)).toBeNull();
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
@@ -464,20 +473,20 @@ describe("MCP live tools/list discovery", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByText(/"statement"/)).toBeNull();
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
 
     const listed = toolsListCalls().length;
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
     expect(toolsListCalls().length).toBe(listed + 1);
   });
 
@@ -486,33 +495,33 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     pathname.current = "/console/mcp";
     const { McpOverview } = await import("@/features/mcp/McpOverview");
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpOverview),
         ),
       ),
     );
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
 
     pathname.current = "/console/mcp/metadata";
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
-    expect(screen.getByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(screen.getByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
     expect(toolsListCalls()).toHaveLength(1);
   });
@@ -537,7 +546,7 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     holdNextList = true;
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
@@ -545,7 +554,7 @@ describe("MCP live tools/list discovery", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           await renderEntityDetail(),
         ),
@@ -556,18 +565,18 @@ describe("MCP live tools/list discovery", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
 
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     await act(async () => {
       release(jsonResponse(200, metadataTools(heldId)));
     });
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(PAT);
   });
@@ -631,9 +640,9 @@ describe("MCP live tools/list discovery", () => {
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
 
-    const runSql = await screen.findByRole("listitem", { name: "/mcp run_sql" });
+    const runSql = await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" });
     expect(within(runSql).getByText("Streamed SQL.")).toBeTruthy();
-    fireEvent.click(within(runSql).getByRole("button", { name: "Select /mcp run_sql" }));
+    fireEvent.click(within(runSql).getByRole("button", { name: "Select /mcp/metadata run_sql" }));
     fireEvent.click(screen.getByText("Input schema"));
     expect(screen.getByText(/"streamed"/)).toBeTruthy();
     expect(
@@ -765,13 +774,13 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           await renderEntityDetail(),
         ),
@@ -781,7 +790,7 @@ describe("MCP live tools/list discovery", () => {
     await expectDiscoveryFailure("This endpoint is unavailable.");
     expect(screen.getByText(/belongs to the signed-in user/)).toBeTruthy();
     expect(screen.queryByText("mcp_upstream_unavailable")).toBeNull();
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(
       screen.queryByText("This endpoint returned no tools. That is an empty catalog."),
     ).toBeNull();
@@ -791,13 +800,13 @@ describe("MCP live tools/list discovery", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement(McpMetadataDetail),
         ),
       ),
     );
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByText("This endpoint is unavailable.")).toBeNull();
     const methods = vi
@@ -860,7 +869,7 @@ describe("MCP live tools/list discovery", () => {
       message: { props: { onClick: () => void } };
     };
     notice.message.props.onClick();
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
     expect(toolsListCalls()).toHaveLength(2);
 
     notice.message.props.onClick();
@@ -1070,9 +1079,9 @@ describe("MCP live tools/list discovery", () => {
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
 
-    const bare = await screen.findByRole("listitem", { name: "/mcp bare_tool" });
+    const bare = await screen.findByRole("listitem", { name: "/mcp/metadata bare_tool" });
     expect(within(bare).getByText("No schema was published.")).toBeTruthy();
-    fireEvent.click(within(bare).getByRole("button", { name: "Select /mcp bare_tool" }));
+    fireEvent.click(within(bare).getByRole("button", { name: "Select /mcp/metadata bare_tool" }));
     fireEvent.click(screen.getByText("Input schema"));
     expect(screen.getByText("Input schema is not published.")).toBeTruthy();
     expect(within(bare).getByText("write")).toBeTruthy();
@@ -1098,21 +1107,21 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     holdNextList = true;
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
     fireEvent.change(screen.getByLabelText("Personal access token"), {
       target: { value: `${PAT}-edited` },
     });
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Discover tools" })).toBeNull();
 
     await act(async () => {
       release(jsonResponse(200, metadataTools(1)));
     });
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(`${PAT}-edited`);
   });
@@ -1122,18 +1131,18 @@ describe("MCP live tools/list discovery", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     act(() => {
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }));
     });
-    expect(screen.getByRole("listitem", { name: "/mcp run_sql" })).toBeTruthy();
+    expect(screen.getByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeTruthy();
 
     act(() => {
       window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
     });
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe("");
-    expect(screen.queryByRole("listitem", { name: "/mcp run_sql" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata run_sql" })).toBeNull();
     expect(screen.queryByText("Run controlled SQL.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Discover tools" })).toBeNull();
     expect(document.body.textContent).not.toContain(PAT);

@@ -129,7 +129,7 @@ def _seed_serving(
 
 def test_schema_returns_head_metadata_and_shared_limits(client: TestClient) -> None:
     _seed_serving()
-    response = client.post("/entities/material/schema", json={})
+    response = client.post("/data/v1/entities/material/schema", json={})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["entity"]["table_name"] == "material"
@@ -160,12 +160,12 @@ def test_schema_page_limit_changes_without_restart(client: TestClient) -> None:
     _seed_serving()
     for value in (1000, 50, 10000):
         set_parameter("entity_page_limit_max", value, actor_user_id=None)
-        response = client.post("/entities/material/schema", json={})
+        response = client.post("/data/v1/entities/material/schema", json={})
         assert response.status_code == 200, response.text
         assert response.json()["limits"]["page_limit_max"] == value
         assert response.json()["limits"]["page_limit_default"] == 50
     reset_parameter("entity_page_limit_max", actor_user_id=None)
-    assert client.post("/entities/material/schema", json={}).json()["limits"]["page_limit_max"] == 200
+    assert client.post("/data/v1/entities/material/schema", json={}).json()["limits"]["page_limit_max"] == 200
 
 
 @pytest.mark.parametrize("body", [{"limit": 1000}, {"limit": 1000, "after_row_id": None}])
@@ -186,7 +186,7 @@ def test_query_resolves_page_limit_once(client: TestClient, monkeypatch, body) -
     monkeypatch.setattr(service.data_sql, "query_offset", offset)
     monkeypatch.setattr(service.data_sql, "query_keyset", keyset)
 
-    response = client.post("/entities/material/query", json=body)
+    response = client.post("/data/v1/entities/material/query", json=body)
 
     assert response.status_code == 200, response.text
     assert response.json()["limit"] == 1000
@@ -206,7 +206,7 @@ def test_schema_resolves_page_limit_once(client: TestClient, monkeypatch) -> Non
     resolver = Mock(wraps=resolve_int)
     monkeypatch.setattr(service, "resolve_int", resolver)
 
-    response = client.post("/entities/material/schema", json={})
+    response = client.post("/data/v1/entities/material/schema", json={})
 
     assert response.status_code == 200, response.text
     assert response.json()["limits"]["page_limit_max"] == 1000
@@ -214,7 +214,7 @@ def test_schema_resolves_page_limit_once(client: TestClient, monkeypatch) -> Non
 
 
 def test_schema_unknown_table_name_is_404(client: TestClient) -> None:
-    response = client.post("/entities/missing_table/schema", json={})
+    response = client.post("/data/v1/entities/missing_table/schema", json={})
     assert response.status_code == 404
     assert response.json()["code"] == "ENTITY_NOT_FOUND"
 
@@ -227,16 +227,16 @@ def test_unknown_table_beats_bad_body_structure(client: TestClient) -> None:
     would otherwise be REQUEST_INVALID.
     """
     cases = [
-        ("/entities/missing_table/schema", {"extra": 1}),
-        ("/entities/missing_table/create", {"cursor": True}),
-        ("/entities/missing_table/create-many", {"items": []}),
-        ("/entities/missing_table/get", {"row_id": "bad", "extra": 1}),
-        ("/entities/missing_table/update", {"filters": []}),
-        ("/entities/missing_table/delete", {"row_id": 0}),
-        ("/entities/missing_table/query", {"cursor": "x"}),
-        ("/entities/missing_table/update-where", {"set": {}}),
-        ("/entities/missing_table/delete-where", {"extra": True}),
-        ("/entities/missing_table/upsert", {"key": "", "values": {}}),
+        ("/data/v1/entities/missing_table/schema", {"extra": 1}),
+        ("/data/v1/entities/missing_table/create", {"cursor": True}),
+        ("/data/v1/entities/missing_table/create-many", {"items": []}),
+        ("/data/v1/entities/missing_table/get", {"row_id": "bad", "extra": 1}),
+        ("/data/v1/entities/missing_table/update", {"filters": []}),
+        ("/data/v1/entities/missing_table/delete", {"row_id": 0}),
+        ("/data/v1/entities/missing_table/query", {"cursor": "x"}),
+        ("/data/v1/entities/missing_table/update-where", {"set": {}}),
+        ("/data/v1/entities/missing_table/delete-where", {"extra": True}),
+        ("/data/v1/entities/missing_table/upsert", {"key": "", "values": {}}),
     ]
     for path, body in cases:
         response = client.post(path, json=body)
@@ -246,19 +246,19 @@ def test_unknown_table_beats_bad_body_structure(client: TestClient) -> None:
 
 def test_schema_id_path_does_not_resolve(client: TestClient) -> None:
     entity = _seed_serving()
-    response = client.post(f"/entities/{entity.id}/schema", json={})
+    response = client.post(f"/data/v1/entities/{entity.id}/schema", json={})
     assert response.status_code == 404
     assert response.json()["code"] == "ENTITY_NOT_FOUND"
 
 
 def test_schema_non_post_is_405(client: TestClient) -> None:
     _seed_serving()
-    assert client.get("/entities/material/schema").status_code == 405
+    assert client.get("/data/v1/entities/material/schema").status_code == 405
 
 
 def test_schema_deprecated_and_not_serving(client: TestClient) -> None:
     _seed_serving(table_name="gone", deprecated=True)
-    deprecated = client.post("/entities/gone/schema", json={})
+    deprecated = client.post("/data/v1/entities/gone/schema", json={})
     assert deprecated.status_code == 422
     assert deprecated.json()["code"] == "ENTITY_DEPRECATED"
     assert deprecated.json()["detail"] == "A deprecated Business Entity is closed"
@@ -285,7 +285,7 @@ def test_schema_deprecated_and_not_serving(client: TestClient) -> None:
         updated_at=now,
     )
     get_entity_store().create_entity(entity, version)
-    missing = client.post("/entities/draft_only/schema", json={})
+    missing = client.post("/data/v1/entities/draft_only/schema", json={})
     assert missing.status_code == 404
     assert missing.json()["code"] == "ENTITY_NOT_FOUND"
 
@@ -299,9 +299,9 @@ def test_missing_reference_snapshot_is_not_serving(client: TestClient) -> None:
     )
     _seed_serving(table_name="legacy_ref", attributes=[ref])
     for path, body in (
-        ("/entities/legacy_ref/schema", {}),
-        ("/entities/legacy_ref/create", {"values": {"supplier_id": 1}}),
-        ("/entities/legacy_ref/query", {}),
+        ("/data/v1/entities/legacy_ref/schema", {}),
+        ("/data/v1/entities/legacy_ref/create", {"values": {"supplier_id": 1}}),
+        ("/data/v1/entities/legacy_ref/query", {}),
     ):
         response = client.post(path, json=body)
         assert response.status_code == 422, response.text
@@ -320,16 +320,16 @@ def test_blank_string_business_key_is_rejected(client: TestClient) -> None:
     _seed_serving(table_name="keyed", attributes=[key])
     for value in ("", "  "):
         created = client.post(
-            "/entities/keyed/create", json={"values": {"code": value}}
+            "/data/v1/entities/keyed/create", json={"values": {"code": value}}
         )
         assert created.status_code == 422, created.text
         assert created.json()["code"] == "ENTITY_ROW_INVALID"
         upserted = client.post(
-            "/entities/keyed/upsert", json={"values": {"code": value}}
+            "/data/v1/entities/keyed/upsert", json={"values": {"code": value}}
         )
         assert upserted.status_code == 422, upserted.text
         assert upserted.json()["code"] == "ENTITY_ROW_INVALID"
-    located = client.post("/entities/keyed/get", json={"business_key": ""})
+    located = client.post("/data/v1/entities/keyed/get", json={"business_key": ""})
     assert located.status_code == 422, located.text
     assert located.json()["code"] == "REQUEST_INVALID"
 
@@ -358,7 +358,7 @@ def test_blank_string_business_key_is_rejected(client: TestClient) -> None:
 
 def test_schema_publishing_sets_writable_false(client: TestClient) -> None:
     _seed_serving(publishing=True)
-    response = client.post("/entities/material/schema", json={})
+    response = client.post("/data/v1/entities/material/schema", json={})
     assert response.status_code == 200
     assert response.json()["entity"]["writable"] is False
 
@@ -366,7 +366,7 @@ def test_schema_publishing_sets_writable_false(client: TestClient) -> None:
 def test_action_verbs_503_in_memory_without_entity_url(client: TestClient) -> None:
     _seed_serving()
     created = client.post(
-        "/entities/material/create",
+        "/data/v1/entities/material/create",
         json={"values": {"sku": "A1", "active": True}},
     )
     assert created.status_code == 503
@@ -399,7 +399,7 @@ def test_data_permissions_not_implied_by_entity_read_write(
         ).status_code
         == 200
     )
-    denied = client.post("/entities/material/schema", json={})
+    denied = client.post("/data/v1/entities/material/schema", json={})
     assert denied.status_code == 403
     assert denied.json()["code"] == "AUTH_FORBIDDEN"
 
@@ -490,7 +490,7 @@ def test_schema_dictionary_codes_writable_intersection(client: TestClient) -> No
     )
     get_entity_store().create_entity(entity, version)
     prepare_legacy_entity(entity.id)
-    response = client.post("/entities/ticket/schema", json={})
+    response = client.post("/data/v1/entities/ticket/schema", json={})
     assert response.status_code == 200, response.text
     codes = {
         item["code"]: item["writable"]
@@ -558,7 +558,7 @@ def test_schema_names_business_key_and_reference_operators(client: TestClient) -
     }
     get_entity_store().save_version(version)
     prepare_legacy_entity(linked.id)
-    response = client.post("/entities/linked/schema", json={})
+    response = client.post("/data/v1/entities/linked/schema", json={})
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["business_key"] == "sku"
@@ -568,21 +568,21 @@ def test_schema_names_business_key_and_reference_operators(client: TestClient) -
     assert by_name["supplier_code"]["target"]["business_key"] == "code"
 
     both = client.post(
-        "/entities/linked/get",
+        "/data/v1/entities/linked/get",
         json={"row_id": 1, "business_key": "A"},
     )
     assert both.status_code == 422
     assert both.json()["code"] == "REQUEST_INVALID"
-    neither = client.post("/entities/linked/get", json={})
+    neither = client.post("/data/v1/entities/linked/get", json={})
     assert neither.status_code == 422
     changed = client.post(
-        "/entities/linked/update",
+        "/data/v1/entities/linked/update",
         json={"row_id": 1, "values": {"sku": "B"}},
     )
     assert changed.status_code == 422
     assert changed.json()["code"] == "ENTITY_ROW_INVALID"
     default_key = client.post(
-        "/entities/linked/upsert",
+        "/data/v1/entities/linked/upsert",
         json={"values": {"qty": 1}},
     )
     assert default_key.status_code == 422
@@ -647,7 +647,7 @@ def test_schema_reference_business_key_comes_from_snapshot(
     }
     get_entity_store().save_version(version)
     prepare_legacy_entity(linked.id)
-    response = client.post("/entities/frozen_link/schema", json={})
+    response = client.post("/data/v1/entities/frozen_link/schema", json={})
     assert response.status_code == 200, response.text
     by_name = {item["name"]: item for item in response.json()["attributes"]}
     assert by_name["supplier_code"]["target"]["business_key"] == "legacy_code"
@@ -750,7 +750,7 @@ def test_schema_hides_reference_target_without_a_read_grant(
             "/auth/login", json={"account": account, "password": "secret"}
         )
         assert login.status_code == 200, login.text
-        response = client.post("/entities/hidden_link/schema", json={})
+        response = client.post("/data/v1/entities/hidden_link/schema", json={})
         assert response.status_code == 200, response.text
         by_name = {item["name"]: item for item in response.json()["attributes"]}
         assert "target" in by_name["supplier_code"]
@@ -805,7 +805,7 @@ def test_schema_names_a_self_reference(client: TestClient) -> None:
     }
     get_entity_store().save_version(stored)
     prepare_legacy_entity(entity.id)
-    response = client.post("/entities/self_link/schema", json={})
+    response = client.post("/data/v1/entities/self_link/schema", json={})
     assert response.status_code == 200, response.text
     by_name = {item["name"]: item for item in response.json()["attributes"]}
     assert by_name["parent_sku"]["target"] == {
@@ -908,5 +908,5 @@ def test_reference_encoding_and_filters_follow_snapshot_type() -> None:
 
 def test_unauthenticated_schema_is_401() -> None:
     with TestClient(app) as anon:
-        response = anon.post("/entities/material/schema", json={})
+        response = anon.post("/data/v1/entities/material/schema", json={})
         assert response.status_code == 401

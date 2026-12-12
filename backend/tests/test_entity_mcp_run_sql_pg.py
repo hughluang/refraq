@@ -292,7 +292,7 @@ def _serve(urls: Any):
         seeded = [("E-HIGH", 20, "east"), ("E-LOW", 1, "east"), ("W-HIGH", 30, "west")]
         for sku, qty, region in seeded:
             created = client.post(
-                f"/entities/{orders}/create",
+                f"/data/v1/entities/{orders}/create",
                 json={
                     "values": {
                         "sku": sku,
@@ -309,7 +309,7 @@ def _serve(urls: Any):
             ("L3", "E-LOW", 1),
         ):
             created = client.post(
-                f"/entities/{lines}/create",
+                f"/data/v1/entities/{lines}/create",
                 json={
                     "values": {
                         "line_no": line_no,

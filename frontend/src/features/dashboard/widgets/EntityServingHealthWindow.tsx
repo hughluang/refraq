@@ -3,8 +3,9 @@
 import { useTranslate } from "@refinedev/core";
 
 import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
+import { entityMonitoringRoutes } from "@/features/console/monitoringRoutes";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
-import { fetchFleetMonitoring } from "@/features/entity-monitoring/api";
+import { fetchFleetMonitoring } from "@/features/entities/monitoring/api";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 
@@ -35,7 +36,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
       return {
         id: row.entity_id,
         label: row.name,
-        href: `/console/entity-monitoring/${row.entity_id}`,
+        href: entityMonitoringRoutes.show(row.entity_id),
         tone:
           row.overall_status === "unhealthy"
             ? ("danger" as const)
@@ -51,7 +52,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
       state={frameState(query)}
       badge={badge}
       loadingKind="stat"
-      moduleHref="/console/entity-monitoring"
+      moduleHref={entityMonitoringRoutes.list}
       onRetry={() => void query.refetch()}
     >
       {data ? (
@@ -85,7 +86,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
           <SignalList
             dividedTop
             maxRows={maxSignalRowsForHeight(item.h, true)}
-            footerHref="/console/entity-monitoring"
+            footerHref={entityMonitoringRoutes.list}
             footerLabel={t("dashboard.edit.openModule")}
             items={issueItems}
           />

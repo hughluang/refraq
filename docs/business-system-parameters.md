@@ -112,7 +112,7 @@ The mechanism stores keys and values and never names an occupancy window, a Beat
 | `constraint` | Typed authoring (`IntConstraint` or `StringEnumConstraint`) rendered onto the wire as a JSON Schema fragment under a closed profile (`type`, `minimum`, `maximum`, `enum`, `pattern`, `maxLength`). Integer bounds are optional. A string enum lists the allowed values; the mechanism does not know what the values mean. `title` / `description` are unused; naming and copy stay the i18n keys. Unlike Connector Specs (a literal document handed to an engine), parameter constraints are a closed profile, so construction itself forbids `if` / `$ref` / nesting |
 | `seed` | Product default; installed by occupy. Null means not configured |
 | `owner` | Declaring package; code-side metadata, freely refactored |
-| `group` | Console grouping; code-side metadata |
+| `group` | Parameter group within the Platform Settings panel; code-side metadata |
 | `operator_action_required` | Whether applying needs an action outside Platform Settings |
 | `apply_note_key` | i18n key describing exactly when the change takes effect |
 | Label / help i18n keys | Console copy; never hard-coded English in the panel |
@@ -127,7 +127,7 @@ The mechanism stores keys and values and never names an occupancy window, a Beat
 | `admin_session_ttl_hours` | `admin` | 12 | 1–168 | No | New **Session**s only; existing sessions keep the absolute deadline copied at creation. Requests do not extend it |
 | `admin_session_idle_minutes` | `admin` | 30 | 5–120 | No | New **Session**s only; existing sessions keep the idle window copied at creation. Authenticated requests renew this clock up to the absolute deadline |
 | `sso_pending_ttl_days` | `admin` | 7 | 1–30 | No | Only new pending federated identities; existing `expires_at` values do not change |
-| `query_timeout_sec` | `metadata` | 30 | 5–3600 | No | Next Controlled Query, Catalog Sample, and Metadata MCP `run_sql`. An in-flight peek keeps the value it started with. Console `/mcp` stream wait is the constraint maximum plus a 5s margin, not a second policy. Entity MCP `run_sql` uses `entity_query_timeout_sec` |
+| `query_timeout_sec` | `metadata` | 30 | 5–3600 | No | Next Controlled Query, Catalog Sample, and Metadata MCP `run_sql`. An in-flight peek keeps the value it started with. Console `/mcp/metadata` stream wait is the constraint maximum plus a 5s margin, not a second policy. Entity MCP `run_sql` uses `entity_query_timeout_sec` |
 | `query_max_rows` | `metadata` | 1000 | 100–10000 | No | Next Controlled Query / Metadata MCP `run_sql` `max_rows` and Catalog Sample `offset + limit`. Request default 100 and Sample page size stay product constants. Entity MCP `run_sql` uses `entity_query_max_rows` |
 | `max_profile_combinations` | `entity` | 64 | 1–1024 | No | Group `entity_access`. Per Business Entity cap on multi-profile **Profile View** combinations. Raising it lets a later regeneration create views that were refused; lowering it never drops existing views, and new combinations above the cap stay refused (`docs/business-entity-access.md` §11.2) |
 | `access_log_retention_days` | `entity` | 90 | 7–3650 | No | Group `entity_access`. Entity Access Log records older than the value are deleted by the retention pass (`docs/business-entity-access.md` §16) |
@@ -185,7 +185,7 @@ Admission was reopened to let more in, so the original six were re-tested rather
 
 ## 7. Catalog Lifecycle
 
-- **Keys are stable identifiers and stay flat.** Owner and group are spec fields, so a parameter can move package or Console group with no data migration. Encoding the owner into the key trades a rename migration for cosmetic grouping.
+- **Keys are stable identifiers and stay flat.** Owner and group are spec fields, so a parameter can move between packages or parameter groups with no data migration. Encoding the owner into the key trades a rename migration for cosmetic grouping.
 - **Adding a key needs no Alembic migration** — declare the spec, add one row to §5, add locale copy. Occupy installs the row at next start.
 - **Changing a seed is not retroactive.** Occupy only fills a missing row, so existing sites keep the old value and new installs get the new one. Retroactive change requires an explicit, documented migration.
 - **Deprecating**: mark the spec deprecated, stop reading it, then delete the row in a later release.
@@ -193,10 +193,10 @@ Admission was reopened to let more in, so the original six were re-tested rather
 
 ## 8. Console
 
-- One route, `/console/settings`, one panel rendered from the catalog payload. No second-level Settings navigation and no per-key page.
+- Platform Settings (`settings`) in Platform management (`platform`) renders one panel at `/console/settings` from the catalog payload. `/console/settings/notification-channel` is a `settings.list` alias, not another module. Parameter groups do not create navigation links or per-key pages.
 - Each parameter shows its value control bounded by the declared range, its `source`, who changed it and when, its apply note, and a per-key reset. When a registered key sets `operator_action_required`, the panel distinguishes it; none of the current keys do.
 - Permissions stay `settings:read` and `settings:write`.
-- Platform Settings presents System Parameters only. Reference data with its own lifecycle (**Type Mapping**) stays in its own module and does not migrate onto this page.
+- Platform Settings presents System Parameters only. **Type Mapping** has its own lifecycle and stays in Data access (`type-mappings`).
 
 ## 9. Growth Triggers
 

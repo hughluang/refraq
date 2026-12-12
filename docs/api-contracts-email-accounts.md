@@ -9,7 +9,7 @@ It does not define Data Channel graphs, node execution, or run records (`docs/ap
 Related boundaries:
 
 - Business rules: `docs/business-data-channel.md`.
-- Console module: `docs/api-contracts-console.md`.
+- Console module: `email-accounts` (`/console/email-accounts`) in Integration resources (`integrations`), `docs/api-contracts-console.md`.
 - Errors and request IDs: `docs/conventions-errors.md`.
 - Lists: `docs/conventions-pagination.md`.
 - Instants: `docs/conventions-time.md`.

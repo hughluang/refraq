@@ -5,7 +5,7 @@ import i18nConfig from "../i18n.config";
 import { browserFacingHostFromEnv } from "./lib/browser-facing-host";
 import { browserFacingProtoFromEnv } from "./lib/browser-facing-proto";
 import { isConsoleBlockedApiPath } from "./lib/console-api-gate";
-import { isMcpPassthroughPath } from "./lib/mcp-proxy";
+import { isMcpPublicPath } from "./lib/mcp-paths";
 import { isProtectedPath } from "./lib/route-scope";
 
 const PUBLIC_PATHS = new Set(["/login", "/403"]);
@@ -58,7 +58,7 @@ export function proxy(request: NextRequest): NextResponse {
     return apiRewriteWithTrustedProto(request);
   }
 
-  if (isMcpPassthroughPath(request.nextUrl.pathname)) {
+  if (isMcpPublicPath(request.nextUrl.pathname)) {
     return NextResponse.next();
   }
 

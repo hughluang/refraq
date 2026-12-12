@@ -16,7 +16,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useAccountLocale } from "@/components/accountLocale";
 import { moduleIcon } from "@/components/icons";
 import { commandPaletteShortcut } from "@/components/layout/paletteControl";
-import { useConsoleNavData } from "@/components/layout/consoleNavData";
 import {
   createRoute,
   PALETTE_RECORD_MODULES,
@@ -27,6 +26,7 @@ import {
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
 import { useModuleIdentityStore } from "@/features/console/module-identity";
 import type { ModuleIdentity } from "@/features/console/module-identity/types";
+import type { NavigationResponse } from "@/features/console/navigation/types";
 import { RECENTS_PALETTE_LIMIT, readRecents, subscribeRecents } from "@/lib/recents";
 import { useSessionStore } from "@/providers/session-store";
 
@@ -156,10 +156,15 @@ function matches(query: string, ...parts: string[]): boolean {
   return parts.some((part) => part.toLowerCase().includes(needle));
 }
 
-export function CommandPalette() {
+export function CommandPalette({
+  navigation,
+  toggleNavigation,
+}: {
+  navigation: NavigationResponse;
+  toggleNavigation: () => void;
+}) {
   const t = useTranslate();
   const { push } = useConsoleNavigation();
-  const { groups, toggleNavigation } = useConsoleNavData();
   const identities = useModuleIdentityStore((state) => state.modules);
   const userId = useSessionStore((state) => state.user?.id);
   const recents = usePaletteRecents(userId);
@@ -228,7 +233,9 @@ export function CommandPalette() {
     };
   }, [query, recordKey, identities, recordModules]);
 
-  const goTo = groups.flatMap((group) => group.modules);
+  const goTo = navigation.sections.flatMap((section) =>
+    section.workspaces.flatMap((workspace) => workspace.modules),
+  ).concat(navigation.utilities);
   const visibleRecents = recents.filter((item) =>
     matches(query, item.title, moduleLabel(item.moduleId)),
   );

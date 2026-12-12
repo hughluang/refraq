@@ -80,8 +80,8 @@ Rules:
 
 ## 4. Console
 
-- Module id `schedules` lives in the **Operations** nav group (`operations`), list permission `jobs:run`: platform-wide domain schedules, including the site `catalog_embed` and `entity_embed` schedules and Data Channel `channel_run` rows; edit cadence / enabled; delete when `deletable`; run-now; related Jobs. The list displays enabled and does not change it; create and edit forms change `enabled` for editable rows. `channel_run` rows are read-only (no edit, delete, or run-now); their cadence is edited on the Scheduled node and applied by publish, and enabled follows channel activation. No hidden rows. No global create.
-- Source “related schedules” is a **Source-scoped workbench** at `/console/sources/:id/schedules` (not a sidebar module, not registered as `sources.show`): toolbar create plus the same row actions (edit, delete, run-now, related Jobs). The Enabled column displays the value; create and edit change it. `jobs:run` gates the surface.
+- In Monitoring & jobs (`operations`), the Schedules module (`schedules`, `/console/schedules`) follows the two monitoring modules and precedes Jobs. Its list requires `jobs:run` and covers platform-wide domain schedules, including the site `catalog_embed` and `entity_embed` schedules and Data Channel `channel_run` rows; edit cadence / enabled; delete when `deletable`; run-now; related Jobs. The list displays enabled and does not change it; create and edit forms change `enabled` for editable rows. `channel_run` rows are read-only (no edit, delete, or run-now); their cadence is edited on the Scheduled node and applied by publish, and enabled follows channel activation. No hidden rows. No global create.
+- The Source-specific schedule page at `/console/sources/:id/schedules` is `schedules.show`, not `sources.show`. It offers toolbar create plus the same row actions (edit, delete, run-now, related Jobs). The Enabled column displays the value; create and edit change it. The caller needs `jobs:run` on that Source.
 - Console delete asks for confirmation; HTTP `DELETE` remains immediate.
 - Screen copy uses **schedule**. Do not label `last_run_at` as "Last run"; the list shows a Recent runs strip of the latest related Jobs. Disabled rows show paused, not "unknown next".
 - Create/edit may set optional **Running Time Limit**. Empty = no control. No new schedule-list column in this slice.
@@ -89,7 +89,7 @@ Rules:
 
 ## 5. Non-Goals
 
-- Treating Scheduled Task as a Metadata domain entity or mounting the Schedules module under the `metadata` nav group
+- Treating Scheduled Task as a Metadata domain entity or placing the Schedules module in Data access
 - A separate schedule product or new engine
 - Global `POST /schedules` create
 - Operator-supplied Celery `task_name` or product-writable `owner_ref`
@@ -99,6 +99,6 @@ Rules:
 - A `schedules:*` permission key
 - Console display or pause of hidden schedules
 - Using **Kind execution lock** as the Job–schedule relationship
-- Cron preview N / scheduler health in Operations (deferred)
+- Cron preview N / scheduler health in Monitoring & jobs (deferred)
 - Interpreting Source / Metadata inside the scheduler
 - Treating Source delete as schedule ORM cascade or kwargs `source_id` scan (use **owner_ref** withdraw)

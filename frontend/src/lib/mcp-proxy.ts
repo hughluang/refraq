@@ -2,6 +2,7 @@
 
 import { browserFacingHostFromEnv } from "./browser-facing-host";
 import { browserFacingProtoFromEnv } from "./browser-facing-proto";
+import { ENTITY_MCP_PUBLIC_PATH, METADATA_MCP_PUBLIC_PATH } from "./mcp-paths";
 
 const TIMEOUT_MARGIN_SEC = 5;
 
@@ -15,20 +16,16 @@ type McpUpstreamSpec = {
 const METADATA_UPSTREAM: McpUpstreamSpec = {
   envName: "REFRAQ_MCP_UPSTREAM",
   defaultOrigin: "http://127.0.0.1:8001",
-  path: "/mcp",
+  path: METADATA_MCP_PUBLIC_PATH,
   queryTimeoutSec: 3600,
 };
 
 const ENTITY_UPSTREAM: McpUpstreamSpec = {
   envName: "REFRAQ_ENTITY_MCP_UPSTREAM",
   defaultOrigin: "http://127.0.0.1:8002",
-  path: "/mcp/entity",
+  path: ENTITY_MCP_PUBLIC_PATH,
   queryTimeoutSec: 300,
 };
-
-export function isMcpPassthroughPath(pathname: string): boolean {
-  return pathname === "/mcp" || pathname.startsWith("/mcp/");
-}
 
 function upstreamOrigin(
   spec: McpUpstreamSpec,

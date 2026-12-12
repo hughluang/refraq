@@ -24,7 +24,7 @@ Transport, authentication, Problem Details, and `X-Request-ID` follow `docs/api-
 
 ### 2.2 Addressing
 
-Management paths address the Entity by opaque `id` under `/entities/{id}/access`. `access` is a definition subresource and belongs to the definition reserved set that is disjoint from the Entity Data API verbs (`docs/api-contracts-entity-data.md` §3.2).
+Management paths address the Entity by opaque `id` under `/entities/{id}/access`. This is a definition subresource, not part of the Entity Data API under `/data/v1` (`docs/api-contracts-entity-data.md` §3.2).
 
 ### 2.3 Identifiers
 

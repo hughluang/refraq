@@ -182,7 +182,7 @@ def test_large_pages_follow_live_parameter_and_internal_read_limit(data_client) 
             f'INSERT INTO entity_data."{physical}" (sku, qty) '
             "SELECT 'SKU-' || i, i FROM generate_series(1, 650) AS i"
         ))
-    url = f"/entities/{stem}/query"
+    url = f"/data/v1/entities/{stem}/query"
     assert client.post(url, json={"limit": 201}).status_code == 422
     set_parameter("entity_page_limit_max", 1000, actor_user_id=None)
     for limit in (201, 1000):
@@ -233,16 +233,16 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     client, stem, _physical, entity_id = data_client
 
     # id path must not resolve on the data plane
-    bad = client.post(f"/entities/{entity_id}/create", json={"values": {"sku": "X"}})
+    bad = client.post(f"/data/v1/entities/{entity_id}/create", json={"values": {"sku": "X"}})
     assert bad.status_code == 404
     assert bad.json()["code"] == "ENTITY_NOT_FOUND"
 
-    schema = client.post(f"/entities/{stem}/schema", json={})
+    schema = client.post(f"/data/v1/entities/{stem}/schema", json={})
     assert schema.status_code == 200
     attr_names = {item["name"] for item in schema.json()["attributes"]}
 
     created = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "A1", "qty": 3, "flag": True, "note": "n1"}},
     )
     assert created.status_code == 201, created.text
@@ -251,30 +251,30 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     assert row["sku"] == "A1"
     row_id = row["row_id"]
 
-    got = client.post(f"/entities/{stem}/get", json={"row_id": row_id})
+    got = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": row_id})
     assert got.status_code == 200
     assert got.json()["row"]["sku"] == "A1"
 
-    missing = client.post(f"/entities/{stem}/get", json={"row_id": 999999})
+    missing = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": 999999})
     assert missing.status_code == 404
     assert missing.json()["code"] == "ENTITY_ROW_NOT_FOUND"
 
     updated = client.post(
-        f"/entities/{stem}/update",
+        f"/data/v1/entities/{stem}/update",
         json={"row_id": row_id, "values": {"qty": 9}},
     )
     assert updated.status_code == 200
     assert updated.json()["row"]["qty"] == 9
 
     conflict = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "A1", "flag": False}},
     )
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "ENTITY_ROW_CONFLICT"
 
     many = client.post(
-        f"/entities/{stem}/create-many",
+        f"/data/v1/entities/{stem}/create-many",
         json={
             "items": [
                 {"values": {"sku": "B1", "qty": 1, "flag": False}},
@@ -286,12 +286,12 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     rows = many.json()["rows"]
     assert [item["sku"] for item in rows] == ["B1", "B2"]
 
-    empty_many = client.post(f"/entities/{stem}/create-many", json={"items": []})
+    empty_many = client.post(f"/data/v1/entities/{stem}/create-many", json={"items": []})
     assert empty_many.status_code == 422
     assert empty_many.json()["code"] == "REQUEST_INVALID"
 
     dup_many = client.post(
-        f"/entities/{stem}/create-many",
+        f"/data/v1/entities/{stem}/create-many",
         json={
             "items": [
                 {"values": {"sku": "C1", "flag": True}},
@@ -302,7 +302,7 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     assert dup_many.status_code == 409
 
     offset = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={
             "filters": {"field": "sku", "op": "eq", "value": "A1"},
             "total_mode": "exact",
@@ -315,14 +315,14 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     assert "offset" in page
 
     no_total = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"include_total": False, "limit": 10},
     )
     assert no_total.status_code == 200
     assert no_total.json()["total"] is None
 
     keyset = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"after_row_id": None, "limit": 1},
     )
     assert keyset.status_code == 200
@@ -332,29 +332,29 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     assert len(kpage["items"]) == 1
 
     mixed = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"after_row_id": 1, "offset": 0},
     )
     assert mixed.status_code == 422
 
-    cursor = client.post(f"/entities/{stem}/query", json={"cursor": "x"})
+    cursor = client.post(f"/data/v1/entities/{stem}/query", json={"cursor": "x"})
     assert cursor.status_code == 422
 
     ne = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"filters": {"field": "sku", "op": "ne", "value": "A1"}},
     )
     assert ne.status_code == 200
     assert all(item["sku"] != "A1" for item in ne.json()["items"])
 
     contains = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"filters": {"field": "note", "op": "contains", "value": "n"}},
     )
     assert contains.status_code == 200
 
     updated_where = client.post(
-        f"/entities/{stem}/update-where",
+        f"/data/v1/entities/{stem}/update-where",
         json={
             "filters": {"field": "sku", "op": "eq", "value": "B1"},
             "set": {"qty": 42},
@@ -364,33 +364,33 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
     assert updated_where.json()["affected"] == 1
 
     empty_filter = client.post(
-        f"/entities/{stem}/delete-where",
+        f"/data/v1/entities/{stem}/delete-where",
         json={"filters": {"all": []}},
     )
     assert empty_filter.status_code == 422
     assert empty_filter.json()["code"] == "ENTITY_ROW_INVALID"
 
     upsert_new = client.post(
-        f"/entities/{stem}/upsert",
+        f"/data/v1/entities/{stem}/upsert",
         json={"key": "sku", "values": {"sku": "U1", "qty": 5, "flag": True}},
     )
     assert upsert_new.status_code == 201
     upsert_upd = client.post(
-        f"/entities/{stem}/upsert",
+        f"/data/v1/entities/{stem}/upsert",
         json={"key": "sku", "values": {"sku": "U1", "qty": 7, "flag": True}},
     )
     assert upsert_upd.status_code == 200
     assert upsert_upd.json()["row"]["qty"] == 7
 
-    deleted = client.post(f"/entities/{stem}/delete", json={"row_id": row_id})
+    deleted = client.post(f"/data/v1/entities/{stem}/delete", json={"row_id": row_id})
     assert deleted.status_code == 204
-    assert client.post(f"/entities/{stem}/get", json={"row_id": row_id}).status_code == 404
+    assert client.post(f"/data/v1/entities/{stem}/get", json={"row_id": row_id}).status_code == 404
 
 
 def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     client, stem, _physical, _entity_id = data_client
     created = client.post(
-        f"/entities/{stem}/create-many",
+        f"/data/v1/entities/{stem}/create-many",
         json={
             "items": [
                 {"values": {"sku": f"P{index}", "flag": True}} for index in range(1, 6)
@@ -400,7 +400,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     assert created.status_code == 201, created.text
 
     listed = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"limit": 50, "offset": 0, "total_mode": "exact"},
     )
     assert listed.status_code == 200, listed.text
@@ -414,7 +414,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     previous_offset = (page_count - 2) * limit
 
     last = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"limit": limit, "offset": last_offset, "total_mode": "exact"},
     )
     assert last.status_code == 200, last.text
@@ -425,7 +425,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     ]
 
     previous = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"limit": limit, "offset": previous_offset},
     )
     assert previous.status_code == 200, previous.text
@@ -434,7 +434,7 @@ def test_last_and_previous_pages_use_offset_from_total(data_client) -> None:
     ]
 
     deep = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"limit": limit, "offset": 10001, "total_mode": "exact"},
     )
     assert deep.status_code == 200, deep.text
@@ -452,7 +452,7 @@ def test_offset_sort_applies_to_the_filtered_set_before_paging(data_client) -> N
             ("second ten", 10, True), ("excluded", 100, False),
         ]
     ]
-    created = client.post(f"/entities/{stem}/create-many", json={"items": items})
+    created = client.post(f"/data/v1/entities/{stem}/create-many", json={"items": items})
     assert created.status_code == 201, created.text
     query = {
         "filters": {"field": "flag", "op": "eq", "value": True},
@@ -465,7 +465,7 @@ def test_offset_sort_applies_to_the_filtered_set_before_paging(data_client) -> N
         ("desc", ["first ten", "second ten", "two", "empty"]),
     ]:
         for offset in [0, 2]:
-            response = client.post(f"/entities/{stem}/query", json={
+            response = client.post(f"/data/v1/entities/{stem}/query", json={
                 **query, "sort": {"field": "qty", "direction": direction}, "offset": offset,
             })
             assert response.status_code == 200, response.text
@@ -477,7 +477,7 @@ def test_offset_sort_applies_to_the_filtered_set_before_paging(data_client) -> N
                 "has_more": offset + 2 < 4,
             }
 
-    reverse_ids = client.post(f"/entities/{stem}/query", json={
+    reverse_ids = client.post(f"/data/v1/entities/{stem}/query", json={
         **query, "sort": {"field": "row_id", "direction": "desc"},
     })
     assert reverse_ids.status_code == 200, reverse_ids.text
@@ -598,27 +598,27 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
     prepare_legacy_entity(material_id)
 
     created = client.post(
-        f"/entities/{material_stem}/create",
+        f"/data/v1/entities/{material_stem}/create",
         json={"values": {"sku": "M1", "supplier_code": "S1"}},
     )
     assert created.status_code == 201, created.text
     assert created.json()["row"]["supplier_code"] == "S1"
 
     by_key = client.post(
-        f"/entities/{material_stem}/get", json={"business_key": "M1"}
+        f"/data/v1/entities/{material_stem}/get", json={"business_key": "M1"}
     )
     assert by_key.status_code == 200, by_key.text
     assert by_key.json()["row"]["sku"] == "M1"
 
     blocked = client.post(
-        f"/entities/{material_stem}/update",
+        f"/data/v1/entities/{material_stem}/update",
         json={"business_key": "M1", "values": {"sku": "M2"}},
     )
     assert blocked.status_code == 422
     assert blocked.json()["code"] == "ENTITY_ROW_INVALID"
 
     contains = client.post(
-        f"/entities/{material_stem}/query",
+        f"/data/v1/entities/{material_stem}/query",
         json={
             "filters": {
                 "field": "supplier_code",
@@ -632,7 +632,7 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
     assert contains.json()["total"] == 1
 
     blank_match = client.post(
-        f"/entities/{material_stem}/query",
+        f"/data/v1/entities/{material_stem}/query",
         json={
             "filters": {"field": "sku", "op": "eq", "value": ""},
             "total_mode": "exact",
@@ -642,7 +642,7 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
     assert blank_match.json()["total"] == 0
 
     upserted = client.post(
-        f"/entities/{material_stem}/upsert",
+        f"/data/v1/entities/{material_stem}/upsert",
         json={"values": {"sku": "M1", "supplier_code": "S2"}},
     )
     assert upserted.status_code == 200, upserted.text
@@ -652,7 +652,7 @@ def test_business_key_addressing_reference_and_upsert_default(data_client) -> No
 def test_pat_data_read_can_schema_and_query(data_client) -> None:
     client, stem, _physical, _entity_id = data_client
     client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "P1", "qty": 1}},
     )
     client.post("/auth/logout")
@@ -674,17 +674,17 @@ def test_pat_data_read_can_schema_and_query(data_client) -> None:
 
     headers = {"Authorization": f"Bearer {secret}"}
     schema = client.post(
-        f"/entities/{stem}/schema", json={}, headers=headers
+        f"/data/v1/entities/{stem}/schema", json={}, headers=headers
     )
     assert schema.status_code == 200
     query = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"after_row_id": None, "limit": 10},
         headers=headers,
     )
     assert query.status_code == 200
     write = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "P2"}},
         headers=headers,
     )
@@ -739,7 +739,7 @@ def test_type_roundtrip_create_and_create_many(data_client) -> None:
     port.create_physical_table("entity_data", physical, attrs)
     prepare_legacy_entity(entity.id)
     created = client.post(
-        f"/entities/{stem2}/create",
+        f"/data/v1/entities/{stem2}/create",
         json={
             "values": {
                 "code": "R1",
@@ -760,7 +760,7 @@ def test_type_roundtrip_create_and_create_many(data_client) -> None:
     assert row["payload"] == {"a": [1, True]}
 
     many = client.post(
-        f"/entities/{stem2}/create-many",
+        f"/data/v1/entities/{stem2}/create-many",
         json={
             "items": [
                 {"values": {"code": "R2", "amount": 3, "ratio": 0.25}},
@@ -779,10 +779,10 @@ def test_reads_need_the_reader_role_and_a_signed_context(data_client) -> None:
     from backend.entity.access.store import get_access_store
     from backend.entity.entity_db import get_entity_engine, get_entity_reader_engine
 
-    created = client.post(f"/entities/{stem}/create", json={"values": {"sku": "V1"}})
+    created = client.post(f"/data/v1/entities/{stem}/create", json={"values": {"sku": "V1"}})
     assert created.status_code == 201, created.text
     row_id = created.json()["row"]["row_id"]
-    got = client.post(f"/entities/{stem}/get", json={"row_id": row_id})
+    got = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": row_id})
     assert got.status_code == 200, got.text
     views = {item.view_name for item in get_access_store().bindings(entity_id)}
     assert views
@@ -808,7 +808,7 @@ def test_masked_writer_never_sees_the_raw_value(data_client) -> None:
 
     raw = "card-1234-5678"
     created = client.post(
-        f"/entities/{stem}/create", json={"values": {"sku": "M1", "note": raw}}
+        f"/data/v1/entities/{stem}/create", json={"values": {"sku": "M1", "note": raw}}
     )
     assert created.status_code == 201, created.text
     row_id = created.json()["row"]["row_id"]
@@ -869,7 +869,7 @@ def test_masked_writer_never_sees_the_raw_value(data_client) -> None:
     assert login.status_code == 200, login.text
 
     updated = client.post(
-        f"/entities/{stem}/update", json={"row_id": row_id, "values": {"qty": 5}}
+        f"/data/v1/entities/{stem}/update", json={"row_id": row_id, "values": {"qty": 5}}
     )
     assert updated.status_code == 200, updated.text
     row = updated.json()["row"]
@@ -877,11 +877,11 @@ def test_masked_writer_never_sees_the_raw_value(data_client) -> None:
     assert row["note"] != raw
     assert row["note"].endswith("5678")
     assert raw not in updated.text
-    got = client.post(f"/entities/{stem}/get", json={"row_id": row_id})
+    got = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": row_id})
     assert got.status_code == 200, got.text
     assert raw not in got.text
     denied = client.post(
-        f"/entities/{stem}/update", json={"row_id": row_id, "values": {"note": "x"}}
+        f"/data/v1/entities/{stem}/update", json={"row_id": row_id, "values": {"note": "x"}}
     )
     assert denied.status_code == 403, denied.text
 
@@ -897,7 +897,7 @@ def test_partial_mask_on_a_string_column_returns_the_masked_value(data_client) -
     from backend.entity.access.views import rebuild_entity_views
 
     raw = "ABCDEFGH"
-    created = client.post(f"/entities/{stem}/create", json={"values": {"sku": raw}})
+    created = client.post(f"/data/v1/entities/{stem}/create", json={"values": {"sku": raw}})
     assert created.status_code == 201, created.text
     row_id = created.json()["row"]["row_id"]
 
@@ -955,7 +955,7 @@ def test_partial_mask_on_a_string_column_returns_the_masked_value(data_client) -
     client.post("/auth/logout")
     login = client.post("/auth/login", json={"account": "sku_masker", "password": "secret"})
     assert login.status_code == 200, login.text
-    queried = client.post(f"/entities/{stem}/query", json={})
+    queried = client.post(f"/data/v1/entities/{stem}/query", json={})
     assert queried.status_code == 200, queried.text
     item = next(row for row in queried.json()["items"] if row["row_id"] == row_id)
     assert item["sku"] == "A******H"
@@ -1280,7 +1280,7 @@ def test_chunk_iterator_matches_the_same_rows_as_a_list(data_client) -> None:
 def test_http_create_rejects_an_integer_decimal_string(data_client) -> None:
     client, stem, _physical, _entity_id = data_client
     created = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "NUM", "qty": "2021"}},
     )
     assert created.status_code == 422
@@ -1872,17 +1872,17 @@ def test_entity_data_api_write_is_sourced_as_the_acting_user(data_client) -> Non
     assert admin is not None
     _arm_change_log(entity_id, physical, recording=True)
     created = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "LOG1", "qty": 1, "flag": True, "note": "n"}},
     )
     assert created.status_code == 201, created.text
     row_id = created.json()["row"]["row_id"]
     updated = client.post(
-        f"/entities/{stem}/update",
+        f"/data/v1/entities/{stem}/update",
         json={"row_id": row_id, "values": {"qty": 2}},
     )
     assert updated.status_code == 200, updated.text
-    deleted = client.post(f"/entities/{stem}/delete", json={"row_id": row_id})
+    deleted = client.post(f"/data/v1/entities/{stem}/delete", json={"row_id": row_id})
     assert deleted.status_code == 204, deleted.text
     entries = _change_log(entity_id, _LOG_ATTRIBUTES)
     assert [(entry.operation, entry.source, entry.subject) for entry in entries] == [
@@ -1902,7 +1902,7 @@ def test_entity_data_api_skips_equal_updates_and_counts_changed_rows(data_client
 
     def create(sku: str, qty: int) -> dict:
         response = client.post(
-            f"/entities/{stem}/create",
+            f"/data/v1/entities/{stem}/create",
             json={"values": {"sku": sku, "qty": qty, "flag": True, "note": "n"}},
         )
         assert response.status_code == 201, response.text
@@ -1914,7 +1914,7 @@ def test_entity_data_api_skips_equal_updates_and_counts_changed_rows(data_client
     before = _change_log(entity_id, _LOG_ATTRIBUTES)
 
     same = client.post(
-        f"/entities/{stem}/update",
+        f"/data/v1/entities/{stem}/update",
         json={"row_id": first["row_id"], "values": {"qty": 1, "note": "n"}},
     )
     assert same.status_code == 200, same.text
@@ -1923,7 +1923,7 @@ def test_entity_data_api_skips_equal_updates_and_counts_changed_rows(data_client
     assert same.json()["row"]["note"] == "n"
 
     upsert_same = client.post(
-        f"/entities/{stem}/upsert",
+        f"/data/v1/entities/{stem}/upsert",
         json={"key": "sku", "values": {"sku": "EQ1", "qty": 1, "flag": True, "note": "n"}},
     )
     assert upsert_same.status_code == 200, upsert_same.text
@@ -1932,7 +1932,7 @@ def test_entity_data_api_skips_equal_updates_and_counts_changed_rows(data_client
     assert _change_log(entity_id, _LOG_ATTRIBUTES) == before
 
     counted = client.post(
-        f"/entities/{stem}/update-where",
+        f"/data/v1/entities/{stem}/update-where",
         json={
             "filters": {"field": "qty", "op": "gte", "value": 1},
             "set": {"qty": 1},
@@ -1949,7 +1949,7 @@ def test_entity_data_api_skips_equal_updates_and_counts_changed_rows(data_client
     assert entries[0].after["qty"] == 1
 
     again = client.post(
-        f"/entities/{stem}/update-where",
+        f"/data/v1/entities/{stem}/update-where",
         json={
             "filters": {"field": "qty", "op": "gte", "value": 1},
             "set": {"qty": 1},
@@ -1988,13 +1988,13 @@ def test_equal_typed_api_update_and_upsert_return_the_current_row(data_client) -
     physical, _comment = compose_physical(entity.table_name, version.version, version.id)
     _arm_change_log(entity_id, physical, recording=True)
     created = client.post(
-        f"/entities/{entity.table_name}/create",
+        f"/data/v1/entities/{entity.table_name}/create",
         json={"values": dict(_TYPED_ROW)},
     )
     assert created.status_code == 201, created.text
     row = created.json()["row"]
     updated = client.post(
-        f"/entities/{entity.table_name}/update",
+        f"/data/v1/entities/{entity.table_name}/update",
         json={
             "row_id": row["row_id"],
             "values": {key: value for key, value in _TYPED_ROW.items() if key != "code"},
@@ -2003,7 +2003,7 @@ def test_equal_typed_api_update_and_upsert_return_the_current_row(data_client) -
     assert updated.status_code == 200, updated.text
     assert updated.json()["row"] == row
     upserted = client.post(
-        f"/entities/{entity.table_name}/upsert",
+        f"/data/v1/entities/{entity.table_name}/upsert",
         json={"values": dict(_TYPED_ROW)},
     )
     assert upserted.status_code == 200, upserted.text
@@ -2012,7 +2012,7 @@ def test_equal_typed_api_update_and_upsert_return_the_current_row(data_client) -
     assert [(entry.operation, entry.source) for entry in entries] == [("insert", "user")]
 
     nudged = client.post(
-        f"/entities/{entity.table_name}/update",
+        f"/data/v1/entities/{entity.table_name}/update",
         json={
             "row_id": row["row_id"],
             "values": {"moment": "2020-01-02T13:05:00.500000Z"},
@@ -2036,7 +2036,7 @@ def test_equal_typed_api_update_and_upsert_return_the_current_row(data_client) -
     ]
 
     flipped = client.post(
-        f"/entities/{entity.table_name}/update",
+        f"/data/v1/entities/{entity.table_name}/update",
         json={"row_id": row["row_id"], "values": {"payload": {"n": 1, "ok": 1}}},
     )
     assert flipped.status_code == 200, flipped.text
@@ -2058,18 +2058,18 @@ def test_api_writes_append_nothing_when_recording_is_off(data_client) -> None:
     client, stem, physical, entity_id = data_client
     _arm_change_log(entity_id, physical, recording=False)
     created = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "OFF", "qty": 1, "flag": False}},
     )
     assert created.status_code == 201, created.text
     row_id = created.json()["row"]["row_id"]
     updated = client.post(
-        f"/entities/{stem}/update",
+        f"/data/v1/entities/{stem}/update",
         json={"row_id": row_id, "values": {"qty": 8}},
     )
     assert updated.status_code == 200, updated.text
     assert updated.json()["row"]["qty"] == 8
-    deleted = client.post(f"/entities/{stem}/delete", json={"row_id": row_id})
+    deleted = client.post(f"/data/v1/entities/{stem}/delete", json={"row_id": row_id})
     assert deleted.status_code == 204, deleted.text
     assert _change_log(entity_id, _LOG_ATTRIBUTES) == []
 
@@ -2091,19 +2091,19 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
     from backend.entity.access.service import create_grant, create_profile
     from backend.entity.access.views import rebuild_entity_views
 
-    admin_schema = client.post(f"/entities/{stem}/schema", json={})
+    admin_schema = client.post(f"/data/v1/entities/{stem}/schema", json={})
     assert admin_schema.status_code == 200, admin_schema.text
     assert admin_schema.json()["withheld_field"] is None
 
     high = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "HIGH", "qty": 10, "note": "shown-note"}},
     )
     assert high.status_code == 201, high.text
     assert "__withheld" not in high.json()["row"]
     high_id = high.json()["row"]["row_id"]
     low = client.post(
-        f"/entities/{stem}/create",
+        f"/data/v1/entities/{stem}/create",
         json={"values": {"sku": "LOW", "qty": 1, "note": "secret-note"}},
     )
     assert low.status_code == 201, low.text
@@ -2180,24 +2180,24 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
     login = client.post("/auth/login", json={"account": "combo", "password": "secret"})
     assert login.status_code == 200, login.text
 
-    schema = client.post(f"/entities/{stem}/schema", json={})
+    schema = client.post(f"/data/v1/entities/{stem}/schema", json={})
     assert schema.status_code == 200, schema.text
     assert schema.json()["withheld_field"] == "__withheld"
     note = next(item for item in schema.json()["attributes"] if item["name"] == "note")
     assert note["presentation"]["may_be_withheld"] is True
 
-    got_high = client.post(f"/entities/{stem}/get", json={"row_id": high_id})
+    got_high = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": high_id})
     assert got_high.status_code == 200, got_high.text
     assert got_high.json()["row"]["note"] == "shown-note"
     assert got_high.json()["row"]["__withheld"] == []
 
-    got_low = client.post(f"/entities/{stem}/get", json={"row_id": low_id})
+    got_low = client.post(f"/data/v1/entities/{stem}/get", json={"row_id": low_id})
     assert got_low.status_code == 200, got_low.text
     assert got_low.json()["row"]["note"] is None
     assert got_low.json()["row"]["__withheld"] == ["note"]
     assert "secret-note" not in got_low.text
 
-    queried = client.post(f"/entities/{stem}/query", json={})
+    queried = client.post(f"/data/v1/entities/{stem}/query", json={})
     assert queried.status_code == 200, queried.text
     by_sku = {item["sku"]: item for item in queried.json()["items"]}
     assert by_sku["HIGH"]["note"] == "shown-note"
@@ -2206,7 +2206,7 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
     assert by_sku["LOW"]["__withheld"] == ["note"]
     assert "secret-note" not in queried.text
 
-    subset = client.post(f"/entities/{stem}/query", json={"fields": ["sku"]})
+    subset = client.post(f"/data/v1/entities/{stem}/query", json={"fields": ["sku"]})
     assert subset.status_code == 200, subset.text
     subset_by_sku = {item["sku"]: item for item in subset.json()["items"]}
     assert set(subset_by_sku["HIGH"]) == {"sku", "__withheld"}
@@ -2215,12 +2215,12 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
     assert subset_by_sku["LOW"]["__withheld"] == ["note"]
 
     rejected_fields = client.post(
-        f"/entities/{stem}/query", json={"fields": ["__withheld"]}
+        f"/data/v1/entities/{stem}/query", json={"fields": ["__withheld"]}
     )
     assert rejected_fields.status_code == 422
     assert rejected_fields.json()["code"] == "ENTITY_ROW_INVALID"
     rejected_filter = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"filters": {"field": "__withheld", "op": "is_null"}},
     )
     assert rejected_filter.status_code == 422
@@ -2250,7 +2250,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
         ("GONE0001", -1, "secret-gone"),
     ):
         response = client.post(
-            f"/entities/{stem}/create",
+            f"/data/v1/entities/{stem}/create",
             json={"values": {"sku": sku, "qty": qty, "note": note}},
         )
         assert response.status_code == 201, response.text
@@ -2315,7 +2315,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     client.post("/auth/logout")
     login = client.post("/auth/login", json={"account": "span", "password": "secret"})
     assert login.status_code == 200, login.text
-    alone = client.post(f"/entities/{stem}/query", json={})
+    alone = client.post(f"/data/v1/entities/{stem}/query", json={})
     assert alone.status_code == 200, alone.text
     alone_skus = {item["sku"] for item in alone.json()["items"]}
     assert alone_skus == {"BOTHCODE", "WIDESKU1"}
@@ -2349,7 +2349,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     )
     rebuild_entity_views(entity_id)
 
-    queried = client.post(f"/entities/{stem}/query", json={})
+    queried = client.post(f"/data/v1/entities/{stem}/query", json={})
     assert queried.status_code == 200, queried.text
     by_qty = {item["qty"]: item for item in queried.json()["items"]}
     assert set(by_qty) == {5, 10, 20}
@@ -2367,14 +2367,14 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     assert "GONE0001" not in queried.text
     assert "secret-gone" not in queried.text
 
-    sorted_notes = client.post(f"/entities/{stem}/query", json={
+    sorted_notes = client.post(f"/data/v1/entities/{stem}/query", json={
         "sort": {"field": "note", "direction": "asc"}, "fields": ["qty"],
     })
     assert sorted_notes.status_code == 200, sorted_notes.text
     assert [row["qty"] for row in sorted_notes.json()["items"]] == [10, 20, 5]
 
     as_user = client.post(
-        f"/entities/{stem}/query", json={"narrow": {"type": "user"}}
+        f"/data/v1/entities/{stem}/query", json={"narrow": {"type": "user"}}
     )
     assert as_user.status_code == 200, as_user.text
     user_rows = {item["sku"]: item for item in as_user.json()["items"]}
@@ -2385,7 +2385,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     assert "ABCDWXYZ" not in as_user.text
 
     as_role = client.post(
-        f"/entities/{stem}/query",
+        f"/data/v1/entities/{stem}/query",
         json={"narrow": {"type": "role", "id": role.id}, "sort": {"field": "sku", "direction": "asc"}},
     )
     assert as_role.status_code == 200, as_role.text
@@ -2401,7 +2401,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     assert "ABCDWXYZ" not in as_role.text
 
     for field in ["note", "missing"]:
-        invalid = client.post(f"/entities/{stem}/query", json={
+        invalid = client.post(f"/data/v1/entities/{stem}/query", json={
             "narrow": {"type": "role", "id": role.id}, "sort": {"field": field, "direction": "asc"},
         })
         assert invalid.status_code == 422

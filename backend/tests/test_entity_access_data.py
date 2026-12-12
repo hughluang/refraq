@@ -113,8 +113,8 @@ def _login(client: TestClient, account: str) -> None:
 def test_missing_and_ungranted_table_share_404(client: TestClient) -> None:
     _entity()
     _login(client, "reader")
-    missing = client.post("/entities/missing_table/schema", json={})
-    hidden = client.post("/entities/material/schema", json={})
+    missing = client.post("/data/v1/entities/missing_table/schema", json={})
+    hidden = client.post("/data/v1/entities/material/schema", json={})
     assert missing.status_code == 404
     assert hidden.status_code == 404
     assert missing.json()["code"] == hidden.json()["code"] == "ENTITY_NOT_FOUND"
@@ -125,7 +125,7 @@ def test_missing_and_ungranted_table_share_404(client: TestClient) -> None:
 
 def test_malformed_body_is_401_before_parse(client: TestClient) -> None:
     response = client.post(
-        "/entities/material/schema",
+        "/data/v1/entities/material/schema",
         content=b"not-json",
         headers={"content-type": "application/json"},
     )
@@ -138,7 +138,7 @@ def test_seed_keeps_entitled_role_schema(client: TestClient) -> None:
     assert seed_entity_entitlements(entity_id) is True
     prepare_legacy_entity(entity_id)
     _login(client, "admin")
-    response = client.post("/entities/material/schema", json={})
+    response = client.post("/data/v1/entities/material/schema", json={})
     assert response.status_code == 200, response.text
     names = [item["name"] for item in response.json()["attributes"]]
     assert names == ["sku", "note"]
@@ -377,7 +377,7 @@ def test_http_data_log_records_pat_for_ok_and_pending(
     assert seed_entity_entitlements(entity_id) is True
     _login(client, "admin")
 
-    pending = client.post("/entities/material/schema", json={})
+    pending = client.post("/data/v1/entities/material/schema", json={})
     assert pending.status_code == 503, pending.text
     assert pending.json()["code"] == "ENTITY_ACCESS_PENDING"
     session_pending = get_access_store().logs_for_entity(entity_id)
@@ -388,7 +388,7 @@ def test_http_data_log_records_pat_for_ok_and_pending(
     assert session_pending[0].statement_summary is None
 
     prepare_legacy_entity(entity_id)
-    ok = client.post("/entities/material/schema", json={})
+    ok = client.post("/data/v1/entities/material/schema", json={})
     assert ok.status_code == 200, ok.text
     session_logs = get_access_store().logs_for_entity(entity_id)
     assert [item.outcome_code for item in session_logs] == ["ENTITY_ACCESS_PENDING", "ok"]
@@ -408,7 +408,7 @@ def test_http_data_log_records_pat_for_ok_and_pending(
     store = get_access_store()
     store.set_revision(entity_id, store.revision(entity_id) + 1)
     headers = {"Authorization": f"Bearer {secret}"}
-    pat_pending = client.post("/entities/material/schema", json={}, headers=headers)
+    pat_pending = client.post("/data/v1/entities/material/schema", json={}, headers=headers)
     assert pat_pending.status_code == 503, pat_pending.text
     assert pat_pending.json()["code"] == "ENTITY_ACCESS_PENDING"
     pat_pending_logs = store.logs_for_entity(entity_id)
@@ -418,7 +418,7 @@ def test_http_data_log_records_pat_for_ok_and_pending(
     assert pat_pending_logs[-1].statement_summary is None
 
     prepare_legacy_entity(entity_id)
-    pat_ok = client.post("/entities/material/schema", json={}, headers=headers)
+    pat_ok = client.post("/data/v1/entities/material/schema", json={}, headers=headers)
     assert pat_ok.status_code == 200, pat_ok.text
     pat_logs = store.logs_for_entity(entity_id)
     assert pat_logs[-1].outcome_code == "ok"

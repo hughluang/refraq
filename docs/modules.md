@@ -1,16 +1,18 @@
 # refraq Module Responsibilities
 
-## 1. Goal
+## 1. Purpose
 
-This document defines what each module is responsible for, what it may depend on, and what it must not absorb.
+This document defines backend and frontend module responsibilities and allowed dependencies. It does not replace the backend package contract or the HTTP contracts.
 
-**Backend structure contract** (package tiers, published APIs, placement, dependency whitelist, enforcement): [`docs/backend-layout.md`](backend-layout.md). This file focuses on responsibilities and ownership; when they disagree on layout, `backend-layout.md` wins.
+Related boundaries:
 
-The layout covers the **Management Console**, **Management Foundation**, the **metadata foundation**, the **entity** product domain, the **Data Channel** product domain (`backend/channel/`), the **Business Domain** product domain (`backend/domains/`), and the **Tag** product domain (`backend/tags/`). Do not pre-create empty packages or modules for Data Channel or Data Product catalog; `backend/channel/` is created with its first real code.
+- Package tiers, published APIs, placement and enforcement: `docs/backend-layout.md` takes precedence on backend layout.
+- Console structure, registration and route contracts: `docs/business-management-console.md` and `docs/api-contracts-console.md`.
+- HTTP and MCP resource boundaries: `docs/api-contracts-oauth.md`, `docs/api-contracts-entity-data.md`, `docs/api-contracts-metadata-mcp.md` and `docs/api-contracts-entity-mcp.md`.
 
 ## 2. Backend Modules
 
-### `backend/main.py`
+### 2.1 `backend/main.py`
 
 Responsibilities:
 
@@ -29,7 +31,7 @@ Must not contain:
 - Probe route implementations (belong in `core`)
 - Large request validation blocks
 
-### `backend/core/`
+### 2.2 `backend/core/`
 
 Responsibilities:
 
@@ -49,9 +51,9 @@ Responsibilities:
 - `core/entry.py`: official product start path (run Foundation Upgrade, then serve); exit non-zero if upgrade fails (does not serve)
 - Process probes (health/ready HTTP adapters)
 
-Time contract: [`docs/conventions-time.md`](conventions-time.md).
-Error / request-id contract: [`docs/conventions-errors.md`](conventions-errors.md).
-Pagination contract: [`docs/conventions-pagination.md`](conventions-pagination.md).
+Time contract: `docs/conventions-time.md`.
+Error / request-id contract: `docs/conventions-errors.md`.
+Pagination contract: `docs/conventions-pagination.md`.
 
 Must not contain:
 
@@ -61,14 +63,14 @@ Must not contain:
 - Business Schedule Task ownership (lives in `worker/`; `core` only supplies Instant/DST primitives)
 - Type Mapping product seeds, or Entity Attribute Type physical SQL (`core.staging_types` is the staging-column calculation only)
 
-### `backend/admin/`
+### 2.3 `backend/admin/`
 
 Responsibilities:
 
 - Management Foundation platform kernel: auth, permission, cookie/deps, User/Role/Session/PAT/audit
 - Foundation ORM (`admin/models.py`) and Foundation stores (`*_store.py`)
 - Foundation HTTP adapters under `admin/routers/` and shapes under `admin/schemas/`
-- Published API listed in [`docs/backend-layout.md`](backend-layout.md) §3
+- Published API listed in `docs/backend-layout.md` §3
 
 Recommended modules:
 
@@ -76,7 +78,9 @@ Recommended modules:
 - `admin/permissions.py`
 - `admin/deps.py`
 - `admin/security.py`
-- `admin/console_modules.py` (code-seeded Console Module catalog)
+- `admin/console/` owns **Console Module Identity** and **Console Navigation**. `catalog.py` defines the complete identity catalog; `structure.py` orders and validates placements; `projection.py` produces permission-filtered navigation. `codegen.py` generates frontend identities, not navigation. See `docs/backend-layout.md` §4.1.
+- `admin/routers/console.py` and `admin/schemas/console.py` expose the catalog, navigation and dashboard over HTTP. A workspace is a navigation choice, not a new backend domain.
+- `admin/principal.py` defines the general API, Data API and two MCP resource surfaces. `admin/mcp_gate.py` enforces the shared MCP authentication and method checks; each product domain owns its tool host.
 - `admin/dashboard/` (Console home 12-column free-grid layout catalog, validator, store, and permission-filtered signal port)
 - `admin/branding/` (Site Branding language unit: singleton configuration, packaged seed files, operator overlays, resolution-independent presentation, validation, caching, and HTTP)
 - `admin/model_services/` (Model Service registry, shared embedding call, purpose vector state, connectivity test, and HTTP). Catalog and Entity consume the published call; this package does not own either index
@@ -99,7 +103,7 @@ Do not put Console Module catalog, System Parameter mechanism, or System Role en
 The mechanism package must not name an occupancy window, a Beat loop, or a Session.
 Do not pre-create empty packages for future capabilities before implementation.
 
-### `backend/jobs/`
+### 2.4 `backend/jobs/`
 
 Responsibilities:
 
@@ -110,7 +114,7 @@ Responsibilities:
 - Job observation presentation (`present_jobs`: trigger actor / schedule names); Scheduled Task name lookup is an injected adapter
 - Mechanism-resource HTTP (get/cancel by Job id) under `jobs/routers/`
 - Supervised Job child process entry (`python -m backend.jobs.job_child`): assembles System Parameters, binds the Entity channel-link port, then runs the claimed handler
-- Published API in [`docs/backend-layout.md`](backend-layout.md) §3
+- Published API in `docs/backend-layout.md` §3
 
 Must not contain:
 
@@ -118,7 +122,7 @@ Must not contain:
 - Celery app / Beat scheduler / Scheduled Task ownership (stay in `worker/`)
 - Importing `worker`, except the `job_child` process entry may import `worker.parameters` to assemble System Parameters and `worker.channel_links` to bind the Entity channel-link port. Scheduled Task names stay an injected adapter, bound by composition
 
-### `backend/metadata/`
+### 2.5 `backend/metadata/`
 
 Responsibilities:
 
@@ -135,9 +139,9 @@ Responsibilities:
 - Type Mapping registry (global engine + native type → Normalized Type; product seeds via Upgrade)
 - `metadata/parameters.py` (Metadata-owned System Parameter specs and typed accessors: `query_timeout_sec`, `query_max_rows`)
 - Domain use-case HTTP under `metadata/routers/` and shapes under `metadata/schemas/` (adapters only: auth + transport)
-- MCP tool catalog (`mcp_catalog.py`) shared by `GET /mcp/catalog` and `tools/list`
+- MCP tool catalog (`mcp_catalog.py`) shared by `GET /mcp/metadata/catalog` (public `GET /api/mcp/metadata/catalog`) and `tools/list`
 - MCP tool handlers (`backend/metadata/mcp_server.py`) that delegate to the same services; the stdio process entry assembles System Parameters
-- Product MCP HTTP process (`python -m backend.metadata.mcp_http`): Streamable HTTP at `/mcp`, PAT header only, intranet `GET /readyz`; assembles System Parameters
+- Metadata MCP process (`python -m backend.metadata.mcp_http`): Streamable HTTP at `POST /mcp/metadata`, intranet `GET /readyz`; assembles System Parameters. Both MCP hosts accept a User PAT or a Delegated Access Token for the requested endpoint, not a Session cookie.
 
 Must not contain:
 
@@ -150,7 +154,7 @@ Must not contain:
 - Importing `entity` domain modules
 - Single-language orchestration or persistence at the package root
 
-### `backend/entity/`
+### 2.6 `backend/entity/`
 
 Responsibilities:
 
@@ -163,7 +167,7 @@ Responsibilities:
 - Physical Entity Table names and live-table occupancy in `entity/table_name.py`. Publish, drop, and Entity Data resolve physical names through `entity/table_name.py`. `entity/present.py` does not import it. Definition orchestration and drop enqueue pass the physical name and alignment into the projection
 - The current-version **Inbound Reference** scan in `entity/inbound.py`. Definition orchestration and drop enqueue pass that read into `entity/present.py`. Delete and deprecate use the scan directly. `entity/present.py` does not import `entity/inbound.py`
 - Minting `entity_reconcile` (publish create), `entity_table_drop`, and `entity_access_views` Jobs; own Celery task and kind dispatch (`entity/tasks.py`), discovered by `worker`. Not registered on `metadata.tasks`
-- **Entity Data API** core under `entity/data/` (head schema and row verbs; `docs/api-contracts-entity-data.md`). Reads select from the caller's **Profile View** on the reader connection; the data plane does not assemble its own access predicates
+- **Entity Data API** core under `entity/data/` (discovery, schema, dictionary codes and row verbs; `docs/api-contracts-entity-data.md`). `entity/routers/data.py` serves `/data/v1` (public `/api/data/v1`, OAuth resource `/api/data`). Entity definitions stay under `/entities` (public `/api/entities`). Reads select from the caller's **Profile View** on the reader connection; the data plane does not assemble its own access predicates
 - **Entity Access Control** language unit `entity/access/` (`docs/business-entity-access.md`): presentation ladders, Access Profiles, Access Grants, Access Restrictions, policy revision, and compiled view bindings (ORM and store); row-rule DSL and type checking; the policy compiler; combination computation and the cap; Profile View generation in the entity database; effective-grant resolution, narrowing, and signed-context issuance; write attribution; the Entity Access Log, its `entity_access_hourly` rollup table, and retention; upgrade seeding; access management HTTP
 - Entity database bootstrap process entry (`python -m backend.entity.bootstrap`): roles, schemas including `channel_dataset` (the reader role is not granted on it), `pgcrypto`, the `acl` schema, and migration of existing tables, run with admin credentials only
 - Published `backend.entity.datasets`: create a dataset table from a query, read a page or a batch by `_ord`, check that the table has a row, and delete it. The module does not own the dataset registry or the lifecycle and does not import `channel`
@@ -171,7 +175,7 @@ Responsibilities:
 - Entity definition vectors in `entity_embeddings` and Entity index readiness in `entity_index_state`, both on the metadata database. Definition changes delete the projection row immediately. The package calls the published Model Service embedding API and does not import `metadata`
 - Site `entity_embed` schedule and runner under `entity/embed_jobs/`. The kind is dispatched from `entity/tasks.py`
 - Entity MCP host under `entity/mcp/` (`docs/api-contracts-entity-mcp.md`): Streamable HTTP at `/mcp/entity`, tool catalog including `search_entities`, and process entry `python -m backend.entity.mcp.http`. `search_entities` is not an admission-pool tool and is not a Metadata MCP tool. The process entry may import `worker.parameters`. The package does not import `metadata`
-- `GET /mcp/entity/catalog` under `entity/routers/` (session or PAT, no extra permission)
+- `GET /mcp/entity/catalog` under `entity/routers/` (public `GET /api/mcp/entity/catalog`). Both MCP catalogs are HTTP reads on the general API, not stream endpoints.
 - Domain use-case HTTP under `entity/routers/` (definition, `routers/data.py`, `routers/monitoring.py`) and shapes under `entity/schemas/` (including `schemas/data.py`, `schemas/monitoring.py`)
 - Entity Monitoring (`entity/monitoring/`) and `entity/liveness.py` (`docs/business-entity-monitoring.md`), plus daily `entity_volume_daily` snapshot (`system:entity-volume-snapshot`)
 - Published API listed in `docs/backend-layout.md` §3
@@ -193,7 +197,7 @@ Must not contain:
 
 Entity owns the entity Change Log. While the effective record has recording on, a trigger on each physical table appends an entry in the same transaction as the row write. The **Entity Data API** and Data Channel write nodes keep their own statements. Neither statement appends the log. `backend.entity.changes` is the published forward read: the greatest commit sequence on that stream when it opened, entries at or below it, and the purge mark. `backend.entity.history.service` is the authorized historical read: interactive history for a resolved subject, and incremental consumption as the System Identity. Channel does not read the change-log tables itself.
 
-### `backend/channel/`
+### 2.7 `backend/channel/`
 
 Rules: `docs/business-data-channel.md`. HTTP: `docs/api-contracts-data-channel.md`.
 
@@ -229,7 +233,7 @@ Must not contain:
 - Importing `worker.app`
 - MCP tools for Data Channel
 
-### `backend/domains/`
+### 2.8 `backend/domains/`
 
 Rules: `docs/business-domains.md`. HTTP: `docs/api-contracts-domains.md`.
 
@@ -245,7 +249,7 @@ Must not contain:
 - Importing `entity`, `channel`, or `tags`
 - Importing `worker.app`
 
-### `backend/tags/`
+### 2.9 `backend/tags/`
 
 Rules: `docs/business-tags.md`. HTTP: `docs/api-contracts-tags.md`.
 
@@ -262,7 +266,7 @@ Must not contain:
 - Importing `entity` or `channel`
 - Importing `worker.app`
 
-### `backend/worker/`
+### 2.10 `backend/worker/`
 
 Responsibilities:
 
@@ -282,9 +286,9 @@ Must not contain:
 - Interactive Console HTTP routes (pages stay in `frontend/`; mechanism REST is allowed)
 
 Deploy **one** Beat replica. See `docs/env.md` §8.
-Schedule Timezone / Instant rules: [`docs/conventions-time.md`](conventions-time.md).
+Schedule Timezone / Instant rules: `docs/conventions-time.md`.
 
-### Celery worker process
+### 2.11 Celery Worker Process
 
 Responsibilities:
 
@@ -293,7 +297,7 @@ Responsibilities:
 
 Must not serve interactive Console HTTP traffic. Start commands: `docs/env.md` §8.
 
-### `backend/alembic/`
+### 2.12 `backend/alembic/`
 
 Responsibilities:
 
@@ -307,7 +311,7 @@ Must not contain:
 
 Alembic must import every domain model module so autogenerate sees the full schema.
 
-### `backend/tests/`
+### 2.13 `backend/tests/`
 
 Responsibilities:
 
@@ -321,11 +325,11 @@ Priority:
 
 - API-level tests first (default `memory` Store Backend)
 - Domain tests second
-- Integration tests third (local only in this slice)
+- Integration tests third (local only)
 
 ## 3. Frontend Modules
 
-### `frontend/src/app/`
+### 3.1 `frontend/src/app/`
 
 Responsibilities:
 
@@ -333,13 +337,31 @@ Responsibilities:
 - Layouts
 - Thin page entry files (prefer re-exporting from `features/`)
 
+`frontend/src/app/console/layout.tsx` owns the shared protected Console layout. Keep it above all Route Groups. Under `frontend/src/app/console/`, name each workspace Route Group after its workspace id: `(workbench)`, `(data-access)`, `(business-entities)`, `(data-channels)`, `(governance)`, `(operations)`, `(integrations)`, `(identity)` and `(platform)`. They organize files, not URL segments, permission scopes or separate shell layouts. `(utilities)` holds MCP and Account Center pages outside workspaces. Its directory name does not make `account` a navigation utility. The `tokens` identity has no page.
+
+| Page file relative to `frontend/src/app/console/` | Public page URL | Registered action |
+| --- | --- | --- |
+| `(workbench)/page.tsx` | `/console` | `dashboard.list` |
+| `(data-channels)/channels/variables/page.tsx` | `/console/channels/variables` | `channel-variables.list` |
+| `(operations)/monitoring/entities/[id]/page.tsx` | `/console/monitoring/entities/:id` | `entity-monitoring.show` |
+| `(operations)/monitoring/channels/[id]/page.tsx` | `/console/monitoring/channels/:id` | `channel-monitoring.show` |
+| `(data-access)/sources/[id]/schedules/page.tsx` | `/console/sources/:id/schedules` | `schedules.show` |
+| `(utilities)/mcp/page.tsx` | `/console/mcp` | `mcp.list` |
+| `(utilities)/account/page.tsx` | `/console/account` | `account.show` |
+
+The Source-related schedules page lives with the Source routes but belongs to `schedules` in Operations. Resolve module ownership by the registered action, not the folder or URL prefix. Keep `(utilities)/mcp/layout.tsx` local to the MCP pages.
+
 Must not contain:
 
 - Long-lived API client state
 - Raw permission rules duplicated from backend
 - Large resource CRUD orchestration (belongs in `features/`)
 
-### `frontend/src/features/`
+### 3.2 `frontend/src/features/`
+
+Feature paths follow business ownership, not the sidebar. `metadata/` groups Sources, Catalog, Mirrors and Type Mappings. `entities/` groups definitions, dictionaries and monitoring; `channels/` groups definitions, variables, dataset usage and monitoring. `domains/` and `tags/` remain independent. `operations/` owns Job and Scheduled Task screens. Shared integrations, identity administration and platform configuration live in `integrations/`, `identity/` and `platform/`. `account/tokens/` belongs to Account Center.
+
+`console/navigation/` consumes the authorized navigation response. `console/module-identity/` resolves routes and actions. Neither feature directories nor route groups declare a second navigation catalog.
 
 Responsibilities:
 
@@ -351,7 +373,7 @@ Must not contain:
 - Framework provider wiring (belongs in `providers/`)
 - Authoritative permission matrix (backend remains source of truth)
 
-### `frontend/src/providers/`
+### 3.3 `frontend/src/providers/`
 
 Responsibilities:
 
@@ -362,25 +384,27 @@ Responsibilities:
 - i18n provider (create the Refine adapter inside a `react-i18next` / `next-i18next` subscriber such as `RefineRoot`; `changeLocale` must use `useChangeLanguage`; do not remount the tree with a locale `key` to refresh UI)
 - Notification provider
 
-This is the main integration layer for the first login/permission slice.
+Providers integrate authentication and permission state with the Console.
 
-### `frontend/src/components/`
+### 3.4 `frontend/src/components/`
 
 Responsibilities:
 
 - Reusable UI building blocks
 - Shared layout shells and feedback primitives (`PageChrome`, remaining-space `FillColumn`, `ListTable`, `CreateListAction`, `ConfirmActionModal`)
+- The Console shell renders `sections` as sidebar workspaces, follows the supplied workspace `route` and shows horizontal module links when the active workspace has more than one visible module. `utilities` supplies the global MCP link. The account menu is separate. The shell does not derive a menu from the full identity catalog.
 
 Must not contain:
 
 - Page-specific orchestration
 - Permission truth
 
-### `frontend/src/lib/`
+### 3.5 `frontend/src/lib/`
 
 Responsibilities:
 
 - Shared API helpers
+- `mcp-paths.ts` defines the two public MCP paths. `mcp-proxy.ts` selects the matching upstream and streams the response. These are not `/api` rewrites.
 - Small framework-agnostic utility code
 - Offset Page types and page-math helpers (`lib/pagination.ts`); paged-list generation / reset / load results live in `lib/paged-list-session.ts`; list status decisions live in `lib/list-state.ts` (`listPresentationOf` returns `{ state, refreshing }`); Console Offset Page fetch state is `hooks/usePagedList.ts`; HTTP Console lists use `hooks/useConsolePagedList.ts`; `components/display/ListTable.tsx` binds the session and composes `ListPager`
 
@@ -389,7 +413,7 @@ Must not contain:
 - Page rendering
 - Business workflows that belong in providers or pages
 
-### `frontend/src/locales/`
+### 3.6 `frontend/src/locales/`
 
 Responsibilities:
 
@@ -408,9 +432,9 @@ To add a locale: add `locales/<code>/common.json`, register it in `i18n.config.t
 
 ## 4. Allowed Dependencies
 
-### Backend
+### 4.1 Backend
 
-See the whitelist in [`docs/backend-layout.md`](backend-layout.md) §8. Summary:
+See the whitelist in `docs/backend-layout.md` §8. Summary:
 
 - `core` → no business packages except `upgrade` → published `admin` / `worker.api` / `worker.parameters`
 - `admin` → `core` (+ own modules)
@@ -424,75 +448,81 @@ See the whitelist in [`docs/backend-layout.md`](backend-layout.md) §8. Summary:
 - `main` → `core` + package routers / bootstrap via published surfaces
 - `alembic` → `core` Base + every package `models` module
 
-### Frontend
+### 4.2 Frontend
 
 - `app/` → `features/`, `providers/`, `components/`, `lib/`
 - `features/` → `providers/` (hooks/types only via Refine), `components/`, `lib/`
-- `features/schedules` → `features/jobs` (Job type, cancel, detail modal, trigger presentation); `features/sources` (`getSource` for related-schedules workbench title only)
-- `features/sources` → `features/jobs` (Structure Diff detail opens Job observe modal only); `features/schedules` (Scheduled Task types)
-- `features/jobs` must not import `features/sources` or `features/schedules`
+- `features/operations/schedules` → `features/operations/jobs` (Job type, cancel, detail modal, trigger presentation); `features/metadata/sources` (`getSource` for related-schedules workbench title only)
+- `features/metadata/sources` → `features/operations/jobs` (Structure Diff detail opens Job observe modal only); `features/operations/schedules` (Scheduled Task types)
+- `features/operations/jobs` must not import `features/metadata/sources` or `features/operations/schedules`
 - `providers/` → `lib/`
 - `components/` → `lib/` only for light helpers
 
 ## 5. Forbidden Coupling
 
-- Do not import frontend files into backend
-- Do not let persistence stores shape UI labels or page logic
-- Do not let frontend components define the authoritative permission matrix
-- Do not scatter login/session logic across many pages; keep it in providers and route guards
-- Do not house Job observation UI or `/jobs` HTTP in `features/sources` (belongs in `features/jobs`)
-- Do not import `worker.app` from domain or HTTP adapters
-- Do not subclass concrete `admin.errors` types from product domains or platform primitives (use `core.errors.AppError`)
-- Do not import `entity` from `metadata`, and do not import `metadata` from `entity`. `metadata` importing an entity job runner would close a package-level cycle.
-- Do not import `channel` from `metadata` or `entity`. The coupling direction is `channel` → published `metadata` / `entity`; reverse needs go through ports bound by composition.
-- Do not import `tags` or `domains` from `admin` or `metadata`. `entity` and `channel` may import published `tags.api` and `domains.api` only. `domains` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `tags`. `tags` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `domains`.
+1. Do not import frontend files into backend
+2. Do not let persistence stores shape UI labels or page logic
+3. Do not let frontend components define the authoritative permission matrix
+4. Do not scatter login/session logic across many pages; keep it in providers and route guards
+5. Do not house Job observation UI or `/jobs` HTTP in `features/metadata/sources` (belongs in `features/operations/jobs`)
+6. Do not import `worker.app` from domain or HTTP adapters
+7. Do not subclass concrete `admin.errors` types from product domains or platform primitives (use `core.errors.AppError`)
+8. Do not import `entity` from `metadata`, and do not import `metadata` from `entity`. `metadata` importing an entity job runner would close a package-level cycle.
+9. Do not import `channel` from `metadata` or `entity`. The coupling direction is `channel` → published `metadata` / `entity`; reverse needs go through ports bound by composition.
+10. Do not import `tags` or `domains` from `admin` or `metadata`. `entity` and `channel` may import published `tags.api` and `domains.api` only. `domains` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `tags`. `tags` imports `core` and published `admin` only, and does not import `entity`, `channel`, or `domains`.
 
-## 6. First-Slice Ownership
+## 6. Foundation and Console Ownership
 
-For the login/permission slice, each concern should land here:
+The **Management Foundation** owns authentication and authorization. The **Management Console** consumes the resulting identities, permissions and navigation:
 
 - Login API contract: `backend/admin/schemas/` + `backend/admin/routers/`
 - Credential verification and session issuance: `backend/admin/`
 - Session persistence and lookup: `backend/admin/session_store.py` (and related stores)
 - Current-user fetch and logout wiring: `frontend/src/providers/`
 - Login page UI: `frontend/src/app/login/`
-- Protected layout behavior: `frontend/src/app/console/`
-- User resource UI: `frontend/src/features/users/` (including the User record's groups and Subject Attribute values)
-- User Group and Subject Attribute UI: `frontend/src/features/subjects/`
-- Role resource UI: `frontend/src/features/roles/`
-- Entity access control tab, preview, and Entity data page: `frontend/src/features/entities/`
-- Console navigation API: `backend/admin/routers/console.py` + `admin/console_modules.py`
-- Console Module Identity generated catalog: `frontend/src/features/console/module-identity/generated-ids.ts`, `generated-catalog.ts`; identity contract in `docs/business-management-console.md`
+- Protected layout behavior: `frontend/src/app/console/layout.tsx` across all workspaces and utilities
+- User resource UI: `frontend/src/features/identity/users/` (including the User record's groups and Subject Attribute values)
+- User Group and Subject Attribute UI: `frontend/src/features/identity/subjects/`
+- Role resource UI: `frontend/src/features/identity/roles/`
+- Entity access control tab, preview, and Entity data page: `frontend/src/features/entities/definitions/`
+- `GET /console/navigation` (public `GET /api/console/navigation`): `backend/admin/routers/console.py` calls `build_navigation`. The first module remaining after `actions.list` filtering determines each workspace's landing route. Empty workspaces and sections are omitted.
+- `GET /console/module-identities` (public `GET /api/console/module-identities`): the same router passes `CONSOLE_MODULE_CATALOG` to `ModuleIdentitiesResponse.from_catalog` without per-module filtering. `python -m backend.admin.console.codegen` generates `frontend/src/features/console/module-identity/generated-ids.ts` and `generated-catalog.ts` from the same response. Use `python -m backend.admin.console.codegen --check` to check for drift.
 - Console route ACL: `frontend/src/components/access/PageCanAccess.tsx` + `frontend/src/features/console/module-identity/adapters.ts` (`matchPath`)
 - Platform settings API: `backend/admin/system_parameters/` (mechanism HTTP) + `<package>/parameters.py` declarations
-- Settings UI: `frontend/src/features/settings/`
+- Settings UI: `frontend/src/features/platform/settings/`
 - Site Branding API: `backend/admin/branding/`
-- Site Branding resolution, management page, and preview: `frontend/src/features/branding/`
+- Site Branding resolution, management page, and preview: `frontend/src/features/platform/branding/`
 - Model Service API: `backend/admin/model_services/`
-- Model Service Console: `frontend/src/features/model-services/`
+- Model Service Console: `frontend/src/features/integrations/model-services/`
 - Webhook API: `backend/channel/routers/` and `backend/channel/` Webhook store
-- Webhook Console: `frontend/src/features/webhooks/`
+- Webhook Console: `frontend/src/features/integrations/webhooks/`
 - Email Account API: `backend/channel/routers/` and `backend/channel/` Email Account store
-- Email Account Console: `frontend/src/features/email-accounts/`
+- Email Account Console: `frontend/src/features/integrations/email-accounts/`
 - HTTP Account API: `backend/channel/routers/` and `backend/channel/` HTTP Account store
-- HTTP Account Console: `frontend/src/features/http-accounts/`
-- Inbound Credential Console: `frontend/src/features/inbound-credentials/`
-- Site Branding framework consumption and theme bridge: `frontend/src/providers/`; server-rendered public branding fetch: `frontend/src/features/branding/server.ts`
+- HTTP Account Console: `frontend/src/features/integrations/http-accounts/`
+- Inbound Credential Console: `frontend/src/features/integrations/inbound-credentials/`
+- Site Branding framework consumption and theme bridge: `frontend/src/providers/`; server-rendered public branding fetch: `frontend/src/features/platform/branding/server.ts`
 
-## 7. Metadata / Operations Console Ownership
+## 7. Data, Operations and Platform Console Ownership
 
-- Job observation (list, detail, logs, cancel, trigger presentation): `frontend/src/features/jobs/`
-- Scheduled Task definition workbench (platform list, Source related-schedules page `/console/sources/:id/schedules`, run-now, related Jobs HTTP): `frontend/src/features/schedules/`
-- Source / catalog / Structure Diff: `frontend/src/features/sources/` — does not own Job types or `/jobs` HTTP
-- Source registry HTTP: `frontend/src/features/sources/api/sources.ts`
-- Current catalog HTTP: `frontend/src/features/sources/api/catalog.ts`
-- Object Semantics HTTP: `frontend/src/features/sources/api/semantics.ts`
-- Join Path HTTP: `frontend/src/features/sources/api/joins.ts`
-- Catalog Sample HTTP: `frontend/src/features/sources/api/sample.ts`; Console ACL is identity action `sample` (`catalog:sample`)
-- Structure Diff HTTP: `frontend/src/features/sources/api/structure-diffs.ts`
-- Catalog Object Console logic: `frontend/src/features/sources/catalog-detail/` (`sampleFilters`, `columnDrafts`, `joinEdges`, `catalogStatus`)
-- MCP workspace: `frontend/src/features/mcp/` (overview `/console/mcp`, Metadata detail `/console/mcp/metadata`, Entity detail `/console/mcp/entity`). Console Module `mcp` is in the workbench group and is not an Account Center section. Same-origin streams: `frontend/src/app/mcp/route.ts` and `frontend/src/app/mcp/entity/route.ts`
-- Host screen (read-only occupancy beside Jobs and Scheduled Tasks): `frontend/src/features/host/` and `backend/admin/host/`. The screen reads `GET /host` from the series store. That read is not process `/metrics`, and it does not draw process-capacity gauges
-- Service Health screen (`/console/services`), Metadata Service Health detail (`/console/services/metadata`), Call Usage Ledger (`admin.service_health.usage`), and home window (`ops_service_health`, `metadata_mcp_health`): `frontend/src/features/service-health/` and `backend/admin/service_health/` (`docs/business-service-health.md`)
-- Entity Monitoring screen (`/console/entity-monitoring`, `/console/entity-monitoring/:id`) and home window (`entity_serving_health`): `frontend/src/features/entity-monitoring/` and `backend/entity/monitoring/` (`docs/business-entity-monitoring.md`)
-- Channel Monitoring screen (`/console/channel-monitoring`, `/console/channel-monitoring/:id`) and the Channels home windows: `frontend/src/features/channel-monitoring/` and `backend/channel/monitoring/` (`docs/business-channel-monitoring.md`)
+- Job observation (list, detail, logs, cancel, trigger presentation): `frontend/src/features/operations/jobs/`
+- Scheduled Task definition workbench (platform list, Source related-schedules page `/console/sources/:id/schedules`, run-now, related Jobs HTTP): `frontend/src/features/operations/schedules/`
+- Source / Structure Diff: `frontend/src/features/metadata/sources/`; Catalog: `frontend/src/features/metadata/catalog/`. Neither owns Job types or `/jobs` HTTP.
+- Source registry HTTP: `frontend/src/features/metadata/sources/api/sources.ts`
+- Current catalog HTTP: `frontend/src/features/metadata/catalog/api/catalog.ts`
+- Object Semantics HTTP: `frontend/src/features/metadata/catalog/api/semantics.ts`
+- Join Path HTTP: `frontend/src/features/metadata/catalog/api/joins.ts`
+- Catalog Sample HTTP: `frontend/src/features/metadata/catalog/api/sample.ts`; Console ACL is identity action `sample` (`catalog:sample`)
+- Structure Diff HTTP: `frontend/src/features/metadata/sources/api/structure-diffs.ts`
+- Catalog Object Console logic: `frontend/src/features/metadata/catalog/detail/` (`sampleFilters`, `columnDrafts`, `joinEdges`, `catalogStatus`)
+- Global MCP utility: `frontend/src/features/mcp/` (overview `/console/mcp`, Metadata detail `/console/mcp/metadata`, Entity detail `/console/mcp/entity`). The same-origin stream handlers are `frontend/src/app/mcp/metadata/route.ts` for `/mcp/metadata` and `frontend/src/app/mcp/entity/route.ts` for `/mcp/entity`. The root `/mcp` has no handler, alias or redirect.
+- Channel variables: `/console/channels/variables` in `data-channels` reads `GET /channel-variables` (public `GET /api/channel-variables`). This static page takes precedence over `/console/channels/:id`.
+- Host screen (`/console/host` in `platform`): `frontend/src/features/platform/host/` and `backend/admin/host/`. The screen reads `GET /host` from the series store. That read is not process `/metrics`, and it does not draw process-capacity gauges
+- Service Health screen (`/console/services`), Metadata Service Health detail (`/console/services/metadata`), Call Usage Ledger (`admin.service_health.usage`), and home window (`ops_service_health`, `metadata_mcp_health`): `frontend/src/features/platform/service-health/` and `backend/admin/service_health/` (`docs/business-service-health.md`)
+- Entity Monitoring (`/console/monitoring/entities`, `/console/monitoring/entities/:id`) and home window (`entity_serving_health`): `frontend/src/features/entities/monitoring/` and `backend/entity/monitoring/`. The HTTP collection is `GET /entities/monitoring` (public `GET /api/entities/monitoring`); see `docs/api-contracts-entity-monitoring.md`.
+- Channel Monitoring (`/console/monitoring/channels`, `/console/monitoring/channels/:id`) and the Channels home windows: `frontend/src/features/channels/monitoring/` and `backend/channel/monitoring/`. The HTTP collection is `GET /channels/monitoring` (public `GET /api/channels/monitoring`); see `docs/api-contracts-channel-monitoring.md`.
+
+## 8. Non-Goals
+
+- Using workspace placement or Route Groups as a second module registry.
+- Treating UI action checks as substitutes for backend authorization.

@@ -4,6 +4,8 @@
 
 This document defines the User management endpoints for the **Management Console** slice, including **User Group**s and **Subject Attribute**s. They belong to the **Management Foundation** and are gated by the `users:read` and `users:write` permissions. How grants and row rules consume groups and attributes is `docs/business-entity-access.md`.
 
+In Identity & access (`identity`), `users:read` makes three modules visible: `users` (`/console/users`), `user-groups` (`/console/user-groups`), and `subject-attributes` (`/console/subject-attributes`). The account menu opens the current User's separate self-service page (`docs/api-contracts-account.md`).
+
 These contracts complement `docs/api-contracts-auth.md` and `docs/api-contracts-roles.md`. They follow the same transport rules (`docs/api-contracts-auth.md` §2, [`docs/conventions-errors.md`](conventions-errors.md)):
 
 - Success: `application/json`; HTTP failures: `application/problem+json`

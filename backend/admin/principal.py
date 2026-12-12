@@ -39,10 +39,12 @@ _METADATA_MCP_CEILING: frozenset[str] = frozenset(
     {"sources:read", "metadata:read", "metadata:write", "query:run"}
 )
 _ENTITY_MCP_CEILING: frozenset[str] = frozenset({"entity:data_read"})
+_DATA_API_CEILING: frozenset[str] = frozenset({"entity:data_read", "entity:data_write"})
 
 
 class ResourceSurface(str, Enum):
     API = "api"
+    DATA_API = "data_api"
     METADATA_MCP = "metadata_mcp"
     ENTITY_MCP = "entity_mcp"
 
@@ -51,7 +53,9 @@ class ResourceSurface(str, Enum):
         if self is ResourceSurface.ENTITY_MCP:
             return "/mcp/entity"
         if self is ResourceSurface.METADATA_MCP:
-            return "/mcp"
+            return "/mcp/metadata"
+        if self is ResourceSurface.DATA_API:
+            return "/api/data"
         return "/api"
 
     @property
@@ -64,16 +68,15 @@ class ResourceSurface(str, Enum):
             return _ENTITY_MCP_CEILING
         if self is ResourceSurface.METADATA_MCP:
             return _METADATA_MCP_CEILING
+        if self is ResourceSurface.DATA_API:
+            return _DATA_API_CEILING
         return frozenset(ALL_PERMISSIONS)
 
     @property
     def advertised_scopes(self) -> tuple[str, ...]:
-        if self is ResourceSurface.ENTITY_MCP:
-            return ("entity:data_read",)
-        if self is ResourceSurface.METADATA_MCP:
-            return ("sources:read", "metadata:read", "metadata:write", "query:run")
+        ceiling = self.ceiling
         return tuple(
-            perm for perm in ALL_PERMISSIONS if perm != "console:access"
+            perm for perm in ALL_PERMISSIONS if perm in ceiling and perm != "console:access"
         )
 
 
@@ -274,7 +277,7 @@ def resolve_bearer_principal(
 
     if secret.startswith(DELEGATED_TOKEN_PREFIX):
         record = runtime.resolve_token(secret)
-        if record is None or surface.value not in record.surfaces:
+        if record is None or record.surfaces != (surface.value,):
             raise AuthPatInvalid()
         user = users.get_by_id(record.user_id)
         if user is None or user.status != "active":

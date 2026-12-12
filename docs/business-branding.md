@@ -73,7 +73,7 @@ Absence is therefore sufficient to express "no tagline"; the model does not add 
 
 The invariant is enforced by contract shape: branding write schemas contain no attribution field, and the public branding representation does not return one. The frontend owns the constant brand name and link. Visible attribution text is the Latin-script constant `Refraq` in every locale, with no surrounding localized phrase.
 
-Attribution appears in the login footer and in About within the top-bar user menu. About is not structural navigation, does not enter the Console Module catalog, and requires no branding Permission. This invariant protects the supported product and management API. A downstream source fork can alter frontend constants and is outside the enforcement boundary.
+Attribution appears in the login footer and in About within the top-bar account menu. About is not structural navigation, does not enter the Console Module catalog, and requires no branding Permission. This invariant protects the supported product and management API. A downstream source fork can alter frontend constants and is outside the enforcement boundary.
 
 ## 5. Visual Assets
 
@@ -113,7 +113,7 @@ The backend validates that `primary_shades` contains exactly ten valid `#RRGGBB`
 
 ## 7. Authorization And Console
 
-`branding:read` controls visibility of the Site Branding Console Module at `/console/branding`. `branding:write` controls every configuration, asset, and reset mutation. These Permissions are independently grantable and are not aliases for `settings:write`.
+`branding:read` controls visibility of Site Branding (`branding`, `/console/branding`) in the Platform management workspace (`platform`). `branding:write` controls every configuration, asset, and reset mutation. These Permissions are independently grantable and are not aliases for `settings:write`.
 
 The locked `super_admin` System Role receives new Permission catalog entries by definition. Existing custom Roles do not gain either Permission automatically.
 

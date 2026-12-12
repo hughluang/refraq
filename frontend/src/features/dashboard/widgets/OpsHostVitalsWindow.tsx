@@ -3,7 +3,7 @@
 import { useTranslate } from "@refinedev/core";
 
 import { MeterList, StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { readHost } from "@/features/host/api";
+import { readHost } from "@/features/platform/host/api";
 
 import { capacityTone, frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 

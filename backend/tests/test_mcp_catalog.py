@@ -113,22 +113,22 @@ def test_catalog_names_match_registered_tools() -> None:
 
 def test_catalog_requires_auth(client: TestClient) -> None:
     client.post("/auth/logout")
-    denied = client.get("/mcp/catalog")
+    denied = client.get("/mcp/metadata/catalog")
     assert denied.status_code == 401
     assert denied.json()["code"] == "AUTH_UNAUTHENTICATED"
 
 
 def test_catalog_session_and_pat(client: TestClient) -> None:
-    session_resp = client.get("/mcp/catalog")
+    session_resp = client.get("/mcp/metadata/catalog")
     assert session_resp.status_code == 200, session_resp.text
     body = session_resp.json()
-    assert body["public_path"] == MCP_PUBLIC_PATH
+    assert body["public_path"] == MCP_PUBLIC_PATH == "/mcp/metadata"
     names = [t["name"] for t in body["tools"]]
     assert names == [spec.name for spec in MCP_TOOLS]
 
     secret = _pat(client)
     pat_resp = client.get(
-        "/mcp/catalog",
+        "/mcp/metadata/catalog",
         headers={"Authorization": f"Bearer {secret}"},
     )
     # Session cookie is preferred when both are present; drop cookie via a
@@ -136,7 +136,7 @@ def test_catalog_session_and_pat(client: TestClient) -> None:
     assert pat_resp.status_code == 200
     client.post("/auth/logout")
     pat_only = client.get(
-        "/mcp/catalog",
+        "/mcp/metadata/catalog",
         headers={"Authorization": f"Bearer {secret}"},
     )
     assert pat_only.status_code == 200
@@ -144,7 +144,7 @@ def test_catalog_session_and_pat(client: TestClient) -> None:
 
 
 def test_metadata_catalog_publishes_execution_class(client: TestClient) -> None:
-    response = client.get("/mcp/catalog")
+    response = client.get("/mcp/metadata/catalog")
     assert response.status_code == 200, response.text
     tools = response.json()["tools"]
     assert [tool["name"] for tool in tools] == list(_METADATA_EXECUTION)
@@ -175,7 +175,7 @@ def test_catalog_and_tools_list_same_crop(client: TestClient) -> None:
         "/auth/login", json={"account": "srcuser", "password": "secret"}
     )
     assert login.status_code == 200
-    catalog = client.get("/mcp/catalog")
+    catalog = client.get("/mcp/metadata/catalog")
     assert catalog.status_code == 200
     catalog_names = [t["name"] for t in catalog.json()["tools"]]
     expected = [s.name for s in tools_for_permissions(["console:access", "sources:read"])]
@@ -194,22 +194,32 @@ def test_catalog_and_tools_list_same_crop(client: TestClient) -> None:
     assert user.account == "srcuser"
 
 
+def test_metadata_mcp_old_paths_are_not_served(client: TestClient) -> None:
+    assert client.get("/mcp/catalog", follow_redirects=False).status_code == 404
+    with StarletteTestClient(create_mcp_http_app(), follow_redirects=False) as mcp_client:
+        assert mcp_client.post("/mcp").status_code == 404
+        assert mcp_client.post("/mcp/").status_code == 404
+
+
 def test_mcp_http_unauthenticated_is_401() -> None:
     with StarletteTestClient(create_mcp_http_app()) as mcp_client:
         assert mcp_client.get("/readyz").status_code == 200
-        missing = mcp_client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        missing = mcp_client.post(
+            "/mcp/metadata",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
         assert_problem(missing, status=401, code="AUTH_UNAUTHENTICATED")
 
         mcp_client.cookies.set("refraq_sid", "not-a-session")
         cookie_only = mcp_client.post(
-            "/mcp",
+            "/mcp/metadata",
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
         assert_problem(cookie_only, status=401, code="AUTH_UNAUTHENTICATED")
         mcp_client.cookies.clear()
 
         bad = mcp_client.post(
-            "/mcp",
+            "/mcp/metadata",
             headers={"Authorization": "Bearer not-a-real-token"},
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
@@ -222,11 +232,11 @@ def test_mcp_http_non_post_is_405_after_auth(client: TestClient) -> None:
         mcp_client.timeout = httpx.Timeout(2.0)
         headers = {"Authorization": f"Bearer {secret}"}
         for method in ("get", "delete"):
-            response = getattr(mcp_client, method)("/mcp", headers=headers)
+            response = getattr(mcp_client, method)("/mcp/metadata", headers=headers)
             assert_problem(response, status=405, code="HTTP_METHOD_NOT_ALLOWED")
             assert response.headers.get("allow") == "POST"
 
-        unauthenticated = mcp_client.get("/mcp")
+        unauthenticated = mcp_client.get("/mcp/metadata")
         assert_problem(unauthenticated, status=401, code="AUTH_UNAUTHENTICATED")
 
         listed = _tools_list(mcp_client, secret)
@@ -239,7 +249,7 @@ def _tools_list(mcp_client: StarletteTestClient, secret: str):
     from mcp_types.version import LATEST_MODERN_VERSION
 
     return mcp_client.post(
-        "/mcp",
+        "/mcp/metadata",
         headers={
             "Authorization": f"Bearer {secret}",
             "Accept": "application/json, text/event-stream",
@@ -322,7 +332,7 @@ def test_mcp_http_tools_list_matches_catalog_crop(client: TestClient) -> None:
         "/auth/login", json={"account": "srchttp", "password": "secret"}
     )
     assert login.status_code == 200
-    catalog_names = [t["name"] for t in client.get("/mcp/catalog").json()["tools"]]
+    catalog_names = [t["name"] for t in client.get("/mcp/metadata/catalog").json()["tools"]]
     secret = _pat(client, name="src-http-pat")
     with StarletteTestClient(create_mcp_http_app()) as mcp_client:
         response = _tools_list(mcp_client, secret)

@@ -41,7 +41,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -103,7 +103,7 @@ describe("MCP workspace", () => {
 
     expect(
       screen.getByText(
-        "Metadata MCP (/mcp) is Source-scoped reads and mutations.",
+        "Metadata MCP (/mcp/metadata) is Source-scoped reads and mutations.",
       ),
     ).toBeTruthy();
     expect(
@@ -149,7 +149,7 @@ describe("MCP workspace", () => {
       screen.getByRole("heading", { name: "Entity MCP", level: 1 }),
     ).toBeTruthy();
     expect(
-      screen.queryByText("This page is Metadata MCP. Endpoint /mcp."),
+      screen.queryByText("This page is Metadata MCP. Endpoint /mcp/metadata."),
     ).toBeNull();
     expect(screen.getByRole("link", { name: "Back to MCP" }).getAttribute("href")).toBe(
       "/console/mcp",

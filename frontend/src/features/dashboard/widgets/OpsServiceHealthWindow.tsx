@@ -3,8 +3,8 @@
 import { useTranslate } from "@refinedev/core";
 
 import { StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { readServiceHealth } from "@/features/service-health/api";
-import type { ProcessSummary, ServiceHealthWindow } from "@/features/service-health/types";
+import { readServiceHealth } from "@/features/platform/service-health/api";
+import type { ProcessSummary, ServiceHealthWindow } from "@/features/platform/service-health/types";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 

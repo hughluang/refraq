@@ -61,7 +61,7 @@ This document records the stable development conventions for contributors workin
 
 - Install dependencies: `npm install`
 - Run dev server: `npm run dev` (binds `127.0.0.1` so the sandbox Console is not reachable on the office network).
-- OpenAPI UI (Swagger): `http://127.0.0.1:3000/docs` (site default host port `3001` → `http://127.0.0.1:3001/docs`); spec at `/openapi.json` on the same origin. The OpenAPI `servers` entry is `/api` so Try it out targets the Next.js `/api` rewrite. Use **Authorize** and paste a User PAT (Bearer); a Console Session cookie on the same origin is also sent on Try it out once paths are `/api/...`.
+- OpenAPI UI (Swagger): `http://127.0.0.1:3000/docs` (site default host port `3001` → `http://127.0.0.1:3001/docs`); spec at `/openapi.json` on the same origin. The OpenAPI `servers` entry is `/api`, so Try it out sends `POST /data/v1/entities` to `/api/data/v1/entities`. Use **Authorize** with a User PAT or a delegated token for the operation's resource (`data_api` for the Entity Data API, `api` for definitions). Same-origin requests also send the Console Session cookie.
 - Run lint: `npm run lint`
 - Run build: `npm run build`
 - Product theme tokens live in `frontend/src/theme/` (tones, motion, radius, component defaults). The console icon set is `frontend/src/components/icons.tsx`. Site Branding still supplies only the brand palette.
@@ -81,6 +81,9 @@ This document records the stable development conventions for contributors workin
 - GitHub Actions builds **linux/amd64** images and pushes `ghcr.io/hughluang/refraq-api:<version>` and `ghcr.io/hughluang/refraq-web:<version>` (tag without the `v`). After both image manifests exist, the same tag creates a GitHub Release that attaches a stamped `docker-compose.yaml` (image tags written in), `.env.example`, and `prometheus.yml`. Other architectures are not published. A tag on GHCR is not by itself an installable version.
 - The Release body is the curated notes from `.github/release-notes/<tag>.md` (shape: `.github/release-notes/TEMPLATE.md`), then a standard upgrade footer, then GitHub's automatic change list. A missing notes file does not block the Release. Adding that file before tagging is the release author's step.
 - `deploy/compose.yaml` is a template. Do not start a site from `deploy/`.
+- Deploy the web, API and MCP services together. The Console requires the `sections` and `utilities` navigation response. There are no redirects for retired page or protocol addresses. Coordinate external client changes with the site upgrade:
+  - Point Entity discovery and row operations at `/api/data/v1`. Keep Entity management at `/api/entities`. For delegated data access, explicitly allow `data_api` on the OAuth Client and request a token for `{origin}/api/data` (no version). An `api` grant does not confer `data_api` access.
+  - Configure Metadata MCP clients and their OAuth resource to use `{origin}/mcp/metadata`. The HTTP catalog is `/api/mcp/metadata/catalog`. Entity MCP, the OAuth issuer and token endpoint, and OIDC callbacks do not move with the Console navigation.
 - Install: download the three Release assets from `https://github.com/hughluang/refraq/releases/latest`, or the stable URLs `https://github.com/hughluang/refraq/releases/latest/download/docker-compose.yaml`, `https://github.com/hughluang/refraq/releases/latest/download/.env.example`, and `https://github.com/hughluang/refraq/releases/latest/download/prometheus.yml`, into a directory outside the git tree. Fill live secrets in `.env`. Do not keep the live `.env` in the repository. Compose project name is `refraq-prod`.
 - The downloaded compose statically pins the version at download time. Treat it as a replaceable artifact. Site knobs belong in `.env`. If wiring must change, use a site-owned `compose.override.yml` (not a Release asset). Do not edit the official compose and expect a later overwrite-upgrade to keep those edits.
 - Start: `docker compose pull && docker compose up -d`. Do not `docker compose down -v` unless the site data should be destroyed. Worker and Beat use the same image tag as the API (stamped together).
@@ -89,7 +92,7 @@ This document records the stable development conventions for contributors workin
 - Roll back: download compose and `prometheus.yml` from a prior release, not Latest: `https://github.com/hughluang/refraq/releases/download/vX.Y.Z/docker-compose.yaml` and `…/prometheus.yml`, then pull and up.
 - Prometheus keeps samples for `15d` or `1073741824` bytes, whichever comes first, on the named volume `refraq_prometheus`. Its `blkio_config` weight is a relative preference under contention, not latency isolation. A second named volume on the same device is not isolation. node_exporter listens on host port `9100` because it uses the host network; block `9100` from everything except the Compose bridge. The Compose file does not publish that port and does not enforce the firewall rule.
 - Sites still running an older interpolated compose with `REFRAQ_VERSION` keep that pin until they replace compose with a stamped attachment. After the switch, leftover `REFRAQ_VERSION` in `.env` has no effect.
-- Browser reaches the web service on host port `3001` (`REFRAQ_WEB_PORT`); `/api` is rewritten to the internal API service named `api`; `/mcp` is streamed to the internal MCP service named `mcp` (`REFRAQ_MCP_UPSTREAM`); `/mcp/entity` is streamed to the internal service named `entity-mcp` (`REFRAQ_ENTITY_MCP_UPSTREAM`). Keep local `next dev` on `127.0.0.1:3000` and run `python -m backend.metadata.mcp_http` and `python -m backend.entity.mcp.http` so the MCP workspace's copied `{origin}/mcp` and `{origin}/mcp/entity` work.
+- The web service listens on host port `3001` (`REFRAQ_WEB_PORT`). It rewrites `/api` to the internal API service `api`, streams `/mcp/metadata` to `mcp` (`REFRAQ_MCP_UPSTREAM`), and streams `/mcp/entity` to `entity-mcp` (`REFRAQ_ENTITY_MCP_UPSTREAM`). Keep local `next dev` on `127.0.0.1:3000` and run `python -m backend.metadata.mcp_http` and `python -m backend.entity.mcp.http` to use the connection URLs copied from the global MCP utility: `{origin}/mcp/metadata` and `{origin}/mcp/entity`.
 - Published web images bake `REFRAQ_API_UPSTREAM=http://api:8000` at build time. The site compose also sets the same value at runtime for server-rendering (Site Branding) and sets `REFRAQ_MCP_UPSTREAM=http://mcp:8001` and `REFRAQ_ENTITY_MCP_UPSTREAM=http://entity-mcp:8002`. Compose does not publish the Metadata MCP port or the Entity MCP port.
 - `action.http` reaches any address the worker can reach. Egress isolation, including blocking cloud metadata endpoints, is a network-layer duty of the deployment.
 
@@ -100,7 +103,7 @@ This document records the stable development conventions for contributors workin
 1. `CONTEXT.md`
 2. `docs/business-metadata.md`
 3. `docs/business-user-tokens.md`, `docs/business-account.md`
-4. `docs/business-management-console.md` (`metadata` and `operations` nav groups)
+4. `docs/business-management-console.md` (Data access and Monitoring & jobs workspaces)
 5. `docs/business-jobs.md`, `docs/business-scheduled-tasks.md`
 6. `docs/api-contracts-sources.md`, `docs/api-contracts-jobs.md`, `docs/api-contracts-schedules.md`, `docs/api-contracts-metadata.md`
 7. `docs/api-contracts-tokens.md`, `docs/api-contracts-account.md`, `docs/api-contracts-audit.md`, `docs/api-contracts-metadata-mcp.md`
@@ -115,7 +118,7 @@ Treat `docs/product-core/*` as **long-horizon** reference only (files are marked
 2. `docs/architecture.md`
 3. `docs/modules.md`
 4. `docs/adr/0001-postgres-redis-foundation-stores.md`
-5. `docs/adr/0002-console-navigation-catalog.md` (cite by full filename; another `0002-*.md` exists)
+5. `backend/admin/console/catalog.py` (module identities), `backend/admin/console/structure.py` (placement), `backend/admin/console/projection.py` (permission filtering)
 6. `docs/adr/0003-foundation-upgrade-vs-bootstrap.md` (cite by full filename; another `0003-*.md` exists)
 7. `docs/business-login-auth.md`
 8. `docs/business-management-console.md`

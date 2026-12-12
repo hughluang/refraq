@@ -10,7 +10,7 @@ import { useConsoleMutation } from "@/components/feedback/useConsoleMutation";
 import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { useLeaveGuardRegistration } from "@/components/navigation/leaveGuard";
-import { useBranding } from "@/features/branding/BrandingProvider";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import {
   fetchDashboardLayout,
   resetDashboardLayout,

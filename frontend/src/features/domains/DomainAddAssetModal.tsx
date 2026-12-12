@@ -17,12 +17,12 @@ import { useTranslate } from "@refinedev/core";
 import { useEffect, useMemo, useState } from "react";
 
 import { SearchIcon } from "@/components/icons";
-import { listChannels } from "@/features/channels/api";
-import type { Channel } from "@/features/channels/types";
+import { listChannels } from "@/features/channels/definitions/api";
+import type { Channel } from "@/features/channels/definitions/types";
 import { DomainIcon } from "@/features/domains/DomainIcon";
 import type { DomainRef } from "@/features/domains/types";
-import { listEntities } from "@/features/entities/api";
-import type { BusinessEntity } from "@/features/entities/types";
+import { listEntities } from "@/features/entities/definitions/api";
+import type { BusinessEntity } from "@/features/entities/definitions/types";
 import { useSearchDebounce } from "@/hooks/useSearchDebounce";
 
 export type AssetCandidate = {

@@ -44,7 +44,7 @@ vi.mock("@refinedev/core", async (importOriginal) => {
   };
 });
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -184,7 +184,7 @@ async function renderHome() {
       },
     ],
   });
-  const { default: ConsoleHomePage } = await import("@/app/console/page");
+  const { default: ConsoleHomePage } = await import("@/app/console/(workbench)/page");
   render(shell(createElement(ConsoleHomePage)));
 }
 

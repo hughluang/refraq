@@ -829,7 +829,7 @@ def test_session_cookie_does_not_authenticate_mcp_http(world: _World) -> None:
     with StarletteTestClient(create_mcp_http_app()) as mcp_client:
         mcp_client.cookies.set("refraq_sid", session)
         cookie_only = mcp_client.post(
-            "/mcp",
+            "/mcp/metadata",
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
         assert_problem(cookie_only, status=401, code="AUTH_UNAUTHENTICATED")

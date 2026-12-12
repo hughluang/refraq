@@ -58,27 +58,42 @@ Avoid making it configurable, returning it from the branding API, hiding it behi
 
 ### Console Module
 
-A first-class Management Console capability mounted in structural navigation (for example Workbench home, Users, Roles, Platform Settings).
-Declared in the backend code-seeded catalog; Foundation modules are always present.
+A Management Console capability registered in the backend catalog. Each module has one **Console Module Identity** and exactly one placement: a **Console Workspace** member, a **Global Utility**, or an identity-only module.
 Avoid treating it as a toggleable app install, a microservice name, or a Plugin.
-
-### Console Navigation
-
-The permission-filtered, grouped side-nav payload derived from the Console Module catalog for the current User.
-Served by the backend navigation API; labels are i18n keys.
-Avoid building side-nav truth only from frontend static menus.
 
 ### Console Module Identity
 
-The UX identity of a Console Module or identity-only Console page: stable id, label key, primary list/create/edit/show routes, optional exact `route_aliases`, and Refine action → Permission map.
-Authored only in the backend Console Module catalog seed; bootstrapped to the SPA unfiltered (separate from Console Navigation).
-May include identity-only entries that do not appear in Console Navigation (for example **Account Center**, User PAT module `tokens`).
-Avoid treating it as a second frontend catalog, as navigation grouping, or as the security authority for API calls.
+The stable id, `label_key`, optional icon, page routes (including `routes.aliases`) and action-to-**Permission** requirements of a **Console Module**. A requirement is one key or a list of alternatives, any one of which suffices.
+`GET /console/module-identities` supplies the full catalog to the Console for route resolution and action checks, regardless of which modules the current User may list.
+Avoid deriving identity from a workspace or URL prefix, or treating client-side checks as API authorization.
+
+### Console Navigation
+
+The ordered `sections` and `utilities` returned by `GET /console/navigation` for the current User. The backend filters workspace members and utilities by `actions.list`, then drops empty workspaces and sections. The Console translates the label keys.
+Avoid maintaining a second navigation catalog in the frontend or treating a visible link as an access grant.
+
+### Console Section
+
+An ordered set of **Console Workspace** links in the sidebar. A section has no route. The `home` section has no heading and contains Workbench (`workbench`), whose only module is `dashboard`.
+
+### Console Workspace
+
+A sidebar destination that opens the first visible module's list route. When two or more modules are visible, horizontal links switch between them in backend order. For example, Business entities (`business-entities`) contains `entities` and `dictionaries`, while Data channels (`data-channels`) contains `channels` and `channel-variables`. See `docs/business-management-console.md` §3.2 for the full structure.
+Avoid assuming a workspace has a separate index page, URL prefix, permission, or remembered landing page.
+
+### Global Utility
+
+A **Console Module** available from the top bar independently of the active workspace. The MCP utility (`mcp`, `/console/mcp`) requires `console:access` and is available even when no workspace is visible.
+Avoid treating MCP as part of Workbench or **Account Center**.
+
+### Identity-Only Module
+
+A **Console Module** with `routes.list` set to `null`. It can own a page (`account`) or embedded actions (`tokens`) but appears in neither `sections` nor `utilities`.
 
 ### Platform Settings
 
-The Console Module that presents **System Parameter**s.
-Distinct from Administration master data (Users / Roles), **Model Service**, and **Account Center**.
+The Console Module `settings` in Platform management (`platform`) that presents **System Parameter**s. Its navigation label is “System parameters”.
+Distinct from Users and Roles in Identity & access (`identity`), **Model Service** in Integration resources (`integrations`), and **Account Center**.
 Avoid treating the module as the parameter itself, or conflating it with user preferences or Data Product governance.
 
 ### System Parameter
@@ -179,15 +194,18 @@ Avoid calling it a Client token, a Session id reused as Bearer, or a machine pri
 
 ### OAuth Client
 
-A registered relying application bound to one **Identity Provider** that may exchange user identity assertions (`ID-JAG` JWT Authorization Grant or RFC 8693 Token Exchange) at `/oauth/token` for short-lived **Delegated Access Token**s. Authenticates with `private_key_jwt` (preferred) or a client secret.
+A registered relying application bound to one **Identity Provider** that may exchange user identity assertions (`ID-JAG` JWT Authorization Grant or RFC 8693 Token Exchange) at `/oauth/token` (public `/api/oauth/token`) for short-lived **Delegated Access Token**s. Authenticates with `private_key_jwt` (preferred) or a client secret.
+Avoid treating an OAuth Client as a machine **Client** acting without a User.
 
 ### Delegated Access Token
 
-A short-lived opaque Bearer token (`rfq_oat_...`) minted via `/oauth/token` on behalf of a resolved **User**. Strictly bound to allowed **Resource Surface**s (RFC 8707) and intersected **Permission**s (never `console:access`), stored in Redis with instant revocation on User disablement or OAuth Client disablement.
+A short-lived opaque Bearer token (`rfq_oat_...`) issued on behalf of a resolved **User** for exactly one **Resource Surface**. Its **Permission**s are limited by the User's Role, client, requested scopes, and resource (never `console:access`). Stored in Redis with instant revocation on User or OAuth Client disablement.
+Avoid treating a client's allowed surfaces as interchangeable token audiences.
 
 ### Resource Surface
 
-One of the closed RFC 8707 protected resource surfaces in `refraq`: `/api`, `/mcp` (Metadata MCP), or `/mcp/entity` (Entity MCP). Every authenticated `Principal` is bound to exactly one Resource Surface.
+An RFC 8707 OAuth target under the trusted site origin: `api` (`/api`), `data_api` (`/api/data`), `metadata_mcp` (`/mcp/metadata`), or `entity_mcp` (`/mcp/entity`). Every authenticated `Principal` is bound to exactly one Resource Surface.
+Avoid prefix matching or including the Data API operation version in the resource URI.
 
 ### Display Timezone
 
@@ -196,14 +214,13 @@ Avoid **Schedule Timezone**, worker process timezone, or treating the preference
 
 ### Account Center
 
-The current User’s self-service Console surface for profile, local password change, UI locale, **Display Timezone**, and User PAT management. One link opens Console Module `mcp` (`/console/mcp`).
-Registered in Console Module Identity as identity-only (`routes.list` null; `routes.show` `/console/account`); not a structural Console Module in the side nav.
-Avoid conflating with **Platform Settings** / **System Parameter**, treating User PAT as a sidebar Administration module, or hosting the Metadata **MCP endpoint** and **Entity MCP endpoint** pages here.
+The current User’s self-service Console surface for profile, local password change, UI locale, **Display Timezone**, and User PAT management. The account menu opens `account.show` at `/console/account`. The page embeds `tokens` and links to the MCP **Global Utility**.
+Avoid conflating it with **Platform Settings** or hosting the Metadata **MCP endpoint** and **Entity MCP endpoint** pages here.
 
 ### MCP endpoint
 
-The product Metadata MCP port: Console-origin path `/mcp`, User PAT in the HTTP `Authorization` header, Streamable HTTP (2026-07-28). One shared host, not a per-User listen port. Process `readyz` is not this URL. Business Entity data is the **Entity MCP endpoint**.
-Avoid treating it as a second public origin, a Session-authenticated Console API, a tool argument named `authorization`, or the Entity MCP endpoint.
+The Metadata MCP endpoint is `POST /mcp/metadata` on the Console origin, using Streamable HTTP (2026-07-28). It accepts a **User PAT** or a **Delegated Access Token** for `metadata_mcp` in `Authorization: Bearer`. Business Entity data is served separately by the **Entity MCP endpoint**.
+Avoid treating the unserved root `/mcp`, the HTTP tool catalog, or the Console overview as a connection URL. A Session cookie or tool argument named `authorization` is not an MCP credential.
 
 ### Backing Service
 
@@ -217,7 +234,7 @@ Avoid inferring memory mode from missing URLs, or documenting `memory` as a supp
 
 ### Current User
 
-The User resolved from the active Session or User PAT for the current request.
+The User resolved from the active Session, User PAT, or Delegated Access Token for the current request.
 
 ### Role
 
@@ -324,12 +341,10 @@ The IANA zone that interprets **cron** wall-clock fields for every **Scheduled T
 Avoid storing the zone inside a timestamptz Instant, a per-schedule zone, conflating with **Display Timezone**, or assuming interval schedules shift when the zone changes.
 Avoid calling **Running Time Limit** wall-clock.
 
-### Operations Nav Group
+### Monitoring & Jobs Workspace
 
-The Console Navigation group with stable id `operations` for platform-wide **Job** observe, domain **Scheduled Task** definition, and the host screen.
-Console IA only; not a product domain.
-Avoid mounting these modules under **Metadata**, Administration, or Platform Settings.
-Avoid treating the group as a synonym for **Job**.
+The **Console Workspace** `operations` in Governance & operations (`governance-operations`). It contains `entity-monitoring`, `channel-monitoring`, `schedules` and `jobs` in that order. The two monitoring lists open at `/console/monitoring/entities` and `/console/monitoring/channels`.
+Avoid treating the workspace as a product domain. Host (`host`) and Service health (`services`) belong to Platform management. Business Domains and Tags belong to Asset governance (`governance`).
 
 ## Metadata Foundation
 
@@ -472,11 +487,10 @@ Permission: `catalog:sample`. Not an Explore, not Controlled Query UI sugar, and
 Caller-submitted single read-only SQL against a Source, guarded by platform AST allowlist, timeout, row cap, and audit.
 Permission: `query:run`. Distinct from Catalog Sample.
 
-### Metadata Nav Group
+### Data Access Workspace
 
-The Console Navigation group with stable id `metadata` for Sources, catalog browsing, and Type Mappings.
-Avoid mounting these modules under Administration.
-Avoid mounting **Job** or **Scheduled Task** modules here — those belong to the **Operations Nav Group**.
+The **Console Workspace** `data-access` in Data products (`data-products`). It contains `sources`, `catalog`, `mirrors` and `type-mappings` in that order.
+Avoid treating the workspace as the Metadata domain. **Job** and **Scheduled Task** belong to the **Monitoring & Jobs Workspace**, even when a Source links to its schedules.
 
 ### Management Audit Event
 
@@ -518,15 +532,20 @@ A definition of a reusable business thing (material, supplier, inventory fact), 
 Permissions: `entity:read` / `entity:write` / `entity:drop_table` (definition); `entity:access_manage` (**Entity Access Control**); `entity:data_read` / `entity:data_write` (**Entity Data API** master switches).
 Avoid calling it a **Catalog Object**, a Data Product, or a Serving output. Avoid putting source bindings, extract SQL, transforms, or lineage on the definition — those belong to a **Data Channel**. Avoid putting the `object_category` closed set on the Entity. Avoid treating `row_id` as a **Data Channel** match key. Avoid a link table or a relationship-entity subtype; a many-to-many is an ordinary Business Entity with two **Entity Reference**s. Avoid many-to-one, one-to-many, and many2one as names. Avoid **Join** and **Enum Catalog** as the home of entity references or dictionaries. Avoid hierarchy and inheritance between Business Entities. Avoid typing an attribute with **Normalized Type**.
 
+### Entity Monitoring
+
+The read-only assessment of **Business Entity** service, freshness, volume, structure, quality, and lineage. The `entity-monitoring` module in the **Monitoring & Jobs Workspace** opens fleet and detail pages at `/console/monitoring/entities` and `/console/monitoring/entities/:id`. Rules: `docs/business-entity-monitoring.md`.
+Avoid treating monitoring access as permission to inspect **Entity Access Log** evidence.
+
 ### Entity Data API
 
-The HTTP data plane for a published **Business Entity**'s metadata head: outbound schema discovery plus synchronous head-table row create, read, update, delete, query, conditional write, and upsert. Callers hold a User Session or **User PAT**, address by immutable `table_name`, and use permissions `entity:data_read` / `entity:data_write` as master switches; what they see and write comes from their **Access Grant**s and is read through their **Profile View**. Core package `backend/entity/data/`; HTTP `backend/entity/routers/data.py` and shapes `backend/entity/schemas/data.py`. Contract: `docs/api-contracts-entity-data.md`.
+The **Data API** for consuming published **Business Entity** data. The public path `/api/data/v1` maps to `/data/v1` on the API process. Callers discover Business Domains and readable Entities, then use immutable `table_name` for head schema, dictionary codes, and synchronous row reads and writes. Authentication is a Session, a **User PAT**, or a **Delegated Access Token** for `data_api` (`{origin}/api/data`). `entity:data_read` and `entity:data_write` are master switches; **Access Grant**s control what callers see and write, and reads go through their **Profile View**. Contract: `docs/api-contracts-entity-data.md`.
 Avoid naming it Entity Consumer API, Entity Row API, a "consume" service, or Serving. Avoid conflating it with the definition API (`entity:read` / `entity:write`), with a **Data Channel**, with ISC `/v1/serving`, or with a **Client** principal. Avoid `entity:consume` / `entity:consume_write` as Permission keys.
 
 ### Entity MCP endpoint
 
 The read-only MCP port for **Business Entity** data: Console-origin path `/mcp/entity`, User PAT (`rfq_pat_`) or an `/mcp/entity`-bound Delegated Access Token (`rfq_oat_`) in the HTTP `Authorization` header, Streamable HTTP, process role `entity_mcp`. Nine tools require `entity:data_read` and, where a row or name is read, an effective `read` **Access Grant**. Row tools and read-only SQL read through the caller's **Profile View**. `search_entities` ranks serving definitions the caller can read by cosine similarity and stays outside the admission pool. It is not a Metadata MCP tool. Contract: `docs/api-contracts-entity-mcp.md`.
-Avoid the Metadata **MCP endpoint** (`/mcp`), a Session-authenticated Console API, a write or authoring surface, a tool argument named `authorization`, and natural-language SQL.
+Avoid confusing it with the Metadata **MCP endpoint** (`/mcp/metadata`), a Session-authenticated Console API, a write or authoring surface, a tool argument named `authorization`, or natural-language SQL.
 
 ### Attribute Type
 
@@ -638,7 +657,7 @@ Avoid impersonation, role switching that adds access, or previewing another subj
 
 ### Entity Access Log
 
-The application-level record of Entity data access that reaches the access decision: Entity Data API requests, Data Channel row reads and writes (`channel-read`, `channel-write`), an access preview that returns rows (verb `preview`), and Entity MCP `describe_entity` and `list_dictionary_codes` (verb `schema`), `get_row` and `query_rows` (verbs `get` and `query`), and `run_sql` (verb `sql`, one record per referenced Entity). `validate_sql` writes no record. Each record names who, which grants, which Profile View, which revision, and the outcome. A PAT-authenticated call stores the User PAT id. Verb `sql` also stores `sql_sha256` and a 200-character `statement_summary` of the submitted SQL. Retention is a **System Parameter**.
+The application-level record of Entity data access that reaches the access decision: Entity Data API requests, Data Channel row reads and writes (`channel-read`, `channel-write`), an access preview that returns rows (verb `preview`), and Entity MCP `describe_entity` and `list_dictionary_codes` (verb `schema`), `get_row` and `query_rows` (verbs `get` and `query`), and `run_sql` (verb `sql`, one record per referenced Entity). `validate_sql` writes no record. Each record names who, which grants, which Profile View, which revision, and the outcome. For Bearer calls, `pat_id` stores the User PAT id or Delegated Access Token id. Verb `sql` also stores `sql_sha256` and a 200-character `statement_summary` of the submitted SQL. Retention is a **System Parameter**.
 Avoid **Management Audit Event** for data access. Avoid treating the log as a full statement store: the summary is bounded, and the bound SQL is not stored.
 
 ## Data Channel
@@ -656,6 +675,7 @@ Avoid **Entity Version**, a mutable published graph, and an unattended trigger r
 ### Channel Monitoring
 
 The read-only assessment of whether a **Data Channel** needs a person now. Four pillars — Runs, Cadence, Checkpoint, and Admission — share one status vocabulary: `healthy`, `attention`, `unhealthy`, and `unknown`. Overall status ignores pillars that do not apply. A selected history window does not change that status. Rules: `docs/business-channel-monitoring.md`.
+The `channel-monitoring` module in the **Monitoring & Jobs Workspace** opens fleet and detail pages at `/console/monitoring/channels` and `/console/monitoring/channels/:id`.
 Avoid using a count of failures inside a long window as the current status. Avoid "execution" for the whole channel, "watermark" for a **Checkpoint**, and "trial" or "dry run" for a draft **Channel Run**.
 
 ### Channel Run
@@ -800,7 +820,7 @@ Avoid an expiry, a stored row, a **Checkpoint**, and a value in `self`.
 
 ### Source Mirror
 
-A platform-managed full-column copy of one **Catalog Object** in a dedicated schema of the entity database. An operator enables it in Catalog. The **Source** supplies capture credentials and snapshot timing. Operations shows desired state and observed evidence for the single Mirror per source table.
+A platform-managed full-column copy of one **Catalog Object** in a dedicated schema of the entity database. An operator enables it in Catalog. The **Source** supplies capture credentials and snapshot timing. The Source mirrors module in the **Data Access Workspace** shows desired state and observed evidence for the single Mirror per source table.
 Avoid replica, staging table, ODS, snapshot, a per-channel copy, **Catalog Object**, **Entity Table**, **Catalog Sample**, and a write target.
 
 ### Change Log
@@ -814,7 +834,7 @@ Avoid **Structure Diff**, **Semantics Change**, **Join Change**, **Management Au
 
 ### Authentication
 
-The process of proving User identity, through Console login/Session validation or User PAT Bearer validation.
+The process of proving User identity through Console login, Session validation, or validation of a User PAT or resource-bound Delegated Access Token.
 
 ### Authorization
 
@@ -822,7 +842,7 @@ The process of deciding whether an authenticated User can access a route or perf
 
 ### Protected Route
 
-A frontend route that requires a valid authenticated Session (Console); APIs may equivalently accept a User PAT.
+A frontend route that requires a valid authenticated Session (Console). API and MCP credentials do not substitute for a Console Session.
 
 ### Forbidden
 
@@ -831,7 +851,7 @@ Mapped to HTTP `403`.
 
 ### Unauthenticated
 
-The state where no valid Session or User PAT is present.
+The state where no credential valid for the requested resource is present.
 Mapped to HTTP `401`.
 
 ### API Contract

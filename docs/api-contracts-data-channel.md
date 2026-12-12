@@ -1181,7 +1181,7 @@ The read does not create, drop, or change a dataset, and it does not raise `CHAN
 
 ### 5.26 Channel Monitoring
 
-`GET /channels/health` and `GET /channels/{channel_id}/health` are not part of this contract. Fleet and single-channel monitoring are `GET /channels/monitoring` and `GET /channels/monitoring/{channel_id}` in `docs/api-contracts-channel-monitoring.md`. `ChannelOut.persistently_failing` is `channels.runs_unhealthy`, written when a published run settles.
+The Console opens Channel monitoring at `/console/monitoring/channels` in Monitoring & jobs (`operations`), separately from the channel record. Fleet and single-channel monitoring use `GET /channels/monitoring` and `GET /channels/monitoring/{channel_id}` in `docs/api-contracts-channel-monitoring.md`. `ChannelOut.persistently_failing` is `channels.runs_unhealthy`, written when a published run settles.
 
 ## 6. Errors
 
