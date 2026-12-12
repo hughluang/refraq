@@ -1,7 +1,7 @@
 # refraq API Contracts: Identity Providers
 
 ## 1. Purpose
-This document defines the authenticated Administration API for OIDC Identity Provider configuration and connectivity tests. It does not define the public login callback or User pending-claim endpoints.
+This document defines the authenticated API for OIDC Identity Provider configuration and connectivity tests. It does not define the public login callback or User pending-claim endpoints. The Console module `identity-providers` opens at `/console/identity-providers` in Identity & access (`identity`).
 
 Related boundaries:
 - Business rules: `docs/business-identity-providers.md`.

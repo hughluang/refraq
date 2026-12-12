@@ -1,6 +1,6 @@
 import { createTheme, rem, type CSSVariablesResolver, type MantineTheme } from "@mantine/core";
 
-import { appTheme } from "@/features/branding/theme";
+import { appTheme } from "@/features/platform/branding/theme";
 import {
   EASING,
   FEEDBACK_DELAY_MS,

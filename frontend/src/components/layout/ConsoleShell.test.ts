@@ -5,7 +5,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { NavigationGroup } from "@/features/console/types";
+import { ConsoleShell } from "@/components/layout/ConsoleShell";
+import type { NavigationSection } from "@/features/console/navigation/types";
+import { expireClientSession } from "@/lib/session-expiry";
 
 vi.mock("@refinedev/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@refinedev/core")>();
@@ -19,11 +21,14 @@ vi.mock("@refinedev/core", async (importOriginal) => {
     "layout.notFound.description": "Missing",
     "layout.notFound.home": "Go to console home",
     "layout.skipToContent": "Skip to content",
-    "layout.navGroup.workbench": "Workbench",
-    "layout.navGroup.admin": "Administration",
+    "layout.workspace.workbench": "Workbench",
+    "layout.workspace.identity": "Identity & access",
+    "layout.section.platform": "Platform",
   };
   return {
     ...actual,
+    useGetIdentity: () => ({}),
+    useLogout: () => ({ mutate: vi.fn() }),
     useTranslate: () => (key: string, options?: Record<string, unknown>) => {
       const template = copy[key] ?? key;
       if (!options) return template;
@@ -33,6 +38,15 @@ vi.mock("@refinedev/core", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("@/components/layout/CommandPalette", () => ({ CommandPalette: () => null }));
+vi.mock("@/components/LangSwitcher", () => ({ LangSwitcher: () => null }));
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
+  useBranding: () => ({ raw: {} }),
+}));
+vi.mock("next-i18next/client", () => ({ useChangeLanguage: () => vi.fn() }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ i18n: {} }) }));
+vi.mock("@/lib/session-expiry", () => ({ expireClientSession: vi.fn() }));
 
 vi.mock("next/link", () => ({
   useLinkStatus: () => ({ pending: false }),
@@ -55,16 +69,31 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-const GROUPS: NavigationGroup[] = [
+const SECTIONS: NavigationSection[] = [
   {
-    id: "workbench",
-    label_key: "layout.navGroup.workbench",
-    modules: [{ id: "dashboard", label_key: "Home", route: "/console" }],
+    id: "home",
+    label_key: null,
+    workspaces: [{
+      id: "workbench",
+      label_key: "layout.workspace.workbench",
+      icon: "layout-dashboard",
+      route: "/console",
+      modules: [{ id: "dashboard", label_key: "Home", route: "/console" }],
+    }],
   },
   {
-    id: "admin",
-    label_key: "layout.navGroup.admin",
-    modules: [{ id: "users", label_key: "Users", route: "/console/users" }],
+    id: "platform",
+    label_key: "layout.section.platform",
+    workspaces: [{
+      id: "identity",
+      label_key: "layout.workspace.identity",
+      icon: "users",
+      route: "/console/users",
+      modules: [
+        { id: "users", label_key: "Users", route: "/console/users" },
+        { id: "roles", label_key: "Roles", route: "/console/roles" },
+      ],
+    }],
   },
 ];
 
@@ -84,11 +113,66 @@ function stubDomApis() {
     disconnect() {}
   }
   globalThis.ResizeObserver = ResizeObserverStub;
+  Element.prototype.scrollIntoView = vi.fn();
 }
 
 function shell(node: ReactNode) {
   return createElement(MantineProvider, null, node);
 }
+
+describe("navigation loading in ConsoleShell", () => {
+  const request = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    stubDomApis();
+    window.history.replaceState(null, "", "/console/users");
+    vi.stubGlobal("fetch", request.mockReset());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
+  });
+
+  function renderConsole() {
+    render(shell(createElement(ConsoleShell, { children: "Protected page" })));
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/console\/navigation$/), expect.anything());
+  }
+
+  it("stops rendering the shell when the API starts session expiry", async () => {
+    request.mockResolvedValueOnce(Response.json({ code: "AUTH_UNAUTHENTICATED" }, { status: 401 }));
+    renderConsole();
+    await waitFor(() => expect(screen.queryByText("Protected page")).toBeNull());
+    expect(expireClientSession).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("banner")).toBeNull();
+  });
+
+  it("replaces the page with a refusal instead of a retry on 403", async () => {
+    request.mockResolvedValueOnce(Response.json({ code: "AUTH_FORBIDDEN" }, { status: 403 }));
+    renderConsole();
+    expect(await screen.findByText("No permission")).toBeTruthy();
+    expect(screen.queryByText("Protected page")).toBeNull();
+    expect(screen.queryByText("common.retry")).toBeNull();
+  });
+
+  it.each(["network", "server"])("recovers navigation after a %s failure", async (failure) => {
+    if (failure === "network") request.mockRejectedValueOnce(new TypeError("offline"));
+    else request.mockResolvedValueOnce(Response.json({ code: "UNEXPECTED" }, { status: 500 }));
+    request.mockResolvedValueOnce(Response.json({
+      sections: SECTIONS,
+      utilities: [{ id: "mcp", label_key: "MCP", route: "/console/mcp" }],
+    }));
+    renderConsole();
+    expect(await screen.findByText(failure === "network" ? "layout.nav.error" : "problems.unknown")).toBeTruthy();
+    expect(screen.getByText("Protected page")).toBeTruthy();
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByRole("link", { name: "Workbench" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "MCP" }).getAttribute("href")).toBe("/console/mcp");
+    expect(screen.queryByText("common.retry")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("console shell navigation", () => {
   beforeEach(() => {
@@ -100,25 +184,39 @@ describe("console shell navigation", () => {
     cleanup();
   });
 
-  it("marks the longest list-route prefix as the current page", async () => {
+  it("shows one default link for the workspace of a deep-linked module", async () => {
     const { ConsoleSideNav } = await import("@/components/layout/ConsoleSideNav");
     render(
       shell(
         createElement(ConsoleSideNav, {
-          groups: GROUPS,
-          pathname: "/console/users/user_1",
+          sections: SECTIONS,
+          activeWorkspaceId: "identity",
+          pathname: "/console/roles/role_1",
           rail: false,
-          iconFor: () => "users",
           onNavItemClick: () => undefined,
         }),
       ),
     );
 
-    expect(screen.getByRole("link", { name: "Users" }).getAttribute("aria-current")).toBe(
-      "page",
-    );
-    expect(screen.getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBeNull();
-    expect(screen.getByText("Administration")).not.toBeNull();
+    const identity = screen.getByRole("link", { name: "Identity & access" });
+    expect(identity.getAttribute("href")).toBe("/console/users");
+    expect(identity.getAttribute("aria-current")).toBe("location");
+    expect(screen.getByRole("link", { name: "Workbench" }).getAttribute("aria-current")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Roles" })).toBeNull();
+    expect(screen.getByText("Platform")).not.toBeNull();
+  });
+
+  it("shows links for sibling modules only when there is a choice", async () => {
+    const { WorkspaceNav } = await import("@/components/layout/WorkspaceNav");
+    const view = render(shell(createElement(WorkspaceNav, {
+      workspace: SECTIONS[1].workspaces[0], moduleId: "roles",
+    })));
+    expect(screen.getByRole("link", { name: "Users" }).getAttribute("href")).toBe("/console/users");
+    expect(screen.getByRole("link", { name: "Roles" }).getAttribute("aria-current")).toBe("page");
+    view.rerender(shell(createElement(WorkspaceNav, {
+      workspace: SECTIONS[0].workspaces[0], moduleId: "dashboard",
+    })));
+    expect(screen.queryByRole("navigation")).toBeNull();
   });
 
   it("uses dividers instead of group labels in the rail", async () => {
@@ -126,17 +224,16 @@ describe("console shell navigation", () => {
     render(
       shell(
         createElement(ConsoleSideNav, {
-          groups: GROUPS,
+          sections: SECTIONS,
           pathname: "/console",
           rail: true,
-          iconFor: () => null,
           onNavItemClick: () => undefined,
         }),
       ),
     );
 
     expect(screen.queryByText("Workbench")).toBeNull();
-    expect(screen.queryByText("Administration")).toBeNull();
+    expect(screen.queryByText("Platform")).toBeNull();
     expect(document.querySelector("hr, [role='separator']")).not.toBeNull();
   });
 

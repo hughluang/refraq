@@ -59,7 +59,7 @@ Summary keys are `captured_events`, `committed_events`, `committed_batches`, `pe
 
 `GET /mirrors/{id}/measurements` returns `mirror_id`, `source_id`, nullable `sample`/`row_sample`, `row_sample_stale`, `estimated_rows`, `published_generation_id`, `runtime_instance_id`, `last_source_check_at` and `end_of_cycle_wait_seconds`. An interval sample carries Mirror/capture/target generation identity, interval start/end, observation/validity, `stale`, the six nullable metrics, `capture_state`/`write_state`, nullable `last_target_commit_at`, `freshness_ms` and `checkpoint_ref`. A row sample has `generation_id`, `row_count`, observation and validity; publication mismatch returns null. Samples require the current binding, owner, control/credential revisions and capture lineage. The target generation must be published or currently allocated. Freshness for an unpublished allocation is null. Raw authorities, connector responses, payloads and secrets are excluded from the read projection.
 
-These reads require global Operations permission only; Source data grants are not required. Read failure must retain an earlier UI snapshot as stale, while authorization failure clears it. No public write endpoint accepts observations.
+These reads require only global `mirror:read`, the list permission for Source mirrors (`mirrors`, `/console/mirrors`) in Data access (`data-access`). Source data grants are not required. Read failure must retain an earlier UI snapshot as stale, while authorization failure clears it. No public write endpoint accepts observations.
 
 ### 2.2 Fleet Reads
 

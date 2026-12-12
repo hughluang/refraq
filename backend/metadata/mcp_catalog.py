@@ -7,9 +7,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 from backend.admin.permissions import permissions_include
+from backend.admin.principal import ResourceSurface
 from backend.metadata.mcp_guidance import TOOL_DESCRIPTIONS
 
-MCP_PUBLIC_PATH = "/mcp"
+MCP_PUBLIC_PATH = ResourceSurface.METADATA_MCP.path
 TOOLS_LIST_TTL_MS = 30_000
 
 Execution = Literal["read", "write"]

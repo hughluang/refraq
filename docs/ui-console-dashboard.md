@@ -18,7 +18,7 @@ Related boundaries:
 ## 2. Canvas Frame And Grid Geometry
 
 1. **Page shell.** Console home renders inside `PageChrome` with `fill={false}`. The `PageChrome` content region (`data-page-scroll`) is the sole vertical scroller for the dashboard canvas. Windows and the grid container never compute `100vh - N`.
-2. **Page heading.** The page title is the resolved **Site Branding** product mark (`h1`, visual token `h2`), matching `docs/ui-console-layout.md`. Structural module links live exclusively in the side navigation and the command palette; the dashboard never renders a grid of module shortcut cards.
+2. **Page heading.** The page title is the resolved **Site Branding** product mark (`h1`, visual token `h2`), matching `docs/ui-console-layout.md`. The dashboard (`dashboard`, `/console`, `dashboard:read`) is the only module in Workbench (`workbench`). It has no horizontal module links or grid of module shortcut cards. Use the sidebar to switch workspaces or the command palette to open a module directly.
 3. **Desktop 12-column coordinate grid.** At the `md` breakpoint (`62em`) and wider, the canvas is a 12-column CSS Grid (`grid-template-columns: repeat(12, minmax(0, 1fr))`) with `gap: var(--mantine-spacing-md)` and fixed row unit `--dashboard-row-height: 5.25rem` (`grid-auto-rows: var(--dashboard-row-height)`). Each placed window occupies `grid-column: (x + 1) / span w` and `grid-row: (y + 1) / span h`, with `0 <= x < 12`, `x + w <= 12`, and zero overlapping rectangles.
 4. **Responsive collapse.** Between `sm` (`48em`) and `< md`, windows flow in a 6-column grid where widths `w <= 6` span 3 or 6 columns proportionally and `w > 6` span all 6 columns. Below `sm`, the canvas collapses to a single-column vertical stack (`grid-template-columns: minmax(0, 1fr)`) with intrinsic row height, ordered deterministically by `(y ASC, x ASC, id ASC)`.
 
@@ -117,7 +117,7 @@ Because operators resize windows freely across 12 columns, responsive adaptation
 
 ## 8. Forbidden
 
-1. Rendering a grid of **Console Navigation** module shortcuts (`home.modules`) on Console home.
+1. Rendering a grid of **Console Navigation** module shortcuts on Console home.
 2. Nesting bordered or shadowed cards inside a `WidgetFrame` (use `1px` hairline dividers instead).
 3. Coloring nominal or zero-error counts green, or attaching colored pills to non-exceptional rows.
 4. Hard-coding hex, `rgb()`, or `hsl()` colors in dashboard stylesheets or TSX files.

@@ -4,17 +4,17 @@
 
 This document defines the **Entity MCP endpoint**: the read-only MCP tool face for **Business Entity** data the caller's **Access Grant**s allow, including read-only SQL over Entity `table_name`s.
 
-The product port is MCP Streamable HTTP at the Console-origin path `/mcp/entity`. Auth is **User PAT** (`rfq_pat_`) or an `/mcp/entity`-bound **Delegated Access Token** (`rfq_oat_`, see `docs/business-oauth-delegation.md`) in the HTTP `Authorization: Bearer` header only. Tool arguments do not include `authorization`. Session cookies are not credentials on this path. Unauthenticated `401` responses include the RFC 9728 `WWW-Authenticate` `resource_metadata` challenge pointing to `/.well-known/oauth-protected-resource/mcp/entity` when a trusted site origin is available.
+Entity MCP uses Streamable HTTP at `POST /mcp/entity` on the Console origin. Send a **User PAT** (`rfq_pat_`) or a **Delegated Access Token** (`rfq_oat_`) for `entity_mcp` (`{origin}/mcp/entity`) in the HTTP `Authorization: Bearer` header only. Tool arguments do not include `authorization`. Session cookies are not credentials on this path. When a trusted site origin is available, `401` responses include a `WWW-Authenticate` challenge with `resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp/entity"` (`docs/api-contracts-oauth.md` §5).
 
-`GET /mcp/entity/catalog` on the API process accepts a Session or a User PAT and no extra Permission. It is the cropped Entity tool list for the Entity endpoint. The Console surface is `/console/mcp/entity`. The overview `/console/mcp` may link here; it does not serve this catalog as if it were Metadata. This catalog is not the Metadata catalog and is not an MCP connection.
+The global MCP utility (`mcp`) opens `/console/mcp` from the top bar. Its Entity page, `/console/mcp/entity`, is a `mcp.show` alias. Both pages require `console:access`, not token-management permissions. The page reads the caller's Entity tool list from `GET /mcp/entity/catalog` (public `GET /api/mcp/entity/catalog`). Neither the page nor the catalog is an MCP connection.
 
-The **Entity Data API** remains the HTTP data plane (`docs/api-contracts-entity-data.md`). `get_row` and `query_rows` call that service. This document defines the tool arguments, the SQL gate, the SQL result, and the Problem Codes of this host. It does not define Business Entity authoring (`docs/api-contracts-entity.md`) or access-management HTTP (`docs/api-contracts-entity-access.md`).
+The **Entity Data API** is the HTTP data plane at `/api/data/v1` (`docs/api-contracts-entity-data.md`). `get_row` and `query_rows` reuse its service, not its OAuth resource. Delegated tokens for `entity_mcp` and `data_api` are not interchangeable, even with `entity:data_read`. This document defines the tool arguments, the SQL gate, the SQL result, and the Problem Codes of this host. It does not define Business Entity authoring (`docs/api-contracts-entity.md`) or access-management HTTP (`docs/api-contracts-entity-access.md`).
 
 Related boundaries:
 
 - Entity Access Control and the Entity Access Log: `docs/business-entity-access.md`
 - Entity Data API shapes that `get_row` and `query_rows` reuse: `docs/api-contracts-entity-data.md`, `docs/api-contracts-entity-access.md` §5
-- Metadata MCP, a different host at `/mcp`: `docs/api-contracts-metadata-mcp.md`
+- Metadata MCP, a different host at `/mcp/metadata`: `docs/api-contracts-metadata-mcp.md`
 - Problem Codes: `docs/conventions-errors.md`
 - System Parameters `entity_page_limit_max`, `entity_query_timeout_sec`, and `entity_query_max_rows`: `docs/business-system-parameters.md` §5
 - Process role, pools, and the signer login: `docs/env.md`
@@ -59,11 +59,9 @@ Data semantics:
 - Withheld cells: when describe_entity includes withheld_field ("__withheld"), withheld cells read as NULL and __withheld lists those column names. Row tools attach __withheld automatically; in SQL, select __withheld only on Entities that declare withheld_field.
 ```
 
-`GET /mcp/entity/catalog` is the cropped Entity tool list for the Entity endpoint. The Console surface is `/console/mcp/entity`. It is not the Metadata catalog and not an MCP connection. The overview `/console/mcp` may link here; it does not serve this catalog as if it were Metadata.
-
 ### 2.1 `GET /mcp/entity/catalog`
 
-Auth: Session cookie or User PAT. No extra **Permission**.
+Public path: `GET /api/mcp/entity/catalog`. The catalog accepts a Session cookie, User PAT, or Delegated Access Token for `api`, not `entity_mcp`. No extra **Permission** is required to fetch it.
 
 Success `200`:
 
@@ -117,7 +115,7 @@ Order, Permission `entity:data_read` on every row:
 
 `get_row`, `query_rows`, and `run_sql` run inside platform admission (`await_admitted` on the User id). `ADMISSION_CAPACITY_EXCEEDED` and `ADMISSION_ACTOR_LIMIT_EXCEEDED` are the tool-error envelope. A reader-pool checkout timeout is `PLATFORM_CAPACITY_EXCEEDED`. Discovery tools, `validate_sql`, and `search_entities` do not enter admission and do not open an entity connection.
 
-The admission pool does not copy context. `get_row`, `query_rows`, and `run_sql` bind the PAT id and the calling request id inside the admitted callable. A missing request id stays null. The HTTP gate also binds the PAT id, so `describe_entity` and `list_dictionary_codes` record it on the request thread.
+`get_row`, `query_rows`, and `run_sql` carry the calling request id and the Bearer credential id into the admitted callable. A missing request id stays null. The HTTP gate also binds the credential id, so `describe_entity` and `list_dictionary_codes` record it on the request thread.
 
 ## 5. Discovery Tools
 
@@ -356,11 +354,11 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 
 ## 11. Audit
 
-`describe_entity` and `list_dictionary_codes` append one Entity Access Log record with verb `schema`, the same record the Entity Data schema verb writes, including the PAT id.
+The Entity Access Log field `pat_id` holds the User PAT id or the Delegated Access Token id, never the Bearer secret. `describe_entity` and `list_dictionary_codes` append one record with verb `schema`, the same record the Entity Data API schema verb writes.
 
-`get_row` and `query_rows` append one record with verb `get` or `query`. The record carries the PAT id and the calling request id.
+`get_row` and `query_rows` append one record with verb `get` or `query`. The record carries `pat_id` and the calling request id.
 
-`run_sql` appends one record per referenced Entity, all with the same `request_id`, the same PAT id, verb `sql`, that Entity's effective grant ids, Profile View name, and policy revision, the statement's returned `row_count` (null when the statement failed), the outcome code (`ok` or the Problem Code), the duration, `sql_sha256` (SHA-256 hex of the UTF-8 bytes of the submitted SQL), and `statement_summary` (the submitted SQL truncated to 200 characters). Non-SQL verbs store null in both SQL columns.
+`run_sql` appends one record per referenced Entity, all with the same `request_id` and `pat_id`, verb `sql`, that Entity's effective grant ids, Profile View name, and policy revision, the statement's returned `row_count` (null when the statement failed), the outcome code (`ok` or the Problem Code), the duration, `sql_sha256` (SHA-256 hex of the UTF-8 bytes of the submitted SQL), and `statement_summary` (the submitted SQL truncated to 200 characters). Non-SQL verbs store null in both SQL columns.
 
 `validate_sql` writes nothing. A gate rejection, an unknown or invisible name, a statement that references no Entity, `PLATFORM_CAPACITY_EXCEEDED`, and an admission rejection write no `sql` record. `list_domains`, `list_entities`, and `search_entities` write no Entity Access Log record. Reads do not write a Management Audit Event.
 

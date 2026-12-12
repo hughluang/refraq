@@ -87,11 +87,10 @@ The first version uses server-managed sessions.
 Session rules:
 
 - session is created on successful login
-- protected APIs require a valid **Session or User PAT** (see `docs/business-user-tokens.md`); Console browser flows use Session
+- Console browser flows use a **Session**; protected APIs also support Bearer credentials as specified in §12
 - logout invalidates the current session (does not deactivate or soft-delete PATs unless a separate token action is performed)
 - expired or invalid sessions behave as unauthenticated
-- disabling a User invalidates all of that User's sessions immediately and must reject that User's PATs (`401`)
-- after disable, requests that still present a former session cookie or that User's PAT are treated as unauthenticated (`401`)
+- disabling a User invalidates all of that User's Sessions and revokes all Delegated Access Tokens immediately; a disabled User's Session, PAT, or delegated token cannot authenticate (`401`)
 - re-enabling a User does not restore prior sessions; the User must sign in again (existing non-deactivated, non-deleted PATs remain subject to expiry/deactivate/delete rules in the tokens doc)
 
 Recommended first-version session policy:
@@ -116,10 +115,10 @@ Frontend navigation around the session boundary:
 - `GET /auth/me` is time-bounded; a timeout is a non-401 load-error terminal with retry, not a logout
 - opening `/login` with a valid Session enters the Console at the validated `from` path
 - opening `/login` when `GET /auth/me` fails with a non-401 error (network / 5xx / timeout) is a load-error terminal with retry, not the login form and not a logout
-- the client ACL gate blocks page content until permissions and Module Identities are ready, so a no-permission route shows the forbidden terminal instead of module content or a data-fetch error
+- the client waits for permissions and Console Module Identities before rendering page content. It checks the action registered for the route or alias, independently of list visibility. A denied action shows the forbidden state instead of module content or a data-fetch error
 - the client may keep a tab-scoped **User** display summary in `sessionStorage` for UX only (account / display name / locale / display timezone). This is not a **Session**; the Session remains the HttpOnly cookie. Permissions and role fields are not persisted there and must come from login or `/auth/me`
 - an invalid Session still yields `401` `AUTH_UNAUTHENTICATED` on API calls: the client clears the display summary and hard-navigates once to `/login` with a validated `from` path and `error=AUTH_SESSION_EXPIRED`. The login page states that the session ended. Other `401` codes (wrong password, invalid PAT) do not use this redirect. `/login` and `/403` never hard-navigate to login on `401`
-- losing `console:access` while a Session cookie remains (`403` on console navigation / module-identity APIs) is an explicit forbidden terminal state in the shell, not an infinite skeleton
+- losing `console:access` while a Session cookie remains (`403` on `GET /console/navigation` or `GET /console/module-identities`) puts the shell in the forbidden state. An empty `sections` array is not a refusal; the global MCP utility remains available
 - a `GET /auth/me` failure that is not `401` (network / 5xx), while permissions have not yet loaded this tab, is an explicit load-error terminal in the shell with retry; it is not an infinite skeleton and not a logout
 
 ## 7. Role Model
@@ -218,12 +217,12 @@ Rules:
 
 ### Backend
 
-- protected endpoints require a valid Session or User PAT
+- protected endpoints require a credential accepted by the requested resource (§12)
 - user-management endpoints, including User Groups, membership, and Subject Attributes, require `users:read` / `users:write`
 - role-management endpoints require `roles:read` / `roles:write`
 - platform settings endpoints require `settings:read` / `settings:write`
 - metadata / token / audit endpoints use permissions in §8 and `docs/business-metadata.md`
-- console navigation requires `console:access` (module visibility filtered separately)
+- both Console Navigation and Console Module Identities require `console:access`. Navigation filters workspace modules and global utilities by `actions.list`, omitting empty workspaces and sections. The identity catalog is unfiltered (`docs/api-contracts-console.md`)
 
 ## 10. Logout Rule
 
@@ -249,11 +248,12 @@ Foundation login paths should remain easy to audit:
 Persistent storage for those Foundation auth events is still not required by this document.
 Management-plane audit for metadata, secrets, User PAT, and controlled query is defined in `docs/business-metadata.md` and is in scope for the metadata foundation phase.
 
-## 12. Dual Auth Transport (Session And User PAT)
+## 12. Session And Bearer Transport
 
 - Console browser flows continue to use **Session** cookies as defined above.
-- Non-browser API and MCP clients use **User PAT** Bearer credentials (`docs/business-user-tokens.md`).
-- Both resolve to the same **User** and Role **Permission** evaluation.
+- General API and Entity Data API requests accept Session cookies or **User PAT** Bearer credentials (`docs/business-user-tokens.md`). Both MCP endpoints accept a User PAT, not a Session cookie.
+- **Delegated Access Token**s are Bearer credentials bound to exactly one resource: `api`, `data_api`, `metadata_mcp`, or `entity_mcp` (`docs/business-oauth-delegation.md` §5). They do not grant Console access.
+- All credentials resolve a **User**. Delegated scopes can restrict, never expand, that User's Role **Permission**s.
 - Do not treat Session id as a PAT; do not treat PAT as a **Client** credential.
 
 ## 13. Federated Login Rules

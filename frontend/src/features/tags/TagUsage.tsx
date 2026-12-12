@@ -10,7 +10,7 @@ import { StatusBadge } from "@/components/display/StatusBadge";
 import { presentChannelActive, presentEntityStatus } from "@/components/display/statusTone";
 import { SectionHeader } from "@/components/layout/SectionHeader";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
-import { entityStatus } from "@/features/entities/publishStatus";
+import { entityStatus } from "@/features/entities/definitions/publishStatus";
 import { listTagSubjects } from "@/features/tags/api";
 import type { TagSubject } from "@/features/tags/types";
 import { useConsolePagedList } from "@/hooks/useConsolePagedList";

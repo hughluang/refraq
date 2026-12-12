@@ -4,6 +4,8 @@
 
 This document defines the HTTP contract for the site-wide **Global Variable** list and manual delete. Node reads and writes are not HTTP; they run inside a **Channel Run**. A **Channel Variable** is a separate resource (`docs/api-contracts-data-channel.md`).
 
+The Global variables module (`channel-variables`) in Data channels (`data-channels`) opens at `/console/channels/variables`. Its list request is `GET /channel-variables`.
+
 Related boundaries:
 
 - Business rules: `docs/business-data-channel.md`

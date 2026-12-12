@@ -188,6 +188,63 @@ describe("isAccessEvaluationPending", () => {
 });
 
 describe("matchPath", () => {
+  it.each([
+    "/console/entity-monitoring",
+    "/console/entity-monitoring/ent_1",
+    "/console/channel-monitoring",
+    "/console/channel-monitoring/ch_1",
+    "/console/channel-variables",
+  ])("does not match retired page %s", (pathname) => {
+    expect(matchPath(pathname, CATALOG)).toBeNull();
+  });
+
+  it.each([
+    ["/console/channels/variables", "channel-variables", "list"],
+    ["/console/channels/new", "channels", "create"],
+    ["/console/channels/ch_1", "channels", "show"],
+    ["/console/channels/ch_1/edit", "channels", "edit"],
+    ["/console/channels/ch_1/runs/job_1", "channels", "show"],
+    ["/console/monitoring/entities", "entity-monitoring", "list"],
+    ["/console/monitoring/entities/ent_1", "entity-monitoring", "show"],
+    ["/console/monitoring/channels", "channel-monitoring", "list"],
+    ["/console/monitoring/channels/ch_1", "channel-monitoring", "show"],
+  ])("maps %s to %s %s", (pathname, resource, action) => {
+    expect(matchPath(pathname, CATALOG)).toEqual({ resource, action });
+  });
+
+  it("prefers static routes and aliases to a dynamic alias in an earlier module", () => {
+    const modules = [
+      {
+        id: "channels",
+        label_key: "channels.title",
+        routes: {
+          list: "/console/channels",
+          aliases: [{ path: "/console/channels/:id", action: "show" }],
+        },
+        actions: { list: "channel:read", show: "channel:read" },
+      },
+      {
+        id: "channel-variables",
+        label_key: "channelVariables.title",
+        routes: {
+          list: "/console/channels/variables",
+          aliases: [{ path: "/console/channels/vars", action: "list" }],
+        },
+        actions: { list: "channel:read" },
+      },
+    ];
+    for (const pathname of [
+      "/console/channels/variables",
+      "/console/channels/variables/",
+      "/console/channels/vars",
+    ]) {
+      expect(matchPath(pathname, modules)).toEqual({
+        resource: "channel-variables",
+        action: "list",
+      });
+    }
+  });
+
   it("matches list create and edit routes", () => {
     expect(matchPath("/console/users", CATALOG)).toEqual({
       resource: "users",

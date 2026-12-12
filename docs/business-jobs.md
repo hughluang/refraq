@@ -58,15 +58,15 @@ Rules:
 
 ## 3. Console
 
-- Module id `jobs` lives in the **Operations** nav group (`operations`), list permission `jobs:run`: global Job list and observe (logs/detail).
+- The Jobs module (`jobs`, `/console/jobs`) follows Schedules in Monitoring & jobs (`operations`). The global Job list, logs, and details require `jobs:run`.
 - Global Job lists, schedule-related Job lists, and Channel Run lists show a visible **Delayed recovery** badge beside Job information only when `is_delayed_recovery=true`, independently of status (including queued, failed, and cancelled). Badge explanation is keyboard-focusable as well as hoverable: "This job was created to recover a delayed scheduled trigger. See job details for the scheduled and actual start times." Do not expose commitment internals or speculate about Beat downtime versus worker backlog.
 - Lists use one Time column with separate labeled Created and Started lines, not a second time column or a planned-time column. Null start shows "Not started", never creation time as a fallback. Keep status and actions accessible at narrow widths. Job and Channel Run details show Scheduled, Created, Started, and Finished separately, with a placeholder for null scheduled time. A recent-runs tooltip shows the same recovery label, these times, and execution duration; it is accessible by mouse and keyboard.
 - Format Instants in the User **Display Timezone**, not Schedule Timezone. Preserve existing list ordering by creation time and id; no recovery filter, sort, metric, or edit switch. Shared `jobs.*` locale keys provide the badge and time labels.
-- Structure minting lives on **Scheduled Task**. Source related-schedules workbench (`/console/sources/:id/schedules`) creates schedules and can edit (including enabled), delete, run-now, and open related Jobs; Operations `schedules` is the platform-wide list with the same management actions and no global create. Both lists display enabled and do not change it there. Not on the global Jobs page and not as Source “Run structure”.
+- Structure minting lives on **Scheduled Task**. The Source-specific schedule page (`schedules.show`, `/console/sources/:id/schedules`) creates schedules and can edit (including enabled), delete, run-now, and open related Jobs; `schedules.list` (`/console/schedules`) is the platform-wide list with the same management actions and no global create. Both lists display enabled and do not change it there. Not on the global Jobs page and not as Source “Run structure”.
 
 ## 4. Non-Goals
 
-- Treating Job as a Metadata domain entity or mounting the Jobs module under the `metadata` nav group
+- Treating Job as a Metadata domain entity or placing the Jobs module in Data access
 - Global `POST /jobs` as the only create path
 - Promoting domain foreign keys onto universal Job fields
 - A `schedules:*` permission key (schedule management shares `jobs:run`)

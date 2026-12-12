@@ -7,7 +7,7 @@ Related boundaries:
 - Login and shared User rules: `docs/business-login-auth.md`.
 - Users API and pending claims: `docs/api-contracts-users.md`.
 - Provider API: `docs/api-contracts-identity-providers.md`.
-- Console Administration: `docs/business-management-console.md`.
+- Identity & access workspace (`identity`), Identity providers module (`identity-providers`): `docs/business-management-console.md`.
 - Decision: `docs/adr/0033-identity-federation.md`.
 
 ## 2. Identity Provider Model

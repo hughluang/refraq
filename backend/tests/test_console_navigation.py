@@ -25,6 +25,8 @@ from backend.admin.user_store import (  # noqa: E402
     reset_user_store,
 )
 
+MCP = {"id": "mcp", "label_key": "mcp.title", "route": "/console/mcp"}
+
 
 @pytest.fixture
 def store_bundle():
@@ -83,132 +85,112 @@ def test_super_admin_sees_all_seed_modules(client: TestClient) -> None:
     )
     response = client.get("/console/navigation")
     assert response.status_code == 200
-    groups = {group["id"]: group for group in response.json()["groups"]}
-    assert set(groups) == {
-        "workbench",
-        "admin",
-        "metadata",
-        "domain",
-        "entity",
-        "tags",
-        "channel",
-        "operations",
-        "settings",
+    navigation = response.json()
+    assert set(navigation) == {"sections", "utilities"}
+    assert navigation["utilities"] == [MCP]
+    sections = navigation["sections"]
+    assert [section["id"] for section in sections] == [
+        "home",
+        "data-products",
+        "governance-operations",
+        "platform",
+    ]
+    expected = [
+        [("workbench", "layout-dashboard", ["dashboard"])],
+        [
+            ("data-access", "database", ["sources", "catalog", "mirrors", "type-mappings"]),
+            ("business-entities", "box", ["entities", "dictionaries"]),
+            ("data-channels", "route", ["channels", "channel-variables"]),
+        ],
+        [
+            ("governance", "shield-lock", ["domains", "tags"]),
+            (
+                "operations",
+                "activity",
+                ["entity-monitoring", "channel-monitoring", "schedules", "jobs"],
+            ),
+        ],
+        [
+            (
+                "integrations",
+                "plug",
+                [
+                    "http-accounts",
+                    "webhooks",
+                    "email-accounts",
+                    "inbound-credentials",
+                    "model-services",
+                ],
+            ),
+            (
+                "identity",
+                "users",
+                [
+                    "users",
+                    "user-groups",
+                    "roles",
+                    "subject-attributes",
+                    "identity-providers",
+                    "oauth-clients",
+                ],
+            ),
+            ("platform", "settings", ["settings", "branding", "host", "services"]),
+        ],
+    ]
+    identities = {
+        module["id"]: module
+        for module in client.get("/console/module-identities").json()["modules"]
     }
-    assert [m["id"] for m in groups["workbench"]["modules"]] == ["dashboard", "mcp"]
-    assert [m["id"] for m in groups["admin"]["modules"]] == [
-        "users",
-        "user-groups",
-        "subject-attributes",
-        "identity-providers",
-        "oauth-clients",
-        "roles",
-    ]
-    assert [m["id"] for m in groups["metadata"]["modules"]] == [
-        "sources",
-        "catalog",
-        "type-mappings",
-    ]
-    assert [m["id"] for m in groups["domain"]["modules"]] == ["domains"]
-    assert [m["id"] for m in groups["entity"]["modules"]] == [
-        "entities",
-        "dictionaries",
-        "entity-monitoring",
-    ]
-    assert [m["id"] for m in groups["tags"]["modules"]] == ["tags"]
-    assert [m["id"] for m in groups["channel"]["modules"]] == [
-        "channels",
-        "channel-monitoring",
-        "channel-variables",
-    ]
-    assert set(groups["channel"]["modules"][0]) == {"id", "label_key", "route"}
-    assert [m["id"] for m in groups["operations"]["modules"]] == [
-        "jobs",
-        "schedules",
-        "host",
-        "services",
-        "mirrors",
-    ]
-    assert [g["id"] for g in response.json()["groups"]] == [
-        "workbench",
-        "admin",
-        "metadata",
-        "domain",
-        "entity",
-        "tags",
-        "channel",
-        "operations",
-        "settings",
-    ]
-    assert [m["id"] for m in groups["settings"]["modules"]] == [
-        "settings",
-        "branding",
-        "webhooks",
-        "email-accounts",
-        "http-accounts",
-        "inbound-credentials",
-        "model-services",
-    ]
-    assert groups["settings"]["modules"][0]["label_key"] == "settings.title"
-    assert groups["settings"]["modules"][0]["route"] == "/console/settings"
+    for section, workspaces in zip(sections, expected, strict=True):
+        assert set(section) == {"id", "label_key", "workspaces"}
+        section_id = section["id"]
+        assert section["label_key"] == (
+            None if section_id == "home" else f"layout.section.{section_id}"
+        )
+        for workspace, (workspace_id, icon, module_ids) in zip(
+            section["workspaces"], workspaces, strict=True
+        ):
+            assert workspace == {
+                "id": workspace_id,
+                "label_key": f"layout.workspace.{workspace_id}",
+                "icon": icon,
+                "route": identities[module_ids[0]]["routes"]["list"],
+                "modules": [
+                    {
+                        "id": module_id,
+                        "label_key": identities[module_id]["label_key"],
+                        "route": identities[module_id]["routes"]["list"],
+                    }
+                    for module_id in module_ids
+                ],
+            }
 
 
-def test_operator_omits_admin_and_settings(client: TestClient) -> None:
+def test_operator_sees_only_workbench_and_mcp(client: TestClient) -> None:
     assert (
-        client.post("/auth/login", json={"account": "op", "password": "op-pass"}).status_code
-        == 200
+        client.post("/auth/login", json={"account": "op", "password": "op-pass"}).status_code == 200
     )
     response = client.get("/console/navigation")
     assert response.status_code == 200
-    groups = response.json()["groups"]
-    assert len(groups) == 1
-    assert groups[0]["id"] == "workbench"
-    assert [m["id"] for m in groups[0]["modules"]] == ["dashboard", "mcp"]
-    assert "admin" not in {group["id"] for group in groups}
-    assert "settings" not in {group["id"] for group in groups}
+    navigation = response.json()
+    assert navigation["utilities"] == [MCP]
+    (home,) = navigation["sections"]
+    assert home["id"] == "home"
+    assert home["label_key"] is None
+    (workbench,) = home["workspaces"]
+    assert workbench["id"] == "workbench"
+    assert workbench["modules"] == [
+        {"id": "dashboard", "label_key": "layout.nav.home", "route": "/console"}
+    ]
 
 
-def test_console_access_only_sees_mcp_in_workbench(
-    client: TestClient, store_bundle
-) -> None:
+def _navigation_for(client: TestClient, store_bundle, *permissions: str) -> dict:
     user_store, role_store, _sessions = store_bundle
     role = create_role(
         role_store,
-        key="console_only",
-        name="Console only",
-        permissions=["console:access"],
-    )
-    user_store.create_user(
-        account="guest",
-        display_name="Guest",
-        password_hash=hash_password("s3cret"),
-        role_id=role.id,
-    )
-    assert (
-        client.post(
-            "/auth/login", json={"account": "guest", "password": "s3cret"}
-        ).status_code
-        == 200
-    )
-    response = client.get("/console/navigation")
-    assert response.status_code == 200, response.text
-    groups = response.json()["groups"]
-    assert [group["id"] for group in groups] == ["workbench"]
-    assert [module["id"] for module in groups[0]["modules"]] == ["mcp"]
-    assert "account" not in {
-        module["id"] for group in groups for module in group["modules"]
-    }
-
-
-def test_without_tag_read_entity_is_followed_by_channel(
-    client: TestClient, store_bundle
-) -> None:
-    user_store, role_store, _sessions = store_bundle
-    role = create_role(
-        role_store,
-        key="record_reader",
-        name="Record reader",
-        permissions=["console:access", "entity:read", "channel:read"],
+        key="reader",
+        name="Reader",
+        permissions=["console:access", *permissions],
     )
     user_store.create_user(
         account="reader",
@@ -217,51 +199,78 @@ def test_without_tag_read_entity_is_followed_by_channel(
         role_id=role.id,
     )
     assert (
-        client.post(
-            "/auth/login", json={"account": "reader", "password": "s3cret"}
-        ).status_code
+        client.post("/auth/login", json={"account": "reader", "password": "s3cret"}).status_code
         == 200
     )
     response = client.get("/console/navigation")
     assert response.status_code == 200, response.text
-    ids = [group["id"] for group in response.json()["groups"]]
-    assert "tags" not in ids
-    assert ids.index("entity") < ids.index("channel")
-    assert ids[ids.index("entity") + 1] == "channel"
+    return response.json()
 
 
-def test_jobs_run_does_not_show_host(client: TestClient, store_bundle) -> None:
-    user_store, role_store, _sessions = store_bundle
-    role = create_role(
-        role_store,
-        key="job_runner",
-        name="Job runner",
-        permissions=["console:access", "jobs:run"],
+def test_console_access_alone_has_only_mcp(client: TestClient, store_bundle) -> None:
+    assert _navigation_for(client, store_bundle) == {"sections": [], "utilities": [MCP]}
+
+
+def test_empty_workspaces_are_pruned_and_defaults_follow_visible_modules(
+    client: TestClient, store_bundle
+) -> None:
+    navigation = _navigation_for(
+        client, store_bundle, "channel:read", "metadata:read", "roles:read"
     )
-    user_store.create_user(
-        account="runner",
-        display_name="Runner",
-        password_hash=hash_password("s3cret"),
-        role_id=role.id,
+    assert navigation["utilities"] == [MCP]
+    assert [
+        (
+            section["id"],
+            workspace["id"],
+            workspace["route"],
+            [module["id"] for module in workspace["modules"]],
+        )
+        for section in navigation["sections"]
+        for workspace in section["workspaces"]
+    ] == [
+        ("data-products", "data-access", "/console/catalog", ["catalog", "type-mappings"]),
+        ("data-products", "data-channels", "/console/channels", ["channels", "channel-variables"]),
+        (
+            "governance-operations",
+            "operations",
+            "/console/monitoring/channels",
+            ["channel-monitoring"],
+        ),
+        ("platform", "identity", "/console/roles", ["roles"]),
+    ]
+
+
+def test_jobs_run_defaults_to_schedules_and_does_not_show_host(
+    client: TestClient, store_bundle
+) -> None:
+    (section,) = _navigation_for(client, store_bundle, "jobs:run")["sections"]
+    assert section["id"] == "governance-operations"
+    (operations,) = section["workspaces"]
+    assert operations["id"] == "operations"
+    assert operations["route"] == "/console/schedules"
+    assert [module["id"] for module in operations["modules"]] == ["schedules", "jobs"]
+
+
+def test_any_list_permission_is_sufficient_but_other_actions_do_not_grant_navigation() -> None:
+    from backend.admin.console import build_navigation
+
+    navigation = build_navigation(
+        ["sources:access_manage", "entity:data_read", "metadata:write", "tokens:read"]
     )
-    assert (
-        client.post(
-            "/auth/login", json={"account": "runner", "password": "s3cret"}
-        ).status_code
-        == 200
-    )
-    response = client.get("/console/navigation")
-    assert response.status_code == 200, response.text
-    operations = next(
-        group for group in response.json()["groups"] if group["id"] == "operations"
-    )
-    assert [module["id"] for module in operations["modules"]] == ["jobs", "schedules"]
+    assert not navigation.utilities
+    assert [
+        module.id
+        for section in navigation.sections
+        for workspace in section.workspaces
+        for module in workspace.modules
+    ] == ["sources", "entities", "entity-monitoring"]
 
 
 def test_console_catalog_and_domain_errors_match_frontend_locales() -> None:
     import json
     from pathlib import Path
-    from backend.admin.console_modules import CONSOLE_MODULE_CATALOG
+    from backend.admin.console import CONSOLE_MODULE_CATALOG
+    from backend.admin.console.structure import CONSOLE_STRUCTURE
     from backend.tags import errors as tag_errors
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -271,18 +280,28 @@ def test_console_catalog_and_domain_errors_match_frontend_locales() -> None:
     zh = json.loads(
         (repo_root / "frontend/src/locales/zh-CN/common.json").read_text(encoding="utf-8")
     )
-    icons_tsx = (repo_root / "frontend/src/components/icons.tsx").read_text(
-        encoding="utf-8"
-    )
+    icons_tsx = (repo_root / "frontend/src/components/icons.tsx").read_text(encoding="utf-8")
 
-    for module in CONSOLE_MODULE_CATALOG:
-        for key in (module.group_label_key, module.label_key):
-            assert isinstance(en.get(key), str) and en[key].strip(), f"en missing {key}"
-            assert isinstance(zh.get(key), str) and zh[key].strip(), f"zh missing {key}"
-        if module.icon is not None:
-            assert (
-                f'"{module.icon}":' in icons_tsx or f"  {module.icon}:" in icons_tsx
-            ), f"icons.tsx missing {module.icon}"
+    workspaces = [
+        workspace for section in CONSOLE_STRUCTURE.sections for workspace in section.workspaces
+    ]
+    icons = {module.icon for module in CONSOLE_MODULE_CATALOG if module.icon is not None}
+    icons.update(workspace.icon for workspace in workspaces)
+    for icon in icons:
+        assert f'"{icon}":' in icons_tsx or f"  {icon}:" in icons_tsx, f"icons.tsx missing {icon}"
+
+    keys = {module.label_key for module in CONSOLE_MODULE_CATALOG}
+    keys.update(
+        section.label_key for section in CONSOLE_STRUCTURE.sections if section.label_key is not None
+    )
+    keys.update(workspace.label_key for workspace in workspaces)
+    missing = [
+        f"{name}: {key}"
+        for name, locale in (("en-US", en), ("zh-CN", zh))
+        for key in sorted(keys)
+        if not isinstance(locale.get(key), str) or not locale[key].strip()
+    ]
+    assert not missing, "Missing Console translations:\n" + "\n".join(missing)
 
     for name in tag_errors.__all__:
         cls = getattr(tag_errors, name)

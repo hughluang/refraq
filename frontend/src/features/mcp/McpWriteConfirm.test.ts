@@ -48,7 +48,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -307,14 +307,14 @@ function verifyPat() {
 }
 
 async function renderMetadata() {
-  const { default: Layout } = await import("@/app/console/mcp/layout");
+  const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
   const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
   return render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 }
 
 async function discover() {
   fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-  expect(await screen.findByRole("listitem", { name: "/mcp set_object_semantics" })).toBeTruthy();
+  expect(await screen.findByRole("listitem", { name: "/mcp/metadata set_object_semantics" })).toBeTruthy();
 }
 
 async function selectTool(qualified: string) {
@@ -355,7 +355,7 @@ async function readyWrite() {
   verifyPat();
   await screen.findByRole("button", { name: "Discover tools" });
   await discover();
-  await selectTool("/mcp set_object_semantics");
+  await selectTool("/mcp/metadata set_object_semantics");
   typeArguments(ARGUMENTS);
   return view;
 }
@@ -390,7 +390,7 @@ describe("MCP metadata write confirmation", () => {
     verifyPat();
     expect(await screen.findByText("This personal access token belongs to the signed-in user. user-a")).toBeTruthy();
     await discover();
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     expect(callPosts()).toHaveLength(0);
     expect(screen.queryByRole("dialog")).toBeNull();
 
@@ -398,11 +398,11 @@ describe("MCP metadata write confirmation", () => {
     expect(callPosts()).toHaveLength(0);
     expect(document.body.textContent).not.toMatch(/will succeed/i);
 
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     const dialog = await screen.findByRole("dialog", { name: "Confirm this write" });
     expect(callPosts()).toHaveLength(0);
     expect(within(dialog).getByText(NOTICE)).toBeTruthy();
-    expect(within(dialog).getByText("Endpoint /mcp")).toBeTruthy();
+    expect(within(dialog).getByText("Endpoint /mcp/metadata")).toBeTruthy();
     expect(within(dialog).getByText("Verified user.id user-a")).toBeTruthy();
     expect(within(dialog).getByText("Tool set_object_semantics")).toBeTruthy();
     expect(within(dialog).getByText(ARGUMENTS)).toBeTruthy();
@@ -413,7 +413,7 @@ describe("MCP metadata write confirmation", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
     expect(callPosts()).toHaveLength(1);
     const init = callPosts()[0][1] as RequestInit;
-    expect(callPosts()[0][0]).toBe(`${ORIGIN}/mcp`);
+    expect(callPosts()[0][0]).toBe(`${ORIGIN}/mcp/metadata`);
     expect(init.method).toBe("POST");
     expect(init.credentials).toBe("omit");
     const headers = new Headers(init.headers);
@@ -436,38 +436,38 @@ describe("MCP metadata write confirmation", () => {
   it("blocks empty text, invalid JSON, and schema violations before confirmation", async () => {
     await readyWrite();
     typeArguments("");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText("Arguments are empty.")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("   ");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText("Arguments are empty.")).toBeTruthy();
     expect(editor().value).toBe("   ");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("{");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/Arguments are not valid JSON\./)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("{}");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/arguments\.object_id is required/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
     typeArguments('{"object_id":1}');
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/arguments\.object_id must be string/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
     typeArguments('{"object_id":"obj-7","extra":true}');
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/arguments\.extra is not allowed/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
@@ -484,7 +484,7 @@ describe("MCP metadata write confirmation", () => {
       });
     };
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
     confirmWrite();
@@ -508,13 +508,13 @@ describe("MCP metadata write confirmation", () => {
 
   it("does not send when confirmation is cancelled, and a later snapshot can send", async () => {
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     cancelWrite();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(within(screen.getByRole("dialog")).getByText(ARGUMENTS)).toBeTruthy();
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
@@ -532,7 +532,7 @@ describe("MCP metadata write confirmation", () => {
     };
     await readyWrite();
     typeArguments('{ "object_id" : "obj-7" }');
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     const dialog = screen.getByRole("dialog", { name: "Confirm this write" });
     expect(within(dialog).getByText('{"object_id":"obj-7"}')).toBeTruthy();
     expect(dialog.textContent).not.toContain('{ "object_id" : "obj-7" }');
@@ -564,31 +564,31 @@ describe("MCP metadata write confirmation", () => {
 
   it("drops an unsent snapshot when the arguments, tool, endpoint, or User PAT changes", async () => {
     const view = await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     typeArguments('{ "object_id": "obj-7" }');
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(within(screen.getByRole("dialog")).getByText('{"object_id":"obj-7"}')).toBeTruthy();
     expect(callPosts()).toHaveLength(0);
 
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(editor().value).toBe("");
     expect(callPosts()).toHaveLength(0);
 
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpEntityDetail")).McpEntityDetail),
         ),
@@ -603,7 +603,7 @@ describe("MCP metadata write confirmation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpMetadataDetail")).McpMetadataDetail),
         ),
@@ -612,9 +612,9 @@ describe("MCP metadata write confirmation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(callPosts()).toHaveLength(0);
 
@@ -635,7 +635,7 @@ describe("MCP metadata write confirmation", () => {
       });
     };
     const view = await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
 
@@ -643,7 +643,7 @@ describe("MCP metadata write confirmation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpEntityDetail")).McpEntityDetail),
         ),
@@ -661,7 +661,7 @@ describe("MCP metadata write confirmation", () => {
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpMetadataDetail")).McpMetadataDetail),
         ),
@@ -670,9 +670,9 @@ describe("MCP metadata write confirmation", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(2);
 
@@ -688,38 +688,38 @@ describe("MCP metadata write confirmation", () => {
 
   it("asks again for the next write and does not confirm a read", async () => {
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(await screen.findByRole("region", { name: "Tool result" })).toBeTruthy();
     expect(callPosts()).toHaveLength(1);
 
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(callPosts()).toHaveLength(1);
     expect(within(screen.getByRole("dialog")).getByText(NOTICE)).toBeTruthy();
     confirmWrite();
     expect(callPosts()).toHaveLength(2);
     expect(postedArguments(1)).toEqual({ object_id: "obj-7" });
 
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     expect(screen.queryByRole("dialog")).toBeNull();
     typeArguments('{"statement":"select 1"}');
     expect(callPosts()).toHaveLength(2);
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(callPosts()).toHaveLength(3);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(postedArguments(2)).toEqual({ statement: "select 1" });
 
-    await selectTool("/mcp set_column_semantics");
+    await selectTool("/mcp/metadata set_column_semantics");
     expect(screen.queryByRole("dialog")).toBeNull();
     typeArguments('{"object_id":"col-1"}');
-    run("/mcp set_column_semantics");
+    run("/mcp/metadata set_column_semantics");
     expect(callPosts()).toHaveLength(4);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(postedArguments(3)).toEqual({ object_id: "col-1" });
 
-    await selectTool("/mcp upsert_join");
+    await selectTool("/mcp/metadata upsert_join");
     typeArguments('{"left_id":"left-1"}');
-    run("/mcp upsert_join");
+    run("/mcp/metadata upsert_join");
     expect(callPosts()).toHaveLength(4);
     expect(within(screen.getByRole("dialog")).getByText("Tool upsert_join")).toBeTruthy();
     expect(within(screen.getByRole("dialog")).getByText('{"left_id":"left-1"}')).toBeTruthy();
@@ -728,14 +728,14 @@ describe("MCP metadata write confirmation", () => {
 
   it("runs an Entity read directly and does not keep a Metadata write confirmation", async () => {
     const view = await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     pathname.current = "/console/mcp/entity";
     view.rerender(
       shell(
         createElement(
-          (await import("@/app/console/mcp/layout")).default,
+          (await import("@/app/console/(utilities)/mcp/layout")).default,
           null,
           createElement((await import("@/features/mcp/McpEntityDetail")).McpEntityDetail),
         ),
@@ -771,11 +771,11 @@ describe("MCP metadata write confirmation", () => {
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
     for (const name of [
-      "/mcp search_sources",
-      "/mcp hint_only",
-      "/mcp blank_class",
-      "/mcp rename_object",
-      "/mcp get_object",
+      "/mcp/metadata search_sources",
+      "/mcp/metadata hint_only",
+      "/mcp/metadata blank_class",
+      "/mcp/metadata rename_object",
+      "/mcp/metadata get_object",
     ]) {
       await selectTool(name);
       expect(screen.queryByRole("button", { name: /^Run / })).toBeNull();
@@ -808,7 +808,7 @@ describe("MCP metadata write confirmation", () => {
     };
 
     const view = await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
@@ -850,7 +850,7 @@ describe("MCP metadata write confirmation", () => {
         "application/problem+json",
       );
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(
       await screen.findByText(
@@ -876,7 +876,7 @@ describe("MCP metadata write confirmation", () => {
 
   it("keeps an unsent confirmation when a refresh still classifies the tool as write", async () => {
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     metadataOverride = semanticsCatalog("write", "Write object semantics refreshed.");
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
@@ -888,7 +888,7 @@ describe("MCP metadata write confirmation", () => {
 
   it("drops an unsent confirmation when a refresh no longer classifies the tool as write", async () => {
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     metadataOverride = semanticsCatalog("read", "Semantics published as a read.");
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
@@ -896,7 +896,7 @@ describe("MCP metadata write confirmation", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(callPosts()).toHaveLength(1);
     expect(postedArguments()).toEqual({ object_id: "obj-7" });
@@ -912,7 +912,7 @@ describe("MCP metadata write confirmation", () => {
       });
     };
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
     metadataOverride = semanticsCatalog("read", "Semantics published as a read.");
@@ -931,7 +931,7 @@ describe("MCP metadata write confirmation", () => {
 
   it("restores an unsent confirmation after an unreadable refresh when the tool is write again", async () => {
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     metadataUnreadable = true;
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
@@ -954,7 +954,7 @@ describe("MCP metadata write confirmation", () => {
 
     metadataUnreadable = false;
     fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-    expect(await screen.findByRole("listitem", { name: "/mcp set_object_semantics" })).toBeTruthy();
+    expect(await screen.findByRole("listitem", { name: "/mcp/metadata set_object_semantics" })).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     expect(within(screen.getByRole("dialog")).getByText(ARGUMENTS)).toBeTruthy();
     expect(callPosts()).toHaveLength(0);

@@ -1,3 +1,4 @@
+import { entityDataPath } from "@/features/entities/definitions/dataPath";
 import { ApiError, apiClient } from "@/lib/api";
 
 import type {
@@ -65,7 +66,7 @@ export function queryEntityPeek(
   return apiClient<{
     items: Record<string, unknown>[];
     total: number | null;
-  }>(`/entities/${encodeURIComponent(tableName)}/query`, {
+  }>(entityDataPath(tableName, "query"), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

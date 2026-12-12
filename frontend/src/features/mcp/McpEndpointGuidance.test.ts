@@ -50,7 +50,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -117,11 +117,11 @@ describe("MCP endpoint connection guidance", () => {
     const button = screen.getByRole("button", { name: "Copy endpoint URL" });
     button.focus();
     await act(async () => { fireEvent.click(button); });
-    expect(clipboard).toHaveBeenLastCalledWith("https://console.example.com/mcp");
+    expect(clipboard).toHaveBeenLastCalledWith("https://console.example.com/mcp/metadata");
     expect(document.activeElement).toBe(button);
     expect(notice).toHaveBeenLastCalledWith({ type: "success", message: copy["common.copy.success"] });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy configuration" })); });
-    expect(clipboard).toHaveBeenLastCalledWith('{\n  "url": "https://console.example.com/mcp",\n  "headers": {\n    "Authorization": "Bearer <YOUR_TOKEN>"\n  }\n}');
+    expect(clipboard).toHaveBeenLastCalledWith('{\n  "url": "https://console.example.com/mcp/metadata",\n  "headers": {\n    "Authorization": "Bearer <YOUR_TOKEN>"\n  }\n}');
     clipboard.mockRejectedValueOnce(new Error("denied"));
     await act(async () => { fireEvent.click(button); });
     expect(notice).toHaveBeenLastCalledWith({ type: "error", message: copy["common.copy.failed"] });
@@ -141,8 +141,8 @@ describe("MCP endpoint connection guidance", () => {
     fireEvent.click(retry);
     expect(await screen.findByText(copy["mcp.catalog.empty"])).toBeTruthy();
     expect(api.mock.calls.filter((call) => String(call[0]).includes("/catalog"))).toEqual([
-      ["/mcp/catalog"],
-      ["/mcp/catalog"],
+      ["/mcp/metadata/catalog"],
+      ["/mcp/metadata/catalog"],
     ]);
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe("memory-only-test");
   });
@@ -150,21 +150,21 @@ describe("MCP endpoint connection guidance", () => {
   it("ignores notification retries after their catalog request has been replaced", async () => {
     api.mockRejectedValueOnce(new Error("catalog down"));
     const { McpClientConfiguration } = await import("@/features/mcp/McpClientConfiguration");
-    const view = render(shell(createElement(McpClientConfiguration, { publicPath: "/mcp" })));
+    const view = render(shell(createElement(McpClientConfiguration, { publicPath: "/mcp/metadata" })));
     await screen.findByRole("button", { name: "Not loaded" });
     const retry = problemNotice.mock.calls[0][2].onRetry as () => void;
     api.mockResolvedValue({ tools: [] });
     const catalogCalls = () =>
       api.mock.calls.filter((call) => String(call[0]).includes("/catalog"));
     await act(async () => { retry(); });
-    expect(catalogCalls()).toEqual([["/mcp/catalog"], ["/mcp/catalog"]]);
+    expect(catalogCalls()).toEqual([["/mcp/metadata/catalog"], ["/mcp/metadata/catalog"]]);
     await act(async () => { retry(); });
     expect(catalogCalls()).toHaveLength(2);
     view.rerender(shell(createElement(McpClientConfiguration, { publicPath: "/mcp/entity" })));
     await screen.findByText(copy["mcp.catalog.empty"]);
     expect(catalogCalls()).toEqual([
-      ["/mcp/catalog"],
-      ["/mcp/catalog"],
+      ["/mcp/metadata/catalog"],
+      ["/mcp/metadata/catalog"],
       ["/mcp/entity/catalog"],
     ]);
     await act(async () => { retry(); });
@@ -178,7 +178,7 @@ describe("MCP endpoint connection guidance", () => {
     let release: (value: unknown) => void = () => {};
     api.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
     const { McpClientConfiguration } = await import("@/features/mcp/McpClientConfiguration");
-    const view = render(shell(createElement(McpClientConfiguration, { publicPath: "/mcp" })));
+    const view = render(shell(createElement(McpClientConfiguration, { publicPath: "/mcp/metadata" })));
     api.mockResolvedValueOnce({ tools: [] });
     view.rerender(shell(createElement(McpClientConfiguration, { publicPath: "/mcp/entity" })));
     await screen.findByText(copy["mcp.catalog.empty"]);
@@ -269,7 +269,7 @@ describe("MCP endpoint connection guidance", () => {
 
   it("shows each endpoint's public URL and a secret-free client configuration", async () => {
     const metadataConfig = `{
-  "url": "https://console.example.com/mcp",
+  "url": "https://console.example.com/mcp/metadata",
   "headers": {
     "Authorization": "Bearer <YOUR_TOKEN>"
   }
@@ -283,7 +283,8 @@ describe("MCP endpoint connection guidance", () => {
 
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(McpMetadataDetail)));
-    expect(screen.getByText("https://console.example.com/mcp")).toBeTruthy();
+    expect(screen.getByText("https://console.example.com/mcp/metadata")).toBeTruthy();
+    expect(screen.getByText("https://console.example.com/.well-known/oauth-protected-resource/mcp/metadata")).toBeTruthy();
     expect(screen.getByText(metadataConfig, { collapseWhitespace: false })).toBeTruthy();
     expect(screen.queryByText(entityConfig, { collapseWhitespace: false })).toBeNull();
     expect(document.body.textContent).not.toContain("refraq_");
@@ -327,7 +328,7 @@ describe("MCP endpoint connection guidance", () => {
 
     expect(
       screen.getByText(
-        "GET /mcp/catalog is a REST catalog for this Session. It is not an MCP connection.",
+        "GET /mcp/metadata/catalog is a REST catalog for this Session. It is not an MCP connection.",
       ),
     ).toBeTruthy();
     expect(
@@ -358,7 +359,7 @@ describe("MCP endpoint connection guidance", () => {
     ).toBeTruthy();
     expect(
       screen.queryByText(
-        "GET /mcp/catalog is a REST catalog for this Session. It is not an MCP connection.",
+        "GET /mcp/metadata/catalog is a REST catalog for this Session. It is not an MCP connection.",
       ),
     ).toBeNull();
     expect(document.body.textContent).not.toMatch(/Inspector/);
@@ -389,8 +390,8 @@ describe("MCP endpoint connection guidance", () => {
         "Session-projected tool list. This is not an MCP connection and not the callable schema.",
       ),
     ).toBeTruthy();
-    expect(api).toHaveBeenCalledWith("/mcp/catalog");
-    expect(screen.getByText("https://console.example.com/mcp")).toBeTruthy();
+    expect(api).toHaveBeenCalledWith("/mcp/metadata/catalog");
+    expect(screen.getByText("https://console.example.com/mcp/metadata")).toBeTruthy();
     expect(document.body.textContent).not.toContain("/catalog-supplied");
     expect(await screen.findByText("set_object_semantics")).toBeTruthy();
     const catalogRow = screen.getByText("set_object_semantics").closest("li");
@@ -428,7 +429,7 @@ describe("MCP endpoint connection guidance", () => {
   });
 
   it("treats an empty tool list as an empty catalog", async () => {
-    api.mockResolvedValue({ public_path: "/mcp", tools: [] });
+    api.mockResolvedValue({ public_path: "/mcp/metadata", tools: [] });
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(McpMetadataDetail)));
 

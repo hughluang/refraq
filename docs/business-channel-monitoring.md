@@ -4,7 +4,7 @@
 
 Channel Monitoring is the read-only view of whether a **Data Channel** needs a person now. It does not change `active`, and it does not call a **Webhook**, send mail, or send an HTTP request.
 
-The Console module id is `channel-monitoring`. The list is `/console/channel-monitoring`. The detail is `/console/channel-monitoring/:id`. Both require `channel:read`.
+The Monitoring & jobs workspace (`operations`) in Governance & operations (`governance-operations`) places `channel-monitoring` after `entity-monitoring`. The list is `/console/monitoring/channels` and detail is `/console/monitoring/channels/:id`. Both require `channel:read`.
 
 ## 2. One assessment
 

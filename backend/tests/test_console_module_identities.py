@@ -336,10 +336,10 @@ EXPECTED_IDENTITIES = {
     "entity-monitoring": {
         "label_key": "entityMonitoring.title",
         "routes": {
-            "list": "/console/entity-monitoring",
+            "list": "/console/monitoring/entities",
             "create": None,
             "edit": None,
-            "show": "/console/entity-monitoring/:id",
+            "show": "/console/monitoring/entities/:id",
             "aliases": [],
         },
         "actions": {
@@ -395,7 +395,7 @@ EXPECTED_IDENTITIES = {
     "channel-variables": {
         "label_key": "channelVariables.title",
         "routes": {
-            "list": "/console/channel-variables",
+            "list": "/console/channels/variables",
             "create": None,
             "edit": None,
             "show": None,
@@ -413,10 +413,10 @@ EXPECTED_IDENTITIES = {
     "channel-monitoring": {
         "label_key": "channelMonitoring.title",
         "routes": {
-            "list": "/console/channel-monitoring",
+            "list": "/console/monitoring/channels",
             "create": None,
             "edit": None,
-            "show": "/console/channel-monitoring/:id",
+            "show": "/console/monitoring/channels/:id",
             "aliases": [],
         },
         "actions": {
@@ -721,10 +721,12 @@ def test_module_identities_contract_for_super_admin(client: TestClient) -> None:
     response = client.get("/console/module-identities")
     assert response.status_code == 200
     modules = {module["id"]: module for module in response.json()["modules"]}
+    assert len(modules) == len(response.json()["modules"])
     assert set(modules) == set(EXPECTED_IDENTITIES)
     assert set(EXPECTED_ICONS) == set(EXPECTED_IDENTITIES)
     for module_id, expected in EXPECTED_IDENTITIES.items():
         actual = modules[module_id]
+        assert set(actual) == {"id", "label_key", "routes", "actions", "icon"}
         assert actual["label_key"] == expected["label_key"]
         assert actual["routes"] == expected["routes"]
         assert actual["actions"] == expected["actions"]
@@ -743,30 +745,29 @@ def test_operator_receives_full_unfiltered_identities(client: TestClient) -> Non
 
     navigation = client.get("/console/navigation")
     assert navigation.status_code == 200
-    nav_ids = {
+    assert _navigation_ids(navigation.json()) == {"dashboard", "mcp"}
+
+
+def _navigation_ids(navigation: dict) -> set[str]:
+    return {
         module["id"]
-        for group in navigation.json()["groups"]
-        for module in group["modules"]
-    }
-    assert nav_ids == {"dashboard", "mcp"}
-    assert "account" not in nav_ids
+        for section in navigation["sections"]
+        for workspace in section["workspaces"]
+        for module in workspace["modules"]
+    } | {module["id"] for module in navigation["utilities"]}
 
 
-def test_account_not_in_navigation(client: TestClient) -> None:
+def test_identity_only_modules_not_in_navigation(client: TestClient) -> None:
     assert (
         client.post("/auth/login", json={"account": "root", "password": "s3cret"}).status_code
         == 200
     )
     navigation = client.get("/console/navigation")
     assert navigation.status_code == 200
-    nav_ids = {
-        module["id"]
-        for group in navigation.json()["groups"]
-        for module in group["modules"]
-    }
-    assert "account" not in nav_ids
+    assert _navigation_ids(navigation.json()) == set(EXPECTED_IDENTITIES) - {"account", "tokens"}
     identities = client.get("/console/module-identities")
     assert identities.status_code == 200
-    account = next(m for m in identities.json()["modules"] if m["id"] == "account")
-    assert account["routes"]["list"] is None
-    assert account["routes"]["show"] == "/console/account"
+    modules = {module["id"]: module for module in identities.json()["modules"]}
+    assert modules["account"]["routes"]["list"] is None
+    assert modules["account"]["routes"]["show"] == "/console/account"
+    assert modules["tokens"]["routes"]["list"] is None

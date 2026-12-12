@@ -5,8 +5,8 @@ import { useTranslate } from "@refinedev/core";
 import { type ComponentProps } from "react";
 
 import { StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { fetchMetadataServiceHealth } from "@/features/service-health/metadata/api";
-import type { MetadataServiceWindow } from "@/features/service-health/metadata/types";
+import { fetchMetadataServiceHealth } from "@/features/platform/service-health/metadata/api";
+import type { MetadataServiceWindow } from "@/features/platform/service-health/metadata/types";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 

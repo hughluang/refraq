@@ -40,7 +40,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -160,7 +160,7 @@ describe("MCP PAT identity gate", () => {
       ? new Promise<Response>((resolve) => { release = resolve; })
       : Promise.resolve(jsonResponse(200, { tools: [] }))));
     useSessionStore.setState({ user: sessionUser("user-a", "ada", "Ada"), permissionsReady: true });
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
     fireEvent.change(screen.getByLabelText("Personal access token"), { target: { value: PAT } });
@@ -177,7 +177,7 @@ describe("MCP PAT identity gate", () => {
   });
 
   it("shows a masked empty User PAT on an endpoint detail page", async () => {
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -218,13 +218,13 @@ describe("MCP PAT identity gate", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
     expect(screen.getByText(copy["mcp.pat.recordsUse"])).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/side-effect free/i);
-    expect(screen.queryByText("Selected endpoint /mcp")).toBeNull();
+    expect(screen.queryByText("Selected endpoint /mcp/metadata")).toBeNull();
 
     const before = authMeCalls().length;
     fireEvent.change(screen.getByLabelText("Personal access token"), { target: { value: PAT } });
@@ -233,7 +233,7 @@ describe("MCP PAT identity gate", () => {
     expect(
       await screen.findByText("This personal access token belongs to the signed-in user. user-a"),
     ).toBeTruthy();
-    expect(screen.getByText("Selected endpoint /mcp")).toBeTruthy();
+    expect(screen.getByText("Selected endpoint /mcp/metadata")).toBeTruthy();
     expect(document.body.textContent).not.toContain("Pat Owner");
     expect(document.body.textContent).not.toContain("other-account");
     expect(document.body.textContent).toContain("Bearer <YOUR_TOKEN>");
@@ -253,7 +253,7 @@ describe("MCP PAT identity gate", () => {
     expect(headers.get("Authorization")).toBe(`Bearer ${PAT}`);
     expect(headers.has("Cookie")).toBe(false);
     const urls = vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
-    expect(urls.some((url) => url.endsWith("/mcp") || url.endsWith("/mcp/entity"))).toBe(
+    expect(urls.some((url) => url.endsWith("/mcp/metadata") || url.endsWith("/mcp/entity"))).toBe(
       false,
     );
     expect(getIdentity).not.toHaveBeenCalled();
@@ -284,7 +284,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -323,7 +323,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -368,7 +368,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -405,7 +405,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -422,7 +422,7 @@ describe("MCP PAT identity gate", () => {
 
     expect(screen.queryByText(/belongs to the signed-in user/)).toBeNull();
     expect(screen.queryByText("user-a")).toBeNull();
-    expect(screen.queryByText("Selected endpoint /mcp")).toBeNull();
+    expect(screen.queryByText("Selected endpoint /mcp/metadata")).toBeNull();
     expect(authMeCalls()).toHaveLength(callsAfterVerify);
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe(
       `${PAT}-edited`,
@@ -444,7 +444,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     const { McpEntityDetail } = await import("@/features/mcp/McpEntityDetail");
     const view = render(
@@ -465,7 +465,7 @@ describe("MCP PAT identity gate", () => {
       screen.getByText("This personal access token belongs to the signed-in user. user-a"),
     ).toBeTruthy();
     expect(screen.getByText("Selected endpoint /mcp/entity")).toBeTruthy();
-    expect(screen.queryByText("Selected endpoint /mcp")).toBeNull();
+    expect(screen.queryByText("Selected endpoint /mcp/metadata")).toBeNull();
     expect(document.body.textContent).toContain("Bearer <YOUR_TOKEN>");
     expect(document.body.textContent).not.toContain(PAT);
 
@@ -493,7 +493,7 @@ describe("MCP PAT identity gate", () => {
       }),
     );
 
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
     render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 
@@ -514,7 +514,7 @@ describe("MCP PAT identity gate", () => {
     expect((screen.getByLabelText("Personal access token") as HTMLInputElement).value).toBe("");
     expect(screen.queryByText(/belongs to the signed-in user/)).toBeNull();
     expect(screen.queryByText("user-a")).toBeNull();
-    expect(screen.queryByText("Selected endpoint /mcp")).toBeNull();
+    expect(screen.queryByText("Selected endpoint /mcp/metadata")).toBeNull();
     expect(document.body.textContent).not.toContain(PAT);
   });
 });

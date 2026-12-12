@@ -11,6 +11,7 @@ These contracts are intentionally small:
 - `POST /auth/login`
 - `GET /auth/providers`
 - `GET /auth/sso/{provider_id}/start`
+- `GET /auth/sso/callback`
 - `GET /auth/sso/{provider_id}/callback`
 - `GET /auth/me`
 - `POST /auth/logout`
@@ -18,11 +19,11 @@ These contracts are intentionally small:
 ## 2. Transport Rules
 
 - Success content type: `application/json`
-- HTTP **failures**: `application/problem+json` (RFC 9457). Global rules: [`docs/conventions-errors.md`](conventions-errors.md), ADR [`0023`](adr/0023-api-problem-details.md). The two browser-redirect SSO endpoints in §5 are the only exception
+- HTTP **failures**: `application/problem+json` (RFC 9457). Global rules: `docs/conventions-errors.md`. The browser-redirect SSO endpoints in §5 are the only exception
 - Every HTTP response (success and failure) echoes `X-Request-ID`
 - Authentication transport for Management Console: session cookie
 - Frontend must send requests with credentials included
-- Metadata foundation and automation may alternatively authenticate with **User PAT** Bearer (`docs/api-contracts-tokens.md`); protected endpoints accept Session **or** PAT
+- Automation can use **User PAT** Bearer (`docs/api-contracts-tokens.md`) or, where permitted, a **Delegated Access Token** bound to the requested resource (`docs/api-contracts-oauth.md`). Neither replaces a Console Session for sign-in
 - Protected endpoints return `401` for unauthenticated requests and `403` for insufficient permission
 - **Instants** on all HTTP APIs: RFC 3339 with required offset inbound; outbound UTC `Z`. Global rules: [`docs/conventions-time.md`](conventions-time.md).
 
@@ -162,11 +163,11 @@ Publicly lists enabled providers and display metadata only: `id`, `display_name`
 
 ### `GET /auth/sso/{provider_id}/start`
 
-Starts the OIDC authorization-code flow. The server validates same-origin `from`, creates a short-lived one-time handoff with state and PKCE material, and redirects to the provider. Use PKCE `S256`, an exact redirect URI, and a provider-specific callback. The callback URI is `{browser origin}/api/auth/sso/{provider_id}/callback` so the Session cookie is set on the Console origin. Browser origin uses `REFRAQ_BROWSER_FACING_PROTO` and `REFRAQ_BROWSER_FACING_HOST` (stamped by the Management Console `/api` rewrite). The rewrite overwrites client-supplied `X-Forwarded-Host`. When the host is unset, only a loopback Host is accepted; an untrusted Host does not become `redirect_uri`.
+Starts the OIDC authorization-code flow. The server validates same-origin `from`, creates a short-lived one-time handoff with state and PKCE `S256` material, and redirects to the provider. The registered redirect URI is `{browser origin}/api/auth/sso/callback` (`docs/api-contracts-identity-providers.md`). Browser origin uses `REFRAQ_BROWSER_FACING_PROTO` and `REFRAQ_BROWSER_FACING_HOST` (stamped by the Management Console `/api` rewrite). The rewrite overwrites client-supplied `X-Forwarded-Host`. When the host is unset, only a loopback Host is accepted; an untrusted Host does not become `redirect_uri`.
 
-### `GET /auth/sso/{provider_id}/callback`
+### `GET /auth/sso/callback` And `GET /auth/sso/{provider_id}/callback`
 
-Consumes the handoff, exchanges the code, validates discovery issuer, authorization-response issuer, nonce, signature, audience, time claims, and required OIDC claims, then applies binding and admission rules. Success sets the refraq Session cookie and redirects to validated `from`; valid but unadmitted assertions redirect to `/login?error=AUTH_SSO_NOT_ADMITTED`. The callback path must remain `{browser origin}/api/auth/sso/{provider_id}/callback`, formed from the trusted browser-facing proto and host, not from a client-supplied `Host`.
+The fixed callback resolves the provider from the handoff. The provider-specific callback at `{browser origin}/api/auth/sso/{provider_id}/callback` also checks the path's provider id. Both consume the handoff, exchange the code, validate discovery issuer, authorization-response issuer, nonce, signature, audience, time claims, and required OIDC claims, then apply binding and admission rules. Success sets the refraq Session cookie and redirects to validated `from`; valid but unadmitted assertions redirect to `/login?error=AUTH_SSO_NOT_ADMITTED`.
 
 `start` and `callback` are browser navigations, so **every** failure below answers `302` to `/login?error=CODE` and clears the handoff cookie; none of them returns Problem JSON. The `Status` column is each code's canonical Problem status when the same condition surfaces on a JSON endpoint (`AUTH_CONSOLE_ACCESS_REQUIRED` on `POST /auth/login`, `AUTH_SSO_PROVIDER_UNAVAILABLE` on `POST /identity-providers/{id}/test`). Console copy keys off the code, not the status.
 
@@ -192,7 +193,7 @@ Purpose:
 ### Request
 
 No body.
-Requires a valid **Session cookie or User PAT** Bearer (`docs/api-contracts-tokens.md`).
+Accepts a valid Session cookie, a **User PAT** Bearer (`docs/api-contracts-tokens.md`), or a **Delegated Access Token** for `api`, not `data_api` or either MCP resource.
 
 ### Success Response: `200`
 

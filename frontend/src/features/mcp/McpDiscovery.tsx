@@ -6,8 +6,9 @@ import { useEffect } from "react";
 
 import { McpInvoke } from "@/features/mcp/McpInvoke";
 import { useMcpWorkspace } from "@/features/mcp/McpWorkspaceProvider";
+import type { McpPublicPath } from "@/lib/mcp-paths";
 
-export function McpDiscovery({ endpoint }: { endpoint: string }) {
+export function McpDiscovery({ endpoint }: { endpoint: McpPublicPath }) {
   const t = useTranslate();
   const { outcome, discoveryByEndpoint, discover, noteDetailEndpoint, selectTool, invocation, discoverWait, stopWaiting } = useMcpWorkspace();
   useEffect(() => { noteDetailEndpoint(endpoint); }, [endpoint, noteDetailEndpoint]);

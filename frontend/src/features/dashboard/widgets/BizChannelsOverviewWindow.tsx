@@ -3,14 +3,15 @@
 import { useTranslate } from "@refinedev/core";
 
 import { SignalList, StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { fetchChannelFleetMonitoring } from "@/features/channel-monitoring/api";
+import { fetchChannelFleetMonitoring } from "@/features/channels/monitoring/api";
 import {
   fleetSignals,
   fleetStats,
   fleetTrend,
   overviewBadge,
-} from "@/features/channel-monitoring/present";
-import type { MonitoringWindow } from "@/features/channel-monitoring/types";
+} from "@/features/channels/monitoring/present";
+import type { MonitoringWindow } from "@/features/channels/monitoring/types";
+import { channelMonitoringRoutes } from "@/features/console/monitoringRoutes";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
@@ -47,7 +48,7 @@ export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
       state={frameState(query)}
       badge={data ? overviewBadge(data) : null}
       loadingKind="stat"
-      moduleHref="/console/channel-monitoring"
+      moduleHref={channelMonitoringRoutes.list}
       onRetry={() => void query.refetch()}
     >
       {data ? (
@@ -58,7 +59,7 @@ export function BizChannelsOverviewWindow({ item, chrome }: WindowProps) {
             <SignalList
               dividedTop
               maxRows={maxSignalRowsForHeight(item.h, true)}
-              footerHref="/console/channel-monitoring"
+              footerHref={channelMonitoringRoutes.list}
               footerLabel={t("dashboard.edit.openModule")}
               items={signals}
             />

@@ -15,7 +15,7 @@ import {
   setBrandDocumentTitle,
   setPageDocumentTitle,
 } from "@/components/layout/documentTitle";
-import { useBranding } from "@/features/branding/BrandingProvider";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import { matchPath } from "@/features/console/module-identity/adapters";
 import { useModuleIdentityStore } from "@/features/console/module-identity/store";
 import { rememberRecent, type RecentInput } from "@/lib/recents";

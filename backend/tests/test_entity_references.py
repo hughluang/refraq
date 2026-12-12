@@ -256,14 +256,14 @@ def test_resolve_references_fail_open_on_pending_target(
 def test_unheld_narrow_is_request_invalid(client: TestClient) -> None:
     target_id, _source_id = _make_target_and_source(client)
     schema = client.post(
-        "/entities/items/schema",
+        "/data/v1/entities/items/schema",
         json={"narrow": {"type": "role", "id": "role_missing"}},
     )
     assert schema.status_code == 422, schema.text
     assert schema.json()["code"] == "REQUEST_INVALID"
 
     extra = client.post(
-        "/entities/items/schema",
+        "/data/v1/entities/items/schema",
         json={"narrow": {"type": "role", "id": "role_missing", "extra": True}},
     )
     assert extra.status_code == 422, extra.text

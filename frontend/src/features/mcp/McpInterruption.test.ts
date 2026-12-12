@@ -48,7 +48,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock("@/features/branding/BrandingProvider", () => ({
+vi.mock("@/features/platform/branding/BrandingProvider", () => ({
   useBranding: () => ({ brandName: "Refraq" }),
 }));
 
@@ -228,7 +228,7 @@ function installFetch() {
       if (String(url).endsWith("/auth/me")) return jsonResponse(200, meBody("user-a"));
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
       if (body.method === "tools/call") return callResponder(String(url), body, init);
-      if (body.method === "tools/list" && String(url) === `${ORIGIN}/mcp`) {
+      if (body.method === "tools/list" && String(url) === `${ORIGIN}/mcp/metadata`) {
         if (listMode === "hold") {
           return new Promise<Response>((resolve) => {
             releaseList = resolve;
@@ -271,20 +271,20 @@ function verifyPat() {
 }
 
 async function renderMetadata() {
-  const { default: Layout } = await import("@/app/console/mcp/layout");
+  const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
   const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
   return render(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 }
 
 async function showMetadata(view: { rerender: (node: ReactNode) => void }) {
-  const { default: Layout } = await import("@/app/console/mcp/layout");
+  const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
   const { McpMetadataDetail } = await import("@/features/mcp/McpMetadataDetail");
   view.rerender(shell(createElement(Layout, null, createElement(McpMetadataDetail))));
 }
 
 async function discover() {
   fireEvent.click(screen.getByRole("button", { name: "Discover tools" }));
-  expect(await screen.findByRole("listitem", { name: "/mcp set_object_semantics" })).toBeTruthy();
+  expect(await screen.findByRole("listitem", { name: "/mcp/metadata set_object_semantics" })).toBeTruthy();
 }
 
 async function selectTool(qualified: string) {
@@ -325,7 +325,7 @@ async function readyWrite() {
   verifyPat();
   await screen.findByRole("button", { name: "Discover tools" });
   await discover();
-  await selectTool("/mcp set_object_semantics");
+  await selectTool("/mcp/metadata set_object_semantics");
   typeArguments(ARGUMENTS);
   return view;
 }
@@ -372,7 +372,7 @@ describe("MCP interruption and unknown write outcome", () => {
         release = resolve;
       });
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.queryByRole("button", { name: STOP })).toBeNull();
     confirmWrite();
     const stop = await screen.findByRole("button", { name: STOP });
@@ -408,7 +408,7 @@ describe("MCP interruption and unknown write outcome", () => {
       return jsonResponse(200, callEnvelope(body.id, JSON.stringify({ rows: ["second-snapshot-marker"] })));
     };
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     fireEvent.click(await screen.findByRole("button", { name: STOP }));
     expect(screen.getByRole("region", { name: UNKNOWN })).toBeTruthy();
@@ -427,7 +427,7 @@ describe("MCP interruption and unknown write outcome", () => {
 
     mode = "ok";
     typeArguments('{"object_id":"obj-8"}');
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(callPosts()).toHaveLength(1);
     const dialog = screen.getByRole("dialog", { name: "Confirm this write" });
     expect(within(dialog).getByText('{"object_id":"obj-8"}')).toBeTruthy();
@@ -445,7 +445,7 @@ describe("MCP interruption and unknown write outcome", () => {
     await readyWrite();
 
     callResponder = () => jsonResponse(502, { error: "upstream-marker" });
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(await screen.findByRole("region", { name: UNKNOWN })).toBeTruthy();
     expect(screen.queryByText(CANCELLATION)).toBeNull();
@@ -456,7 +456,7 @@ describe("MCP interruption and unknown write outcome", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(callPosts()).toHaveLength(1);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(callPosts()).toHaveLength(1);
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     cancelWrite();
@@ -465,7 +465,7 @@ describe("MCP interruption and unknown write outcome", () => {
     callResponder = () => {
       throw new Error("network-marker");
     };
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(await screen.findByRole("region", { name: UNKNOWN })).toBeTruthy();
     expect(screen.queryByRole("region", { name: HTTP_FAILURE })).toBeNull();
@@ -481,7 +481,7 @@ describe("MCP interruption and unknown write outcome", () => {
       });
       return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
     };
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(await screen.findByRole("region", { name: UNKNOWN })).toBeTruthy();
     expect(screen.queryByRole("region", { name: TRANSPORT_FAILURE })).toBeNull();
@@ -542,7 +542,7 @@ describe("MCP interruption and unknown write outcome", () => {
     for (const item of conclusive) {
       callResponder = item.respond;
       const before = callPosts().length;
-      run("/mcp set_object_semantics");
+      run("/mcp/metadata set_object_semantics");
       confirmWrite();
       expect(await screen.findByRole("region", { name: item.region })).toBeTruthy();
       expect(callPosts()).toHaveLength(before + 1);
@@ -562,11 +562,11 @@ describe("MCP interruption and unknown write outcome", () => {
         releaseRead = resolve;
       });
     await readyWrite();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
     expect(screen.queryByRole("button", { name: STOP })).toBeNull();
-    run("/mcp run_sql");
-    const pendingRun = screen.getByRole("button", { name: "Run /mcp run_sql" }) as HTMLButtonElement;
+    run("/mcp/metadata run_sql");
+    const pendingRun = screen.getByRole("button", { name: "Run /mcp/metadata run_sql" }) as HTMLButtonElement;
     expect(pendingRun.disabled).toBe(true);
     expect(screen.getByText("Waiting for tool result…").getAttribute("aria-live")).toBe("polite");
     fireEvent.click(pendingRun);
@@ -592,7 +592,7 @@ describe("MCP interruption and unknown write outcome", () => {
     expect(screen.getByRole("region", { name: STOPPED })).toBeTruthy();
 
     callResponder = () => jsonResponse(502, { error: "read-upstream-marker" });
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: HTTP_FAILURE })).toBeTruthy();
     expect(screen.queryByRole("region", { name: STOPPED })).toBeNull();
     expect(screen.queryByRole("region", { name: UNKNOWN })).toBeNull();
@@ -606,7 +606,7 @@ describe("MCP interruption and unknown write outcome", () => {
       });
       return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
     };
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect(await screen.findByRole("region", { name: TRANSPORT_FAILURE })).toBeTruthy();
     expect(screen.queryByRole("region", { name: UNKNOWN })).toBeNull();
     expect(screen.queryByRole("region", { name: STOPPED })).toBeNull();
@@ -639,7 +639,7 @@ describe("MCP interruption and unknown write outcome", () => {
     await act(async () => {
       releaseList(jsonResponse(200, toolMessage(1, metadataTools())));
     });
-    expect(screen.queryByRole("listitem", { name: "/mcp set_object_semantics" })).toBeNull();
+    expect(screen.queryByRole("listitem", { name: "/mcp/metadata set_object_semantics" })).toBeNull();
     expect(screen.getByText(STOPPED)).toBeTruthy();
     expect(listPosts()).toHaveLength(1);
 
@@ -671,7 +671,7 @@ describe("MCP interruption and unknown write outcome", () => {
     await readyWrite();
 
     typeArguments("{");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/Arguments are not valid JSON\./)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("region", { name: UNKNOWN })).toBeNull();
@@ -679,20 +679,20 @@ describe("MCP interruption and unknown write outcome", () => {
     expect(callPosts()).toHaveLength(0);
 
     typeArguments("{}");
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByText(/arguments\.object_id is required/)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("region", { name: UNKNOWN })).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
-    await selectTool("/mcp hint_only");
+    await selectTool("/mcp/metadata hint_only");
     expect(screen.queryByRole("button", { name: /Run / })).toBeNull();
     expect(screen.queryByRole("region", { name: UNKNOWN })).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
     cancelWrite();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -701,7 +701,7 @@ describe("MCP interruption and unknown write outcome", () => {
     expect(screen.queryByText(STOPPED)).toBeNull();
     expect(callPosts()).toHaveLength(0);
 
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
     expect(callSignal().aborted).toBe(false);
@@ -739,14 +739,14 @@ describe("MCP interruption and unknown write outcome", () => {
 
     await discover();
     expect(listPosts()).toHaveLength(1);
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(callPosts()).toHaveLength(0);
 
     const catalogBefore = api.mock.calls.length;
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     view.rerender(shell(createElement(Layout, null, null)));
     await showMetadata(view);
     expect(await screen.findByRole("dialog", { name: "Confirm this write" })).toBeTruthy();
@@ -794,7 +794,7 @@ describe("MCP interruption and unknown write outcome", () => {
         release = resolve;
       });
     await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     expect(screen.getByRole("dialog")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Personal access token"), { target: { value: `${PAT}-next` } });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -804,9 +804,9 @@ describe("MCP interruption and unknown write outcome", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
     const signal = callSignal();
@@ -836,9 +836,9 @@ describe("MCP interruption and unknown write outcome", () => {
     callResponder = (_url, body) =>
       jsonResponse(200, callEnvelope(body.id, JSON.stringify({ rows: ["memory-marker"] })));
     const view = await readyWrite();
-    await selectTool("/mcp run_sql");
+    await selectTool("/mcp/metadata run_sql");
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain(
       "memory-marker",
     );
@@ -860,9 +860,9 @@ describe("MCP interruption and unknown write outcome", () => {
     verifyPat();
     await screen.findByRole("button", { name: "Discover tools" });
     await discover();
-    await selectTool("/mcp set_object_semantics");
+    await selectTool("/mcp/metadata set_object_semantics");
     typeArguments(ARGUMENTS);
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(2);
     const signal = callSignal(1);
@@ -889,13 +889,13 @@ describe("MCP interruption and unknown write outcome", () => {
         release = resolve;
       });
     const view = await readyWrite();
-    run("/mcp set_object_semantics");
+    run("/mcp/metadata set_object_semantics");
     confirmWrite();
     expect(callPosts()).toHaveLength(1);
     const signal = callSignal();
 
     pathname.current = "/console/mcp/entity";
-    const { default: Layout } = await import("@/app/console/mcp/layout");
+    const { default: Layout } = await import("@/app/console/(utilities)/mcp/layout");
     const { McpEntityDetail } = await import("@/features/mcp/McpEntityDetail");
     view.rerender(shell(createElement(Layout, null, createElement(McpEntityDetail))));
     expect(await screen.findByText("Selected endpoint /mcp/entity")).toBeTruthy();
@@ -927,9 +927,9 @@ describe("MCP interruption and unknown write outcome", () => {
     const opens = vi.fn();
     vi.stubGlobal("indexedDB", { open: opens });
     await readyWrite();
-    await selectTool("/mcp run_sql");
-    const region = screen.getByRole("region", { name: "Arguments for /mcp run_sql" });
-    expect(within(region).getByRole("button", { name: "Run /mcp run_sql" })).toBeTruthy();
+    await selectTool("/mcp/metadata run_sql");
+    const region = screen.getByRole("region", { name: "Arguments for /mcp/metadata run_sql" });
+    expect(within(region).getByRole("button", { name: "Run /mcp/metadata run_sql" })).toBeTruthy();
     const note = region.textContent ?? "";
     expect(note).toContain("semantics.object_patch");
     expect(note).toContain("semantics.column_patch");
@@ -951,7 +951,7 @@ describe("MCP interruption and unknown write outcome", () => {
     expect(note).not.toMatch(/idempotency|retention period/i);
 
     typeArguments('{"statement":"select 1"}');
-    run("/mcp run_sql");
+    run("/mcp/metadata run_sql");
     expect((await screen.findByRole("region", { name: "Tool result" })).textContent).toContain(
       "write-result",
     );

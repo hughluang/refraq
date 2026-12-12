@@ -3,7 +3,7 @@
 import { useTranslate } from "@refinedev/core";
 
 import { StatStrip, TrendChart, WidgetFrame } from "@/components/observation";
-import { getFleetOverview, getFleetThroughput } from "@/features/mirrors/api";
+import { getFleetOverview, getFleetThroughput } from "@/features/metadata/mirrors/api";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 

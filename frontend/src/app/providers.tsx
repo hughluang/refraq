@@ -8,7 +8,7 @@ import "@mantine/nprogress/styles.css";
 import { MantineProvider } from "@mantine/core";
 import { useMemo, type ReactNode } from "react";
 
-import { useBranding } from "@/features/branding/BrandingProvider";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import { ConsoleNotifications } from "@/providers/notification-provider";
 import { RefineRoot } from "@/providers/refine";
 import { productCssVariablesResolver, productTheme } from "@/theme";

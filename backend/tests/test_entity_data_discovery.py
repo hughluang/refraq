@@ -318,22 +318,22 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
 
     # Auth & permission checks run before body validation.
     client.cookies.clear()
-    assert client.post("/entity-data/domains", json={"bad": 1}).status_code == 401
+    assert client.post("/data/v1/domains", json={"bad": 1}).status_code == 401
     assert (
         client.post(
-            "/entity-data/domains", json={"bad": 1}, headers=_bearer(no_perm_pat)
+            "/data/v1/domains", json={"bad": 1}, headers=_bearer(no_perm_pat)
         ).status_code
         == 403
     )
     assert (
         client.post(
-            "/entity-data/entities", json={"bad": 1}, headers=_bearer(no_perm_pat)
+            "/data/v1/entities", json={"bad": 1}, headers=_bearer(no_perm_pat)
         ).status_code
         == 403
     )
 
     # Domains tree: counts only readable serving entities + uncategorized count.
-    dom_res = client.post("/entity-data/domains", json={}, headers=_bearer(reader_pat))
+    dom_res = client.post("/data/v1/domains", json={}, headers=_bearer(reader_pat))
     assert dom_res.status_code == 200, dom_res.text
     dom_body = dom_res.json()
     assert dom_body["uncategorized_entity_count"] == 1
@@ -346,7 +346,7 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
     assert by_name["Secret"]["entity_count"] == 0
 
     # Entities list: all readable serving entities.
-    list_res = client.post("/entity-data/entities", json={}, headers=_bearer(reader_pat))
+    list_res = client.post("/data/v1/entities", json={}, headers=_bearer(reader_pat))
     assert list_res.status_code == 200, list_res.text
     list_body = list_res.json()
     assert list_body["total"] == 3
@@ -365,7 +365,7 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
 
     # Domain filter with and without subdomains.
     sub_res = client.post(
-        "/entity-data/entities",
+        "/data/v1/entities",
         json={"domain_id": commerce.id, "include_subdomains": True},
         headers=_bearer(reader_pat),
     )
@@ -374,7 +374,7 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
         "fact_order",
     ]
     direct_res = client.post(
-        "/entity-data/entities",
+        "/data/v1/entities",
         json={"domain_id": commerce.id, "include_subdomains": False},
         headers=_bearer(reader_pat),
     )
@@ -382,7 +382,7 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
 
     # Uncategorized filter.
     uncat_res = client.post(
-        "/entity-data/entities",
+        "/data/v1/entities",
         json={"uncategorized": True},
         headers=_bearer(reader_pat),
     )
@@ -390,14 +390,14 @@ def test_http_domains_and_entities_with_data_read_only(client: TestClient) -> No
 
     # Tag query_text match.
     tag_res = client.post(
-        "/entity-data/entities",
+        "/data/v1/entities",
         json={"query_text": "vip"},
         headers=_bearer(reader_pat),
     )
     assert [i["table_name"] for i in tag_res.json()["items"]] == ["fact_order"]
 
     # Empty grant set returns empty list.
-    empty_res = client.post("/entity-data/entities", json={}, headers=_bearer(empty_pat))
+    empty_res = client.post("/data/v1/entities", json={}, headers=_bearer(empty_pat))
     assert empty_res.status_code == 200
     assert empty_res.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
 
@@ -514,7 +514,7 @@ def test_http_schema_inbound_references_and_dictionary_codes(client: TestClient)
 
     client.cookies.clear()
     schema_res = client.post(
-        "/entities/dim_cust/schema", json={}, headers=_bearer(reader_pat)
+        "/data/v1/entities/dim_cust/schema", json={}, headers=_bearer(reader_pat)
     )
     assert schema_res.status_code == 200, schema_res.text
     schema_body = schema_res.json()
@@ -539,7 +539,7 @@ def test_http_schema_inbound_references_and_dictionary_codes(client: TestClient)
 
     # Paginate and search full codes via HTTP /dictionary-codes.
     page_res = client.post(
-        "/entities/dim_cust/dictionary-codes",
+        "/data/v1/entities/dim_cust/dictionary-codes",
         json={"attribute": "tier", "limit": 10, "offset": 45},
         headers=_bearer(reader_pat),
     )
@@ -556,7 +556,7 @@ def test_http_schema_inbound_references_and_dictionary_codes(client: TestClient)
     }
 
     search_res = client.post(
-        "/entities/dim_cust/dictionary-codes",
+        "/data/v1/entities/dim_cust/dictionary-codes",
         json={"attribute": "tier", "query_text": "Label 51"},
         headers=_bearer(reader_pat),
     )
@@ -567,12 +567,28 @@ def test_http_schema_inbound_references_and_dictionary_codes(client: TestClient)
 
     # Non-dictionary attribute -> 422 REQUEST_INVALID.
     bad_attr = client.post(
-        "/entities/dim_cust/dictionary-codes",
+        "/data/v1/entities/dim_cust/dictionary-codes",
         json={"attribute": "code"},
         headers=_bearer(reader_pat),
     )
     assert bad_attr.status_code == 422
     assert bad_attr.json()["code"] == "REQUEST_INVALID"
+
+
+def test_only_data_operations_move_to_the_versioned_namespace() -> None:
+    paths = app.openapi()["paths"]
+    assert {"get", "post"} <= paths["/entities"].keys()
+    assert "get" in paths["/entities/{entity_id}"]
+    assert "post" in paths["/entities/{entity_id}/versions"]
+    assert "/entity-data/domains" not in paths
+    assert "/entity-data/entities" not in paths
+    for verb in (
+        "schema", "dictionary-codes", "get", "query", "create", "create-many",
+        "update", "delete", "update-where", "delete-where", "upsert",
+    ):
+        suffix = f"/entities/{{table_name}}/{verb}"
+        assert suffix not in paths
+        assert "post" in paths[f"/data/v1{suffix}"]
 
 
 def test_openapi_exposes_entity_data_discovery_and_schema_models(
@@ -584,10 +600,10 @@ def test_openapi_exposes_entity_data_discovery_and_schema_models(
     paths = spec["paths"]
 
     for path in (
-        "/entity-data/domains",
-        "/entity-data/entities",
-        "/entities/{table_name}/schema",
-        "/entities/{table_name}/dictionary-codes",
+        "/data/v1/domains",
+        "/data/v1/entities",
+        "/data/v1/entities/{table_name}/schema",
+        "/data/v1/entities/{table_name}/dictionary-codes",
     ):
         op = paths[path]["post"]
         assert "requestBody" in op, f"{path} missing requestBody in OpenAPI"

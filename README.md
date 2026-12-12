@@ -16,11 +16,11 @@ These define the business identity of refraq:
 
 ### Metadata Foundation
 
-The near-term substrate for product identity (documented; implementation next):
+Teams can discover and interpret source data before using it in a product:
 
 - Sources (embedded reachability for database kinds) and structure Jobs
 - Catalog structure, semantics, joins, and controlled read-only query
-- User PAT and MCP access; companion secrets, queue/worker, and management audit
+- Metadata MCP tools for catalog discovery, semantics, joins, and controlled queries
 
 ### Management Foundation
 
@@ -29,21 +29,37 @@ These are the enabling capabilities required to operate the platform in a contro
 - Users (people), accounts, and login
 - Sessions and authenticated state
 - Configurable roles and a fixed permission catalog
-- User PAT for non-browser API/MCP (person-owned); Client machine principals reserved for later
+- Personal access tokens (User PATs) and OAuth delegation for applications acting on behalf of a user
 
-## Current Status
+## Management Console
 
-The Management Console login, session, permission, users, roles, and system-parameters slice is complete.
-The next delivery phase is the **metadata foundation** (Sources, catalog, MCP, User PAT, companion base). **Job** and **Scheduled Task** are platform mechanisms, not Metadata domain members. Start at [`docs/business-metadata.md`](docs/business-metadata.md), [`docs/business-jobs.md`](docs/business-jobs.md), [`docs/business-scheduled-tasks.md`](docs/business-scheduled-tasks.md), [`docs/business-user-tokens.md`](docs/business-user-tokens.md), and root [`CONTEXT.md`](CONTEXT.md). **Data Product** catalog / Entity capabilities remain later and are not delivered yet.
+Choose a workspace in the sidebar, then use the horizontal links to switch modules. Each workspace opens the first module you can list. Workbench opens the dashboard at `/console`. The other workspaces are organized into three sections:
 
-At this stage, the repository includes:
+| Section | Workspaces |
+| --- | --- |
+| Data products | Data access, Business entities, Data channels |
+| Governance & operations | Asset governance, Monitoring & jobs |
+| Platform | Integration resources, Identity & access, Platform management |
 
-- a FastAPI backend for Foundation auth, users, roles, console navigation, and settings
-- a Next.js Management Console for those Foundation flows
-- project documentation for Foundation and the planned metadata foundation under `docs/`
+Open the global MCP utility at `/console/mcp` from the top bar for connection details. Use the account menu to manage your profile and personal access tokens in Account Center. See the [Console navigation guide](docs/business-management-console.md) for module placement and permissions.
+
+## External Access
+
+Use the same site origin for HTTP APIs and MCP. Choose the endpoint for the operation:
+
+| Interface | Public path | OAuth resource |
+| --- | --- | --- |
+| [General API](docs/api-contracts-entity.md) for Entity definitions and lifecycle | `/api/entities` | `{origin}/api` |
+| [Entity Data API](docs/api-contracts-entity-data.md) for discovery, schema, and row reads and writes | `/api/data/v1` | `{origin}/api/data` |
+| [Metadata MCP](docs/api-contracts-metadata-mcp.md) for source and catalog tools | `/mcp/metadata` | `{origin}/mcp/metadata` |
+| [Entity MCP](docs/api-contracts-entity-mcp.md) for read-only Entity tools and SQL | `/mcp/entity` | `{origin}/mcp/entity` |
+
+For example, `POST /api/data/v1/entities` lists readable published Entities. Use a returned `table_name` in `POST /api/data/v1/entities/{table_name}/schema` to inspect the fields available to you. Both accept `{}` as the request body.
+
+The Data API accepts a Session cookie or a Bearer token. MCP requires a Bearer token; the root `/mcp` is not served. Use a [User PAT](docs/business-user-tokens.md) or request an [OAuth delegated token](docs/api-contracts-oauth.md) for the exact resource. Delegated tokens cannot be reused across resources, even when permissions overlap.
 
 ## Repository Structure
 
-- `backend/`: backend foundation for APIs, platform services, and future domain implementation
+- `backend/`: APIs, MCP services, and business rules
 - `frontend/`: frontend foundation for the platform console and user-facing workflows
 - `docs/`: committed source of truth for architecture, business rules, and API contracts (process checklists stay in `.process/`)

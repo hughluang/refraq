@@ -4,6 +4,8 @@
 
 Read-only Channel Monitoring for a caller with `channel:read`. No session is `401` `AUTH_UNAUTHENTICATED`. Missing `channel:read` is `403` `AUTH_FORBIDDEN`.
 
+The Console module `channel-monitoring` in Monitoring & jobs (`operations`) uses `/console/monitoring/channels` and `/console/monitoring/channels/:id` for its list and detail pages. The HTTP reads are `GET /channels/monitoring` and `GET /channels/monitoring/{channel_id}`.
+
 `window` is `24h` (default), `7d`, or `30d`. Any other value is `422` `REQUEST_INVALID`.
 
 ## 2. `GET /channels/monitoring`

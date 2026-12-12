@@ -10,6 +10,7 @@ Related boundaries:
 - OAuth HTTP endpoints and client CRUD: `docs/api-contracts-oauth.md`
 - Login, Session, Role, and Permission catalog: `docs/business-login-auth.md`
 - User PAT: `docs/business-user-tokens.md`
+- Entity Data API: `docs/api-contracts-entity-data.md`
 - Entity MCP and Metadata MCP surfaces: `docs/api-contracts-entity-mcp.md`, `docs/api-contracts-metadata-mcp.md`
 - Terminology: `docs/glossary.md`
 
@@ -24,11 +25,13 @@ An external application that shares an **Identity Provider** with `refraq` excha
 
 `console:access` is always stripped from Delegated Access Tokens. A Delegated Access Token cannot sign in to the Management Console.
 
-Every authenticated request resolves to an immutable `Principal` bound to a single **Resource Surface** (`/api`, `/mcp`, or `/mcp/entity`) with pre-intersected `effective_permissions`. Background worker threads invoked through platform admission carry the `Principal` by value so scope ceilings and credential ids (`oat_<12hex>` or `pat_<12hex>`) never drop across thread boundaries.
+Every authenticated request resolves to an immutable `Principal` bound to a single **Resource Surface** (§5) with pre-intersected `effective_permissions`. Background worker threads invoked through platform admission carry the `Principal` by value so scope ceilings and credential ids (`oat_<12hex>` or `pat_<12hex>`) never drop across thread boundaries.
 
 ## 3. OAuth Client Model
 
 An **OAuth Client** represents one trusted relying application registered under a single **Identity Provider** (`provider_id`).
+
+Operators manage clients in Identity & access (`identity`) under Platform. The OAuth Clients module (`oauth-clients`) follows Identity providers (`identity-providers`).
 
 | Field | Rule |
 | --- | --- |
@@ -41,7 +44,7 @@ An **OAuth Client** represents one trusted relying application registered under 
 | `secret_hash` / `secret_prefix` | Generated on create or rotate for `client_secret` / `client_secret_*` clients; plaintext `rfq_cs_...` returned once |
 | `allowed_grant_types` | Non-empty subset of `urn:ietf:params:oauth:grant-type:jwt-bearer` and `urn:ietf:params:oauth:grant-type:token-exchange` |
 | `allowed_subject_audiences` | Required and non-empty when `token-exchange` is allowed; matches upstream `subject_token` `aud` |
-| `allowed_surfaces` | Non-empty subset of `entity_mcp`, `metadata_mcp`, and `api` |
+| `allowed_surfaces` | Non-empty subset of `api`, `data_api`, `metadata_mcp`, and `entity_mcp` |
 | `allowed_scopes` | Non-empty subset of the union of permissions allowed by `allowed_surfaces` (cannot contain `console:access`, `tokens:write`, granting permissions, or scopes outside the selected surfaces' ceilings) |
 | `token_ttl_sec` | Optional integer in `[60, 3600]`; defaults to System Parameter `oauth_access_token_ttl_sec` (seed `900`) |
 | `enabled` | Disabling a client immediately blocks exchanges and revokes its active Delegated Access Tokens |
@@ -62,11 +65,22 @@ Client authentication enforces exact method matching. For `private_key_jwt`, the
 
 ## 5. Resource Binding And Discovery
 
-- Canonical resource URIs follow RFC 8707 under the trusted site origin (`VerifiedOrigin`): `{origin}/mcp/entity`, `{origin}/mcp`, and `{origin}/api`.
-- A Delegated Access Token is bound to one or more canonical resource surfaces permitted by the client. Presenting an `/mcp/entity` token to `/mcp` or `/api` returns HTTP `401`.
-- Authorization Server metadata (RFC 8414) is served at `/.well-known/oauth-authorization-server` and `/.well-known/oauth-authorization-server/api/oauth`.
-- Protected Resource Metadata (RFC 9728) is served at `/.well-known/oauth-protected-resource/mcp/entity`, `/.well-known/oauth-protected-resource/mcp`, and `/.well-known/oauth-protected-resource/api`.
-- Unauthenticated MCP requests return HTTP `401` with `WWW-Authenticate: Bearer resource_metadata="{origin}/.well-known/oauth-protected-resource/{surface}"` when a trusted origin is available.
+Each exchange selects one **Resource Surface** under the trusted site origin (`VerifiedOrigin`). A client allowed more than one surface must supply `resource`; a single-surface client may omit it. The registered allowlist is not a multi-resource token.
+
+| Resource Surface | Wire value | Canonical resource URI | Boundary |
+| --- | --- | --- | --- |
+| `API` | `api` | `{origin}/api` | General HTTP APIs, including Entity definitions and access management |
+| `DATA_API` | `data_api` | `{origin}/api/data` | Entity Data API, including discovery; at most `entity:data_read` and `entity:data_write` |
+| `METADATA_MCP` | `metadata_mcp` | `{origin}/mcp/metadata` | Metadata tools, subject to Source Access |
+| `ENTITY_MCP` | `entity_mcp` | `{origin}/mcp/entity` | Read-only Entity tools, subject to Entity Access Control |
+
+The Data API serves requests under `/api/data/v1`, but its OAuth resource excludes the version. The API process binds all `/data/v1` routes to `ResourceSurface.DATA_API`. It does not infer the resource from a shared URL prefix or a Permission name.
+
+A token for `api` cannot authenticate a Data API call, or vice versa. For example, `GET /api/entities/summaries` and `POST /api/data/v1/entities` both accept `entity:data_read`, but delegation requires `api` for the first and `data_api` for the second. Neither MCP token is valid on the other MCP endpoint or either HTTP API. A token for the wrong resource returns HTTP `401`, even when scopes overlap.
+
+A matching token still needs the required Permissions and grants. This binding does not replace Session or User PAT access on the Data API. MCP accepts Bearer credentials only.
+
+All four resources use the issuer `{origin}/api/oauth`. For RFC 8414 and RFC 9728 endpoints see `docs/api-contracts-oauth.md` §5. Each MCP endpoint challenges unauthenticated callers with its own `resource_metadata` URI when a trusted origin is available.
 
 ## 6. Headless Admission And Instant Revocation
 
@@ -79,7 +93,7 @@ Client authentication enforces exact method matching. For `private_key_jwt`, the
 
 - OAuth Client create, update, secret rotation, and delete write Management Audit Events (`resource_type=oauth_client`).
 - Token exchange writes `resource_type=oauth_token`, `action=token_exchange` carrying `actor_user_id`, `actor_token_id` (`oat_<12hex>`), `client_id`, `provider_id`, `grant_type`, `scopes`, and `surfaces`, never plaintext assertions or secrets.
-- Downstream Entity data reads via a Delegated Access Token record `pat_id = oat_<12hex>` in the Entity Access Log.
+- Entity Data API and Entity MCP calls that reach the access decision with a Delegated Access Token record `pat_id = oat_<12hex>` in the Entity Access Log.
 
 ## 8. Non-Goals
 

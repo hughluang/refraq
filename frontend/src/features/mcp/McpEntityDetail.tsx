@@ -10,7 +10,7 @@ import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { McpClientConfiguration } from "@/features/mcp/McpClientConfiguration";
 import { McpDiscovery } from "@/features/mcp/McpDiscovery";
 import { McpPatGate } from "@/features/mcp/McpPatGate";
-import { ENTITY_MCP_PUBLIC_PATH } from "@/features/mcp/mcp-api";
+import { ENTITY_MCP_PUBLIC_PATH } from "@/lib/mcp-paths";
 
 export function McpEntityDetail() {
   const t = useTranslate();

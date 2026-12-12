@@ -4,6 +4,8 @@
 
 Defines the in-process telemetry, **Service Event** capture, retention, and Console operational visibility for the HTTP processes (`api`, `mcp`, `entity_mcp`).
 
+In the Platform section, the Platform management workspace (`platform`) lists System parameters, Site branding, Host (`host`, `/console/host`), and Service health (`services`, `/console/services`) in that order. Host and Service health require `host:read` for their list pages. The Metadata detail page (`services.show`, `/console/services/metadata`) accepts either `metadata:read` or `host:read`. A User with only `console:access` and `metadata:read` can open that detail directly without seeing the Service health link.
+
 ## 2. Invariant & Call Observation Fan-out
 
 Every HTTP request and every MCP tool call is measured once at its process boundary (`ServiceTelemetryMiddleware` and `MCPServer.call_tool` wrapper). Business logic does not instrument individual handlers.

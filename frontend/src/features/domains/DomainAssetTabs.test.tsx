@@ -29,8 +29,8 @@ import {
 import { TransferDomainDialog } from "@/features/domains/DomainDialogs";
 import { useConsoleMutation } from "@/components/feedback/useConsoleMutation";
 import type { DomainTreeNode } from "@/features/domains/types";
-import type { BusinessEntity } from "@/features/entities/types";
-import type { Channel } from "@/features/channels/types";
+import type { BusinessEntity } from "@/features/entities/definitions/types";
+import type { Channel } from "@/features/channels/definitions/types";
 import { ApiError } from "@/lib/api";
 import en from "@/locales/en-US/common.json";
 
@@ -81,8 +81,8 @@ vi.mock("@/components/navigation/ConsoleLink", () => ({
 }));
 
 vi.mock("@/features/domains/api", () => domainApiMocks);
-vi.mock("@/features/entities/api", () => entityApiMocks);
-vi.mock("@/features/channels/api", () => channelApiMocks);
+vi.mock("@/features/entities/definitions/api", () => entityApiMocks);
+vi.mock("@/features/channels/definitions/api", () => channelApiMocks);
 
 beforeAll(() => {
   Object.defineProperty(window, "matchMedia", {

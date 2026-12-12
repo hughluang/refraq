@@ -1,4 +1,4 @@
-"""Shared ASGI gate for MCP protected resource surfaces (/mcp and /mcp/entity)."""
+"""Shared ASGI gate for MCP protected resource surfaces (/mcp/metadata and /mcp/entity)."""
 
 from __future__ import annotations
 

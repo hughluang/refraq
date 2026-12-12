@@ -14,7 +14,7 @@ Related boundaries:
 
 Success bodies use JSON except asset byte responses and bodyless responses. Failures use RFC 9457 Problem Details from `docs/conventions-errors.md`.
 
-`GET /branding` and `GET /branding/assets/{kind}` are public and require no Session or User PAT. All mutations accept Session or User PAT and require `branding:write`. `branding:read` controls Console Module visibility; it is not required for the public reads. Existing custom Roles do not receive either Permission automatically; `super_admin` has both by definition.
+`GET /branding` and `GET /branding/assets/{kind}` are public and require no Session or User PAT. All mutations accept Session or User PAT and require `branding:write`. `branding:read` controls visibility of Site branding (`branding`, `/console/branding`) in Platform management (`platform`); it is not required for the public reads. Existing custom Roles do not receive either Permission automatically; `super_admin` has both by definition.
 
 The API does not accept a locale query, does not inspect `Accept-Language`, and does not return or accept an attribution field.
 

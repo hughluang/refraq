@@ -168,7 +168,7 @@ def collect_channel_monitoring_signals(
                 "code": code,
                 "title": row.record.name,
                 "meta": None if primary is None else primary.reason_code,
-                "href": f"/console/channel-monitoring/{row.record.id}",
+                "href": f"/console/monitoring/channels/{row.record.id}",
                 "occurred_at": issue_since,
             }
         )

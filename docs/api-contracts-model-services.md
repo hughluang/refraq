@@ -7,6 +7,7 @@ This document defines the authenticated management API for **Model Service** rec
 Related boundaries:
 
 - Business rules: `docs/business-model-services.md`.
+- Console module: `model-services` (`/console/model-services`) in Integration resources (`integrations`), `docs/api-contracts-console.md`.
 - Catalog Search: `docs/api-contracts-metadata.md`.
 - Entity semantic search: `docs/api-contracts-entity-mcp.md`.
 - Jobs: `docs/api-contracts-jobs.md`.

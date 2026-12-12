@@ -34,18 +34,18 @@ import { FillColumn } from "@/components/layout/FillColumn";
 import {
   bulkSetChannelDomain,
   listChannels,
-} from "@/features/channels/api";
-import { familyTint, nodeTypeIcon } from "@/features/channels/nodeVisual";
-import type { Channel } from "@/features/channels/types";
+} from "@/features/channels/definitions/api";
+import { familyTint, nodeTypeIcon } from "@/features/channels/definitions/nodeVisual";
+import type { Channel } from "@/features/channels/definitions/types";
 import { DomainAddAssetModal } from "@/features/domains/DomainAddAssetModal";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
 import type { DomainTreeNode } from "@/features/domains/types";
-import { EntityLifecycleCell } from "@/features/entities/EntityLifecycleCell";
+import { EntityLifecycleCell } from "@/features/entities/definitions/EntityLifecycleCell";
 import {
   bulkSetEntityDomain,
   listEntities,
-} from "@/features/entities/api";
-import type { BusinessEntity } from "@/features/entities/types";
+} from "@/features/entities/definitions/api";
+import type { BusinessEntity } from "@/features/entities/definitions/types";
 import { useConsolePagedList } from "@/hooks/useConsolePagedList";
 import { useShowInstant } from "@/hooks/useFormatInstant";
 import { useListQuery } from "@/hooks/useListQuery";

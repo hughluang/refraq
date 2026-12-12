@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { userRecordAdapter } from "@/components/form/recordPickerAdapters";
-import { listUsers } from "@/features/users/api";
-import type { UserRow } from "@/features/users/types";
+import { listUsers } from "@/features/identity/users/api";
+import type { UserRow } from "@/features/identity/users/types";
 
-vi.mock("@/features/users/api", () => ({
+vi.mock("@/features/identity/users/api", () => ({
   listUsers: vi.fn(),
   getUser: vi.fn(),
 }));

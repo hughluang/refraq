@@ -21,6 +21,72 @@
     min-width var(--refraq-motion-base) var(--refraq-ease-standard);
 }
 
+.workspace-nav {
+  display: flex;
+  flex: none;
+  gap: var(--mantine-spacing-lg);
+  margin-block: calc(-1 * var(--mantine-spacing-xs)) var(--mantine-spacing-md);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.workspace-nav a {
+  padding-block: var(--mantine-spacing-xs);
+  border-bottom: 2px solid transparent;
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  outline-offset: -2px;
+}
+
+.workspace-nav a:hover {
+  color: var(--mantine-color-text);
+}
+
+.workspace-nav a[aria-current] {
+  color: var(--mantine-primary-color-light-color);
+  border-color: currentColor;
+}
+
+.console-tools {
+  flex-shrink: 0;
+}
+
+.console-user-menu {
+  max-width: 20vw;
+}
+
+@media (max-width: 62em) {
+  .console-tools.mantine-Group-root {
+    gap: 2px;
+  }
+
+  .console-tools button[aria-haspopup] .mantine-Button-label {
+    display: none;
+  }
+
+  .console-tools button[aria-haspopup] .mantine-Button-section {
+    margin: 0;
+  }
+}
+
+@media (max-width: 48em) {
+  .console-brand img {
+    max-width: 18vw;
+  }
+
+  .console-tools a .mantine-Button-section {
+    display: none;
+  }
+
+  .console-tools .mantine-Button-root {
+    padding-inline: 6px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .console-skip-link,
   .console-navbar {

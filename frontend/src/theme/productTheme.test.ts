@@ -1,7 +1,7 @@
 import { DEFAULT_THEME, mergeMantineTheme } from "@mantine/core";
 import { describe, expect, it } from "vitest";
 
-import { appTheme } from "@/features/branding/theme";
+import { appTheme } from "@/features/platform/branding/theme";
 import { productCssVariablesResolver, productTheme } from "@/theme/productTheme";
 import { FEEDBACK_DELAY_MS, MOTION_MS, NAV_PENDING_DELAY_MS } from "@/theme/tokens";
 

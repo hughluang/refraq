@@ -1,12 +1,16 @@
-# Backend Layout Contract
+# refraq Backend Layout Contract
 
-This document is the **authoritative structure contract** for `backend/`.
-It describes the end-state rules for package tiers, published APIs, placement, and dependencies.
-Migration sequencing lives only under `.process/` and must not relax these rules.
+## 1. Purpose
 
-Companion: module responsibilities in [`docs/modules.md`](modules.md). Architecture intent in [`docs/architecture.md`](architecture.md).
+This document defines the package tiers, published APIs, placement and allowed dependencies of `backend/`. It does not define page composition or HTTP payloads.
 
-## 1. Package tiers and when to add a package
+Related boundaries:
+
+- Architecture and module responsibilities: `docs/architecture.md` and `docs/modules.md`.
+- Console registration and HTTP responses: `docs/business-management-console.md` and `docs/api-contracts-console.md`.
+- Resource boundaries: `docs/api-contracts-oauth.md` and `docs/api-contracts-entity-data.md`.
+
+### 1.1 Package Tiers
 
 Every top-level package belongs to exactly one tier:
 
@@ -22,7 +26,7 @@ New packages: choose a tier first, then land real code. **No empty shell package
 
 **Scheduled Task ownership (fixed):** `worker` owns the Scheduled Task table and Beat. `jobs` owns only the Job table. No dual ownership.
 
-## 2. Target tree (end state)
+## 2. Package Tree
 
 Directory shape is illustrative, not a mandate for every filename.
 
@@ -32,6 +36,12 @@ backend/
   domain_composition.py   # composition adapters for Business Domain ports
   core/                   # shared kernel: config, DB/Redis, time (Instant/Clock), upgrade, AppError, probes
   admin/                  # platform kernel (Identity / RBAC / Console foundation)
+    console/              # module identities, navigation structure, projections and code generation
+      catalog.py structure.py projection.py codegen.py
+    routers/console.py    # Console HTTP adapter
+    schemas/console.py    # Console wire shapes
+    principal.py mcp_gate.py
+    oauth/                # delegated access and resource discovery
     federation/           # OIDC provider, binding, pending, and provisioning language unit
     branding/             # Site Branding configuration and asset language unit
     model_services/       # Model Service registry, shared embedding call, purpose state, connectivity test
@@ -45,7 +55,7 @@ backend/
   metadata/               # product domain: Source / Catalog / structure and join-detection Job use cases
     models.py errors.py sources/ catalog/ connectors/ structure_jobs/ join_detection_jobs/
     schemas/ routers/     # domain use-case HTTP
-    mcp_catalog.py mcp_actor.py mcp_server.py mcp_http.py tasks.py
+    mcp_catalog.py mcp_guidance.py mcp_server.py mcp_http.py tasks.py
   entity/                 # product domain: Business Entity / version / publish and drop Jobs / Entity Data API / access control / Entity MCP
     models.py errors.py tasks.py parameters.py bootstrap.py
     data/                 # Entity Data API core (not HTTP); routers/schemas stay sibling
@@ -78,15 +88,15 @@ Each **platform kernel / platform primitive / product domain** package has an ex
 - **Forbidden:** re-exporting store/ORM internals through a published module to evade enforcement.
 - **Composition / runtime** (`main`, `worker`) may import published APIs and adapter entry modules needed for assembly (routers, task modules). They still must not reach unpublished store internals unless that entry *is* the published adapter.
 
-### `admin` published modules
+### 3.1 `admin` Published Modules
 
 | Module | Published for |
 |--------|----------------|
-| `backend.admin.deps` | Current user, permission, PAT/Bearer resolution, actor token id, session cookie helpers |
-| `backend.admin.principal` | Sealed immutable `Principal`, `VerifiedOrigin`, `ResourceSurface`, `current_principal`, `current_actor_token_id` |
-| `backend.admin.mcp_gate` | Shared `McpResourceGate` ASGI gate for `/mcp` and `/mcp/entity` with RFC 9728 `WWW-Authenticate` challenges |
+| `backend.admin.deps` | Current user, permission, PAT/Bearer resolution, actor token id, session cookie helpers and `bind_resource_surface` for the Entity Data API |
+| `backend.admin.principal` | Sealed immutable `Principal`, `VerifiedOrigin`, `ResourceSurface`, `current_principal`, `current_actor_token_id`. Resource paths are `/api`, `/api/data`, `/mcp/metadata` and `/mcp/entity` |
+| `backend.admin.mcp_gate` | Shared `McpResourceGate` ASGI gate for `/mcp/metadata` and `/mcp/entity` with RFC 9728 `WWW-Authenticate` challenges |
 | `backend.admin.lifecycle` | Single User disable/enable/cascade-revocation seam (`disable_user`, `enable_user`) |
-| `backend.admin.oauth.router` | OAuth Client admin HTTP, `POST /oauth/token`, and RFC 8414 / RFC 9728 `.well-known` metadata (mounted by `main` only) |
+| `backend.admin.oauth.router` | OAuth Client admin HTTP, `POST /oauth/token` (public `POST /api/oauth/token`), and RFC 8414 / RFC 9728 `.well-known` metadata (mounted by `main` only) |
 | `backend.admin.scim.router` | Per-Identity-Provider SCIM 2.0 `/scim/v2` Service Provider HTTP (mounted by `main` only) |
 | `backend.admin.permissions` | Permission catalog helpers used by MCP and deps |
 | `backend.admin.errors` | Foundation error types (subclass `core.errors.AppError`) |
@@ -101,16 +111,16 @@ Each **platform kernel / platform primitive / product domain** package has an ex
 | `backend.admin.federation` | Identity Provider, OIDC authorization-code flow, External Subject binding, pending identity, and provisioning APIs |
 | `backend.admin.model_services` | Shared embedding call and Model Service snapshot for Catalog Search and Entity semantic search (`embed_texts`, `get_embedding_runtime`, `mark_embedding_ready`, bind of the catalog-embed and entity-embed job ports). `embed_texts(texts, *, expected_generation, expected_control_revision=None)` does not return credentials. Processing contract `prefix-1024-l2-v1` |
 | `backend.admin.subjects` | Subject resolution for Entity access: a User's group ids and effective Subject Attribute values, the Subject Attribute definition catalog, User Group and User existence for subject pickers; bind of the dictionary-code validation port (composition injects the adapter so `admin` never imports `entity`). HTTP router mounted by `main` |
-| `backend.admin.host` | Host occupancy read (`GET /host`): Prometheus query and series mapping for the Operations host screen. Mounted by `main`. This read is the series store. It is not the unpublished process `/metrics` endpoint and does not return process-capacity gauges |
+| `backend.admin.host` | Host occupancy read (`GET /host`): Prometheus query and series mapping for the `platform` workspace's Host page. Mounted by `main`. This read is the series store. It is not the unpublished process `/metrics` endpoint and does not return process-capacity gauges |
 | `backend.admin.service_health` | Service Health telemetry (`service_events` store, 7-day purge, `usage.py` Call Usage Ledger with `summarize_call_usage` / `slo_attainment` / `redact_actors`, `liveness.py` `AdminProcessLiveness.probe`, Prometheus + event aggregation, attention signal provider, and `/console/service-*` HTTP routes). Mounted by `main`; composition binds the `entity_access_logs` correlation port |
 | `backend.admin.dashboard` | Console home 12-column free-grid layout catalog, RBAC filter, geometry/config validator, `user_dashboard_layouts` store, and cross-package signal port (`dashboard_composition.py` binds domain signal readers at startup) |
 | `backend.admin.system_parameters` | System Parameter mechanism (registry, occupy, `read_stored_parameter` / `resolve_int`, store reset). Does not name domain knobs |
 | `backend.admin.parameters` | Admin-owned parameter specs and typed accessors |
-| `backend.admin.routers.*` | Foundation HTTP adapters (mounted by `main` only) |
+| `backend.admin.routers.*` | Foundation HTTP adapters, including `backend.admin.routers.console` for navigation, identities and dashboard operations (mounted by `main` only) |
 
 Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 
-### `jobs` published modules
+### 3.2 `jobs` Published Modules
 
 | Module | Published for |
 |--------|----------------|
@@ -123,7 +133,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.jobs.schemas.*` | Mechanism Job response shapes (shared with domain facades) |
 | `backend.jobs.routers.*` | Mechanism-resource HTTP (by Job id); mounted by `main` |
 
-### `metadata` published modules
+### 3.3 `metadata` Published Modules
 
 | Module | Published for |
 |--------|----------------|
@@ -136,19 +146,19 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.metadata.parameters` | Metadata-owned parameter specs and typed accessors (`query_timeout_sec`, `query_max_rows`) |
 | `backend.metadata.source_statements` | Execute one author statement on a registered Source (`execute_source_statement`, `source_exists`) and return the driver result. Not Controlled Query |
 | `backend.metadata.query.service` | Controlled Query and Catalog Sample (`run_controlled_query`, `run_catalog_sample`). A Data Channel live Source query calls `run_controlled_query` as the System Identity |
-| `backend.metadata.mcp_catalog` | MCP tool catalog (name / Permission / description) shared by HTTP and `tools/list` |
+| `backend.metadata.mcp_catalog` | Metadata MCP public path and tool catalog shared by `GET /mcp/metadata/catalog` and `tools/list` |
 | `backend.metadata.mcp_server` | MCP tool host (stdio / in-process handlers). The stdio process entry assembles System Parameters |
-| `backend.metadata.mcp_http` | Product Streamable HTTP process entry; assembles System Parameters |
+| `backend.metadata.mcp_http` | Metadata MCP Streamable HTTP process entry at `POST /mcp/metadata`; assembles System Parameters |
 | `backend.metadata.service_health` | Read-only Metadata external service health summary (`GET /metadata/service-health`) and dashboard signal adapter |
 | `backend.metadata.collection_health` | Read-only Source collection health summary (`GET /sources/collection-health`) and dashboard signal adapter |
 | `backend.metadata.tasks` | Job kind handler dispatch (`run_job`); discovered by `worker` |
-| `backend.metadata.routers.*` | Domain use-case HTTP; mounted by `main` |
+| `backend.metadata.routers.*` | Domain use-case HTTP, including `GET /mcp/metadata/catalog`; mounted by `main` |
 
 `backend.metadata.catalog.normalized_type` is an internal catalog module. **Attribute Type** does not import it.
 
 **Source capture placement:** Source capture configuration, encrypted capture credential storage, snapshot-window rules, readiness policy, and connector lifecycle/signaling orchestration belong to a `metadata` language unit, not `core`, `channel`, or the ordinary query connector registry. Source HTTP remains under metadata's adapters. Runtime composition binds scheduling and external adapters; business modules do not import `worker.app`. Capture-to-mirror/applier collaboration uses composition-bound ports, not a reverse import of `entity` or `channel`. Physical placement in the entity database does not change package dependency rules. Published Metadata Mirror APIs include `backend.metadata.mirrors.service` for registry and capture lifecycle and `backend.metadata.mirrors.history` for protected History and invalidation. Row readers and authorization helpers stay inside Metadata. Runtime and deployment interfaces include `backend.metadata.mirrors.application`, `backend.metadata.mirrors.publication`, `backend.metadata.mirrors.bootstrap`, and `backend.metadata.capture.runtime`. Their callable and transaction contracts are in `docs/api-contracts-source-mirrors.md` §3. `backend.metadata.capture.engines` is the registry of Source engines with a conformance-tested capture path; `capture/scope.py` holds the pure scope helpers so the registry never imports `capture/control.py`. Runtime composition binds external adapters. Metadata owns `source_mirror`/`source_mirror_state` even in the entity database. Foundation's `backend.admin.notifications.service` publishes only transactional redacted `enqueue_notification` to product callers. Composition adapters are `router.create_router`, `configuration.EgressPolicy` / `ensure_routes_verified` and `delivery.DeliveryBudget` / `deliver_due`; only composition/runtime imports these entries. Notification ORM/storage remain internal, with no product import back into Foundation adapters. Exact deployer-owned optional target/notification settings and independent process configuration are `docs/env.md` §§1.2-1.4.
 
-### `entity` published modules
+### 3.4 `entity` Published Modules
 
 `entity` is a **product domain** package. It owns Business Entity definition, versioning, publish, the Job kinds that create or drop an Entity Table or regenerate Profile Views, the **Entity Data API**, **Entity Access Control**, and the **Entity MCP endpoint**. Core data-plane logic lives in `entity/data/`; access control is the language unit `entity/access/`; the MCP host is `entity/mcp/`; HTTP and request shapes stay in `entity/routers/` and `entity/schemas/` alongside definition (not under `entity/data/` or `entity/access/`). `entity/data/` reaches access control only through `entity/access/` orchestration modules, never its store. `entity` does not import `metadata`.
 
@@ -171,10 +181,10 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.entity.subject_displays` | Short Entity rows (`id`, `name`, `table_name`, `deprecated_at`, `ever_published`) for ids the caller can open. Missing and hidden ids are omitted. Bound by composition into the Tag subject page. Does not import `channel` or `tags` |
 | `backend.entity.liveness` | `ProcessLivenessPort` port for Entity MCP readyz + Prometheus `up` liveness, bound by composition (`admin.service_health.liveness`) without `admin` importing `entity` |
 | `backend.entity.monitoring` | Deep module for Entity Monitoring Center (`assess_fleet`, `assess_entity`, `assess_entity_mcp`, `viewer_for`, `collect_entity_health_signals`, `entity_access_logs_for_request`) and daily `entity_volume_daily` snapshots (`docs/business-entity-monitoring.md`) |
-| `backend.entity.routers.*` | Domain use-case HTTP (definition, access management, Entity Data API, Entity Monitoring, and `GET /mcp/entity/catalog`); mounted by `main` |
-| `backend.entity.mcp.http` | Entity MCP Streamable HTTP process entry (`python -m backend.entity.mcp.http`). May import `worker.parameters` to assemble System Parameters. Must not import `metadata` |
+| `backend.entity.routers.*` | Domain use-case HTTP (definition, access management, Entity Data API under `/data/v1`, Entity Monitoring and `GET /mcp/entity/catalog`); mounted by `main` |
+| `backend.entity.mcp.http` | Entity MCP Streamable HTTP process entry at `POST /mcp/entity` (`python -m backend.entity.mcp.http`). May import `worker.parameters` to assemble System Parameters. Must not import `metadata` |
 
-### `channel` published modules
+### 3.5 `channel` Published Modules
 
 `channel` is the **Data Channel** product domain (`docs/business-data-channel.md`). It owns channel definitions, drafts, **Channel Version**s, the activation switch, validation, the node type catalog, the execution engine, the expression evaluator and code sandbox, **Dataset Reference**s as claim checks (the registry and the lifecycle), the entity writer, **Checkpoint**s, run records, **Global Variable**s, **Channel Variable**s, **Run Variable**s, schedule sync, and the `channel_run` Job kind. The two durable variable kinds share one store. A **Run Variable** lives on that execution. It does not own the Job table, the Scheduled Task table, Entity Tables, dataset tables (`backend.entity.datasets`), the entity Change Log, or the catalog.
 
@@ -203,15 +213,15 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 
 `metadata` and `entity` publish those capabilities as named leaf modules in their own §3 tables when the consuming code lands. Neither imports `channel`; where they need channel facts (the Entity publish confirmation listing incompatible write nodes, the platform schedule list projecting `channel_run` rows) they define a port that composition binds to a `channel` adapter.
 
-### `domains` published modules
+### 3.6 `domains` Published Modules
 
 `domains` is the **Business Domain** product domain (`docs/business-domains.md`). It owns the `domains` table, hierarchy, and Business Domain HTTP. It publishes `domains.api` for `require_domain_exists`, `expand_domain_ids`, `read_domain_refs_batch`, `DomainRef`, `DomainBreadcrumb`, and `DomainNotFound`, and `domains.routers` for composition mount. Cross-package reads (usage counts, tree counts, panorama/relations) are ports declared in `domains.service` and bound by `domain_composition.py` from `main.py`. Alembic imports `backend.domains.models`. `entity` and `channel` may import `domains.api` only. `domains` imports `core` and published `admin` only. It does not import `entity`, `channel`, or `tags`.
 
-### `tags` published modules
+### 3.7 `tags` Published Modules
 
 `tags` is the **Tag** product domain (`docs/business-tags.md`). It owns the platform Tag vocabulary, Tag assignments, and the Tag collection HTTP, including `GET /tags/{id}/subjects`. It publishes `tags.api` for resolve-or-create, replace, add, remove, clear, listing subject ids by Tag id, and counting subjects by kind. `tags.subjects` is the subject-page port. Composition (`main`) mounts `backend.tags.routers` and binds that port to `entity.subject_displays` and `channel.subject_displays`. Alembic imports `backend.tags.models`. `entity` and `channel` may import `tags.api` only. `admin` must not import `tags`. `tags` imports `core` and published `admin` only. It does not import `entity` or `channel`.
 
-### `worker` published modules
+### 3.8 `worker` Published Modules
 
 | Module | Published for |
 |--------|----------------|
@@ -226,20 +236,21 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 | `backend.worker.app` | Celery app entry (`celery -A backend.worker.app`); composition may bind it for producers |
 | `backend.worker.tasks` | Platform system tasks (discovered by the app) |
 
-### Cross-package errors
+### 3.9 Cross-Package Errors
 
 - `backend.core.errors.AppError` carries `code` + `http_status` (+ message). HTTP mapping serializes RFC 9457 Problem Details (`code` is Problem Code; `message` becomes `detail`).
 - Foundation and federation errors subclass `AppError`.
 - Product domains and platform primitives **must not** subclass concrete `admin.errors` types.
-- HTTP mapping in composition recognizes `AppError`, validation errors, Starlette `HTTPException`, and unhandled exceptions. Contract: [`docs/conventions-errors.md`](conventions-errors.md).
+- HTTP mapping in composition recognizes `AppError`, validation errors, Starlette `HTTPException`, and unhandled exceptions. Contract: `docs/conventions-errors.md`.
 
-## 4. Placement (by ownership, not by technical layer)
+## 4. Placement by Ownership
 
 | Kind | Lives in |
 |------|----------|
 | ORM / store | Package that **owns** the data |
 | Domain rules, authz policy, use-case facade | Package that owns that language |
 | Request/response shapes and HTTP/MCP adapters for a use case | Package that **owns that use case** |
+| Console identities, workspace structure and navigation projection | `admin/console/`; HTTP adapters and wire shapes stay in `admin/routers/console.py` and `admin/schemas/console.py` |
 | Mechanism-resource HTTP (get/cancel Job by id) | `jobs` |
 | Mechanism-resource HTTP (list/get/patch/delete Scheduled Task) | `worker` |
 | Domain use-case HTTP (Source, Catalog, Source schedule facade, schedule run-now / related Jobs) | product domain (`metadata`) |
@@ -247,7 +258,7 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 | Outbound adapter families | Owning product domain (e.g. `metadata/connectors`: engine adapters + `runtime` invocation shell that binds an already-interpreted `SourceEndpoint`) |
 | Domain error types | That product domain (base in `core`) |
 | Site Branding singleton, assets, validation, cache policy, and HTTP | `admin/branding` language unit |
-| Config, engine, secrets crypto, Instant/Clock (`core.time`), shared IANA zone catalog (`core.time_zones`), Offset Page (`core.pagination`), process-local single-flight TTL memo (`core.memo`), upgrade orchestration, `AppError` / Problem Details, request-id helpers, process probes, runtime capacity (pool / limiter / admission / `/metrics`), HTTP & MCP boundary telemetry (`core.telemetry`, `ServiceTelemetryMiddleware`, `loop_heartbeat`) | `core` (upgrade may call platform-kernel published API); time contract in [`docs/conventions-time.md`](conventions-time.md); errors in [`docs/conventions-errors.md`](conventions-errors.md); pagination in [`docs/conventions-pagination.md`](conventions-pagination.md); capacity in `docs/env.md` |
+| Config, engine, secrets crypto, Instant/Clock (`core.time`), shared IANA zone catalog (`core.time_zones`), Offset Page (`core.pagination`), process-local single-flight TTL memo (`core.memo`), upgrade orchestration, `AppError` / Problem Details, request-id helpers, process probes, runtime capacity (pool / limiter / admission / `/metrics`), HTTP & MCP boundary telemetry (`core.telemetry`, `ServiceTelemetryMiddleware`, `loop_heartbeat`) | `core` (upgrade may call platform-kernel published API); time contract in `docs/conventions-time.md`; errors in `docs/conventions-errors.md`; pagination in `docs/conventions-pagination.md`; capacity in `docs/env.md` |
 | Source native type and Normalized Type folded to a PostgreSQL staging column (`core.staging_types`): canonical name, temporal kind and fractional precision, staging DDL, `format_type` fold-back, and temporal conflict facts | `core`. Pure calculation. It does not persist Type Mapping and it does not choose Attribute Type physical SQL |
 | Celery app, Beat, **Scheduled Task**, system tasks, task registration | `worker` |
 | Domain async work units (`@shared_task` or equivalent) | Owning product domain; **discovered and registered by `worker`** |
@@ -255,7 +266,26 @@ No module is created empty. `channel.errors`, `channel.routers`, `channel.tasks`
 
 **Use-case ownership:** follow the business language of the operation. Structure collection, SQL join detection, Catalog, Source-scoped schedule facades and schedule run-now → `metadata`. Data Channel definitions, publish, schedule sync for `channel_run`, manual runs, and run lists → `channel`. User/Role/Session/PAT/Console foundation → `admin`. Job-id mechanism read/write → `jobs`. Scheduled Task mechanism HTTP → `worker` (not Console pages). Console nav may aggregate routes from multiple packages; that does **not** put all HTTP into `jobs`.
 
-## 5. Structure inside a package
+### 4.1 Console Registration
+
+`backend.admin.console` is internal to the Management Foundation. Its package exports are `CONSOLE_MODULE_CATALOG` and `build_navigation`. They are not a cross-domain registration API. The Console router resolves the caller's permissions and passes the navigation projection and complete catalog through the response schemas. Product domains neither register themselves at startup nor import the Console registry.
+
+| File under `backend/admin/console/` | Responsibility |
+| --- | --- |
+| `catalog.py` | `CONSOLE_MODULE_CATALOG` contains immutable `ModuleIdentity` records: id, label key, optional icon, `ModuleRoutes` (including `RouteAlias` entries) and `ModuleActions`. No workspace or ordering metadata. |
+| `structure.py` | `CONSOLE_STRUCTURE` declares ordered `Section` and `Workspace` records referencing module ids, plus `utilities` and `identity_only`. `validate_structure` runs on import. |
+| `projection.py` | `build_navigation` applies `requirement_satisfied` to `actions.list`, preserves placement order, drops empty workspaces and sections, and takes each workspace route from its first visible module. |
+| `codegen.py` | Serializes the complete catalog through `ModuleIdentitiesResponse.from_catalog` to generate TypeScript ids and the catalog. It does not generate a permission-filtered menu or run on the HTTP request path. |
+
+Module, section and workspace ids must match `[a-z][a-z0-9]*(?:-[a-z0-9]+)*` and be unique within each kind. Workspace ids are unique across all sections. A section must have workspaces; a workspace must have a nonblank icon and at least one module. Each catalog id must appear exactly once across all workspace memberships, utilities and identity-only placements. Unknown, duplicate or unplaced ids fail validation. Workspace members and utilities require a nonempty list route; identity-only modules require `routes.list` to be `None`.
+
+### 4.2 HTTP and MCP Boundaries
+
+The API process mounts `entity/routers/data.py` at `/data/v1` (public `/api/data/v1`) and binds `ResourceSurface.DATA_API` before authentication. Its OAuth resource is `/api/data`, without the version. Entity definitions under `/entities`, both MCP catalogs and Console HTTP use the general `/api` resource.
+
+The MCP hosts are separate processes, not API routers. Each uses its own `ResourceSurface` and the shared gate. Protected resource metadata uses `/.well-known/oauth-protected-resource/mcp/metadata` and `/.well-known/oauth-protected-resource/mcp/entity`. There is no host or discovery resource at `/mcp`.
+
+## 5. Structure Inside a Package
 
 A package's modules are of two kinds:
 
@@ -293,7 +323,7 @@ Rules:
 - `models.py`, `errors.py`, `tasks.py`, `router(s)`, `schemas/`: as named.
 - Top-level directory names express **tier and language**, not “bucket of all routers”.
 
-## 7. Import placement
+## 7. Import Placement
 
 Default: **all imports live at module top level** (after module docstring / `from __future__`, before other code), matching PEP 8.
 
@@ -307,7 +337,7 @@ Default: **all imports live at module top level** (after module docstring / `fro
 
 Enforcement: `backend/tests/test_no_inline_imports.py`.
 
-## 8. Allowed dependencies (whitelist; acyclic)
+## 8. Allowed Dependencies
 
 Forward rules:
 
@@ -338,10 +368,16 @@ Concrete edges:
 
 ## 9. Enforcement
 
-- This document plus [`docs/modules.md`](modules.md) Allowed Dependencies stay aligned with code.
+- The dependency rules here and in `docs/modules.md` §4 must agree with the code.
 - Automated checks: packages must not import another package's unpublished modules; `core` must not import business packages except the upgrade→published `admin` / `worker.api` / `worker.parameters` / `metadata.type_mappings.seeds` edges; business code must not import `worker.app`; production modules must not use function-body imports except the Import placement allowlist.
-- Checks live under `backend/tests/` (layout/import tests and `test_no_inline_imports.py`). Temporary allowlists, if any, are registered in that test and removed when migration phases finish—not by editing this contract.
+- Import checks live in `backend/tests/test_layout_imports.py` and `backend/tests/test_no_inline_imports.py`.
+- Console checks live in `backend/tests/test_console_structure.py`, `backend/tests/test_console_navigation.py`, `backend/tests/test_console_module_identities.py` and `backend/tests/test_console_module_catalog_codegen.py`.
 
-## 10. Repository root under `backend/`
+## 10. Repository Root Under `backend/`
 
 Only: composition (`main.py`), tiered packages, `alembic/`, `tests/`, dependency and env files. No scattered business `service.py` / stores at the `backend/` root.
+
+## 11. Non-Goals
+
+- Using Console workspace membership to define backend package boundaries or authorize imports.
+- Duplicating domain HTTP contracts or frontend page layout rules in the package tree.

@@ -23,55 +23,55 @@ const SHELL_FILES = new Set(["app/providers.tsx", "app/console/layout.tsx"]);
  * Keep this empty unless a read truly has no hook.
  */
 const SEARCH_PARAMS_EXCEPTIONS: Record<string, string> = {
-  "features/channels/ChannelRecord.tsx":
+  "features/channels/definitions/ChannelRecord.tsx":
     "Restore the optional history drawer on retained record query navigation; this is not a tab or collection query.",
-  "features/channels/ChannelRunDetail.tsx":
+  "features/channels/definitions/ChannelRunDetail.tsx":
     "Build the allowlisted history return link from current navigation context, not from list or tab state.",
 };
 
 const COLOR_ALLOW: Record<string, string> = {
-  "features/branding/color.ts":
+  "features/platform/branding/color.ts":
     "Brand contrast math compares literal black and white foregrounds.",
-  "features/branding/color.test.ts":
+  "features/platform/branding/color.test.ts":
     "Fixtures exercise brand contrast math.",
-  "features/branding/theme.test.ts":
+  "features/platform/branding/theme.test.ts":
     "Shade fixtures exercise the brand palette generator.",
-  "features/branding/types.ts":
+  "features/platform/branding/types.ts":
     "The default brand primary is a stored hex color.",
-  "features/branding/types.test.ts":
+  "features/platform/branding/types.test.ts":
     "Fixture for the default brand primary.",
-  "features/branding/BrandingPanel.tsx":
+  "features/platform/branding/BrandingPanel.tsx":
     "Preset swatches are the Site Branding palette input.",
-  "features/branding/BrandingPanel.test.ts":
+  "features/platform/branding/BrandingPanel.test.ts":
     "Contrast fixtures use those same preset swatches.",
 };
 
 const STATIC_TABLES: Record<string, { roots: number; reason: string }> = {
-  "features/sources/catalog-detail/SampleTab.tsx": {
+  "features/metadata/catalog/detail/SampleTab.tsx": {
     roots: 1,
     reason: "Catalog Sample is a static peek at source rows, not a paged collection.",
   },
-  "features/sources/structure-diffs/StructureDiffDetail.tsx": {
+  "features/metadata/sources/structure-diffs/StructureDiffDetail.tsx": {
     roots: 2,
     reason: "Structure Diff detail is a static change breakdown, not a paged collection.",
   },
-  "features/entities/AttributeEditor.tsx": {
+  "features/entities/definitions/AttributeEditor.tsx": {
     roots: 1,
     reason: "The attribute editor is an inline definition grid, not a record collection.",
   },
-  "features/dictionaries/DictionaryFormFields.tsx": {
+  "features/entities/dictionaries/DictionaryFormFields.tsx": {
     roots: 1,
     reason: "Dictionary entries are edited in place as form fields, not a record collection.",
   },
-  "features/entities/SpecimenLens.tsx": {
+  "features/entities/definitions/SpecimenLens.tsx": {
     roots: 1,
     reason: "The access specimen lens is a static matrix and preview grid, not a paged collection.",
   },
-  "features/entities/EntityVersionsTab.tsx": {
+  "features/entities/definitions/EntityVersionsTab.tsx": {
     roots: 1,
     reason: "The version attribute snapshot is a read-only dump of one version's columns.",
   },
-  "features/entities/EntityChangeLogTab.tsx": {
+  "features/entities/definitions/EntityChangeLogTab.tsx": {
     roots: 1,
     reason:
       "The change log is a sequence page with no total and no page jump, so it is not an Offset Page on ListTable.",

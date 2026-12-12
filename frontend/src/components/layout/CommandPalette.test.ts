@@ -6,7 +6,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModuleIdentity } from "@/features/console/module-identity/types";
-import type { NavigationGroup } from "@/features/console/types";
+import type { NavigationSection } from "@/features/console/navigation/types";
 
 const harness = vi.hoisted(() => {
   const copy: Record<string, string> = {
@@ -100,7 +100,7 @@ vi.mock("@/components/form/recordPickerAdapters", () => ({
   userGroupRecordAdapter: () => ({ search: harness.groups }),
 }));
 
-vi.mock("@/features/channels/api", () => ({
+vi.mock("@/features/channels/definitions/api", () => ({
   listChannels: harness.channels,
 }));
 
@@ -167,26 +167,23 @@ function shell(node: ReactNode) {
   );
 }
 
-async function renderPalette(groups: NavigationGroup[]) {
+async function renderPalette(sections: NavigationSection[]) {
   const { useModuleIdentityStore } = await import("@/features/console/module-identity");
   useModuleIdentityStore.setState({
     status: "ready",
     modules: [USERS, ROLES, SOURCES],
   });
-  const { ConsoleNavDataProvider } = await import("@/components/layout/consoleNavData");
   const { CommandPalette } = await import("@/components/layout/CommandPalette");
   const { spotlight } = await import("@mantine/spotlight");
   render(
     shell(
-      createElement(
-        ConsoleNavDataProvider,
-        {
-          groups,
-          ready: true,
-          toggleNavigation: harness.toggleNavigation,
+      createElement(CommandPalette, {
+        navigation: {
+          sections,
+          utilities: [{ id: "mcp", label_key: "MCP", route: "/console/mcp" }],
         },
-        createElement(CommandPalette),
-      ),
+        toggleNavigation: harness.toggleNavigation,
+      }),
     ),
   );
   spotlight.open();
@@ -230,17 +227,24 @@ describe("command palette", () => {
     harness.grants.add("roles:create");
     await renderPalette([
       {
-        id: "admin",
-        label_key: "layout.navGroup.admin",
-        modules: [
-          { id: "users", label_key: "users.title", route: "/console/users" },
-          { id: "sources", label_key: "sources.title", route: "/console/sources" },
-        ],
+        id: "platform",
+        label_key: "layout.section.platform",
+        workspaces: [{
+          id: "identity",
+          label_key: "layout.workspace.identity",
+          icon: "users",
+          route: "/console/users",
+          modules: [
+            { id: "users", label_key: "users.title", route: "/console/users" },
+            { id: "sources", label_key: "sources.title", route: "/console/sources" },
+          ],
+        }],
       },
     ]);
 
     expect(await screen.findByRole("button", { name: "Users" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sources" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "MCP" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Roles" })).toBeNull();
     expect(await screen.findByRole("button", { name: "Create Roles" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create Users" })).toBeNull();

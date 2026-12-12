@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -46,6 +47,7 @@ from backend.entity.monitoring import (
     assess_entity,
     assess_entity_mcp,
     assess_fleet,
+    collect_entity_health_signals,
     viewer_for,
 )
 from backend.entity.records import AttributeRecord
@@ -167,6 +169,33 @@ def test_assess_fleet_and_entity_pillars_and_outcome_ok_regression() -> None:
     detail = assess_entity(viewer, eid, window="1h")
     assert detail.pillars["service"].status == "unhealthy"
     assert detail.pillars["service"].reason_code == "HIGH_ERROR_RATE"
+
+    signals = collect_entity_health_signals(admin_user, frozenset({"entity:read"}))
+    issue = next(signal for signal in signals if signal["id"] == f"entity_issue_{eid}")
+    assert issue["href"] == f"/console/monitoring/entities/{eid}"
+
+
+def test_entity_health_signals_link_to_monitoring_and_mcp_tab() -> None:
+    admin_id, _ = _create_user("mon_signals", SUPER_ADMIN_KEY)
+    user = get_user_store().get_by_id(admin_id)
+    assert user is not None
+    fleet = assess_fleet(viewer_for(user), window="1h", limit=50, offset=0)
+    for inconsistent, code in (
+        (True, "ENTITY_MCP_PROBE_INCONSISTENT"),
+        (False, "ENTITY_MCP_UNREACHABLE"),
+    ):
+        unhealthy = replace(
+            fleet,
+            entity_mcp_inconsistent=inconsistent,
+            entity_mcp_status="unreachable",
+            entity_index_rebuild_owed=True,
+        )
+        with patch("backend.entity.monitoring.service.assess_fleet", return_value=unhealthy):
+            signals = collect_entity_health_signals(user, frozenset({"entity:read"}))
+        assert {signal["code"]: signal["href"] for signal in signals} == {
+            code: "/console/monitoring/entities?tab=mcp",
+            "ENTITY_INDEX_REBUILD_OWED": "/console/monitoring/entities",
+        }
 
 
 def test_assess_fleet_redacts_consumer_identities_for_non_access_manager() -> None:

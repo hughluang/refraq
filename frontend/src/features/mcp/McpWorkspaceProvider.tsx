@@ -21,6 +21,7 @@ import {
   type McpToolsListResult,
 } from "@/features/mcp/mcp-tools-list";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
+import type { McpPublicPath } from "@/lib/mcp-paths";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 
 export type McpPatOutcome =
@@ -92,7 +93,7 @@ type McpWorkspace = {
   setPat: (value: string) => void;
   setOutcome: (submittedPat: string, outcome: McpPatOutcome) => void;
   discover: (endpoint: string) => Promise<void>;
-  noteDetailEndpoint: (endpoint: string) => void;
+  noteDetailEndpoint: (endpoint: McpPublicPath) => void;
   selectTool: (endpoint: string, toolName: string) => void;
   setArgumentsText: (text: string) => void;
   runSelected: (endpoint: string, toolName: string, argumentsText: string) => Promise<void>;
@@ -125,7 +126,7 @@ export function McpWorkspaceProvider({ children }: { children: ReactNode }) {
   const epochRef = useRef(0);
   const requestGen = useRef<Record<string, number>>({});
   const callGen = useRef(0);
-  const detailEndpointRef = useRef<string | null>(null);
+  const detailEndpointRef = useRef<McpPublicPath | null>(null);
   const callAbort = useRef<AbortController | null>(null);
   const discoverAbort = useRef<Record<string, AbortController>>({});
   const [callWait, setCallWait] = useState<McpCallWait | null>(null);
@@ -186,8 +187,7 @@ export function McpWorkspaceProvider({ children }: { children: ReactNode }) {
     clearDiscovery();
   }, [clearDiscovery]);
 
-  const noteDetailEndpoint = useCallback((endpoint: string) => {
-    if (endpoint !== "/mcp" && endpoint !== "/mcp/entity") return;
+  const noteDetailEndpoint = useCallback((endpoint: McpPublicPath) => {
     const previous = detailEndpointRef.current;
     if (previous === endpoint) return;
     detailEndpointRef.current = endpoint;

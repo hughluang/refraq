@@ -64,6 +64,7 @@ from backend.jobs.store import get_job_store
 from backend.tags.api import KIND_ENTITY, read_assignments_batch
 
 _ENTITY_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
+_MONITORING_PATH = "/console/monitoring/entities"
 _FLEET_MEMO_TTL_SECONDS = 15.0
 _fleet_memo = SingleFlightMemo(_FLEET_MEMO_TTL_SECONDS)
 _SEVERITY_ORDER: dict[PillarStatus, int] = {
@@ -720,7 +721,7 @@ def collect_entity_health_signals(
                 "code": "ENTITY_MCP_PROBE_INCONSISTENT",
                 "title": "Entity MCP readyz probe disagrees with Prometheus up",
                 "meta": fleet.entity_mcp_probe_target or "/mcp/entity",
-                "href": "/console/entity-monitoring?tab=mcp",
+                "href": f"{_MONITORING_PATH}?tab=mcp",
                 "occurred_at": None,
             }
         )
@@ -733,7 +734,7 @@ def collect_entity_health_signals(
                 "code": "ENTITY_MCP_UNREACHABLE",
                 "title": "Entity MCP endpoint is unreachable",
                 "meta": fleet.entity_mcp_probe_target or "/mcp/entity",
-                "href": "/console/entity-monitoring?tab=mcp",
+                "href": f"{_MONITORING_PATH}?tab=mcp",
                 "occurred_at": None,
             }
         )
@@ -746,7 +747,7 @@ def collect_entity_health_signals(
                 "code": "ENTITY_INDEX_REBUILD_OWED",
                 "title": "Entity semantic index rebuild owed",
                 "meta": None,
-                "href": "/console/entity-monitoring",
+                "href": _MONITORING_PATH,
                 "occurred_at": None,
             }
         )
@@ -766,7 +767,7 @@ def collect_entity_health_signals(
                 "code": reason or "ENTITY_UNHEALTHY",
                 "title": row.name,
                 "meta": reason or row.overall_status,
-                "href": f"/console/entity-monitoring/{row.entity_id}",
+                "href": f"{_MONITORING_PATH}/{row.entity_id}",
                 "occurred_at": None,
             }
         )

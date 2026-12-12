@@ -23,13 +23,13 @@ Related: `docs/business-management-console.md`, `docs/development.md`, `docs/con
 
 The shell wraps every authenticated `/console/*` visit. Page content scrolls inside the main region; the shell itself does not.
 
-1. **Side navigation has two desktop widths.** Expanded shows the module icon, the translated label, and group labels. Rail shows the icon only, separates groups with dividers, and shows the module label in a tooltip. A toggle at the bottom of the navigation, and the `[` key when focus is not in an editable field, switch the width. The choice is stored in the browser.
-2. **The navigation list is its own scroll region.** The shell header and the width toggle stay fixed.
-3. **The active item is the module whose list route is the longest prefix of the current path.** That item carries `aria-current="page"`. A clicked item shows a pending hint after 150 ms until the route commits; the hint does not change layout.
+1. **The sidebar selects a workspace.** Expanded mode shows workspace icons, translated labels and section headings except for `home`. The icon rail separates sections with dividers and shows workspace labels in tooltips. The bottom toggle and the `[` key outside editable fields switch widths. The choice is stored in the browser.
+2. **The sidebar list scrolls independently.** The shell header and width toggle stay fixed. A workspace link opens the first visible module's list route. When at least two modules are visible, horizontal links at the top of the workspace switch between them in server order.
+3. **The registered page route and action determine the active module.** Resolve aliases through Console Module Identity, not a list-route prefix. Mark the active sidebar workspace or top-bar utility with `aria-current="location"` and the active horizontal module link with `aria-current="page"`.
 4. **Below the `sm` breakpoint the navigation is an overlay.** It closes when the pathname changes and when the operator presses Escape. Escape returns focus to the menu button.
-5. **Header order is menu button (narrow only), brand mark, command palette trigger, color scheme, language, then the account menu.** The brand mark follows Site Branding and sits on the surface in both schemes. A skip-to-content link is the first focusable control and targets the main region.
+5. **Header order is menu button (narrow only), brand mark, command palette trigger, global utilities, color scheme, language, then the account menu.** The MCP utility opens `/console/mcp` independently of the current workspace. The brand mark follows Site Branding and sits on the surface in both schemes. A skip-to-content link is the first focusable control and targets the main region.
 6. **A console navigation that stays pending for more than 150 ms shows a top progress bar** until that navigation commits.
-7. **The console segment loading boundary renders a page-frame skeleton inside the shell.** A render error keeps the shell and offers retry plus a link to the module list (or the console home when the path has no list route). An unregistered `/console/*` path renders a page-not-found state inside the shell. That state is not a permission refusal. A permission refusal names the missing access and stays a separate state. Neither is a framework 404.
+7. **The console segment loading boundary renders a page-frame skeleton inside the shell.** A render error keeps the shell and offers retry plus a link to the module list (or the console home when the path has no list route). An unregistered `/console/*` path renders a page-not-found state inside the shell. A permission refusal is a separate state that names the module by its translated label, not a raw permission key. Neither is a framework 404.
 8. **After a pathname change, focus moves to the page heading** (`data-page-heading` on the `PageChrome` title) and the page content scrolls to the top. A query-only change does not move focus or scroll.
 9. **Browser Back and Forward are not intercepted.** The App Router exposes no cancellable event for them.
 
@@ -96,7 +96,7 @@ Click-to-copy is a Console platform capability. Surfaces write through `copyText
 8. Per-caller `calc(100vh - N)` / `calc(100dvh - N)` **table** heights, named height presets (`page` / `embedded` / `modal`), or a public `maxHeight` escape hatch on `ListTable` (modal **content frame** calc in Principle 4 is allowed)
 9. Treating `FillColumn` as a Flex alias (appearance, `direction`, or `flex` overrides)
 10. Wrapping an entire Account / Settings form page (or form sections + embedded PAT together) in `FillColumn`
-11. Putting Account Center sections (profile and User PAT) on the Console navbar, or writing a URL hash / History entry for Account sections. Console Module `mcp` may appear in the navbar.
+11. Putting Account Center or User PAT management in workspace links or global utilities, or writing a URL hash / History entry for Account sections. The account menu opens `/console/account`.
 12. Calling `navigator.clipboard.writeText` from a click-to-copy control, or inventing surface-specific copy success/failure strings
 13. A history entry for a list search, filter, or page change (`pushState` or a router push of that query)
 14. Navigating by clicking the table row instead of the record's primary link

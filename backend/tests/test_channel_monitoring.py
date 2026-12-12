@@ -300,7 +300,7 @@ def test_fleet_orders_by_urgency_then_how_long_the_issue_has_lasted() -> None:
         frozenset({"channel:read"}),
     )
     assert signals[0]["code"] == "PERSISTENT_FAILURE"
-    assert signals[0]["href"] == "/console/channel-monitoring/chn_9"
+    assert signals[0]["href"] == "/console/monitoring/channels/chn_9"
 
 
 def test_draft_runs_and_child_runs_stay_out_of_the_fleet_rate() -> None:

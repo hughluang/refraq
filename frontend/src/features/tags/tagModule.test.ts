@@ -19,7 +19,7 @@ vi.mock("@/features/tags/api", () => ({
 }));
 
 const COPY_KEYS = [
-  "layout.navGroup.tags",
+  "layout.workspace.governance",
   "tags.title",
   "tags.description",
   "tags.search",

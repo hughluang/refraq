@@ -3,7 +3,7 @@
 import { useTranslate } from "@refinedev/core";
 
 import { DataPeek, StatStrip, WidgetFrame } from "@/components/observation";
-import { getEntity } from "@/features/entities/api";
+import { getEntity } from "@/features/entities/definitions/api";
 import { queryEntityPeek } from "@/features/dashboard/api";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";

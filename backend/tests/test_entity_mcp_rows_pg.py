@@ -224,7 +224,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls: Any):
         row_ids: dict[str, int] = {}
         for sku, qty, region in seeded:
             created = client.post(
-                f"/entities/{stem}/create",
+                f"/data/v1/entities/{stem}/create",
                 json={
                     "values": {
                         "sku": sku,

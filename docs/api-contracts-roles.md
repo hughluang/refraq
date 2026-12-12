@@ -4,7 +4,7 @@
 
 This document defines Role management and the Permission catalog for the **Management Foundation**.
 
-Endpoints are gated by `roles:read` and `roles:write` (catalog listing requires `roles:read`).
+Endpoints are gated by `roles:read` and `roles:write`. `roles:read` permits catalog listing and makes the Roles module (`roles`, `/console/roles`) visible in Identity & access (`identity`).
 
 Transport rules match `docs/api-contracts-auth.md` §2.
 

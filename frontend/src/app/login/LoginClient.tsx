@@ -21,7 +21,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } fr
 
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { LangSwitcher } from "@/components/LangSwitcher";
-import { useBranding } from "@/features/branding/BrandingProvider";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import { resolveFromPath } from "@/lib/return-path";
 import {
   probeLoginSession,
@@ -30,7 +30,7 @@ import {
 } from "@/providers/auth-provider";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 import { ApiError, apiClient } from "@/lib/api";
-import type { PublicAuthProvider } from "@/features/identity-providers/types";
+import type { PublicAuthProvider } from "@/features/identity/identity-providers/types";
 
 function LoginForm() {
   const t = useTranslate();

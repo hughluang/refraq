@@ -4,6 +4,8 @@
 
 This document defines the Platform Settings API that presents **System Parameter**s.
 
+The `settings` module in Platform management (`platform`) opens at `/console/settings`. `/console/settings/notification-channel` is an alias for the same list action, not a separate module or API path.
+
 Transport rules match `docs/api-contracts-auth.md` §2.
 
 Related: `docs/business-system-parameters.md`, `docs/adr/0028-system-parameters.md`, `docs/business-management-console.md` §5.
@@ -46,7 +48,7 @@ Related: `docs/business-system-parameters.md`, `docs/adr/0028-system-parameters.
 | `seed` | Product default restored by reset |
 | `source` | `seed` or `user` |
 | `constraint` | JSON Schema fragment under a closed profile: only `type`, `minimum`, `maximum`, `enum`, `pattern`, `maxLength`. `title` and `description` are unused. Type lives here; there is no top-level `value_type` |
-| `group` | Console grouping (`session`, `jobs`, `schedules`, `query`, `entity_access`, `entity`, `data_channel`) |
+| `group` | Parameter group within the Platform Settings panel (`session`, `jobs`, `schedules`, `query`, `entity_access`, `entity`, `data_channel`), not a Console workspace |
 | `operator_action_required` | Whether apply needs an action outside this page |
 | `label_key` / `help_key` / `apply_note_key` | i18n keys; the panel does not hard-code English |
 | `updated_at` | Change Instant |

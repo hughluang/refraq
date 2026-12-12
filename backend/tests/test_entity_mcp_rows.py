@@ -248,7 +248,7 @@ def test_http_and_mcp_read_live_page_limits(
         body = dict(paging)
         if limit is not None:
             body["limit"] = limit
-        http = client.post("/entities/material/query", json=body)
+        http = client.post("/data/v1/entities/material/query", json=body)
         mcp = _call("query_rows", secret, table_name="material", **body)
         return http, mcp
     http, mcp = request(201)
@@ -450,10 +450,10 @@ def test_call_tool_preserves_string_business_keys_and_rejects_bool_ints(
     openapi = client.get("/openapi.json")
     assert openapi.status_code == 200
     paths = openapi.json()["paths"]
-    for path in ("/entities/{table_name}/get", "/entities/{table_name}/query"):
+    for path in ("/data/v1/entities/{table_name}/get", "/data/v1/entities/{table_name}/query"):
         body = paths[path]["post"]["requestBody"]["content"]["application/json"]["schema"]
         assert body["additionalProperties"] is False
-    query_schema = paths["/entities/{table_name}/query"]["post"]["requestBody"][
+    query_schema = paths["/data/v1/entities/{table_name}/query"]["post"]["requestBody"][
         "content"
     ]["application/json"]["schema"]
     assert "FilterLeaf" in query_schema["$defs"]

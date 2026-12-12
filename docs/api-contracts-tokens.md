@@ -4,6 +4,8 @@
 
 Contracts for **User PAT** create/list/deactivate/restore/soft-delete.
 
+In the Console, the identity-only module `tokens` supplies action checks inside Account Center (`/console/account`). It has no separate page or navigation link.
+
 Business rules: `docs/business-user-tokens.md`.
 Auth for these endpoints: Session cookie **or** User PAT (a PAT may deactivate or delete itself).
 Permissions: `tokens:read` / `tokens:write`. Users act only on their own tokens.

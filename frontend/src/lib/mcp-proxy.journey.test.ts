@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, describe, expect, it } from "vitest";
 
-import { proxyMcpPost } from "@/lib/mcp-proxy";
+import { entityMcpUpstreamUrl, mcpUpstreamUrl, proxyMcpPost } from "@/lib/mcp-proxy";
 
 /**
  * Public same-origin proxy journey against real memory MCP hosts.
@@ -285,17 +285,21 @@ function installForwardCapture(): {
 
 async function postThroughProxy(
   host: RunningHost,
-  publicPath: "/mcp" | "/mcp/entity",
+  publicPath: "/mcp/metadata" | "/mcp/entity",
   id: number,
   method: "tools/list" | "tools/call",
   params: Record<string, unknown>,
   toolName: string | undefined,
   records: Forwarded[],
 ): Promise<Response> {
-  const upstream = `http://127.0.0.1:${host.port}${publicPath}`;
+  const url = `${PUBLIC_ORIGIN}${publicPath}`;
+  const origin = `http://127.0.0.1:${host.port}`;
+  const upstream = host.domain === "metadata"
+    ? mcpUpstreamUrl(url, { REFRAQ_MCP_UPSTREAM: origin })
+    : entityMcpUpstreamUrl(url, { REFRAQ_ENTITY_MCP_UPSTREAM: origin });
   const response = await proxyMcpPost(
     {
-      url: `${PUBLIC_ORIGIN}${publicPath}`,
+      url,
       method: "POST",
       headers: protocolHeaders(host.secret, method, toolName),
       body: jsonStream({
@@ -309,7 +313,7 @@ async function postThroughProxy(
     20_000,
   );
   const forwarded = records[records.length - 1];
-  expect(forwarded?.url).toBe(upstream);
+  expect(forwarded?.url).toBe(`${origin}${publicPath}`);
   expect(forwarded?.origin).toBe(PUBLIC_ORIGIN);
   expect(forwarded?.protocolVersion).toBe(PROTOCOL_VERSION);
   expect(forwarded?.method).toBe(method);
@@ -443,7 +447,7 @@ async function assertMemoryReady(host: RunningHost): Promise<void> {
 
 async function listThroughProxy(
   host: RunningHost,
-  publicPath: "/mcp" | "/mcp/entity",
+  publicPath: "/mcp/metadata" | "/mcp/entity",
   records: Forwarded[],
 ): Promise<ListedTool> {
   const response = await postThroughProxy(
@@ -561,7 +565,7 @@ describe("public proxy to real memory MCP hosts", () => {
       console.info(evidence);
 
       for (const [host, publicPath] of [
-        [metadata, "/mcp"],
+        [metadata, "/mcp/metadata"],
         [entity, "/mcp/entity"],
       ] as const) {
         const tool = await listThroughProxy(host, publicPath, capture.records);
@@ -593,8 +597,8 @@ describe("public proxy to real memory MCP hosts", () => {
         "tools/call",
       ]);
       expect(capture.records.map((record) => new URL(record.url).pathname)).toEqual([
-        "/mcp",
-        "/mcp",
+        "/mcp/metadata",
+        "/mcp/metadata",
         "/mcp/entity",
         "/mcp/entity",
       ]);
@@ -617,7 +621,7 @@ describe("public proxy to real memory MCP hosts", () => {
       await assertMemoryReady(entity);
 
       await stopHost(entity.child);
-      const metadataTool = await listThroughProxy(metadata, "/mcp", capture.records);
+      const metadataTool = await listThroughProxy(metadata, "/mcp/metadata", capture.records);
       expect(metadataTool._meta?.["io.refraq/execution"]).toBe("read");
       const entityDown = await postThroughProxy(
         entity,
@@ -642,7 +646,7 @@ describe("public proxy to real memory MCP hosts", () => {
       expect(entityTool._meta?.["io.refraq/execution"]).toBe("read");
       const metadataDown = await postThroughProxy(
         metadata,
-        "/mcp",
+        "/mcp/metadata",
         LIST_ID,
         "tools/list",
         { _meta: requestMeta() },

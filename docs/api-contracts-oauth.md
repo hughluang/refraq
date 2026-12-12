@@ -8,17 +8,20 @@ Related boundaries:
 
 - Business rules: `docs/business-oauth-delegation.md`
 - Identity Providers and SCIM: `docs/api-contracts-identity-providers.md`, `docs/api-contracts-scim.md`
+- Entity Data API: `docs/api-contracts-entity-data.md`
 - Entity MCP and Metadata MCP endpoints: `docs/api-contracts-entity-mcp.md`, `docs/api-contracts-metadata-mcp.md`
 - Errors and request IDs: `docs/conventions-errors.md`
 - Pagination: `docs/conventions-pagination.md`
 
 ## 2. Transport And Authorization
 
-- Admin endpoints under `/oauth-clients` accept **Session** or **User PAT** (or API-scoped Delegated Access Token with matching permission), return JSON on success, and use RFC 9457 Problem Details on failure.
+- Admin endpoints under `/oauth-clients` accept **Session**, **User PAT**, or a **Delegated Access Token** for `api` with matching permission, return JSON on success, and use RFC 9457 Problem Details on failure.
 - `POST /oauth/token` accepts `application/x-www-form-urlencoded`, authenticates the OAuth Client, and returns RFC 6749 §5.2 JSON errors (`{"error", "error_description"}`) with `Cache-Control: no-store`.
 - Discovery endpoints under `/.well-known/*` are public `GET` endpoints returning JSON.
 
 ## 3. OAuth Client Administration
+
+The Console module `oauth-clients` in Identity & access (`identity`) opens at `/console/oauth-clients`. This page is not an OAuth issuer or callback URL.
 
 Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
 
@@ -41,7 +44,7 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
   "id": "ocl_0123456789ab",
   "client_id": "rfq_cid_0123456789abcdef",
   "name": "System A Assistant",
-  "description": "Delegated Entity MCP access for System A",
+  "description": "Read published Entities through the Data API and Entity MCP",
   "provider_id": "idp_0123456789ab",
   "provider_name": "Corporate Login",
   "provider_issuer": "https://idp.example.com",
@@ -56,7 +59,7 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
     "urn:ietf:params:oauth:grant-type:token-exchange"
   ],
   "allowed_subject_audiences": ["sys-a-oidc-client"],
-  "allowed_surfaces": ["entity_mcp"],
+  "allowed_surfaces": ["data_api", "entity_mcp"],
   "allowed_scopes": ["entity:data_read"],
   "token_ttl_sec": 900,
   "created_at": "2026-11-28T00:00:00Z",
@@ -67,6 +70,17 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
 
 `POST /oauth-clients` returns `201` `{ "oauth_client": { … }, "client_secret": "rfq_cs_…" | null }`.
 `POST /oauth-clients/{id}/rotate-secret` returns `200` `{ "oauth_client": { … }, "client_secret": "rfq_cs_…" }`.
+
+### 3.2 Resource Catalog
+
+`GET /oauth-clients/catalog` (public `GET /api/oauth-clients/catalog`) returns `issuer`, `token_endpoint`, and `surfaces`. Each surface exposes `id`, `path`, `resource_uri`, `metadata_uri`, and delegable `scopes` (`key`, `description`). Use the surface `id` in `allowed_surfaces`, not its path or URI. The URI fields use the trusted site origin and are `null` when it is unavailable.
+
+| Surface `id` | `path` | Coverage |
+| --- | --- | --- |
+| `api` | `/api` | General HTTP APIs, including definition and administration, not the Data API |
+| `data_api` | `/api/data` | Entity Data API discovery, schema, dictionary codes, and rows; `entity:data_read` and `entity:data_write` only |
+| `metadata_mcp` | `/mcp/metadata` | Metadata MCP tools; `sources:read`, `metadata:read`, `metadata:write`, `query:run` |
+| `entity_mcp` | `/mcp/entity` | Read-only Entity MCP tools; `entity:data_read` only |
 
 ## 4. Token Endpoint (`POST /oauth/token`)
 
@@ -81,8 +95,12 @@ Public path via Console rewrite: `POST /api/oauth/token`.
 
 ### 4.2 Supported Grant Types
 
-1. **ID-JAG**: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with `assertion=<ID-JAG JWT>`, optional `resource` (RFC 8707 URI), optional `scope`.
-2. **Token Exchange**: `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token=<IdP JWT>`, optional `resource` (RFC 8707 URI), optional `scope`.
+1. **ID-JAG**: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with `assertion=<ID-JAG JWT>`.
+2. **Token Exchange**: `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token=<IdP JWT>`.
+
+Both grants accept an optional space-delimited `scope` and select exactly one RFC 8707 `resource` from §5. Only a client with one allowed surface may omit `resource`. An ID-JAG `resource` claim, if present, must match the selected target. An unknown, disallowed, ambiguous, or mismatched target returns `400 invalid_target`.
+
+For example, the client in §3.1 requests `resource=https://console.example.com/api/data` and `scope=entity:data_read` to call `POST /api/data/v1/entities/material/schema`. The version belongs to the HTTP operation, not the resource. Calling `POST /mcp/entity` requires a separate exchange with `resource=https://console.example.com/mcp/entity`, even for the same scope. When a protected endpoint authenticates by Bearer token, it rejects a token for any other resource with `401`.
 
 ### 4.3 Success Response (`200`)
 
@@ -98,10 +116,18 @@ Public path via Console rewrite: `POST /api/oauth/token`.
 
 ## 5. Discovery Metadata Endpoints
 
-- `GET /.well-known/oauth-authorization-server` and `GET /.well-known/oauth-authorization-server/api/oauth`:
-  Returns RFC 8414 metadata including `issuer` (`{origin}/api/oauth`), `token_endpoint` (`{origin}/api/oauth/token`), `grant_types_supported`, `token_endpoint_auth_methods_supported`, `token_endpoint_auth_signing_alg_values_supported`, and `authorization_grant_profiles_supported: ["urn:ietf:params:oauth:grant-profile:id-jag"]`.
-- `GET /.well-known/oauth-protected-resource/mcp/entity`, `GET /.well-known/oauth-protected-resource/mcp`, and `GET /.well-known/oauth-protected-resource/api`:
-  Returns RFC 9728 metadata with `resource`, `authorization_servers: ["{origin}/api/oauth"]`, `bearer_methods_supported: ["header"]`, and `scopes_supported`.
+`GET /.well-known/oauth-authorization-server` and `GET /.well-known/oauth-authorization-server/api/oauth` return RFC 8414 metadata including `issuer` (`{origin}/api/oauth`), `token_endpoint` (`{origin}/api/oauth/token`), `grant_types_supported`, `token_endpoint_auth_methods_supported`, `token_endpoint_auth_signing_alg_values_supported`, and `authorization_grant_profiles_supported: ["urn:ietf:params:oauth:grant-profile:id-jag"]`.
+
+Each RFC 9728 endpoint returns the corresponding `resource`, `authorization_servers: ["{origin}/api/oauth"]`, `bearer_methods_supported: ["header"]`, and `scopes_supported`.
+
+| Surface | Protected Resource Metadata | `resource` |
+| --- | --- | --- |
+| `api` | `GET /.well-known/oauth-protected-resource/api` | `{origin}/api` |
+| `data_api` | `GET /.well-known/oauth-protected-resource/api/data` | `{origin}/api/data` |
+| `metadata_mcp` | `GET /.well-known/oauth-protected-resource/mcp/metadata` | `{origin}/mcp/metadata` |
+| `entity_mcp` | `GET /.well-known/oauth-protected-resource/mcp/entity` | `{origin}/mcp/entity` |
+
+The root `/mcp` is neither a service nor an OAuth resource. Discovery for the MCP root or a versioned Data API resource returns `404`; requesting either target at the token endpoint returns `400 invalid_target`. Unauthenticated MCP responses advertise the matching metadata URI in the `WWW-Authenticate` challenge when the trusted origin is available. Resource selection does not change the issuer, token endpoint, or Console SSO callback (`docs/api-contracts-auth.md` §5).
 
 ## 6. Errors
 

@@ -86,9 +86,9 @@ Cross-domain **Couplings** (`GET /domains/couplings`) returns directed counts (`
 
 ## 8. Management Console
 
-Business Domain management mounts as Console module `domains` under nav group `domain` with `list` (`/console/domains`) and `show` (`/console/domains/:id`) routes only. There are no `/console/domains/new` or `/console/domains/:id/edit` routes; all domain mutations use in-place dialogs.
+The Business Domains module (`domains`) precedes Tags (`tags`) in the Asset governance workspace (`governance`) under Governance & operations (`governance-operations`). It has only `list` (`/console/domains`) and `show` (`/console/domains/:id`) routes, both requiring `domain:read`. There are no `/console/domains/new` or `/console/domains/:id/edit` routes; all domain mutations use in-place dialogs.
 
-- **Workbench**: A collapsible left rail and a right workspace:
+- **Page layout**: A collapsible left rail and a right content area:
   - Left rail: fixed **Overview** and **Uncategorized** entries above a searchable, unlimited-depth domain tree with per-node create-subdomain, edit, move, move up, move down, transfer, and delete actions (write actions shown only with `domain:write`).
   - Overview opens **Domain Landscape**.
   - Uncategorized view: Entities and Channels tabs with multi-select bulk domain assignment.

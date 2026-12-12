@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 
 import { PageChrome } from "@/components/layout/PageChrome";
-import { useBranding } from "@/features/branding/BrandingProvider";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import {
   matchPath,
   useModuleIdentityStore,

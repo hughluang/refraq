@@ -29,7 +29,7 @@ from backend.metadata.service_health import (
 router = APIRouter(tags=["mcp"])
 
 
-@router.get("/mcp/catalog", response_model=McpCatalogResponse)
+@router.get(f"{MCP_PUBLIC_PATH}/catalog", response_model=McpCatalogResponse)
 def get_mcp_catalog(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),

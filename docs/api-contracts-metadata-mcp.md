@@ -4,9 +4,11 @@
 
 Defines the MCP tool face for the metadata foundation. Tools call the same domain services and **Permission** checks as HTTP APIs.
 
-The product port is MCP revision **2026-07-28 Streamable HTTP** at the Console-origin path `/mcp`. Auth is **User PAT** (`rfq_pat_`) or an `/mcp`-bound **Delegated Access Token** (`rfq_oat_`, see `docs/business-oauth-delegation.md`) in the HTTP `Authorization: Bearer` header only. Tool arguments do not include `authorization`. Session cookies are not MCP credentials. Unauthenticated `401` responses include the RFC 9728 `WWW-Authenticate` `resource_metadata` challenge pointing to `/.well-known/oauth-protected-resource/mcp` when a trusted site origin is available.
+Metadata MCP uses **2026-07-28 Streamable HTTP** at `POST /mcp/metadata` on the Console origin. The web process streams this path to the Metadata MCP process at the same path. The root `/mcp` serves no endpoint or redirect. Entity MCP is a separate service at `/mcp/entity`.
 
-`GET /mcp/catalog` on the API process accepts a Session or a User PAT and no extra Permission. It is the cropped Metadata tool list for the Metadata endpoint. The Console surface is `/console/mcp/metadata`. The overview `/console/mcp` only distinguishes the two endpoints. This catalog is not the Entity catalog and is not an MCP connection.
+Send a **User PAT** (`rfq_pat_`) or a **Delegated Access Token** (`rfq_oat_`) for `metadata_mcp` (`{origin}/mcp/metadata`) in the HTTP `Authorization: Bearer` header only. Session cookies are not MCP credentials. Tool arguments do not include `authorization`. When a trusted site origin is available, `401` responses include a `WWW-Authenticate` challenge with `resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp/metadata"` (`docs/api-contracts-oauth.md` §5).
+
+The global MCP utility (`mcp`) opens `/console/mcp` from the top bar. Its Metadata page, `/console/mcp/metadata`, is the `mcp.show` route. Both pages require `console:access`, not token-management permissions. The page reads the caller's Metadata tool list from `GET /mcp/metadata/catalog` (public `GET /api/mcp/metadata/catalog`). Neither the page nor the catalog is an MCP connection.
 
 Business rules: `docs/business-metadata.md` §6.1 and §12.
 
@@ -15,15 +17,15 @@ Legacy external `dbmeta` tool names are **reference only**; refraq owns normativ
 ## 2. Cross-Cutting Rules
 
 - Tool failures are **not** HTTP Problem Details. Shape: `{ "error": { "code": "<Problem Code>", "message": "..." } }`. Human text stays `message` (not `detail`). JSON-RPC protocol `error.code` is an integer and is not a Problem Code. Shared identity with HTTP: [`docs/conventions-errors.md`](conventions-errors.md)
-- Missing, invalid, or cookie-only credentials on `/mcp` → **HTTP 401** (`AUTH_UNAUTHENTICATED`), for every method. The request does not enter `server/discover`, `tools/list`, or `tools/call`
-- `/mcp` accepts **POST** only. After authentication, any other method (including GET and DELETE) is **HTTP 405** (`HTTP_METHOD_NOT_ALLOWED`) with `Allow: POST`. The server does not open a listening stream and does not push server-initiated messages
+- Missing, invalid, wrong-resource, or cookie-only credentials on `/mcp/metadata` → **HTTP 401** (`AUTH_UNAUTHENTICATED`), for every method. The request does not enter `server/discover`, `tools/list`, or `tools/call`
+- `/mcp/metadata` accepts **POST** only. After authentication, any other method (including GET and DELETE) is **HTTP 405** (`HTTP_METHOD_NOT_ALLOWED`) with `Allow: POST`. The server does not open a listening stream and does not push server-initiated messages
 - Authenticated but lacking permission on a tool that was still invoked → tool error mapped from `403` with required permission named when practical
-- `tools/list` (and `GET /mcp/catalog`) return only tools the caller's Role can invoke, in catalog order, with `ttlMs` / `cacheScope: "private"` on the protocol list. Input schemas do not contain `authorization`
+- `tools/list` and `GET /mcp/metadata/catalog` use the same tool catalog and Permission checks. Delegated scopes can further restrict `tools/list`. The protocol list uses catalog order and `ttlMs` / `cacheScope: "private"`. Input schemas do not contain `authorization`
 - Every catalog tool object includes `execution` with value `read` or `write`, beside `name`, `permission`, and `description`. `tools/list` copies that same value onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is not this class. The Metadata writes are `set_object_semantics`, `set_column_semantics`, `upsert_join`, `patch_join`, `reject_join`, `restore_join`, `upsert_joins`, and `delete_join`. Every other Metadata tool is `read`, including `run_sql`. `read` does not mean the tool skips audit
 - Mutations write management audit events
 - No tool returns Source plaintext secrets or PAT secrets
 - Locator formats: `src/{engine|kind}/{source_key}`, `obj/…/{schema}/{object_type}/{name}`, `col/…/column/{column_name}`
-- Tools use the PAT User. A locator on a Source the caller has no level on uses the same not-found code as an unknown locator (`SOURCE_NOT_FOUND`, `CATALOG_OBJECT_NOT_FOUND`, `CATALOG_COLUMN_NOT_FOUND`, or `CATALOG_JOIN_NOT_FOUND` for that tool). A level without the tool's key is `AUTH_FORBIDDEN`. `search_sources` requires Role `sources:read` and returns Sources where the caller holds `sources:read`, using the projected Source shape. It does not add identity rows for `sources:access_manage`. `search_objects` and `search_columns` rank only over Sources where the caller holds `metadata:read`. An explicit `source_locator_key` the caller cannot open is `SOURCE_NOT_FOUND` before the page is built. HTTP Catalog Search of an invisible `source_id` is an empty page (`docs/api-contracts-metadata.md` §6)
+- Tools use the authenticated User and the effective Permissions of the request. A locator on a Source the caller has no level on uses the same not-found code as an unknown locator (`SOURCE_NOT_FOUND`, `CATALOG_OBJECT_NOT_FOUND`, `CATALOG_COLUMN_NOT_FOUND`, or `CATALOG_JOIN_NOT_FOUND` for that tool). A level without the tool's key is `AUTH_FORBIDDEN`. `search_sources` requires Role `sources:read` and returns Sources where the caller holds `sources:read`, using the projected Source shape. It does not add identity rows for `sources:access_manage`. `search_objects` and `search_columns` rank only over Sources where the caller holds `metadata:read`. An explicit `source_locator_key` the caller cannot open is `SOURCE_NOT_FOUND` before the page is built. HTTP Catalog Search of an invisible `source_id` is an empty page (`docs/api-contracts-metadata.md` §6)
 - Semantics and join writes need a level that allows `metadata:write` (`steward` or `maintainer`) and Role `metadata:write`. `run_sql` needs `viewer` and Role `query:run`. `enrich_semantics` returns the locator header and its static body when the caller cannot read the object. Any other preload failure still includes the exception text in that prompt
 - Open-ended join paths stay inside the start Source's graph. The tool calls the visibility check before lookup
 - Catalog column payloads omit `normalized_type`. There is no Type Mapping tool. Agents use native `data_type` (ADR 0024).
@@ -104,17 +106,17 @@ MySQL binary cells in `rows` use the Controlled Query Base64 object. See [MySQL 
 
 There is **no** MCP Catalog Sample tool; agents peek via `run_sql`. HTTP Catalog Sample remains `POST /objects/{id}/sample` (`catalog:sample`).
 
-## 8. HTTP Catalog (`GET /mcp/catalog`)
+## 8. HTTP Catalog (`GET /mcp/metadata/catalog`)
 
-Purpose: an authenticated caller reads the cropped Metadata tool list and the public path for the Metadata endpoint. The Console surface is `/console/mcp/metadata`. The overview `/console/mcp` only distinguishes the two endpoints. This catalog is not the Entity catalog and is not an MCP connection.
+Purpose: an authenticated caller reads the filtered Metadata tool list and the public path for the Metadata endpoint. The Entity tool catalog is separate.
 
-Auth: Session cookie **or** User PAT, same as other protected APIs. No extra Permission beyond authentication.
+The catalog accepts a Session cookie, User PAT, or Delegated Access Token for `api`, not `metadata_mcp`. No extra **Permission** is required to fetch it.
 
 Success `200`:
 
 ```json
 {
-  "public_path": "/mcp",
+  "public_path": "/mcp/metadata",
   "tools": [
     {
       "name": "search_sources",
@@ -126,7 +128,7 @@ Success `200`:
 }
 ```
 
-`public_path` is the Console-origin path the operator copies. The browser builds `{origin}{public_path}`. An empty `tools` array is valid.
+`public_path` is the MCP connection path. The browser builds `{origin}{public_path}`, for example `https://console.example.com/mcp/metadata`, without the API prefix or the catalog suffix. An empty `tools` array is valid.
 
 ## 8a. Metadata Service Health
 

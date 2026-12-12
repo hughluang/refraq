@@ -42,7 +42,7 @@ Description is a single-line plain string. It is trimmed at the ends, not run th
 
 ## 4. Tag Module
 
-The Console Module id is `tags`. Its navigation group id is `tags`, and it is that group's only module. `group_order` is 26 and `module_order` is 25, so the group renders between the Entity group and the Channel group. A caller who cannot list Tags sees the Entity group followed by the Channel group.
+The Tags module (`tags`) follows Business Domains (`domains`) in the Asset governance workspace (`governance`) under Governance & operations (`governance-operations`). A caller with `tag:read` but not `domain:read` opens that workspace at `/console/tags`. Without either list permission the workspace is hidden.
 
 Routes are `/console/tags`, `/console/tags/new`, `/console/tags/:id`, and `/console/tags/:id/edit`. The module is a record authoring surface (`docs/ui-console-record-form.md`). The icon key is `tag`.
 

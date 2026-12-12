@@ -45,7 +45,7 @@ class OriginObserver:
     async def __call__(self, scope: dict, receive: object, send: object) -> None:
         if scope.get("type") == "http" and scope.get("method") == "POST":
             path = scope.get("path") or ""
-            if path == "/mcp" or path.startswith("/mcp/"):
+            if path in ("/mcp/metadata", "/mcp/entity"):
                 headers = {
                     key.decode("latin-1").lower(): value.decode("latin-1")
                     for key, value in scope.get("headers", [])

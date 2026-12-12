@@ -9,7 +9,7 @@ import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
 
 const COPY_KEYS = [
-  "layout.navGroup.domain",
+  "layout.workspace.governance",
   "domains.title",
   "domains.create",
   "domains.overview",

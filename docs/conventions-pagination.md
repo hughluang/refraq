@@ -86,7 +86,7 @@ A Whole-Set Read is not a page. It is a composite configuration document bounded
 
 | Endpoint | Envelope key |
 | --- | --- |
-| `GET /console/navigation` | `groups` |
+| `GET /console/navigation` | `sections`, `utilities` |
 | `GET /console/module-identities` | `modules` |
 | `GET /permissions` | `items` (fixed Permission catalog) |
 | `GET /settings` | `parameters` |

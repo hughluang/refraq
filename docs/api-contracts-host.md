@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This document defines `GET /host`, the read-only occupancy read for the Operations host screen.
+This document defines `GET /host`, the read-only occupancy API for the Host module (`host`, `/console/host`) in the Platform management workspace (`platform`).
 
 Related boundaries:
 

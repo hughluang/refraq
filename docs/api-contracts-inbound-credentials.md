@@ -9,6 +9,7 @@ It does not check a presented token or signature, and it does not define Data Ch
 Related boundaries:
 
 - Business rules: `docs/business-data-channel.md`.
+- Console module: `inbound-credentials` (`/console/inbound-credentials`) in Integration resources (`integrations`), `docs/api-contracts-console.md`.
 - Errors and request IDs: `docs/conventions-errors.md`.
 - Lists: `docs/conventions-pagination.md`.
 - Instants: `docs/conventions-time.md`.

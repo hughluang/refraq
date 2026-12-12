@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Literal, TypedDict
+from typing import Awaitable, Callable, Literal, TypedDict
 
 from fastapi import Cookie, Depends, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -74,9 +74,17 @@ def resolve_user_permissions(
     return effective_permissions(role)
 
 
+def bind_resource_surface(surface: ResourceSurface) -> Callable[[Request], Awaitable[None]]:
+    async def _bind(request: Request) -> None:
+        request.state.resource_surface = surface
+
+    return _bind
+
+
 def _principal_from_session(
     *,
     request: Request,
+    surface: ResourceSurface,
     refraq_sid: str | None,
     sessions: SessionStore,
     users: UserStore,
@@ -90,13 +98,10 @@ def _principal_from_session(
     record = users.get_by_id(user_id)
     if record is None or record.status != "active":
         return None
-    principal = resolve_session_principal(
-        record, surface=ResourceSurface.API, roles=roles
-    )
+    principal = resolve_session_principal(record, surface=surface, roles=roles)
     request.state.session_id = refraq_sid
     request.state.actor_token_id = None
     request.state.current_user = record
-    request.state.principal = principal
     return principal
 
 
@@ -120,12 +125,10 @@ def get_current_principal(
     bindings: BindingStore = Depends(get_binding_store),
 ) -> Principal:
     """Resolve sealed Principal from Session cookie (preferred) or Bearer token."""
-    cached = getattr(request.state, "principal", None)
-    if isinstance(cached, Principal):
-        return cached
-
+    surface = getattr(request.state, "resource_surface", ResourceSurface.API)
     session_principal = _principal_from_session(
         request=request,
+        surface=surface,
         refraq_sid=refraq_sid,
         sessions=sessions,
         users=users,
@@ -143,7 +146,7 @@ def get_current_principal(
     if authorization:
         principal = resolve_bearer_principal(
             authorization,
-            surface=ResourceSurface.API,
+            surface=surface,
             tokens=tokens,
             users=users,
             roles=roles,
@@ -153,7 +156,6 @@ def get_current_principal(
         request.state.session_id = None
         request.state.actor_token_id = principal.actor_token_id
         request.state.current_user = principal.user
-        request.state.principal = principal
         set_telemetry_actor(
             principal.user_id,
             principal.actor_token_id,

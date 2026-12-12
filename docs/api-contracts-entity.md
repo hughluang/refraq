@@ -25,7 +25,7 @@ Related boundaries:
 
 Success responses use `application/json`. Every HTTP failure uses RFC 9457 Problem Details (`application/problem+json`). `type` is derived as `urn:refraq:problem:{CODE}`. First-party clients branch on `code` and never on `type` or `detail`.
 
-Authentication is a Session cookie or a **User PAT** Bearer token. Unauthenticated requests return `401 AUTH_UNAUTHENTICATED`. Authenticated callers lacking the required **Permission** return `403`.
+Authentication is a Session cookie, a **User PAT**, or a **Delegated Access Token** for `api` (`docs/api-contracts-oauth.md`). The `data_api` resource does not cover definitions. Unauthenticated requests return `401`. Authenticated callers lacking the required **Permission** return `403`.
 
 Every response echoes `X-Request-ID`. Success bodies do not include `request_id`.
 
@@ -45,7 +45,7 @@ Each list endpoint declares its default and max `limit`. HTTP rejects out-of-ran
 | Entity Version | `0123456789abcdef` | 16 lowercase hexadecimal digits, no prefix |
 | Job | `job_01HZX` | Platform Job id (`docs/api-contracts-jobs.md`) |
 
-`table_name` is the immutable business identity. On this definition surface it is not an HTTP path substitute for `id`. Access management lives under the definition subresource `/entities/{id}/access` (`docs/api-contracts-entity-access.md`). The **Entity Data API** addresses the same Entity by `table_name` only and never falls back to `id` (`docs/api-contracts-entity-data.md`).
+`table_name` is the immutable business identity. On the definition surface `/entities` (public `/api/entities`) it is not an HTTP path substitute for `id`. Access management lives under the definition subresource `/entities/{id}/access` (`docs/api-contracts-entity-access.md`). The **Entity Data API** uses `/data/v1/entities/{table_name}/{verb}` (public `/api/data/v1/entities/{table_name}/{verb}`) and never falls back to `id` (`docs/api-contracts-entity-data.md`).
 
 ## 3. Resource Shapes
 
@@ -405,7 +405,7 @@ Purpose: set or clear the Entity's `title_attribute` without opening a new versi
 
 - Permission: `entity:write`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`. Deprecated Entity → `422 ENTITY_DEPRECATED`.
 - Body: `{ "title_attribute": string | null }`. Validated against the serving head's attributes when ever published, or the current version's attributes when never published; must name an attribute of type `string` or `text` (`422 ENTITY_ATTRIBUTE_INVALID` otherwise).
-- Success `200`: `{ "entity": { … } }`. Writes one Management Audit Event (`entity.title_attribute_set`) when changed. Note `title-attribute` is a definition subresource disjoint from Entity Data API verbs.
+- Success `200`: `{ "entity": { … } }`. Writes one Management Audit Event (`entity.title_attribute_set`) when changed.
 
 ### 4.4d `PUT /entities/{id}/domain` and `POST /entities/domain`
 
@@ -810,7 +810,7 @@ Persist a **Management Audit Event** for: Business Entity create, definition sav
 
 ## 8a. Entity Monitoring (`GET /entities/monitoring*`)
 
-The legacy `GET /entities/serving-health` endpoint has been replaced by the Entity Monitoring Center endpoints (`GET /entities/monitoring`, `GET /entities/monitoring/{id}`, `GET /entities/monitoring/mcp`, and `GET /entities/access-logs*`). See `docs/api-contracts-entity-monitoring.md`.
+The Console opens Entity monitoring at `/console/monitoring/entities` in Monitoring & jobs (`operations`), separately from the Entity record. Its HTTP endpoints are `GET /entities/monitoring`, `GET /entities/monitoring/{entity_id}`, `GET /entities/monitoring/mcp`, and `GET /entities/access-logs*`. See `docs/api-contracts-entity-monitoring.md`.
 
 ## 9. Non-Goals
 

@@ -4,10 +4,14 @@
 
 Defines the HTTP contracts for the **Entity Monitoring** endpoints (`backend/entity/routers/monitoring.py`) and the **Entity Access Log** evidence endpoints.
 
+The Console module `entity-monitoring` in Monitoring & jobs (`operations`) uses `/console/monitoring/entities` and `/console/monitoring/entities/:id` for its list and detail pages. The HTTP reads are `GET /entities/monitoring` and `GET /entities/monitoring/{entity_id}`.
+
 ## 2. Authentication & Permissions
 
-- `GET /entities/monitoring`, `GET /entities/monitoring/mcp`, `GET /entities/monitoring/{entity_id}`: authenticated session or PAT holding at least one of `entity:read`, `entity:access_manage`, `entity:data_read`.
-- `GET /entities/access-logs`, `GET /entities/access-logs/{log_id}`: authenticated session or PAT holding `entity:access_manage` (`403 AUTH_FORBIDDEN` otherwise).
+Monitoring and access logs belong to the general `api` resource, not `data_api` or `entity_mcp`. Session and User PAT access follow the same Permission checks. Delegated access requires an `api` token and a delegable Permission (`docs/business-oauth-delegation.md`).
+
+- `GET /entities/monitoring`, `GET /entities/monitoring/mcp`, `GET /entities/monitoring/{entity_id}`: at least one of `entity:read`, `entity:access_manage`, `entity:data_read`.
+- `GET /entities/access-logs`, `GET /entities/access-logs/{log_id}`: `entity:access_manage` (`403 AUTH_FORBIDDEN` otherwise). This granting Permission is not delegable.
 
 ## 3. `GET /entities/monitoring`
 
@@ -75,7 +79,7 @@ Query parameters:
 - `outcome`: optional `"ok"` | `"error"` | exact outcome code
 - `verb`: optional `"schema"` | `"dictionary-codes"` | `"get"` | `"query"` | `"create"` | `"create-many"` | `"update"` | `"delete"` | `"update-where"` | `"delete-where"` | `"upsert"` | `"resolve"` | `"sql"` | `"preview"` | `"channel-read"` | `"channel-write"` | `"read"` | `"write"`. Any other value is `422 REQUEST_INVALID`
 - `user_id`: optional string
-- `pat_id`: optional string
+- `pat_id`: optional User PAT id or Delegated Access Token id, not the Bearer secret
 - `request_id`: optional string
 - `limit`: integer `1..200` (default `50`). Above 200 is `422 REQUEST_INVALID`
 - `offset`: integer `>= 0` (default `0`)

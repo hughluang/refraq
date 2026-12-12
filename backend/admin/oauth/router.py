@@ -48,9 +48,7 @@ from backend.core.pagination import PageParams, page_params
 router = APIRouter(tags=["oauth"])
 
 _SURFACE_BY_PATH: dict[str, ResourceSurface] = {
-    "mcp/entity": ResourceSurface.ENTITY_MCP,
-    "mcp": ResourceSurface.METADATA_MCP,
-    "api": ResourceSurface.API,
+    surface.surface_path: surface for surface in ResourceSurface
 }
 
 

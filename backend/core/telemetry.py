@@ -26,7 +26,7 @@ from backend.core.runtime import current_process_role
 from backend.core.time import format_instant, utc_now
 
 _MESSAGE_MAX_CHARS = 500
-_STATIC_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/mcp", "/mcp/entity"})
+_STATIC_PATHS = frozenset({"/healthz", "/readyz", "/metrics", "/mcp/metadata", "/mcp/entity"})
 
 _telemetry_logger = logging.getLogger("refraq.telemetry")
 

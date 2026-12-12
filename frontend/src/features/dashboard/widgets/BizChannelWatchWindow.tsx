@@ -3,9 +3,10 @@
 import { useTranslate } from "@refinedev/core";
 
 import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
-import { listRuns } from "@/features/channels/api";
-import { fetchChannelMonitoring } from "@/features/channel-monitoring/api";
-import { watchBadge, watchStats } from "@/features/channel-monitoring/present";
+import { listRuns } from "@/features/channels/definitions/api";
+import { fetchChannelMonitoring } from "@/features/channels/monitoring/api";
+import { watchBadge, watchStats } from "@/features/channels/monitoring/present";
+import { channelMonitoringRoutes } from "@/features/console/monitoringRoutes";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
@@ -34,7 +35,7 @@ export function BizChannelWatchWindow({ item, chrome }: WindowProps) {
       state={channelId ? frameState(query) : "unconfigured"}
       badge={detail ? watchBadge(detail) : null}
       loadingKind="stat"
-      moduleHref={channelId ? `/console/channel-monitoring/${channelId}` : "/console/channel-monitoring"}
+      moduleHref={channelId ? channelMonitoringRoutes.show(channelId) : channelMonitoringRoutes.list}
       onRetry={() => void query.refetch()}
     >
       {detail ? (

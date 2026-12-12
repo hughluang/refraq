@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
-from backend.admin.console_modules import build_module_identities, build_navigation
+from backend.admin.console import CONSOLE_MODULE_CATALOG, build_navigation
 from backend.core.config import MirrorTargetSettings, Settings
 from backend.metadata.mirrors import composition
 from backend.metadata.mirrors.errors import MirrorError
@@ -210,7 +210,7 @@ def test_serving_sql_errors_do_not_escape():
 
 
 def test_catalog_matches_frontend_and_permission_filtered_navigation():
-    identities = {item.id: item for item in build_module_identities()}
+    identities = {item.id: item for item in CONSOLE_MODULE_CATALOG}
     mirror = identities["mirrors"]
     assert mirror.icon == "database"
     assert asdict(mirror.routes) == dict(list="/console/mirrors", show="/console/mirrors/:id", create=None, edit=None,
@@ -221,10 +221,13 @@ def test_catalog_matches_frontend_and_permission_filtered_navigation():
     assert mirror.actions.edit == mirror.actions.delete == "mirror:write"
     assert identities["settings"].routes.aliases[0].path == "/console/settings/notification-channel"
     assert identities["settings"].routes.aliases[0].action == "list"
-    assert not build_navigation(["mirror:write"])
-    groups = build_navigation(["mirror:read"])
-    assert groups[0].id == "operations"
-    assert groups[0].modules[0].id == "mirrors"
+    assert not build_navigation(["mirror:write"]).sections
+    (section,) = build_navigation(["mirror:read"]).sections
+    assert section.id == "data-products"
+    (workspace,) = section.workspaces
+    assert workspace.id == "data-access"
+    assert workspace.route == "/console/mirrors"
+    assert [module.id for module in workspace.modules] == ["mirrors"]
     generated = (Path(__file__).resolve().parents[2] / "frontend/src/features/console/module-identity/generated-catalog.ts").read_text()
-    assert 'id: "mirrors"' in generated
-    assert 'show: "/console/mirrors/:id"' in generated
+    assert '"id": "mirrors"' in generated
+    assert '"show": "/console/mirrors/:id"' in generated

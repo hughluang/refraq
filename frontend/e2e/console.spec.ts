@@ -1,27 +1,84 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import en from "../src/locales/en-US/common.json";
 import { createDatabaseSource, createRole, createUser, patchProfile, stamp } from "./api";
 import { signIn } from "./auth";
 
-const nav = (page: Page) => page.getByRole("navigation", { name: "Modules" });
+const nav = (page: Page, name = en["layout.nav.label"]) =>
+  page.getByRole("navigation", { name, exact: true });
+const workspaceLink = (page: Page, name: string) =>
+  nav(page).getByRole("link", { name, exact: true });
+const moduleLink = (page: Page, workspace: string, name: string) =>
+  nav(page, workspace).getByRole("link", { name, exact: true });
+const mcpLink = (page: Page) =>
+  page.getByRole("banner").getByRole("link", { name: en["mcp.title"], exact: true });
+
+async function expectCurrentModule(page: Page, workspace: string, name: string) {
+  await expect(workspaceLink(page, workspace)).toHaveAttribute("aria-current", "location");
+  await expect(moduleLink(page, workspace, name)).toHaveAttribute("aria-current", "page");
+}
 
 test("sign-in lands on console home and the rail choice survives reload", async ({
   page,
 }) => {
   await page.goto("/console");
   await expect(page.getByRole("heading", { level: 1, name: "Refraq" })).toBeVisible();
-  const home = nav(page).getByRole("link", { name: "Home" });
-  await expect(home).toHaveAttribute("aria-current", "page");
-  await expect(home.locator("svg")).toBeVisible();
-  const users = nav(page).getByRole("link", { name: "Users" });
-  await expect(users.locator("svg")).toBeVisible();
+  const workbench = workspaceLink(page, en["layout.workspace.workbench"]);
+  await expect(workbench).toHaveAttribute("href", "/console");
+  await expect(workbench).toHaveAttribute("aria-current", "location");
+  await expect(workbench.locator("svg")).toBeVisible();
+  await expect(nav(page, en["layout.workspace.workbench"])).toHaveCount(0);
+  const identity = workspaceLink(page, en["layout.workspace.identity"]);
+  await expect(identity).toHaveAttribute("href", "/console/users");
+  await expect(identity.locator("svg")).toBeVisible();
 
-  await page.getByRole("button", { name: "Collapse navigation" }).click();
+  await page.getByRole("button", { name: en["layout.nav.collapse"], exact: true }).click();
   await page.reload();
-  await expect(page.getByRole("button", { name: "Expand navigation" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
+  await expect(
+    page.getByRole("button", { name: en["layout.nav.expand"], exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(workbench).toHaveAttribute("aria-current", "location");
+  await expect(identity.locator("svg")).toBeVisible();
+});
+
+test("MCP opens from the top bar without selecting a workspace", async ({ page }) => {
+  await page.goto("/console/users");
+  const identity = en["layout.workspace.identity"];
+  await expectCurrentModule(page, identity, en["users.title"]);
+  await expect(workspaceLink(page, en["mcp.title"])).toHaveCount(0);
+  const mcp = mcpLink(page);
+  await expect(mcp).toHaveAttribute("href", "/console/mcp");
+  await mcp.click();
+  await expect(page).toHaveURL(/\/console\/mcp$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: en["mcp.title"], exact: true }),
+  ).toBeVisible();
+  await expect(mcp).toHaveAttribute("aria-current", "location");
+  await expect(nav(page).locator("[aria-current]")).toHaveCount(0);
+  await expect(nav(page, identity)).toHaveCount(0);
+});
+
+test("monitoring and global variables open in their respective workspaces", async ({ page }) => {
+  await page.goto("/console");
+  const operations = en["layout.workspace.operations"];
+  await workspaceLink(page, operations).click();
+  await expect(page).toHaveURL(/\/console\/monitoring\/entities$/);
+  await expectCurrentModule(page, operations, en["entityMonitoring.title"]);
+  await moduleLink(page, operations, en["channelMonitoring.title"]).click();
+  await expect(page).toHaveURL(/\/console\/monitoring\/channels$/);
+  await expectCurrentModule(page, operations, en["channelMonitoring.title"]);
+  await expect(moduleLink(page, operations, en["entityMonitoring.title"])).not.toHaveAttribute(
+    "aria-current",
   );
+
+  const dataChannels = en["layout.workspace.data-channels"];
+  await workspaceLink(page, dataChannels).click();
+  await expect(page).toHaveURL(/\/console\/channels$/);
+  await expectCurrentModule(page, dataChannels, en["channels.title"]);
+  await moduleLink(page, dataChannels, en["channelVariables.title"]).click();
+  await expect(page).toHaveURL(/\/console\/channels\/variables$/);
+  await expectCurrentModule(page, dataChannels, en["channelVariables.title"]);
+  await expect(workspaceLink(page, operations)).not.toHaveAttribute("aria-current");
 });
 
 test("palette jumps to a module and lists a visited record under Recent", async ({
@@ -43,11 +100,13 @@ test("palette jumps to a module and lists a visited record under Recent", async 
   await palette.getByRole("textbox", { name: "Search" }).fill("Dictionaries");
   await palette.getByRole("button", { name: "Dictionaries", exact: true }).click();
   await expect(page).toHaveURL(/\/console\/dictionaries$/);
+  await expectCurrentModule(page, en["layout.workspace.business-entities"], en["dictionaries.title"]);
 
   await page.keyboard.press("Control+K");
   await palette.getByRole("textbox", { name: "Search" }).fill(displayName);
   await palette.getByRole("button", { name: displayName }).click();
   await expect(page).toHaveURL(/\/console\/users\//);
+  await expectCurrentModule(page, en["layout.workspace.identity"], en["users.title"]);
   await expect(page.getByRole("heading", { level: 1, name: displayName })).toBeVisible();
 
   await page.keyboard.press("Control+K");
@@ -125,7 +184,8 @@ test("a dirty form asks before leaving and Stay keeps the draft", async ({ page 
   const account = `draft${stamp()}`;
   await page.goto("/console/users/new");
   await page.getByRole("textbox", { name: "Account" }).fill(account);
-  await nav(page).getByRole("link", { name: "Home" }).click();
+  const workbench = workspaceLink(page, en["layout.workspace.workbench"]);
+  await workbench.click();
   const dialog = page.getByRole("dialog", { name: "Discard unsaved changes?" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Stay" }).click();
@@ -133,7 +193,7 @@ test("a dirty form asks before leaving and Stay keeps the draft", async ({ page 
   await expect(page.getByRole("textbox", { name: "Account" })).toHaveValue(account);
   await expect(page).toHaveURL(/\/console\/users\/new$/);
 
-  await nav(page).getByRole("link", { name: "Home" }).click();
+  await workbench.click();
   await page
     .getByRole("dialog", { name: "Discard unsaved changes?" })
     .getByRole("button", { name: "Discard" })
@@ -180,7 +240,8 @@ test("a scheduled task toggle offers Undo and Undo restores it", async ({
 test("an unknown console path is not found inside the shell", async ({ page }) => {
   await page.goto("/console/not-a-registered-module");
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-  await expect(nav(page).getByRole("link", { name: "Home" })).toBeVisible();
+  await expect(workspaceLink(page, en["layout.workspace.workbench"])).toBeVisible();
+  await expect(nav(page).locator("[aria-current]")).toHaveCount(0);
 });
 
 test("a restricted user sees the forbidden state naming the module", async ({
@@ -204,6 +265,9 @@ test("a restricted user sees the forbidden state naming the module", async ({
   await page.goto("/console/users");
   await expect(page.getByText("You do not have access to Users.")).toBeVisible();
   await expect(nav(page)).toBeVisible();
+  await expect(workspaceLink(page, en["layout.workspace.workbench"])).toBeVisible();
+  await expect(workspaceLink(page, en["layout.workspace.identity"])).toHaveCount(0);
+  await expect(mcpLink(page)).toHaveAttribute("href", "/console/mcp");
   await context.close();
 });
 
@@ -239,23 +303,38 @@ test("navigation updates the document title and moves focus to the page heading"
   page,
 }) => {
   await page.goto("/console");
-  await nav(page).getByRole("link", { name: "Users" }).click();
+  const identity = en["layout.workspace.identity"];
+  await workspaceLink(page, identity).click();
+  await expect(page).toHaveURL(/\/console\/users$/);
+  await expectCurrentModule(page, identity, en["users.title"]);
   const heading = page.getByRole("heading", { level: 1, name: "Users" });
   await expect(heading).toBeFocused();
   await expect(page).toHaveTitle("Users · Refraq");
+
+  await moduleLink(page, identity, en["roles.title"]).click();
+  await expect(page).toHaveURL(/\/console\/roles$/);
+  await expectCurrentModule(page, identity, en["roles.title"]);
+  await expect(moduleLink(page, identity, en["users.title"])).not.toHaveAttribute("aria-current");
+  await expect(
+    page.getByRole("heading", { level: 1, name: en["roles.title"], exact: true }),
+  ).toBeFocused();
+  await expect(page).toHaveTitle("Roles · Refraq");
 });
 
 test("the phone navigation overlay closes after navigation", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/console");
-  await page.getByRole("button", { name: "Modules" }).click();
-  const users = nav(page).getByRole("link", { name: "Users" });
-  await expect(users).toBeVisible();
-  await users.click();
+  await page.getByRole("button", { name: en["layout.nav.label"], exact: true }).click();
+  const identity = workspaceLink(page, en["layout.workspace.identity"]);
+  await expect(identity).toBeVisible();
+  await identity.click();
   await expect(page).toHaveURL(/\/console\/users$/);
   await expect(page.getByRole("heading", { level: 1, name: "Users" })).toBeVisible();
+  await expect(
+    moduleLink(page, en["layout.workspace.identity"], en["users.title"]),
+  ).toHaveAttribute("aria-current", "page");
   await expect.poll(async () => {
-    const box = await users.boundingBox();
+    const box = await identity.boundingBox();
     return box === null || box.x + box.width <= 0;
   }).toBe(true);
 });

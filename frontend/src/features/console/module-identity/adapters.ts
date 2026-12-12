@@ -85,10 +85,28 @@ function requirementKeys(required: PermissionRequirement): readonly string[] {
   return typeof required === "string" ? [required] : required;
 }
 
+const STATIC_ACTION_PRIORITY = ["list", "show", "edit", "create"] as const;
+
+function matchStaticPath(
+  pathname: string,
+  modules: ModuleIdentity[],
+): MatchedModuleAction | null {
+  const path = pathname.replace(/\/+$/, "");
+  for (const { id, routes } of modules) {
+    const alias = routes.aliases?.find((item) => item.path === path);
+    if (alias) return { resource: id, action: alias.action };
+    const action = STATIC_ACTION_PRIORITY.find((key) => routes[key] === path);
+    if (action) return { resource: id, action };
+  }
+  return null;
+}
+
 export function matchPath(
   pathname: string,
   modules: ModuleIdentity[],
 ): MatchedModuleAction | null {
+  const exact = matchStaticPath(pathname, modules);
+  if (exact) return exact;
   const alias = matchAliasPath(pathname, modules);
   if (alias) return alias;
   const resources = toRefineResources(modules);

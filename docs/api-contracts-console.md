@@ -2,250 +2,209 @@
 
 ## 1. Purpose
 
-This document defines the Management Console navigation and module-identity APIs backed by the code-seeded **Console Module** catalog.
+This document defines the **Management Console** navigation, module identities, dashboard and service health APIs. It distinguishes page routes from HTTP operations. It does not grant access to domain data or MCP tools.
 
-Transport rules match `docs/api-contracts-auth.md` §2.
+Related boundaries:
 
-Related business rules: `docs/business-management-console.md`.
+- Shell behavior and registration: `docs/business-management-console.md`.
+- Authentication and HTTP errors: `docs/api-contracts-auth.md` and `docs/conventions-errors.md`.
+- Resource URLs: `docs/api-contracts-oauth.md`, `docs/api-contracts-entity-data.md`, `docs/api-contracts-metadata-mcp.md` and `docs/api-contracts-entity-mcp.md`.
 
-## 2. Concepts
+## 2. Paths and Authorization
 
-- **Console Module catalog**: fixed seed in backend code (ids, groups, routes, actions → permissions, i18n keys, optional `icon`). Not writable at runtime.
-- **Console Navigation**: catalog entries the current User may see, grouped, already filtered by `actions.list` Permission.
-- **Console Module Identity**: unfiltered UX identity for every seeded module including Foundation, metadata-group, and operations-group modules (primary routes + optional `route_aliases` + action → permission). Used by the SPA for Refine wiring and page/feature ACL; not a second registration surface.
-- Labels are **i18n keys**; the frontend translates them.
-- Nav visibility permission is `actions.list` (no separate `nav_permission` field).
+HTTP operations in this document use API-process paths. On the Console origin, prepend `/api` to those paths. A returned `route`, route pattern or dashboard `href` is a **page URL** and never takes that prefix.
+
+| Operation | API process | Console origin |
+| --- | --- | --- |
+| Navigation | `GET /console/navigation` | `GET /api/console/navigation` |
+| Module identities | `GET /console/module-identities` | `GET /api/console/module-identities` |
+| Metadata tool catalog | `GET /mcp/metadata/catalog` | `GET /api/mcp/metadata/catalog` |
+| Entity tool catalog | `GET /mcp/entity/catalog` | `GET /api/mcp/entity/catalog` |
+| Entity discovery | `POST /data/v1/entities` | `POST /api/data/v1/entities` |
+
+The two catalogs are HTTP reads, not MCP connections. The Console pages `/console/mcp/metadata` and `/console/mcp/entity` advertise `POST /mcp/metadata` and `POST /mcp/entity` respectively. Neither `/mcp` nor `/mcp/catalog` serves a compatibility route or redirect.
+
+The **Entity Data API** uses `/api/data` as its OAuth resource and `/api/data/v1` for public operations. General HTTP APIs, including Console APIs and the two catalogs, use the `/api` resource.
+
+Both endpoints in §§3 and 4 require an authenticated **User** (Session or **User PAT**) with `console:access`. They do not require a particular module's list permission. `/auth/me` does not include a navigation tree.
+
+| Status | Condition |
+| --- | --- |
+| `401` | No valid authentication. |
+| `403` | Authenticated caller lacks `console:access`. |
 
 ## 3. `GET /console/navigation`
 
-Purpose: return grouped side-nav entries for the current session.
+Returns **Console Navigation** for the caller. The response has two arrays, `sections` and `utilities`. It has no `groups` field. All labels are translation keys, not display text.
 
-- Requires: authenticated User (Session or User PAT) and `console:access`
-- Does **not** require per-module permissions to call the endpoint; missing module permissions simply omit those modules (and empty groups)
+### 3.1 Response Fields
 
-### Response: `200`
+| Object | Fields | Meaning |
+| --- | --- | --- |
+| Section | `id`, `label_key`, `workspaces` | Orders workspace links in the sidebar. `home` has `label_key: null`; other sections use `layout.section.<id>`. |
+| Workspace | `id`, `label_key`, `icon`, `route`, `modules` | `label_key` is `layout.workspace.<id>`. The required `icon` belongs to the workspace. `route` equals `modules[0].route`. |
+| Module or utility | `id`, `label_key`, `route` | The module id, its catalog label key and its `routes.list` page. No icon, action map or children. |
+
+The backend walks the registered placements in order. It keeps a module when the caller satisfies `actions.list`: a single key must be held, and an array requires **any** member. It removes empty workspaces and then empty sections. A workspace's route is therefore the first **authorized** module's list route. Clients use this route for the sidebar link. When `modules` contains more than one item, clients render them in order as horizontal links at the top of the workspace. There is no separate workspace page, permission or sort field.
+
+`utilities` uses the same list check independently of sections. It contains the global `mcp` link for every caller with `console:access`. With that permission alone `sections` is `[]`. `account` and `tokens` appear in neither array, even when the caller may manage personal tokens.
+
+### 3.2 Example Response (`200`)
+
+For `console:access`, `metadata:read` and `jobs:run`, Data Access opens Catalog rather than Sources, and Operations opens Schedules rather than a monitoring page:
 
 ```json
 {
-  "groups": [
+  "sections": [
     {
-      "id": "workbench",
-      "label_key": "layout.navGroup.workbench",
-      "modules": [
+      "id": "data-products",
+      "label_key": "layout.section.data-products",
+      "workspaces": [
         {
-          "id": "dashboard",
-          "label_key": "layout.nav.home",
-          "route": "/console"
-        },
-        {
-          "id": "mcp",
-          "label_key": "mcp.title",
-          "route": "/console/mcp"
+          "id": "data-access",
+          "label_key": "layout.workspace.data-access",
+          "icon": "database",
+          "route": "/console/catalog",
+          "modules": [
+            { "id": "catalog", "label_key": "catalog.title", "route": "/console/catalog" },
+            { "id": "type-mappings", "label_key": "typeMappings.title", "route": "/console/type-mappings" }
+          ]
         }
       ]
     },
     {
-      "id": "admin",
-      "label_key": "layout.navGroup.admin",
-      "modules": [
+      "id": "governance-operations",
+      "label_key": "layout.section.governance-operations",
+      "workspaces": [
         {
-          "id": "users",
-          "label_key": "users.title",
-          "route": "/console/users"
-        },
-        {
-          "id": "identity-providers",
-          "label_key": "identityProviders.title",
-          "route": "/console/identity-providers"
-        },
-        {
-          "id": "roles",
-          "label_key": "roles.title",
-          "route": "/console/roles"
-        }
-      ]
-    },
-    {
-      "id": "settings",
-      "label_key": "layout.navGroup.settings",
-      "modules": [
-        {
-          "id": "settings",
-          "label_key": "settings.title",
-          "route": "/console/settings"
+          "id": "operations",
+          "label_key": "layout.workspace.operations",
+          "icon": "activity",
+          "route": "/console/schedules",
+          "modules": [
+            { "id": "schedules", "label_key": "schedules.title", "route": "/console/schedules" },
+            { "id": "jobs", "label_key": "jobs.title", "route": "/console/jobs" }
+          ]
         }
       ]
     }
+  ],
+  "utilities": [
+    { "id": "mcp", "label_key": "mcp.title", "route": "/console/mcp" }
   ]
 }
 ```
 
-Rules:
-
-- Groups with zero visible modules are omitted
-- Module order and group order follow the seed catalog
-- Each module `route` is `routes.list` from the seed
-- Modules with `routes.list` null (for example `tokens`, `account`, identity-only / embedded surfaces) are omitted from navigation even when the caller has `actions.list`; they remain in module-identities for ACL
-- `/auth/me` does not include the navigation tree
-- **Account Center** (`/console/account`) is identity-only in module-identities (`account`); see `docs/business-account.md`
-
-### Errors
-
-| Status | Condition |
-| --- | --- |
-| `401` | No valid authentication (Session or User PAT) |
-| `403` | Authenticated but lacking `console:access` |
-
 ## 4. `GET /console/module-identities`
 
-Purpose: return the full seeded Console Module Identity catalog (Foundation, metadata-group, and operations-group modules) for SPA routing and UX ACL.
+Returns `200` with `{ "modules": [...] }`. Unlike navigation, this is the **complete**, unfiltered **Console Module Identity** catalog, including global utilities and identity-only entries. It describes page and action checks, not the caller's grants. It carries no section, workspace, placement or sort fields. Catalog order does not determine navigation order.
 
-- Requires: authenticated User (Session or User PAT) and `console:access`
-- **Not** filtered by per-module permissions (contrast with navigation)
-- Does **not** include group or sort fields (those remain navigation-only)
-- `actions.sample` is a non-route UX action (Catalog Sample). Only `catalog` maps it to `catalog:sample`; other modules return `null`.
-- Each module `routes` object includes primary slots (`list`, `create`, `edit`, `show`) and an `aliases` array (empty when none). Each alias is `{ "path": "...", "action": "..." }` for exact deep-link matching when primary slots are full.
-- `icon` is optional. It is a Tabler icon name in kebab-case: the `@tabler/icons` name without the `Icon` prefix (`users`, `shield-lock`). The seed is the only authoring place. A module with no icon returns JSON `null`. `GET /console/navigation` does not include `icon`.
+### 4.1 Identity Fields
 
-### Response: `200`
+| Field | Contract |
+| --- | --- |
+| `id`, `label_key` | Stable module id and translation key. |
+| `icon` | Kebab-case Tabler module icon name or `null`. Independent of the workspace icon. |
+| `routes` | `list`, `create`, `edit` and `show` are page patterns or `null`. `aliases` is an array of `{ "path", "action" }`, empty when none. An alias uses an existing action, not another navigation entry. |
+| `actions` | `list` is required. `create`, `edit`, `delete`, `show` and `sample` are `null` when unsupported. A non-null requirement is one permission key or an array of alternatives, as in §3.1. |
+
+An action need not own a page. For example, `catalog.sample` authorizes a control with `catalog:sample`. A null list route does not disable other routes: `account.show` opens `/console/account`, whereas `tokens` has no page. A visible list link is not a prerequisite for an independently authorized detail page: `metadata:read` permits `services.show` but not `services.list`.
+
+### 4.2 Example Response (`200`, Excerpt)
 
 ```json
 {
   "modules": [
     {
-      "id": "dashboard",
-      "label_key": "layout.nav.home",
-      "icon": "layout-dashboard",
-      "routes": { "list": "/console", "create": null, "edit": null, "show": null, "aliases": [] },
+      "id": "sources",
+      "label_key": "sources.title",
+      "icon": "database",
+      "routes": {
+        "list": "/console/sources",
+        "create": "/console/sources/new",
+        "edit": "/console/sources/:id/edit",
+        "show": "/console/sources/:id",
+        "aliases": [
+          { "path": "/console/sources/:id/structure-diffs", "action": "show" },
+          { "path": "/console/sources/:id/structure-diffs/:diffId", "action": "show" }
+        ]
+      },
       "actions": {
-        "list": "dashboard:read",
-        "create": null,
-        "edit": null,
-        "delete": null,
-        "show": null,
+        "list": ["sources:read", "sources:access_manage"],
+        "create": "sources:write",
+        "edit": "sources:write",
+        "delete": "sources:write",
+        "show": ["sources:read", "sources:access_manage"],
         "sample": null
       }
     },
     {
-      "id": "users",
-      "label_key": "users.title",
-      "icon": "users",
+      "id": "mcp",
+      "label_key": "mcp.title",
+      "icon": "plug",
       "routes": {
-        "list": "/console/users",
-        "create": "/console/users/new",
-        "edit": null,
-        "show": null,
-        "aliases": []
-      },
-      "actions": {
-        "list": "users:read",
-        "create": "users:write",
-        "edit": "users:write",
-        "delete": "users:write",
-        "show": null
-      }
-    },
-    {
-      "id": "roles",
-      "label_key": "roles.title",
-      "icon": "shield-lock",
-      "routes": {
-        "list": "/console/roles",
-        "create": "/console/roles/new",
-        "edit": "/console/roles/:id",
-        "show": null,
-        "aliases": []
-      },
-      "actions": {
-        "list": "roles:read",
-        "create": "roles:write",
-        "edit": "roles:write",
-        "delete": "roles:write",
-        "show": null
-      }
-    },
-    {
-      "id": "catalog",
-      "label_key": "catalog.title",
-      "icon": "table",
-      "routes": {
-        "list": "/console/catalog",
+        "list": "/console/mcp",
         "create": null,
         "edit": null,
-        "show": "/console/catalog/:id"
+        "show": "/console/mcp/metadata",
+        "aliases": [{ "path": "/console/mcp/entity", "action": "show" }]
       },
       "actions": {
-        "list": "metadata:read",
+        "list": "console:access",
         "create": null,
-        "edit": "metadata:write",
+        "edit": null,
         "delete": null,
-        "show": "metadata:read",
-        "sample": "catalog:sample"
-      }
-    },
-    {
-      "id": "settings",
-      "label_key": "settings.title",
-      "icon": "settings",
-      "routes": { "list": "/console/settings", "create": null, "edit": null, "show": null },
-      "actions": {
-        "list": "settings:read",
-        "create": null,
-        "edit": "settings:write",
-        "delete": null,
-        "show": null
+        "show": "console:access",
+        "sample": null
       }
     }
   ]
 }
 ```
 
-### Errors
+## 5. Registered Pages and Actions
 
-| Status | Condition |
-| --- | --- |
-| `401` | No valid authentication (Session or User PAT) |
-| `403` | Authenticated but lacking `console:access` |
+Placement below identifies a workspace, `utilities` or `identity_only`; it is not a field on an identity. The section and workspace order is defined in `docs/business-management-console.md` §3.2. Page patterns use `:id` and other named parameters for one path segment each. `show` uses the list requirement unless specified otherwise. Actions without a page path are controls, not additional destinations.
 
-## 5. Seed Catalog
-
-| Module id | Group | `icon` | `routes.list` | `actions.list` (nav) | Other routes / actions |
+| Module id | Placement | `icon` | `routes.list` | `actions.list` | Other page routes and actions |
 | --- | --- | --- | --- | --- | --- |
-| `dashboard` | `workbench` | `layout-dashboard` | `/console` | `dashboard:read` | — |
-| `mcp` | `workbench` | `plug` | `/console/mcp` | `console:access` | show `/console/mcp/metadata` → `console:access`; alias `/console/mcp/entity` action `show` → `console:access`; not gated on `tokens:read` or `tokens:write` |
-| `users` | `admin` | `users` | `/console/users` | `users:read` | create/edit/delete → `users:write`; create route `/console/users/new`; show `/console/users/:id` → `users:read` |
-| `user-groups` | `admin` | `users-group` | `/console/user-groups` | `users:read` | create/edit/delete → `users:write`; show `/console/user-groups/:id` → `users:read` |
-| `subject-attributes` | `admin` | `id-badge` | `/console/subject-attributes` | `users:read` | create/edit/delete → `users:write` |
-| `roles` | `admin` | `shield-lock` | `/console/roles` | `roles:read` | create/edit/delete → `roles:write`; create `/console/roles/new`; edit `/console/roles/:id` |
-| `identity-providers` | `admin` | `plug` | `/console/identity-providers` | `identity_providers:read` | create/edit/delete/test → `identity_providers:write` |
-| `tokens` | `admin` (identity only; **not** in navigation) | `key` | `null` (UI in Account Center) | `tokens:read` | create/edit/delete → `tokens:write`; see `docs/business-account.md` |
-| `account` | `workbench` (identity only; **not** in navigation) | `user-circle` | `null` | `console:access` | show `/console/account` → `console:access`; see `docs/business-account.md` |
-| `sources` | `metadata` | `database` | `/console/sources` | `sources:read` or `sources:access_manage` | create `/console/sources/new`, edit `/console/sources/:id/edit`, and delete → `sources:write`; show `/console/sources/:id` admits the same keys as list; diffs are a tab on show (`record` default, `?tab=diffs`); aliases `/console/sources/:id/structure-diffs` and `/console/sources/:id/structure-diffs/:diffId` reuse show |
-| `catalog` | `metadata` | `table` | `/console/catalog` | `metadata:read` | edit → `metadata:write`; show → `metadata:read`; sample → `catalog:sample` (no route); show route `/console/catalog/:id` |
-| `type-mappings` | `metadata` | `arrows-exchange` | `/console/type-mappings` | `metadata:read` | edit → `metadata:write` (no create/delete) |
-| `domains` | `domain` | `stack-2` | `/console/domains` | `domain:read` | create/edit/delete → `domain:write` (no create/edit routes); show `/console/domains/:id` → `domain:read` |
-| `entities` | `entity` | `box` | `/console/entities` | `entity:read` or `entity:data_read` or `entity:access_manage` | create/edit/delete → `entity:write`; create `/console/entities/new`; edit `/console/entities/:id/edit`; show `/console/entities/:id` admits the same keys as list |
-| `dictionaries` | `entity` | `book` | `/console/dictionaries` | `entity:read` | create/edit/delete → `entity:write`; create `/console/dictionaries/new`; edit `/console/dictionaries/:id/edit`; show `/console/dictionaries/:id` → `entity:read` |
-| `entity-monitoring` | `entity` | `activity` | `/console/entity-monitoring` | `entity:read` or `entity:access_manage` or `entity:data_read` | show `/console/entity-monitoring/:id` admits the same keys as list |
-| `tags` | `tags` | `tag` | `/console/tags` | `tag:read` | create/edit/delete → `tag:write`; create `/console/tags/new`; edit `/console/tags/:id/edit`; show `/console/tags/:id` → `tag:read` |
-| `channels` | `channel` | `route` | `/console/channels` | `channel:read` | create/edit/delete → `channel:write`; create `/console/channels/new`; edit `/console/channels/:id/edit`; show `/console/channels/:id` → `channel:read`; alias show `/console/channels/:id/runs/:jobId` |
-| `channel-variables` | `channel` | `variable` | `/console/channel-variables` | `channel:read` | delete → `channel:write` |
-| `channel-monitoring` | `channel` | `activity` | `/console/channel-monitoring` | `channel:read` | `/console/channel-monitoring/:id` |
-| `jobs` | `operations` | `list-check` | `/console/jobs` | `jobs:run` | — |
-| `schedules` | `operations` | `clock` | `/console/schedules` | `jobs:run` | edit/delete → `jobs:run`; show `/console/sources/:id/schedules` → `jobs:run` |
-| `host` | `operations` | `chart-bar` | `/console/host` | `host:read` | — |
-| `services` | `operations` | `activity` | `/console/services` | `host:read` | show `/console/services/metadata` admits `metadata:read` or `host:read` |
-| `settings` | `settings` | `settings` | `/console/settings` | `settings:read` | edit → `settings:write` |
-| `branding` | `settings` | `palette` | `/console/branding` | `branding:read` | edit → `branding:write` |
-| `model-services` | `settings` | `brain` | `/console/model-services` | `model_services:read` | create/edit/delete → `model_services:write` |
-| `webhooks` | `settings` | `webhook` | `/console/webhooks` | `webhook:read` | create/edit/delete/test → `webhook:write`; create `/console/webhooks/new`; edit `/console/webhooks/:id/edit`; show `/console/webhooks/:id` → `webhook:read` |
-| `email-accounts` | `settings` | `email-account` | `/console/email-accounts` | `email_account:read` | create/edit/delete/test → `email_account:write`; create `/console/email-accounts/new`; edit `/console/email-accounts/:id/edit`; show `/console/email-accounts/:id` → `email_account:read` |
-| `http-accounts` | `settings` | `world` | `/console/http-accounts` | `http_account:read` | create/edit/delete → `http_account:write`; create `/console/http-accounts/new`; edit `/console/http-accounts/:id/edit`; show `/console/http-accounts/:id` → `http_account:read` |
-| `inbound-credentials` | `settings` | `lock` | `/console/inbound-credentials` | `inbound_credential:read` | create/edit/delete → `inbound_credential:write`; create `/console/inbound-credentials/new`; edit `/console/inbound-credentials/:id/edit`; show `/console/inbound-credentials/:id` → `inbound_credential:read` |
+| `dashboard` | `workbench` | `layout-dashboard` | `/console` | `dashboard:read` | None |
+| `sources` | `data-access` | `database` | `/console/sources` | `sources:read` or `sources:access_manage` | `show` `/console/sources/:id` and the two `show` aliases in §4.2; `create` `/console/sources/new`, `edit` `/console/sources/:id/edit` and `delete` require `sources:write` |
+| `catalog` | `data-access` | `table` | `/console/catalog` | `metadata:read` | `show` `/console/catalog/:id`; `edit` requires `metadata:write`; `sample` requires `catalog:sample` |
+| `mirrors` | `data-access` | `database` | `/console/mirrors` | `mirror:read` | `show` `/console/mirrors/:id`; `list` aliases `/console/mirrors/diagnostics`, `/console/mirrors/inventory`, `/console/mirrors/setup`; `edit` and `delete` require `mirror:write` |
+| `type-mappings` | `data-access` | `arrows-exchange` | `/console/type-mappings` | `metadata:read` | `edit` on the list page requires `metadata:write` |
+| `entities` | `business-entities` | `box` | `/console/entities` | `entity:read`, `entity:data_read` or `entity:access_manage` | `show` `/console/entities/:id`; `create` `/console/entities/new`, `edit` `/console/entities/:id/edit` and `delete` require `entity:write` |
+| `dictionaries` | `business-entities` | `book` | `/console/dictionaries` | `entity:read` | `show` `/console/dictionaries/:id`; `create` `/console/dictionaries/new`, `edit` `/console/dictionaries/:id/edit` and `delete` require `entity:write` |
+| `channels` | `data-channels` | `route` | `/console/channels` | `channel:read` | `show` `/console/channels/:id` and alias `/console/channels/:id/runs/:jobId`; `create` `/console/channels/new`, `edit` `/console/channels/:id/edit` and `delete` require `channel:write` |
+| `channel-variables` | `data-channels` | `variable` | `/console/channels/variables` | `channel:read` | `delete` requires `channel:write` |
+| `domains` | `governance` | `stack-2` | `/console/domains` | `domain:read` | `show` `/console/domains/:id`; `create`, `edit` and `delete` require `domain:write` |
+| `tags` | `governance` | `tag` | `/console/tags` | `tag:read` | `show` `/console/tags/:id`; `create` `/console/tags/new`, `edit` `/console/tags/:id/edit` and `delete` require `tag:write` |
+| `entity-monitoring` | `operations` | `activity` | `/console/monitoring/entities` | `entity:read`, `entity:access_manage` or `entity:data_read` | `show` `/console/monitoring/entities/:id` |
+| `channel-monitoring` | `operations` | `activity` | `/console/monitoring/channels` | `channel:read` | `show` `/console/monitoring/channels/:id` |
+| `schedules` | `operations` | `clock` | `/console/schedules` | `jobs:run` | `show` `/console/sources/:id/schedules`; `edit` on the list page and `delete` require `jobs:run` |
+| `jobs` | `operations` | `list-check` | `/console/jobs` | `jobs:run` | None |
+| `http-accounts` | `integrations` | `world` | `/console/http-accounts` | `http_account:read` | `show` `/console/http-accounts/:id`; `create` `/console/http-accounts/new`, `edit` `/console/http-accounts/:id/edit` and `delete` require `http_account:write` |
+| `webhooks` | `integrations` | `webhook` | `/console/webhooks` | `webhook:read` | `show` `/console/webhooks/:id`; `create` `/console/webhooks/new`, `edit` `/console/webhooks/:id/edit` and `delete` require `webhook:write` |
+| `email-accounts` | `integrations` | `mail` | `/console/email-accounts` | `email_account:read` | `show` `/console/email-accounts/:id`; `create` `/console/email-accounts/new`, `edit` `/console/email-accounts/:id/edit` and `delete` require `email_account:write` |
+| `inbound-credentials` | `integrations` | `lock` | `/console/inbound-credentials` | `inbound_credential:read` | `show` `/console/inbound-credentials/:id`; `create` `/console/inbound-credentials/new`, `edit` `/console/inbound-credentials/:id/edit` and `delete` require `inbound_credential:write` |
+| `model-services` | `integrations` | `brain` | `/console/model-services` | `model_services:read` | `create` and `edit` on the list page and `delete` require `model_services:write` |
+| `users` | `identity` | `users` | `/console/users` | `users:read` | `show` `/console/users/:id`; `create` `/console/users/new`, `edit` and `delete` require `users:write` |
+| `user-groups` | `identity` | `users-group` | `/console/user-groups` | `users:read` | `show` `/console/user-groups/:id`; `create`, `edit` and `delete` require `users:write` |
+| `roles` | `identity` | `shield-lock` | `/console/roles` | `roles:read` | `create` `/console/roles/new`, `edit` `/console/roles/:id` and `delete` require `roles:write` |
+| `subject-attributes` | `identity` | `id-badge` | `/console/subject-attributes` | `users:read` | `create`, `edit` and `delete` require `users:write` |
+| `identity-providers` | `identity` | `plug` | `/console/identity-providers` | `identity_providers:read` | `show` `/console/identity-providers/:id`; `create` `/console/identity-providers/new`, `edit` `/console/identity-providers/:id/edit` and `delete` require `identity_providers:write` |
+| `oauth-clients` | `identity` | `key` | `/console/oauth-clients` | `oauth_client:read` | `show` `/console/oauth-clients/:id`; `create` `/console/oauth-clients/new`, `edit` `/console/oauth-clients/:id/edit` and `delete` require `oauth_client:write` |
+| `settings` | `platform` | `settings` | `/console/settings` | `settings:read` | `list` alias `/console/settings/notification-channel`; `edit` requires `settings:write` |
+| `branding` | `platform` | `palette` | `/console/branding` | `branding:read` | `edit` requires `branding:write` |
+| `host` | `platform` | `chart-bar` | `/console/host` | `host:read` | None |
+| `services` | `platform` | `activity` | `/console/services` | `host:read` | `show` `/console/services/metadata` requires `metadata:read` or `host:read` |
+| `mcp` | `utilities` | `plug` | `/console/mcp` | `console:access` | `show` `/console/mcp/metadata` and alias `/console/mcp/entity` |
+| `account` | `identity_only` | `user-circle` | `null` | `console:access` | `show` `/console/account` |
+| `tokens` | `identity_only` | `key` | `null` | `tokens:read` | Embedded in Account Center; `create`, `edit` and `delete` require `tokens:write` |
 
-An action value is one permission key or a list of keys. Navigation and the page gate admit the action when the caller holds any listed key. `GET /console/navigation` includes Sources when the Role holds `sources:read` or `sources:access_manage`. Create, edit, and delete stay `sources:write`. The structure-diff HTTP API still requires `metadata:read` on that Source (`docs/api-contracts-metadata.md` §3.1).
+Static pages take precedence over parameterized routes. `/console/channels/variables` selects `channel-variables.list`, not `channels.show` with `id=variables`. A shared list and edit URL opens under `list`; editing still requires the edit action. A Source structure-diff alias uses `sources.show` for page access, while the HTTP read requires `metadata:read` on the Source (`docs/api-contracts-metadata.md` §3.1).
 
-## 6. Console Home Dashboard (`GET / PUT / DELETE /console/dashboard` and `GET /console/dashboard/signals`)
+## 6. Console Home Dashboard
 
 Purpose: persist and serve each authenticated User's 12-column free-grid home layout and cross-module attention signals, cropped by effective permissions.
 
@@ -269,9 +228,9 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
 - `GET /console/dashboard` returns `{ "is_customized": boolean, "schema_version": 1, "updated_at": Instant | null, "items": LayoutItem[], "catalog": WindowSpec[] }`. Each `LayoutItem` has `{ "id", "kind", "x", "y", "w", "h", "config" }`. Saved items whose `kind` is no longer permitted for the caller are filtered out of the response without mutating the stored record.
 - `PUT /console/dashboard` accepts `{ "schema_version": 1, "items": LayoutItem[] }`. Validates at most 24 items, permitted `kind`, single-instance uniqueness, `0 <= x < 12`, `min_w <= w <= 12 - x`, `0 <= y` and `y + h <= 192` (`24 * 8` max rows), `min_h <= h <= max_h`, pairwise non-overlap, and per-kind `config`. Forbidden `kind` returns `403` `AUTH_FORBIDDEN`; invalid geometry or config returns `422` `DASHBOARD_LAYOUT_INVALID`. Persists and emits audit event `dashboard.update`.
 - `DELETE /console/dashboard` removes the caller's custom layout, emits audit event `dashboard.reset`, and returns the synthesized default layout (`is_customized: false`).
-- `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A Data Channel item uses the Channel Monitoring pillar `reason_code` as `code` and links to `/console/channel-monitoring/{channel_id}`. Domain readers run concurrently under a 10-second per-request deadline: a reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED`, and a reader that does not finish within the deadline is reported as one warning item with `code` `SIGNAL_PROVIDER_TIMEOUT`, without dropping the other readers' items.
+- `GET /console/dashboard/signals` returns `{ "total": number, "items": SignalItem[] }` (up to 20 prioritized operational/governance signals across domains the caller is permitted to read). A Data Channel item uses the Channel Monitoring pillar `reason_code` as `code` and links to `/console/monitoring/channels/{channel_id}`. Entity monitoring details use `/console/monitoring/entities/{entity_id}`. Domain readers run concurrently under a 10-second per-request deadline: a reader that raises is reported as one warning item with `code` `SIGNAL_PROVIDER_FAILED`, and a reader that does not finish within the deadline is reported as one warning item with `code` `SIGNAL_PROVIDER_TIMEOUT`, without dropping the other readers' items.
 
-## 7. Service Health (`GET /console/service-health`, `GET /console/service-events`, `GET /console/service-events/{request_id}`)
+## 7. Service Health
 
 Requires `host:read`.
 
@@ -281,4 +240,5 @@ Requires `host:read`.
 
 ## 8. Non-Goals
 
-- A navigation permission other than `actions.list`. When list admits more than one key, the seed stores that list; the page gate uses the same value.
+- A second navigation permission, client-defined workspace defaults or runtime menu editing.
+- Deriving API authorization from a page URL, a visible link or an unfiltered module identity.

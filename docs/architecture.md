@@ -69,9 +69,9 @@ The frontend owns:
 ### Deploy Shape
 
 A site exposes the Management Console (web) to browsers and pulls published **linux/amd64** images pinned by the image tags in the GitHub Release compose attachment. It does not build from a source tree. The site API service must be named `api`.
-The browser calls same-origin `/api`; Next.js rewrites to the internal API service.
+The web process strips the same-origin `/api` prefix when forwarding to the internal API service. The Entity Data API uses public `/api/data/v1` and process `/data/v1`. Entity definitions use public `/api/entities` and process `/entities`. These are separate OAuth resources on the same process, not separate workspaces.
 `REFRAQ_API_UPSTREAM` identifies that internal API origin. The frontend image reads it at build time for rewrites, and the running Next.js server reads the same value for direct server-rendering calls such as Site Branding. Site compose sets both. Browser-visible URLs remain same-origin and never contain the internal upstream.
-Same-origin `/mcp` is streamed by the web process to an internal MCP service (`REFRAQ_MCP_UPSTREAM`). Same-origin `/mcp/entity` is streamed to the Entity MCP service (`REFRAQ_ENTITY_MCP_UPSTREAM`). Compose does not publish either listen port. Process `readyz` stays on the container network.
+The web process streams same-origin `/mcp/metadata` to the Metadata MCP service (`REFRAQ_MCP_UPSTREAM`) and `/mcp/entity` to the Entity MCP service (`REFRAQ_ENTITY_MCP_UPSTREAM`), preserving each path. The root `/mcp` is not served or redirected. Compose does not publish either listen port. Process `readyz` stays on the container network.
 Postgres and Redis are **Backing Services**; app processes stay share-nothing.
 
 An `action.http` node reaches any address the worker can reach. Egress isolation, including blocking cloud metadata endpoints, is a network-layer duty of the deployment (`docs/development.md`, Release and site install).
@@ -113,7 +113,7 @@ Reason:
 - This matches a same-site Management Console better than exposing bearer token handling in the browser
 - It keeps browser auth small
 
-Metadata foundation adds **User PAT** Bearer authentication for MCP and non-browser clients (`docs/business-user-tokens.md`). Session and PAT both resolve to a User and the same Permission catalog on HTTP APIs. HTTP MCP accepts PAT only. Client machine principals remain deferred.
+The general API and the Entity Data API accept Session cookies and **User PAT** Bearer credentials. HTTP MCP accepts User PATs, not cookies (`docs/business-user-tokens.md`). All four surfaces also accept a **Delegated Access Token** bound to that specific resource. The general API resource `{origin}/api` does not include the Data API resource `{origin}/api/data`. The two MCP resources match their respective connection URLs. All resolve to a User, not a machine principal (`docs/business-oauth-delegation.md` §5).
 
 ### Session Flow
 
@@ -133,7 +133,7 @@ The first version uses RBAC with **Role** as a first-class entity.
 
 - People are **User** records; each User has at most one Role (nullable).
 - Permissions are chosen from a fixed catalog (`console:access`, `dashboard:read`, `users:*`, `roles:*`, `settings:*`, `branding:*`, plus `sources:*`, `metadata:*`, `identity_providers:*`, `model_services:*`, `domain:read` / `domain:write`, `entity:read` / `entity:write` / `entity:drop_table` / `entity:data_read` / `entity:data_write`, `channel:read` / `channel:write` / `channel:code_write` / `channel:source_query`, `tag:read` / `tag:write`, `webhook:read` / `webhook:write`, `email_account:read` / `email_account:write`, `http_account:read` / `http_account:write`, `inbound_credential:read` / `inbound_credential:write`, platform-mechanism `jobs:run`, `query:run`, `catalog:sample`, `tokens:*`, `audit:read`).
-- Console side navigation is served from a backend-seeded module catalog (`GET /console/navigation`); Console Module Identity for SPA wiring/ACL is `GET /console/module-identities`. See `docs/adr/0002-console-navigation-catalog.md`.
+- The backend owns Console Module Identities (`backend/admin/console/catalog.py`) separately from their placement (`backend/admin/console/structure.py`). `GET /console/module-identities` supplies all routes and action requirements. `GET /console/navigation` supplies ordered sections, workspaces and modules plus independent global utilities, filtered by list permission. Identity-only modules never appear in navigation. Both APIs require `console:access`. See `docs/api-contracts-console.md`.
 - Seeded roles: locked `super_admin` (effective permissions = full catalog by identity) and editable `operator` (`console:access` + `dashboard:read` by default; metadata write/query/sample/token permissions are not implied).
 - Machine principals are reserved as **Client** and remain out of scope; person-owned **User PAT** is in scope for metadata foundation.
 - Console login requires the User's Role to include `console:access`.
@@ -144,9 +144,9 @@ Frontend checks are only for UX and must never be treated as the final enforceme
 
 ## 6. Request Path
 
-1. Frontend page, MCP client, or provider calls the Console origin (`/api` to the API process; `/mcp` streamed to the Metadata MCP process; `/mcp/entity` streamed to the Entity MCP process)
-2. API process resolves current User from Session cookie or User PAT; HTTP MCP resolves User PAT from `Authorization` only
-3. Backend loads user role and permissions
+1. The caller uses the Console origin (`/api` to the API process; `/mcp/metadata` streamed to the Metadata MCP process; `/mcp/entity` streamed to the Entity MCP process)
+2. The target route selects its Resource Surface. The API resolves the User from a Session or Bearer credential; HTTP MCP uses `Authorization: Bearer` only
+3. The backend loads the User's Role and Permissions and applies any delegated scope limits
 4. Backend checks permission against requested resource/action
 5. Backend returns:
    - `200` for allowed access
@@ -183,6 +183,6 @@ Local convention: backend `127.0.0.1:8000`, browser same-origin `/api`, Next.js 
 - UI protection is secondary to backend enforcement
 - `refraq` stays independent from the old system
 - Login, federation, session, and permission belong to the Management Foundation, not the product identity
-- New features must fit the login/session/permission model (Session and/or User PAT) instead of inventing parallel auth flows
+- New features must fit the User and Permission model (Session, User PAT, or resource-bound delegation) instead of inventing parallel auth flows
 - Shared state belongs in Backing Services; grow modules with real capabilities only
 - Metadata foundation precedes Entity work; do not dual-read external `dbmeta` as authority

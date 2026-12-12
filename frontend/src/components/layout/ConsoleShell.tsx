@@ -31,11 +31,11 @@ import { ColorSchemeControl } from "@/components/ColorSchemeControl";
 import { BrandMark } from "@/components/display/BrandMark";
 import { ForbiddenState } from "@/components/feedback/ForbiddenState";
 import { PageError } from "@/components/feedback/PageError";
-import { NavCollapseIcon, NavExpandIcon } from "@/components/icons";
+import { moduleIcon, NavCollapseIcon, NavExpandIcon, UserIcon } from "@/components/icons";
 import { CommandPalette } from "@/components/layout/CommandPalette";
 import { ConsolePaletteTrigger } from "@/components/layout/ConsolePaletteTrigger";
-import { ConsoleNavDataProvider } from "@/components/layout/consoleNavData";
 import { ConsoleSideNav } from "@/components/layout/ConsoleSideNav";
+import { WorkspaceNav } from "@/components/layout/WorkspaceNav";
 import { ConsoleSkipLink } from "@/components/layout/ConsoleSkipLink";
 import {
   CONSOLE_MAIN_ID,
@@ -48,16 +48,15 @@ import {
   usePageHeadingFocus,
 } from "@/components/layout/useConsoleChrome";
 import { LangSwitcher } from "@/components/LangSwitcher";
+import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { confirmLeave } from "@/components/navigation/leaveGuard";
 import { useNavigationProgress } from "@/components/layout/useNavigationProgress";
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
-import { fetchConsoleNavigation } from "@/features/console/api";
-import { useModuleIdentityStore } from "@/features/console/module-identity";
-import type { NavigationGroup } from "@/features/console/types";
-import { useBranding } from "@/features/branding/BrandingProvider";
-import { ApiError, isSessionExpiredError } from "@/lib/api";
+import { matchPath, useModuleIdentityStore } from "@/features/console/module-identity";
+import { fetchConsoleNavigation, type NavigationResult } from "@/features/console/navigation/api";
+import type { NavigationResponse } from "@/features/console/navigation/types";
+import { useBranding } from "@/features/platform/branding/BrandingProvider";
 import { problemMessage } from "@/lib/problem";
-import { translateKey } from "@/providers/i18n-runtime";
 import { reloadIdentity } from "@/providers/auth-provider";
 import {
   isLocale,
@@ -72,7 +71,7 @@ import "./ConsoleShell.css";
 
 type ConsoleShellProps = { children: ReactNode };
 
-type NavErrorKind = "forbidden" | "failed";
+const EMPTY_NAVIGATION: NavigationResponse = { sections: [], utilities: [] };
 
 function NavSkeleton({ rail }: { rail: boolean }) {
   if (rail) {
@@ -144,42 +143,20 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
   const { mutate: logout, isPending } = useLogout();
   const changeLanguage = useChangeLanguage(LOCALE_COOKIE_NAME);
   const { i18n } = useTranslation();
-  const [groups, setGroups] = useState<NavigationGroup[] | null>(null);
-  const [navError, setNavError] = useState<string | null>(null);
-  const [navErrorKind, setNavErrorKind] = useState<NavErrorKind | null>(null);
-  const [navLoading, setNavLoading] = useState(true);
+  const [nav, setNav] = useState<NavigationResult | { status: "loading" }>({ status: "loading" });
+  const navigation = nav.status === "ready" ? nav.navigation : EMPTY_NAVIGATION;
 
-  const iconFor = useMemo(() => {
-    const icons = new Map<string, string | null>();
-    for (const module of identityModules) {
-      icons.set(module.id, module.icon ?? null);
-    }
-    return (moduleId: string) => icons.get(moduleId) ?? null;
-  }, [identityModules]);
+  const activeModule = useMemo(
+    () => matchPath(pathname, identityModules)?.resource,
+    [pathname, identityModules],
+  );
+  const workspace = navigation.sections
+    .flatMap((section) => section.workspaces)
+    .find((item) => item.modules.some((module) => module.id === activeModule));
 
   const loadNavigation = useCallback(async () => {
-    setNavLoading(true);
-    setNavError(null);
-    setNavErrorKind(null);
-    try {
-      const data = await fetchConsoleNavigation();
-      setGroups(data.groups);
-    } catch (error) {
-      if (isSessionExpiredError(error)) {
-        setNavLoading(false);
-        return;
-      }
-      setGroups(null);
-      const forbidden =
-        error instanceof ApiError &&
-        error.status === 403;
-      setNavErrorKind(forbidden ? "forbidden" : "failed");
-      setNavError(
-        problemMessage(translateKey, error, "navigation_load_failed"),
-      );
-    } finally {
-      setNavLoading(false);
-    }
+    setNav({ status: "loading" });
+    setNav(await fetchConsoleNavigation());
   }, []);
 
   useEffect(() => {
@@ -203,8 +180,10 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
   }, [accountLocale]);
 
+  if (nav.status === "expired") return null;
+
   const mainContent =
-    !navLoading && navErrorKind === "forbidden" ? (
+    nav.status === "forbidden" ? (
       <ForbiddenState reason="console:access" />
     ) : identityError && !permissionsReady ? (
       <PageError
@@ -220,11 +199,6 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
     );
 
   return (
-    <ConsoleNavDataProvider
-      groups={groups ?? []}
-      ready={!navLoading}
-      toggleNavigation={toggleRail}
-    >
     <AppShell
       header={{ height: 56 }}
       navbar={{
@@ -237,11 +211,11 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
       style={{ overflow: "hidden" }}
     >
       <NavigationProgress aria-label={t("common.loading")} />
-      <CommandPalette />
+      <CommandPalette navigation={navigation} toggleNavigation={toggleRail} />
       <ConsoleSkipLink />
       <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
-          <Group gap="sm" wrap="nowrap">
+        <Group h="100%" px={{ base: "xs", sm: "md" }} gap="xs" justify="space-between" wrap="nowrap">
+          <Group gap="xs" wrap="nowrap" miw={0} className="console-brand">
             <Burger
               ref={overlay.menuRef}
               opened={overlay.opened}
@@ -254,19 +228,43 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
               <BrandMark src={branding.logoUrl} alt={branding.brandName} height={28} />
             ) : null}
             {branding.raw.show_brand_name_with_logo ? (
-              <Title order={4}>{branding.brandName}</Title>
+              <Title order={4} lineClamp={1}>{branding.brandName}</Title>
             ) : null}
           </Group>
-          <Group gap="sm" wrap="nowrap">
+          <Group gap="xs" wrap="nowrap" className="console-tools">
             <ConsolePaletteTrigger />
+            {navigation.utilities.map((utility) => {
+              const Icon = moduleIcon(identityModules.find((item) => item.id === utility.id)?.icon);
+              const active = utility.id === activeModule;
+              return (
+                <Button
+                  key={utility.id}
+                  component={ConsoleLink}
+                  href={utility.route}
+                  size="compact-sm"
+                  variant={active ? "light" : "subtle"}
+                  aria-current={active ? "location" : undefined}
+                  leftSection={<Icon />}
+                >
+                  {t(utility.label_key)}
+                </Button>
+              );
+            })}
             <ColorSchemeControl />
             <LangSwitcher />
             {user ? (
               <Menu position="bottom-end" withinPortal>
                 <Menu.Target>
-                  <Button size="xs" variant="subtle">
-                    {user.account}
-                    {user.role_name ? ` (${user.role_name})` : ""}
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    className="console-user-menu"
+                    aria-label={user.account}
+                    leftSection={<UserIcon />}
+                  >
+                    <Text component="span" size="xs" truncate inherit>
+                      {user.account}{user.role_name ? ` (${user.role_name})` : ""}
+                    </Text>
                   </Button>
                 </Menu.Target>
                 <Menu.Dropdown>
@@ -313,23 +311,19 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
           component="nav"
           aria-label={t("layout.nav.label")}
         >
-          {navLoading ? <NavSkeleton rail={rail} /> : null}
-          {!navLoading && navError && navErrorKind !== "forbidden" ? (
+          {nav.status === "loading" ? <NavSkeleton rail={rail} /> : null}
+          {nav.status === "failed" ? (
             <PageError
-              message={
-                navError === "navigation_load_failed"
-                  ? t("layout.nav.error")
-                  : navError
-              }
+              message={problemMessage(t, nav.error, t("layout.nav.error"))}
               onRetry={() => void loadNavigation()}
             />
           ) : null}
-          {!navLoading && !navError && groups ? (
+          {nav.status === "ready" ? (
             <ConsoleSideNav
-              groups={groups}
+              sections={navigation.sections}
+              activeWorkspaceId={workspace?.id}
               pathname={pathname}
               rail={rail}
-              iconFor={iconFor}
               onNavItemClick={overlay.onNavItemClick}
             />
           ) : null}
@@ -350,6 +344,9 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
         mih={0}
         style={{ flexDirection: "column", overflow: "hidden" }}
       >
+        {workspace && activeModule ? (
+          <WorkspaceNav workspace={workspace} moduleId={activeModule} />
+        ) : null}
         {mainContent}
       </AppShell.Main>
       <Modal
@@ -371,6 +368,5 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
         </Anchor>
       </Modal>
     </AppShell>
-    </ConsoleNavDataProvider>
   );
 }
