@@ -108,6 +108,10 @@ class EntityStore(Protocol):
 
     def get_entity(self, entity_id: str) -> BusinessEntityRecord | None: ...
 
+    def get_entities(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, BusinessEntityRecord]: ...
+
     def get_entity_by_table_name(
         self, table_name: str
     ) -> BusinessEntityRecord | None: ...
@@ -180,6 +184,10 @@ class EntityStore(Protocol):
     ) -> dict[str, list[EntityVersionRecord]]: ...
 
     def get_version(self, version_id: str) -> EntityVersionRecord | None: ...
+
+    def get_versions(
+        self, version_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]: ...
 
     def current_version(self, entity_id: str) -> EntityVersionRecord | None: ...
 
@@ -421,6 +429,19 @@ class MemoryEntityStore:
         with self._lock:
             return self._entities.get(entity_id)
 
+    def get_entities(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, BusinessEntityRecord]:
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        with self._lock:
+            return {
+                entity_id: self._entities[entity_id]
+                for entity_id in ids
+                if entity_id in self._entities
+            }
+
     def get_entity_by_table_name(
         self, table_name: str
     ) -> BusinessEntityRecord | None:
@@ -645,6 +666,19 @@ class MemoryEntityStore:
     def get_version(self, version_id: str) -> EntityVersionRecord | None:
         with self._lock:
             return self._versions.get(version_id)
+
+    def get_versions(
+        self, version_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]:
+        ids = list(dict.fromkeys(version_ids))
+        if not ids:
+            return {}
+        with self._lock:
+            return {
+                version_id: self._versions[version_id]
+                for version_id in ids
+                if version_id in self._versions
+            }
 
     def current_version(self, entity_id: str) -> EntityVersionRecord | None:
         items = self.list_all_versions(entity_id)
@@ -1070,6 +1104,22 @@ class SqlEntityStore:
             row = session.get(BusinessEntityRow, entity_id)
             return _entity_from_row(row) if row else None
 
+    def get_entities(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, BusinessEntityRecord]:
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        with session_scope() as session:
+            rows = (
+                session.execute(
+                    select(BusinessEntityRow).where(BusinessEntityRow.id.in_(ids))
+                )
+                .scalars()
+                .all()
+            )
+            return {row.id: _entity_from_row(row) for row in rows}
+
     def get_entity_by_table_name(
         self, table_name: str
     ) -> BusinessEntityRecord | None:
@@ -1334,6 +1384,22 @@ class SqlEntityStore:
         with session_scope() as session:
             row = session.get(EntityVersionRow, version_id)
             return _version_from_row(row) if row else None
+
+    def get_versions(
+        self, version_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]:
+        ids = list(dict.fromkeys(version_ids))
+        if not ids:
+            return {}
+        with session_scope() as session:
+            rows = (
+                session.execute(
+                    select(EntityVersionRow).where(EntityVersionRow.id.in_(ids))
+                )
+                .scalars()
+                .all()
+            )
+            return {row.id: _version_from_row(row) for row in rows}
 
     def current_version(self, entity_id: str) -> EntityVersionRecord | None:
         with session_scope() as session:
