@@ -8,7 +8,7 @@ The Console module id is `channel-monitoring`. The list is `/console/channel-mon
 
 ## 2. One assessment
 
-`backend.channel.monitoring` is the only assessment. HTTP, the home widgets, and home signals call `assess_fleet`, `assess_channel`, or `collect_channel_monitoring_signals`. `evaluate_runs_unhealthy` is the same Runs rule the settlement path stores on `channels.runs_unhealthy`.
+`backend.channel.monitoring` is the only assessment. HTTP, the home widgets, and home signals call `assess_fleet`, `assess_channel`, or `collect_channel_monitoring_signals`. `evaluate_runs_unhealthy` is the same Runs rule the settlement path stores on `channels.runs_unhealthy`. Within a process, `assess_fleet` (when `now` is omitted) and `collect_channel_monitoring_signals` share a 15-second single-flight evaluation cache, so fleet assessments may be up to 15 seconds stale (`generated_at` reports the evaluation instant).
 
 Each pillar is `healthy`, `attention`, `unhealthy`, or `unknown`. Overall status is the worst status other than `unknown`. When every pillar is `unknown`, overall status is `unknown`.
 

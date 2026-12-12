@@ -665,3 +665,52 @@ def test_assess_fleet_avoids_duplicate_slice_and_fact_reads(
     assess_fleet(window="7d", now=datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc))
     assert len(slice_calls) == 3
     assert fact_calls == []
+
+
+def test_assess_fleet_and_signals_share_evaluation_and_project_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.admin.user_store import UserRecord
+    from backend.channel.monitoring.service import collect_channel_monitoring_signals
+    from backend.channel.stats_store import get_stats_store
+
+    _publish("chn_shared", "Shared", "trigger.manual")
+    real_store = get_stats_store()
+    slice_calls: list[tuple[datetime, str]] = []
+
+    class _CountingStats:
+        def read_slices(
+            self,
+            *,
+            channel_ids: frozenset[str] | None,
+            since: datetime,
+            bucket: str,
+        ):
+            slice_calls.append((since, bucket))
+            return real_store.read_slices(
+                channel_ids=channel_ids, since=since, bucket=bucket
+            )
+
+    monkeypatch.setattr(
+        "backend.channel.monitoring.service.get_stats_store",
+        lambda: _CountingStats(),
+    )
+
+    user = UserRecord(
+        id="u_shared",
+        account="u_shared",
+        display_name="Shared",
+        password_hash="x",
+        role_id=None,
+        status="active",
+    )
+
+    fleet_30d = assess_fleet(window="30d", limit=10)
+    signals = collect_channel_monitoring_signals(user, frozenset({"channel:read"}))
+    fleet_24h = assess_fleet(window="24h", limit=10)
+
+    assert len(slice_calls) == 2
+    assert fleet_30d["window"] == "30d"
+    assert fleet_24h["window"] == "24h"
+    assert fleet_30d["generated_at"] == fleet_24h["generated_at"]
+    assert isinstance(signals, list)

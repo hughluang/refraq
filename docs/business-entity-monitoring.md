@@ -12,7 +12,7 @@ All callers — Console HTTP (`/entities/monitoring*`), the home **Entity Servin
 - `assess_entity(viewer, entity_id, window) -> EntityAssessment`
 - `assess_entity_mcp(viewer, window) -> McpAssessment`
 
-Thresholds, pillar readers, visibility scoping, and identity redaction are internal to the module. Callers never recompute pillar statuses or thresholds.
+Thresholds, pillar readers, visibility scoping, and identity redaction are internal to the module. Callers never recompute pillar statuses or thresholds. Within a process, `assess_fleet` shares a 15-second single-flight evaluation cache per `(user, window, visible_entity_ids)`, so fleet assessments may be up to 15 seconds stale.
 
 ## 3. Six Pillars & Phase 1 Thresholds
 

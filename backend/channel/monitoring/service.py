@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,6 +41,7 @@ from backend.channel.stats_store import (
     truncate_hour,
 )
 from backend.channel.store import ChannelRecord, get_channel_store
+from backend.core.memo import SingleFlightMemo
 from backend.core.time import format_instant, utc_now
 from backend.domains.api import expand_domain_ids
 from backend.entity.changes import ChangeLogInspection, inspect_change_logs
@@ -53,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 _PAGE = 500
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_FLEET_MEMO_TTL_SECONDS = 15.0
+_fleet_memo = SingleFlightMemo(_FLEET_MEMO_TTL_SECONDS)
 
 
 def evaluate_runs_unhealthy(record: ChannelRecord, *, now: datetime | None = None) -> bool:
@@ -88,9 +92,12 @@ def assess_fleet(
     offset: int = 0,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    moment = now or utc_now()
-    channels = _load_channels(domain_id=domain_id, tag=tag, q=q)
-    built = _build(channels, window=window, now=moment, with_entities=False)
+    evaluation = (
+        _evaluate_fleet(domain_id=domain_id, tag=tag, q=q)
+        if now is None
+        else _evaluate_fleet_uncached(domain_id=domain_id, tag=tag, q=q, now=now)
+    )
+    built = _project(evaluation, window=window)
     posture = _posture(built)
     visible = [
         row
@@ -100,7 +107,7 @@ def assess_fleet(
     visible.sort(key=_sort_key)
     page = visible if limit is None else visible[offset : offset + limit]
     return {
-        "generated_at": format_instant(moment),
+        "generated_at": format_instant(evaluation.evaluated_at),
         "window": window,
         "posture": posture,
         "pillars": _pillar_counts(built),
@@ -122,10 +129,12 @@ def assess_channel(
     if record is None:
         return None
     moment = now or utc_now()
-    built = _build([record], window=window, now=moment, with_entities=True, user=user)
-    if not built:
-        return None
-    row = built[0]
+    wide, recent, evaluated = _evaluate_channels([record], now=moment)
+    shown = _slices_for_window(
+        [record], window=window, now=moment, wide=wide, recent=recent
+    )
+    row = _project_row(evaluated[0], shown)
+    row.entities = _entity_links(record.id, user)
     body = _detail_dict(row)
     body["window"] = window
     body["generated_at"] = format_instant(moment)
@@ -139,21 +148,28 @@ def collect_channel_monitoring_signals(
     del user
     if not permissions_include(perms, "channel:read"):
         return []
-    fleet = assess_fleet(window="24h", limit=None)
+    evaluation = _evaluate_fleet(domain_id=None, tag=None, q=None)
     signals: list[dict[str, Any]] = []
-    for item in fleet["items"]:
-        if item["overall_status"] not in ("unhealthy", "attention"):
+    for row in evaluation.rows:
+        if row.overall not in ("unhealthy", "attention"):
             continue
+        primary = row.primary
+        code = (None if primary is None else primary.reason_code) or row.overall
+        issue_since = (
+            None
+            if primary is None or primary.issue_since is None
+            else format_instant(primary.issue_since)
+        )
         signals.append(
             {
-                "id": f"channel_monitoring:{item['channel_id']}",
+                "id": f"channel_monitoring:{row.record.id}",
                 "domain": "channel",
-                "severity": "danger" if item["overall_status"] == "unhealthy" else "warning",
-                "code": item["primary_reason_code"] or item["overall_status"],
-                "title": item["name"],
-                "meta": item["primary_reason_code"],
-                "href": f"/console/channel-monitoring/{item['channel_id']}",
-                "occurred_at": item["issue_since"],
+                "severity": "danger" if row.overall == "unhealthy" else "warning",
+                "code": code,
+                "title": row.record.name,
+                "meta": None if primary is None else primary.reason_code,
+                "href": f"/console/channel-monitoring/{row.record.id}",
+                "occurred_at": issue_since,
             }
         )
     signals.sort(
@@ -165,6 +181,30 @@ def collect_channel_monitoring_signals(
         )
     )
     return signals[:8]
+
+
+@dataclass(frozen=True, slots=True)
+class _EvaluatedChannel:
+    record: ChannelRecord
+    readings: tuple[PillarReading, ...]
+    overall: str
+    primary: PillarReading | None
+    running: bool
+    queued: bool
+    activity_since: datetime | None
+    next_run_at: datetime | None
+    last_success_at: datetime | None
+    unconsumed: int | None
+    checkpoints: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _FleetEvaluation:
+    evaluated_at: datetime
+    channels: tuple[ChannelRecord, ...]
+    wide: Any
+    recent: Any
+    rows: tuple[_EvaluatedChannel, ...]
 
 
 class _Row:
@@ -189,16 +229,52 @@ class _Row:
         self.checkpoints: list[dict[str, Any]] = []
 
 
-def _build(
+def _evaluate_fleet(
+    *,
+    domain_id: str | None,
+    tag: str | None,
+    q: str | None,
+) -> _FleetEvaluation:
+    key = (domain_id, tag, q)
+    return _fleet_memo.get(
+        key,
+        lambda: _evaluate_fleet_uncached(
+            domain_id=domain_id, tag=tag, q=q, now=utc_now()
+        ),
+    )
+
+
+def _evaluate_fleet_uncached(
+    *,
+    domain_id: str | None,
+    tag: str | None,
+    q: str | None,
+    now: datetime,
+) -> _FleetEvaluation:
+    channels = _load_channels(domain_id=domain_id, tag=tag, q=q)
+    if not channels:
+        return _FleetEvaluation(
+            evaluated_at=now,
+            channels=(),
+            wide=None,
+            recent=None,
+            rows=(),
+        )
+    wide, recent, evaluated = _evaluate_channels(channels, now=now)
+    return _FleetEvaluation(
+        evaluated_at=now,
+        channels=tuple(channels),
+        wide=wide,
+        recent=recent,
+        rows=evaluated,
+    )
+
+
+def _evaluate_channels(
     channels: list[ChannelRecord],
     *,
-    window: str,
     now: datetime,
-    with_entities: bool,
-    user: UserRecord | None = None,
-) -> list[_Row]:
-    if not channels:
-        return []
+) -> tuple[Any, Any, tuple[_EvaluatedChannel, ...]]:
     ids = frozenset(channel.id for channel in channels)
     graphs = get_channel_store().published_graphs([channel.id for channel in channels])
     points = get_checkpoint_store().list_for_channels([channel.id for channel in channels])
@@ -206,31 +282,29 @@ def _build(
     queued, running, retrying = _open_jobs(ids)
     since_30 = truncate_day(now) - timedelta(days=29)
     since_24 = truncate_hour(now) - timedelta(hours=23)
-    window_since, window_bucket = _window_bounds(window, now)
     stats = get_stats_store()
     wide = stats.read_slices(channel_ids=ids, since=since_30, bucket="day")
     recent = stats.read_slices(channel_ids=ids, since=since_24, bucket="hour")
-    if (window_since, window_bucket) == (since_30, "day"):
-        shown = wide
-    elif (window_since, window_bucket) == (since_24, "hour"):
-        shown = recent
-    else:
-        shown = stats.read_slices(channel_ids=ids, since=window_since, bucket=window_bucket)
     logs = _change_logs(graphs)
     by_fact: dict[str, list[RunFact]] = defaultdict(list)
     for fact in wide.facts:
         by_fact[fact.channel_id].append(fact)
-    rows: list[_Row] = []
+    evaluated: list[_EvaluatedChannel] = []
     for record in channels:
         row = _Row(record)
         graph = graphs.get(record.id)
         own_facts = by_fact.get(record.id, [])
-        _fill_runs(row, shown, wide, recent, own_facts, now)
-        _fill_live(row, queued.get(record.id, []), running.get(record.id, []), retrying.get(record.id, False))
+        _fill_live(
+            row,
+            queued.get(record.id, []),
+            running.get(record.id, []),
+            retrying.get(record.id, False),
+        )
         cadence = _cadence_for(record, now, schedules)
         schedule = schedules.get(schedule_key_for(record.id))
         row.next_run_at = schedule.next_run_at if schedule is not None else None
         row.last_success_at = _last_success(own_facts)
+        p95_ms = _published_totals(wide.runs, record.id).p95_ms
         readings = [
             _runs_reading(
                 row,
@@ -244,10 +318,10 @@ def _build(
                 active=record.active,
                 now=now,
                 next_run_at=row.next_run_at,
-                last_success_at=_last_success(own_facts),
+                last_success_at=row.last_success_at,
                 running=row.running,
                 cadence_seconds=cadence,
-                p95_ms=_published_totals(wide.runs, record.id).p95_ms,
+                p95_ms=p95_ms,
             ),
             _checkpoint_reading(
                 row,
@@ -256,39 +330,90 @@ def _build(
                 logs,
                 cadence,
                 now,
-                last_success_at=_last_success(own_facts),
-                p95_ms=_published_totals(wide.runs, record.id).p95_ms,
+                last_success_at=row.last_success_at,
+                p95_ms=p95_ms,
             ),
             _admission_reading(row, graph, wide, recent, cadence, now),
         ]
-        row.readings = readings
-        row.overall = worst_status(readings)
-        row.primary = primary_reading(readings)
-        row.errors = [item for item in shown.errors if item.channel_id == record.id]
-        row.nodes = [item for item in shown.failed_nodes if item.channel_id == record.id]
-        row.inbound = [item for item in shown.inbound if item.channel_id == record.id]
-        row.trend = [
-            bucket
-            for bucket in shown.runs
-            if bucket.channel_id == record.id
-            and bucket.target == "published"
-            and bucket.trigger_kind not in ROOT_EXCLUDED
-        ]
-        if with_entities:
-            row.entities = _entity_links(record.id, user)
-        rows.append(row)
-    return rows
+        evaluated.append(
+            _EvaluatedChannel(
+                record=record,
+                readings=tuple(readings),
+                overall=worst_status(readings),
+                primary=primary_reading(readings),
+                running=row.running,
+                queued=row.queued,
+                activity_since=row.activity_since,
+                next_run_at=row.next_run_at,
+                last_success_at=row.last_success_at,
+                unconsumed=row.unconsumed,
+                checkpoints=tuple(row.checkpoints),
+            )
+        )
+    return wide, recent, tuple(evaluated)
 
 
-def _fill_runs(
-    row: _Row,
-    shown: Any,
+def _slices_for_window(
+    channels: tuple[ChannelRecord, ...] | list[ChannelRecord],
+    *,
+    window: str,
+    now: datetime,
     wide: Any,
     recent: Any,
-    facts: list[RunFact],
-    now: datetime,
-) -> None:
-    del wide, recent, now
+) -> Any:
+    since_30 = truncate_day(now) - timedelta(days=29)
+    since_24 = truncate_hour(now) - timedelta(hours=23)
+    window_since, window_bucket = _window_bounds(window, now)
+    if (window_since, window_bucket) == (since_30, "day"):
+        return wide
+    if (window_since, window_bucket) == (since_24, "hour"):
+        return recent
+    ids = frozenset(channel.id for channel in channels)
+    return get_stats_store().read_slices(
+        channel_ids=ids, since=window_since, bucket=window_bucket
+    )
+
+
+def _project_row(ev: _EvaluatedChannel, shown: Any) -> _Row:
+    row = _Row(ev.record)
+    row.readings = list(ev.readings)
+    row.overall = ev.overall
+    row.primary = ev.primary
+    row.running = ev.running
+    row.queued = ev.queued
+    row.activity_since = ev.activity_since
+    row.next_run_at = ev.next_run_at
+    row.last_success_at = ev.last_success_at
+    row.unconsumed = ev.unconsumed
+    row.checkpoints = list(ev.checkpoints)
+    _fill_runs(row, shown)
+    row.errors = [item for item in shown.errors if item.channel_id == ev.record.id]
+    row.nodes = [item for item in shown.failed_nodes if item.channel_id == ev.record.id]
+    row.inbound = [item for item in shown.inbound if item.channel_id == ev.record.id]
+    row.trend = [
+        bucket
+        for bucket in shown.runs
+        if bucket.channel_id == ev.record.id
+        and bucket.target == "published"
+        and bucket.trigger_kind not in ROOT_EXCLUDED
+    ]
+    return row
+
+
+def _project(evaluation: _FleetEvaluation, *, window: str) -> list[_Row]:
+    if not evaluation.channels:
+        return []
+    shown = _slices_for_window(
+        evaluation.channels,
+        window=window,
+        now=evaluation.evaluated_at,
+        wide=evaluation.wide,
+        recent=evaluation.recent,
+    )
+    return [_project_row(ev, shown) for ev in evaluation.rows]
+
+
+def _fill_runs(row: _Row, shown: Any) -> None:
     for bucket in shown.runs:
         if bucket.channel_id != row.record.id:
             continue
@@ -310,7 +435,6 @@ def _fill_runs(
             rows=bucket.rows_inserted + bucket.rows_updated + bucket.rows_deleted,
             buckets=bucket.duration_buckets,
         )
-    del facts
 
 
 def _fill_live(

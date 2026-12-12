@@ -22,6 +22,7 @@ from backend.admin.model_services import reset_model_service_store
 from backend.admin.subjects import reset_subject_store
 from backend.core.config import reset_settings_cache
 from backend.core.db import reset_db_singletons
+from backend.core.memo import clear_all as clear_memos
 from backend.core.bulkhead import reset_peek_bulkhead
 from backend.core.runtime import reset_runtime_capacity, set_process_role
 from backend.core.redis_client import reset_redis_singleton
@@ -133,6 +134,7 @@ def _reset_foundation_singletons() -> None:
     reset_entity_engine()
     reset_kind_execution_locks_for_tests()
     reset_db_singletons()
+    clear_memos()
     set_process_role("api")
     reset_peek_bulkhead()
     reset_runtime_capacity()
@@ -181,6 +183,7 @@ def _reset_foundation_singletons() -> None:
     reset_entity_engine()
     reset_kind_execution_locks_for_tests()
     reset_db_singletons()
+    clear_memos()
     set_process_role("api")
     reset_peek_bulkhead()
     reset_runtime_capacity()

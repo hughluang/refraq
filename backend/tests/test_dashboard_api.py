@@ -199,6 +199,59 @@ def test_dashboard_signal_provider_fault_is_visible(monkeypatch) -> None:
     assert failed[0]["severity"] == "warning"
 
 
+def test_dashboard_signal_provider_timeout_is_visible(monkeypatch) -> None:
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def slow(user, perms):
+        del user, perms
+        release.wait(timeout=2.0)
+        return []
+
+    def fast(user, perms):
+        del user, perms
+        return [
+            {
+                "id": "fast_item",
+                "domain": "metadata",
+                "severity": "info",
+                "code": "FAST_OK",
+                "title": "Fast signal",
+                "meta": None,
+                "href": "/console",
+                "occurred_at": None,
+            }
+        ]
+
+    monkeypatch.setattr(
+        "backend.admin.dashboard.signals.get_dashboard_signal_providers",
+        lambda: (slow, fast),
+    )
+    monkeypatch.setattr(
+        "backend.admin.dashboard.signals._SIGNAL_DEADLINE_SECONDS",
+        0.05,
+    )
+    client, _user_id = _login_as("sig_timeout", SUPER_ADMIN_KEY)
+    try:
+        started = time.monotonic()
+        resp = client.get("/console/dashboard/signals")
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+
+    assert resp.status_code == 200
+    assert elapsed < 0.5
+    items = resp.json()["items"]
+    codes = {it["code"] for it in items}
+    assert "FAST_OK" in codes
+    timed_out = [it for it in items if it["code"] == "SIGNAL_PROVIDER_TIMEOUT"]
+    assert len(timed_out) == 1
+    assert timed_out[0]["id"] == "signal_provider_timeout:slow"
+    assert timed_out[0]["severity"] == "warning"
+
+
 def test_dashboard_vertical_capacity_bounds() -> None:
     from backend.admin.dashboard.catalog import MAX_DASHBOARD_ITEMS, MAX_GRID_ROWS
 
