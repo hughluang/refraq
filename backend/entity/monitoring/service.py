@@ -10,6 +10,7 @@ from backend.admin.role_store import get_role_store
 from backend.admin.service_health import redact_actors, summarize_call_usage
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
+from backend.core.memo import SingleFlightMemo
 from backend.core.pagination import apply_offset_page
 from backend.core.time import format_instant, utc_now
 from backend.entity.access.records import (
@@ -63,6 +64,8 @@ from backend.jobs.store import get_job_store
 from backend.tags.api import KIND_ENTITY, read_assignments_batch
 
 _ENTITY_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
+_FLEET_MEMO_TTL_SECONDS = 15.0
+_fleet_memo = SingleFlightMemo(_FLEET_MEMO_TTL_SECONDS)
 _SEVERITY_ORDER: dict[PillarStatus, int] = {
     "unhealthy": 0,
     "attention": 1,
@@ -224,6 +227,20 @@ def _build_consumers(
     return tuple(rows)
 
 
+def _evaluate_fleet(
+    entity_ids: list[str],
+    window: Window,
+    user: UserRecord | None,
+) -> tuple[PillarContext, dict[str, dict[PillarName, PillarReading]]]:
+    key = (user.id if user is not None else None, window, frozenset(entity_ids))
+
+    def _compute() -> tuple[PillarContext, dict[str, dict[PillarName, PillarReading]]]:
+        ctx = _build_context(entity_ids, window=window, user=user)
+        return ctx, evaluate_pillars(ctx)
+
+    return _fleet_memo.get(key, _compute)
+
+
 def assess_fleet(
     viewer: Viewer,
     *,
@@ -236,8 +253,7 @@ def assess_fleet(
     """Assess all Entities visible to the Viewer."""
     flt = filters or FleetFilters()
     entity_ids = sorted(viewer.visible_entity_ids)
-    ctx = _build_context(entity_ids, window=window, user=user)
-    per_entity = evaluate_pillars(ctx)
+    ctx, per_entity = _evaluate_fleet(entity_ids, window, user)
 
     serving_count = 0
     not_serving_count = 0

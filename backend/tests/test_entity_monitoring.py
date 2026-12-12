@@ -597,3 +597,37 @@ def test_access_log_list_matches_on_memory_and_sql() -> None:
     _assert_access_log_queries(MemoryAccessStore())
     with _sqlite_access_logs():
         _assert_access_log_queries(SqlAccessStore())
+
+
+def test_assess_fleet_shares_evaluation_across_page_limits(monkeypatch) -> None:
+    from backend.entity.access.store import get_access_store
+
+    admin_id, _ = _create_user("shared_viewer", SUPER_ADMIN_KEY)
+    user = get_user_store().get_by_id(admin_id)
+    assert user is not None
+    _create_sample_entity(admin_id, "Shared")
+    viewer = viewer_for(user)
+
+    real_store = get_access_store()
+    calls = 0
+
+    class _CountingAccessStore:
+        def __getattr__(self, name: str):
+            return getattr(real_store, name)
+
+        def aggregate_log_facts(self, entity_ids, since):
+            nonlocal calls
+            calls += 1
+            return real_store.aggregate_log_facts(entity_ids, since)
+
+    monkeypatch.setattr(
+        "backend.entity.monitoring.service.get_access_store",
+        lambda: _CountingAccessStore(),
+    )
+
+    card = assess_fleet(viewer, window="1h", limit=8, user=user)
+    sig = assess_fleet(viewer, window="1h", limit=50, user=user)
+    assert calls == 1
+    assert card.limit == 8
+    assert sig.limit == 50
+    assert card.visible_total == sig.visible_total == 1

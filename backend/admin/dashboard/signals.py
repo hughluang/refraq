@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import contextvars
+import logging
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from datetime import timedelta
 from typing import Any
 
@@ -14,8 +18,15 @@ from backend.admin.token_store import get_token_store
 from backend.admin.user_store import UserRecord
 from backend.core.time import format_instant, utc_now
 
+logger = logging.getLogger(__name__)
+
 _SEVERITY_RANK = {"danger": 0, "warning": 1, "info": 2}
 _MAX_SIGNALS = 20
+_SIGNAL_DEADLINE_SECONDS = 10.0
+_SIGNAL_EXECUTOR = ThreadPoolExecutor(
+    max_workers=8,
+    thread_name_prefix="dashboard-signal",
+)
 
 
 def _collect_admin_signals(
@@ -69,18 +80,53 @@ def _collect_admin_signals(
 def collect_attention_signals(user: UserRecord) -> tuple[list[dict[str, Any]], int]:
     perms = frozenset(resolve_user_permissions(user, get_role_store()))
     collected = _collect_admin_signals(user, perms)
-    for provider in get_dashboard_signal_providers():
-        try:
-            collected.extend(provider(user, perms))
-        except Exception:  # noqa: BLE001 — one domain fault must not break home signals
+    providers = get_dashboard_signal_providers()
+    if providers:
+        started = time.monotonic()
+        futures: dict[Future[list[dict[str, Any]]], str] = {}
+        for provider in providers:
             name = getattr(provider, "__name__", "provider")
+            ctx = contextvars.copy_context()
+            futures[_SIGNAL_EXECUTOR.submit(ctx.run, provider, user, perms)] = name
+        done, not_done = wait(futures.keys(), timeout=_SIGNAL_DEADLINE_SECONDS)
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        for fut in done:
+            name = futures[fut]
+            try:
+                collected.extend(fut.result())
+            except Exception:  # noqa: BLE001 — one domain fault must not break home signals
+                logger.warning(
+                    "dashboard signal provider failed provider=%s elapsed_ms=%.1f",
+                    name,
+                    elapsed_ms,
+                    exc_info=True,
+                )
+                collected.append(
+                    {
+                        "id": f"signal_provider_failed:{name}",
+                        "domain": "admin",
+                        "severity": "warning",
+                        "code": "SIGNAL_PROVIDER_FAILED",
+                        "title": "Attention source failed",
+                        "meta": name,
+                        "href": "/console",
+                        "occurred_at": None,
+                    }
+                )
+        for fut in not_done:
+            name = futures[fut]
+            logger.warning(
+                "dashboard signal provider timed out provider=%s deadline_s=%.1f",
+                name,
+                _SIGNAL_DEADLINE_SECONDS,
+            )
             collected.append(
                 {
-                    "id": f"signal_provider_failed:{name}",
+                    "id": f"signal_provider_timeout:{name}",
                     "domain": "admin",
                     "severity": "warning",
-                    "code": "SIGNAL_PROVIDER_FAILED",
-                    "title": "Attention source failed",
+                    "code": "SIGNAL_PROVIDER_TIMEOUT",
+                    "title": "Attention source timed out",
                     "meta": name,
                     "href": "/console",
                     "occurred_at": None,
