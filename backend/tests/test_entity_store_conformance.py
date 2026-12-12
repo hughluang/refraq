@@ -220,3 +220,33 @@ def test_duplicate_version_number_is_not_code_conflict(entity_store) -> None:
     clash = _version(entity.id, 1)
     with pytest.raises(IntegrityError):
         entity_store.create_version(clash)
+
+
+def test_batch_version_reads_match_single_entity_reads(entity_store) -> None:
+    first = _entity(_table_name())
+    first_v1 = _version(first.id, 1)
+    first_v2 = _version(first.id, 2)
+    entity_store.create_entity(first, first_v1)
+    entity_store.create_version(first_v2)
+
+    second = _entity(_table_name())
+    second_v1 = _version(second.id, 1)
+    entity_store.create_entity(second, second_v1)
+
+    ids = [first.id, second.id, "ent_missing"]
+    assert entity_store.current_versions([]) == {}
+    assert entity_store.versions_for([]) == {}
+
+    current = entity_store.current_versions(ids)
+    assert current[first.id] == entity_store.current_version(first.id)
+    assert current[second.id] == entity_store.current_version(second.id)
+    assert "ent_missing" not in current
+
+    versions = entity_store.versions_for(ids)
+    assert [v.id for v in versions[first.id]] == [
+        v.id for v in entity_store.list_all_versions(first.id)
+    ]
+    assert [v.id for v in versions[second.id]] == [
+        v.id for v in entity_store.list_all_versions(second.id)
+    ]
+    assert versions["ent_missing"] == []

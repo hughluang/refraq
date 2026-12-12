@@ -227,10 +227,12 @@ class ChannelEntityLinks:
         }
         write_cadence: dict[str, int | None] = {}
         if explicit_writers:
-            sched_store = get_schedule_store()
+            by_key = {
+                record.key: record for record in get_schedule_store().list_enabled()
+            }
             for channel_id in explicit_writers:
-                record = sched_store.get_by_key(schedule_key_for(channel_id))
-                if record is not None and record.enabled:
+                record = by_key.get(schedule_key_for(channel_id))
+                if record is not None:
                     write_cadence[channel_id] = record.interval_seconds
 
         def targets(

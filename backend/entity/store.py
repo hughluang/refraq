@@ -11,6 +11,7 @@ from functools import lru_cache
 from typing import Any, Protocol
 
 from sqlalchemy import ColumnElement, and_, case, exists, false, func, not_, or_, select, true, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -174,9 +175,17 @@ class EntityStore(Protocol):
 
     def list_all_versions(self, entity_id: str) -> list[EntityVersionRecord]: ...
 
+    def versions_for(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, list[EntityVersionRecord]]: ...
+
     def get_version(self, version_id: str) -> EntityVersionRecord | None: ...
 
     def current_version(self, entity_id: str) -> EntityVersionRecord | None: ...
+
+    def current_versions(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]: ...
 
     def create_version(self, version: EntityVersionRecord) -> EntityVersionRecord: ...
 
@@ -618,6 +627,21 @@ class MemoryEntityStore:
         items.sort(key=lambda item: (item.version, item.id), reverse=True)
         return items
 
+    def versions_for(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, list[EntityVersionRecord]]:
+        wanted = set(entity_ids)
+        if not wanted:
+            return {}
+        grouped: dict[str, list[EntityVersionRecord]] = {eid: [] for eid in wanted}
+        with self._lock:
+            for version in self._versions.values():
+                if version.entity_id in wanted:
+                    grouped[version.entity_id].append(version)
+        for items in grouped.values():
+            items.sort(key=lambda item: (item.version, item.id), reverse=True)
+        return grouped
+
     def get_version(self, version_id: str) -> EntityVersionRecord | None:
         with self._lock:
             return self._versions.get(version_id)
@@ -625,6 +649,25 @@ class MemoryEntityStore:
     def current_version(self, entity_id: str) -> EntityVersionRecord | None:
         items = self.list_all_versions(entity_id)
         return items[0] if items else None
+
+    def current_versions(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]:
+        wanted = set(entity_ids)
+        if not wanted:
+            return {}
+        best: dict[str, EntityVersionRecord] = {}
+        with self._lock:
+            for version in self._versions.values():
+                if version.entity_id not in wanted:
+                    continue
+                prev = best.get(version.entity_id)
+                if prev is None or (version.version, version.id) > (
+                    prev.version,
+                    prev.id,
+                ):
+                    best[version.entity_id] = version
+        return best
 
     def create_version(self, version: EntityVersionRecord) -> EntityVersionRecord:
         with self._lock:
@@ -1262,6 +1305,31 @@ class SqlEntityStore:
             )
             return [_version_from_row(row) for row in rows]
 
+    def versions_for(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, list[EntityVersionRecord]]:
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        grouped: dict[str, list[EntityVersionRecord]] = {eid: [] for eid in ids}
+        with session_scope() as session:
+            rows = (
+                session.execute(
+                    select(EntityVersionRow)
+                    .where(EntityVersionRow.entity_id.in_(ids))
+                    .order_by(
+                        EntityVersionRow.entity_id,
+                        EntityVersionRow.version.desc(),
+                        EntityVersionRow.id.desc(),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                grouped[row.entity_id].append(_version_from_row(row))
+        return grouped
+
     def get_version(self, version_id: str) -> EntityVersionRecord | None:
         with session_scope() as session:
             row = session.get(EntityVersionRow, version_id)
@@ -1276,6 +1344,29 @@ class SqlEntityStore:
                 .limit(1)
             ).scalar_one_or_none()
             return _version_from_row(row) if row else None
+
+    def current_versions(
+        self, entity_ids: Sequence[str]
+    ) -> dict[str, EntityVersionRecord]:
+        ids = list(dict.fromkeys(entity_ids))
+        if not ids:
+            return {}
+        with session_scope() as session:
+            rows = (
+                session.execute(
+                    select(EntityVersionRow)
+                    .ext(distinct_on(EntityVersionRow.entity_id))
+                    .where(EntityVersionRow.entity_id.in_(ids))
+                    .order_by(
+                        EntityVersionRow.entity_id,
+                        EntityVersionRow.version.desc(),
+                        EntityVersionRow.id.desc(),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return {row.entity_id: _version_from_row(row) for row in rows}
 
     def create_version(self, version: EntityVersionRecord) -> EntityVersionRecord:
         with session_scope() as session:

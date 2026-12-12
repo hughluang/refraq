@@ -133,14 +133,15 @@ def _build_context(
     wanted_set = set(entity_ids)
     entities = [e for e in all_entities if e.id in wanted_set]
 
-    versions_by: dict[str, list[Any]] = {}
+    all_entity_ids = [e.id for e in all_entities]
+    all_current = entity_store.current_versions(all_entity_ids)
+    versions_by = entity_store.versions_for(entity_ids)
     current_by: dict[str, Any] = {}
     inbound_refs: dict[str, list[tuple[str, str]]] = {e.id: [] for e in entities}
 
     for ent in all_entities:
-        cur = entity_store.current_version(ent.id)
+        cur = all_current.get(ent.id)
         if ent.id in wanted_set:
-            versions_by[ent.id] = entity_store.list_all_versions(ent.id)
             current_by[ent.id] = cur
         if cur is not None:
             for attr in cur.attributes:
@@ -183,13 +184,8 @@ def _reconcile_job_statuses(versions_by: dict[str, list[Any]]) -> dict[str, str]
             job_id = getattr(version, "latest_reconcile_job_id", None)
             if job_id:
                 job_ids.append(job_id)
-    store = get_job_store()
-    statuses: dict[str, str] = {}
-    for job_id in dict.fromkeys(job_ids):
-        job = store.get(job_id)
-        if job is not None:
-            statuses[job_id] = job.status
-    return statuses
+    jobs = get_job_store().get_many(job_ids)
+    return {job_id: job.status for job_id, job in jobs.items()}
 
 
 def _label_text(lbl: object, fallback: str | None) -> str | None:

@@ -29,7 +29,6 @@ from backend.core.time import utc_now
 
 __all__ = [
     "CountSlice",
-    "Freshness",
     "HealthSlices",
     "RunBucket",
     "RunFact",
@@ -132,20 +131,12 @@ class CountSlice:
 
 
 @dataclass(frozen=True, slots=True)
-class Freshness:
-    channel_id: str
-    last_succeeded_at: datetime | None
-    last_failed_at: datetime | None
-    last_run_at: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
 class HealthSlices:
     runs: tuple[RunBucket, ...]
     errors: tuple[CountSlice, ...]
     failed_nodes: tuple[CountSlice, ...]
     inbound: tuple[CountSlice, ...]
-    freshness: tuple[Freshness, ...]
+    facts: tuple[RunFact, ...]
 
 
 def _hour_key(row: RunBucket) -> tuple[datetime, str, str, str]:
@@ -295,36 +286,6 @@ def rollup_runs(rows: Iterable[RunBucket], bucket: str) -> tuple[RunBucket, ...]
 
 def _keeps_channel(channel_id: str, channel_ids: frozenset[str] | None) -> bool:
     return channel_ids is None or channel_id in channel_ids
-
-
-def _later(current: datetime | None, candidate: datetime | None) -> datetime | None:
-    if candidate is None:
-        return current
-    if current is None or candidate > current:
-        return candidate
-    return current
-
-
-def _merge_freshness(
-    facts: dict[str, Freshness], hourly: dict[str, Freshness]
-) -> tuple[Freshness, ...]:
-    """Prefer an exact fact timestamp. An hour start fills a gap the facts no longer hold."""
-    merged: list[Freshness] = []
-    for channel_id in sorted(set(facts) | set(hourly)):
-        fact = facts.get(channel_id)
-        hour = hourly.get(channel_id)
-        merged.append(
-            Freshness(
-                channel_id=channel_id,
-                last_succeeded_at=(fact.last_succeeded_at if fact else None)
-                or (hour.last_succeeded_at if hour else None),
-                last_failed_at=(fact.last_failed_at if fact else None)
-                or (hour.last_failed_at if hour else None),
-                last_run_at=(fact.last_run_at if fact else None)
-                or (hour.last_run_at if hour else None),
-            )
-        )
-    return tuple(merged)
 
 
 def summarize_published_activity_from(
@@ -499,15 +460,13 @@ class MemoryStatsStore:
                 and hour <= current
                 and _keeps_channel(channel_id, channel_ids)
             ]
-            fact_fresh = _freshness_from_facts(self._facts.values(), channel_ids)
-            hour_fresh = _freshness_from_hourly(self._hourly.values(), channel_ids)
         errors, nodes = _errors_for_window(facts, hourly)
         return HealthSlices(
             runs=_stitch_runs(hourly, facts, since=since, bucket=bucket, now=now),
             errors=errors,
             failed_nodes=nodes,
             inbound=tuple(inbound_rows),
-            freshness=_merge_freshness(fact_fresh, hour_fresh),
+            facts=tuple(facts),
         )
 
     def summarize_published_activity(
@@ -584,59 +543,8 @@ def _rank_facts(
     )
 
 
-def _freshness_from_facts(
-    facts: Iterable[RunFact], channel_ids: frozenset[str] | None
-) -> dict[str, Freshness]:
-    found: dict[str, Freshness] = {}
-    for fact in facts:
-        if not _keeps_channel(fact.channel_id, channel_ids):
-            continue
-        current = found.get(fact.channel_id)
-        succeeded = current.last_succeeded_at if current else None
-        failed = current.last_failed_at if current else None
-        last = current.last_run_at if current else None
-        if run_outcome_key(fact.status, fact.outcome) == "succeeded":
-            succeeded = _later(succeeded, fact.finished_at)
-        if fact.status == "failed":
-            failed = _later(failed, fact.finished_at)
-        last = _later(last, fact.finished_at)
-        found[fact.channel_id] = Freshness(
-            channel_id=fact.channel_id,
-            last_succeeded_at=succeeded,
-            last_failed_at=failed,
-            last_run_at=last,
-        )
-    return found
-
-
-def _freshness_from_hourly(
-    rows: Iterable[RunBucket], channel_ids: frozenset[str] | None
-) -> dict[str, Freshness]:
-    found: dict[str, Freshness] = {}
-    for row in rows:
-        if not _keeps_channel(row.channel_id, channel_ids):
-            continue
-        current = found.get(row.channel_id)
-        succeeded = current.last_succeeded_at if current else None
-        failed = current.last_failed_at if current else None
-        last = current.last_run_at if current else None
-        if row.succeeded:
-            succeeded = _later(succeeded, row.bucket_start)
-        if row.failed:
-            failed = _later(failed, row.bucket_start)
-        if row.succeeded or row.failed or row.cancelled or row.skipped:
-            last = _later(last, row.bucket_start)
-        found[row.channel_id] = Freshness(
-            channel_id=row.channel_id,
-            last_succeeded_at=succeeded,
-            last_failed_at=failed,
-            last_run_at=last,
-        )
-    return found
-
-
 def _empty_slices() -> HealthSlices:
-    return HealthSlices(runs=(), errors=(), failed_nodes=(), inbound=(), freshness=())
+    return HealthSlices(runs=(), errors=(), failed_nodes=(), inbound=(), facts=())
 
 
 def _fact_from_row(row: ChannelRunFactRow) -> RunFact:
@@ -887,32 +795,13 @@ class SqlStatsStore:
                 CountSlice(channel_id=row.channel_id, key=row.outcome, count=int(row.count))
                 for row in session.scalars(inbound_stmt).all()
             )
-            if channel_ids is None:
-                fact_source = session.scalars(select(ChannelRunFactRow)).all()
-                hourly_source = session.scalars(select(ChannelRunStatsHourlyRow)).all()
-            else:
-                fact_source = session.scalars(
-                    select(ChannelRunFactRow).where(
-                        ChannelRunFactRow.channel_id.in_(channel_ids)
-                    )
-                ).all()
-                hourly_source = session.scalars(
-                    select(ChannelRunStatsHourlyRow).where(
-                        ChannelRunStatsHourlyRow.channel_id.in_(channel_ids)
-                    )
-                ).all()
-            fresh_facts = [_fact_from_row(row) for row in fact_source]
-            fresh_hourly = [_bucket_from_hourly(row) for row in hourly_source]
         errors, nodes = _errors_for_window(fact_rows, hourly_rows)
         return HealthSlices(
             runs=_stitch_runs(hourly_rows, fact_rows, since=since, bucket=bucket, now=now),
             errors=errors,
             failed_nodes=nodes,
             inbound=inbound,
-            freshness=_merge_freshness(
-                _freshness_from_facts(fresh_facts, channel_ids),
-                _freshness_from_hourly(fresh_hourly, channel_ids),
-            ),
+            facts=tuple(fact_rows),
         )
 
     def summarize_published_activity(
