@@ -12,10 +12,9 @@ export type PrecheckTranslate = (key: string, options?: Record<string, unknown>)
 
 export type PrecheckBriefInput = {
   result: CaptureCheckResult;
-  engine: string;
-  sourceId?: string;
-  sourceName?: string;
-  endpointAccess?: SourceAccess | null;
+  sourceId: string;
+  sourceName: string;
+  endpointAccess: SourceAccess | null;
 };
 
 const MAX_LISTED_TABLES = 20;
@@ -37,16 +36,7 @@ function formatBriefSnippets(snippets: CaptureCheckSnippet[] | undefined, t: Pre
   return lines;
 }
 
-export function hasPrecheckFailures(stages: CaptureCheckStage[]): boolean {
-  return stages.some(
-    (stage) =>
-      stage.status === "fail"
-      || stage.items.some((item) => item.result === "fail")
-      || Boolean(stage.tables?.items.some((table) => table.result === "fail")),
-  );
-}
-
-function readSafeString(access: SourceAccess | null | undefined, key: string): string | null {
+function readSafeString(access: SourceAccess | null, key: string): string | null {
   if (!access) return null;
   const value = access[key];
   if (typeof value === "string" && value.trim()) return value.trim();
@@ -54,7 +44,7 @@ function readSafeString(access: SourceAccess | null | undefined, key: string): s
   return null;
 }
 
-function formatEndpointScope(access: SourceAccess | null | undefined, t: PrecheckTranslate): string {
+function formatEndpointScope(access: SourceAccess | null, t: PrecheckTranslate): string {
   const host = readSafeString(access, "host");
   const port = readSafeString(access, "port");
   const database = readSafeString(access, "database");
@@ -111,7 +101,7 @@ export function buildPrecheckReadinessBrief(
   t: PrecheckTranslate,
   input: PrecheckBriefInput,
 ): string {
-  const stages = input.result.stages ?? [];
+  const { stages, engine, credential } = input.result;
   const lines: string[] = [];
 
   lines.push(`# ${t("sources.precheck.brief.doc_title")}`);
@@ -119,19 +109,15 @@ export function buildPrecheckReadinessBrief(
 
   // 1. Target & Scope
   lines.push(`## 1. ${t("sources.precheck.brief.section_target")}`);
-  const sourceLabel = input.sourceName && input.sourceId
-    ? `${input.sourceName} (${input.sourceId})`
-    : input.sourceId || input.sourceName || t("sources.precheck.brief.draft_source");
+  const sourceLabel = `${input.sourceName} (${input.sourceId})`;
   lines.push(`- ${t("sources.precheck.brief.field_source")}: ${sourceLabel}`);
-  lines.push(`- ${t("sources.precheck.brief.field_engine")}: ${input.engine}`);
+  lines.push(`- ${t("sources.precheck.brief.field_engine")}: ${engine}`);
   lines.push(`- ${t("sources.precheck.brief.field_scope")}: ${formatEndpointScope(input.endpointAccess, t)}`);
-  if (input.result.credential) {
-    const credText = t(`sources.precheck.credential.${input.result.credential}`);
-    const accessNote = input.result.credential === "access"
-      ? ` (${t("sources.precheck.note.access_credential")})`
-      : "";
-    lines.push(`- ${t("sources.precheck.brief.field_credential")}: ${credText}${accessNote}`);
-  }
+  const credText = t(`sources.precheck.credential.${credential}`);
+  const accessNote = credential === "access"
+    ? ` (${t("sources.precheck.note.access_credential")})`
+    : "";
+  lines.push(`- ${t("sources.precheck.brief.field_credential")}: ${credText}${accessNote}`);
   lines.push("");
 
   // 2. Observed Server Facts

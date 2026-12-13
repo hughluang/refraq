@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { createElement, type ComponentProps, type ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 import { MantineProvider } from "@mantine/core";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -46,16 +46,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function renderPrecheck(props: Partial<ComponentProps<typeof SourceCapturePrecheck>> = {}) {
+function renderPrecheck() {
   return render(
     createElement(SourceCapturePrecheck, {
       sourceId: "src_1",
       sourceName: "Ledger",
-      engine: "postgresql",
       endpointAccess: { host: "db.example", port: 5432, database: "app" },
       disabled: false,
-      validate: () => true,
-      ...props,
     }),
     { wrapper: ({ children }: { children: ReactNode }) => createElement(MantineProvider, null, children) },
   );
@@ -64,11 +61,11 @@ function renderPrecheck(props: Partial<ComponentProps<typeof SourceCapturePreche
 it("renders inline report and copies readiness brief", async () => {
   state.checkCapture.mockResolvedValue({
     ok: true,
+    advisory: true,
     credential: "access",
-    engine: "postgresql",
+    engine: "mssql",
     stages: [
       { key: "connectivity", status: "pass", items: [] },
-      { key: "privileges", status: "pass", items: [] },
       {
         key: "changelog",
         status: "fail",
@@ -87,17 +84,24 @@ it("renders inline report and copies readiness brief", async () => {
           },
         ],
       },
+      { key: "privileges", status: "pass", items: [] },
       { key: "tables", status: "blocked", blocked_by: "agent_running", items: [] },
     ],
   });
 
-  renderPrecheck({ engine: "mssql" });
+  renderPrecheck();
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.check"] }));
 
   await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("src_1", {}));
-  expect(await screen.findByText(/3\. Server and change log/)).toBeTruthy();
+  expect(await screen.findByText(/2\. Server and change log/)).toBeTruthy();
+  expect(screen.getByText("2 passed")).toBeTruthy();
+  expect(screen.getByText(en["mirrorSetup.precheck.summary.fail"].replace("{{count}}", "1"))).toBeTruthy();
+  expect(screen.getByText("1 blocked")).toBeTruthy();
+  expect(screen.getByText(en["sources.precheck.note.access_credential"])).toBeTruthy();
+  expect(screen.queryByText(en["sources.precheck.action.start_sql_agent"])).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /2\. Server and change log/ }));
+  expect(await screen.findByText(en["sources.precheck.action.start_sql_agent"])).toBeTruthy();
   expect(screen.getByText(en["sources.precheck.remediation.title"])).toBeTruthy();
-  expect(screen.getByText(en["sources.precheck.action.start_sql_agent"])).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.remediation.showSnippet"] }));
   expect(screen.getByText("Shell · Windows")).toBeTruthy();
@@ -113,7 +117,35 @@ it("renders inline report and copies readiness brief", async () => {
   fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.brief.copy"] }));
   await waitFor(() => expect(state.copyText).toHaveBeenCalledTimes(1));
   expect(state.copyText.mock.calls[0]?.[0]).toContain("src_1");
+  expect(state.copyText.mock.calls[0]?.[0]).toContain("mssql");
   expect(state.copyText.mock.calls[0]?.[0]).toContain("net start SQLAgent$APSALL");
+});
+
+it("distinguishes a request failure from a completed timeout report on retry", async () => {
+  state.checkCapture.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
+    ok: false,
+    code: "SOURCE_CAPTURE_CHECK_TIMEOUT",
+    advisory: true,
+    credential: "stored",
+    engine: "postgresql",
+    stages: [
+      { key: "connectivity", status: "fail", items: [{ key: "endpoint_connection", result: "fail", action: "connect_timed_out" }] },
+      { key: "changelog", status: "blocked", items: [] },
+      { key: "privileges", status: "blocked", items: [] },
+      { key: "tables", status: "blocked", items: [] },
+    ],
+  });
+  renderPrecheck();
+  const check = screen.getByRole("button", { name: en["sources.precheck.check"] });
+  fireEvent.click(check);
+  expect(await screen.findByText(en["sources.precheck.unavailable"])).toBeTruthy();
+  expect(screen.queryByLabelText(en["sources.precheck.title"])).toBeNull();
+  fireEvent.click(check);
+  expect(await screen.findByText(en["sources.precheck.timeout"])).toBeTruthy();
+  expect(screen.queryByText(en["sources.precheck.unavailable"])).toBeNull();
+  expect(screen.getByText("3 blocked")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: en["form.dialog.close"] }));
+  expect(screen.queryByLabelText(en["sources.precheck.title"])).toBeNull();
 });
 
 it("supports table cause grouping and pagination", async () => {
@@ -128,12 +160,13 @@ it("supports table cause grouping and pagination", async () => {
   ];
   state.checkCapture.mockResolvedValue({
     ok: true,
+    advisory: true,
     credential: "stored",
     engine: "postgresql",
     stages: [
       { key: "connectivity", status: "pass", items: [] },
-      { key: "privileges", status: "pass", items: [] },
       { key: "changelog", status: "pass", items: [] },
+      { key: "privileges", status: "pass", items: [] },
       { key: "tables", status: "fail", items: [], tables: { total: items.length, truncated: false, limit: 200, items } },
     ],
   });
@@ -143,7 +176,9 @@ it("supports table cause grouping and pagination", async () => {
 
   const region = await screen.findByLabelText(en["sources.precheck.title"]);
   expect(region).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Show table details (13)" }));
+  expect(screen.getByRole("button", { name: en["sources.precheck.brief.copy"] })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /4\. Table capture/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Show table details (13)" }));
   expect(screen.getByText("public.table_01")).toBeTruthy();
   expect(screen.queryByText("public.quiet")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Page 2" }));

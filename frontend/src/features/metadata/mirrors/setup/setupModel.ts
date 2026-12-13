@@ -1,4 +1,4 @@
-import { SETUP_STEPS, type SetupStep } from "./setupLinks";
+import type { SetupStep } from "./setupLinks";
 
 export type SetupCommand = {
   argv: string[];
@@ -13,7 +13,7 @@ export type SetupGuide = {
   connector_version: string;
   compose_service: string;
   site_inputs: { token: string; kind: SetupInputKind }[];
-  steps: string[];
+  steps: SetupStep[];
   bounds: {
     poll_interval_seconds_max: number;
     sources_max: number;
@@ -382,11 +382,8 @@ export function stepInputStats(guide: SetupGuide, site: Record<string, string>, 
   return { filled, total };
 }
 
-export function resolveActiveStep(rawStep: string, steps: readonly string[]): SetupStep {
-  if (rawStep && steps.includes(rawStep) && (SETUP_STEPS as readonly string[]).includes(rawStep)) {
-    return rawStep as SetupStep;
-  }
-  return "source";
+export function resolveActiveStep(rawStep: string, steps: readonly SetupStep[]): SetupStep {
+  return steps.find(step => step === rawStep) ?? "source";
 }
 
 export function transportPreview(selection: SetupSelection): string {

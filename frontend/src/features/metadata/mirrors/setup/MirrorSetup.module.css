@@ -14,7 +14,7 @@
 
 .controlPlane {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: var(--mantine-spacing-xs);
 }
@@ -28,32 +28,52 @@
 }
 
 .controlLink {
-  display: inline-flex;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 2px var(--mantine-spacing-xs);
-  border-radius: var(--mantine-radius-sm);
-  border: 1px dashed var(--mantine-color-default-border);
+  gap: 4px;
   font-size: var(--mantine-font-size-xs);
   color: var(--mantine-color-dimmed);
-  font-family: var(--mantine-font-family-monospace);
+}
+
+.controlLine {
+  height: 14px;
+  border-left: 1px solid var(--mantine-color-default-border);
 }
 
 .dataPlane {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: stretch;
   gap: var(--mantine-spacing-xs);
 }
 
 .pipeArrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--mantine-color-dimmed);
-  font-size: var(--mantine-font-size-md);
-  padding: 0 2px;
-  user-select: none;
+  position: relative;
+  align-self: center;
+  width: 20px;
+  height: 16px;
+}
+
+.pipeArrow::before {
+  position: absolute;
+  top: 7px;
+  left: 0;
+  width: 20px;
+  border-top: 1px solid var(--mantine-color-default-border);
+  content: "";
+}
+
+.pipeArrow::after {
+  position: absolute;
+  top: 4px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-top: 1px solid var(--mantine-color-dimmed);
+  border-right: 1px solid var(--mantine-color-dimmed);
+  content: "";
+  transform: rotate(45deg);
 }
 
 .topologyNode {
@@ -61,29 +81,12 @@
   border-radius: var(--mantine-radius-md);
   padding: var(--mantine-spacing-sm);
   background: var(--mantine-color-default);
-  text-align: left;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 6px;
   width: 100%;
   min-width: 0;
-  transition: border-color 120ms ease, background-color 120ms ease;
-}
-
-.topologyNode:hover {
-  border-color: var(--mantine-primary-color-filled);
-}
-
-.topologyNode:focus-visible {
-  outline: 2px solid var(--mantine-primary-color-filled);
-  outline-offset: 2px;
-}
-
-.topologyNode[data-active="true"] {
-  border-color: var(--mantine-primary-color-filled);
-  background: var(--mantine-primary-color-light);
 }
 
 .nodeValue {
@@ -108,6 +111,13 @@
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: var(--mantine-spacing-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stepper li {
+  min-width: 0;
 }
 
 .stepButton {
@@ -120,6 +130,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  width: 100%;
   min-width: 0;
   transition: border-color 120ms ease, background-color 120ms ease;
 }
@@ -133,7 +144,7 @@
   outline-offset: 2px;
 }
 
-.stepButton[data-active="true"] {
+.stepButton[aria-current="step"] {
   border-color: var(--mantine-primary-color-filled);
   background: var(--mantine-primary-color-light);
 }
@@ -199,7 +210,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .topologyNode,
   .stepButton {
     transition: none;
   }
@@ -207,6 +217,7 @@
 
 @media (max-width: 62em) {
   .controlPlane {
+    order: 1;
     grid-template-columns: minmax(0, 1fr);
   }
 

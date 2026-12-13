@@ -204,9 +204,10 @@ export function MirrorSetup() {
   }
 
   const activeIndex = guide ? Math.max(0, guide.steps.indexOf(activeStep)) : 0;
-  const prevStep = guide && activeIndex > 0 ? (guide.steps[activeIndex - 1] as SetupStep) : null;
-  const nextStep = guide && activeIndex < guide.steps.length - 1 ? (guide.steps[activeIndex + 1] as SetupStep) : null;
+  const prevStep = guide?.steps[activeIndex - 1];
+  const nextStep = guide?.steps[activeIndex + 1];
   const activeEngine = guide ? guide.engines.find(item => item.code === selection?.engine) : undefined;
+  const sourceWritable = Boolean(canWriteSources?.can && source?.canWrite);
   const observerInputs = guide ? gatewayObserverInputs(guide) : [];
   const observerOpen = observerInputs.some(item => (values[item.token] ?? "").trim() !== "");
 
@@ -312,77 +313,40 @@ export function MirrorSetup() {
                 </Text>
               </Group>
 
-              <div className={classes.controlPlane}>
+              <div
+                className={classes.controlPlane}
+                role="group"
+                aria-label={t("mirrorSetup.topology.controlPlaneLabel")}
+              >
                 <div className={classes.controlPlaneSlot}>
-                  <button
-                    type="button"
-                    className={classes.topologyNode}
-                    data-active={activeStep === "gateway" ? "true" : undefined}
-                    aria-current={activeStep === "gateway" ? "step" : undefined}
-                    onClick={() => selectStep("gateway")}
-                  >
-                    <Group justify="space-between" gap="xs" wrap="nowrap">
-                      <Text size="xs" c="dimmed" fw={500}>
-                        {t("mirrorSetup.topology.node.gateway.step")}
-                      </Text>
-                      <Badge size="xs" variant="light">
-                        {t("mirrorSetup.step.gateway.owner")}
-                      </Badge>
-                    </Group>
+                  <div className={classes.topologyNode}>
                     <Text size="sm" fw={600}>
                       {t("mirrorSetup.topology.node.gateway.title")}
                     </Text>
                     <span className={classes.nodeValue} data-filled={site.GATEWAY_ORIGIN ? "true" : undefined}>
                       {gatewayNodeValue}
                     </span>
-                  </button>
-                  <span className={classes.controlLink}>↕ {t("mirrorSetup.topology.mtls")}</span>
+                  </div>
+                  <span className={classes.controlLink}>
+                    <span className={classes.controlLine} aria-hidden="true" />
+                    {t("mirrorSetup.topology.mtls")}
+                  </span>
                 </div>
               </div>
 
-              <div className={classes.dataPlane}>
-                <button
-                  type="button"
-                  className={classes.topologyNode}
-                  data-active={activeStep === "source" ? "true" : undefined}
-                  aria-current={activeStep === "source" ? "step" : undefined}
-                  onClick={() => selectStep("source")}
-                >
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={500}>
-                      {t("mirrorSetup.topology.node.source.step")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("mirrorSetup.step.source.owner")}
-                    </Badge>
-                  </Group>
+              <div className={classes.dataPlane} role="group" aria-label={t("mirrorSetup.topology.dataPlaneLabel")}>
+                <div className={classes.topologyNode}>
                   <Text size="sm" fw={600}>
                     {t("mirrorSetup.topology.node.source.title")}
                   </Text>
                   <span className={classes.nodeValue} data-filled={source ? "true" : undefined}>
                     {endpointValue}
                   </span>
-                </button>
+                </div>
 
-                <span className={classes.pipeArrow} aria-hidden="true">
-                  →
-                </span>
+                <span className={classes.pipeArrow} aria-hidden="true" />
 
-                <button
-                  type="button"
-                  className={classes.topologyNode}
-                  data-active={activeStep === "transport" ? "true" : undefined}
-                  aria-current={activeStep === "transport" ? "step" : undefined}
-                  onClick={() => selectStep("transport")}
-                >
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={500}>
-                      {t("mirrorSetup.topology.node.transport.step")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("mirrorSetup.step.transport.owner")}
-                    </Badge>
-                  </Group>
+                <div className={classes.topologyNode}>
                   <Text size="sm" fw={600}>
                     {t("mirrorSetup.topology.node.transport.title")}
                   </Text>
@@ -392,27 +356,11 @@ export function MirrorSetup() {
                   >
                     {transportNodeValue}
                   </span>
-                </button>
+                </div>
 
-                <span className={classes.pipeArrow} aria-hidden="true">
-                  →
-                </span>
+                <span className={classes.pipeArrow} aria-hidden="true" />
 
-                <button
-                  type="button"
-                  className={classes.topologyNode}
-                  data-active={activeStep === "config" || activeStep === "runtime" ? "true" : undefined}
-                  aria-current={activeStep === "config" || activeStep === "runtime" ? "step" : undefined}
-                  onClick={() => selectStep(activeStep === "runtime" ? "runtime" : "config")}
-                >
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={500}>
-                      {t("mirrorSetup.topology.node.runtime.step")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("mirrorSetup.step.config.owner")}
-                    </Badge>
-                  </Group>
+                <div className={classes.topologyNode}>
                   <Text size="sm" fw={600}>
                     {t("mirrorSetup.topology.node.runtime.title")}
                   </Text>
@@ -422,99 +370,57 @@ export function MirrorSetup() {
                   >
                     {runtimeNodeValue}
                   </span>
-                </button>
+                </div>
 
-                <span className={classes.pipeArrow} aria-hidden="true">
-                  →
-                </span>
+                <span className={classes.pipeArrow} aria-hidden="true" />
 
-                <button
-                  type="button"
-                  className={classes.topologyNode}
-                  data-active={activeStep === "target" ? "true" : undefined}
-                  aria-current={activeStep === "target" ? "step" : undefined}
-                  onClick={() => selectStep("target")}
-                >
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={500}>
-                      {t("mirrorSetup.topology.node.target.step")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("mirrorSetup.step.target.owner")}
-                    </Badge>
-                  </Group>
+                <div className={classes.topologyNode}>
                   <Text size="sm" fw={600}>
                     {t("mirrorSetup.topology.node.target.title")}
                   </Text>
                   <span className={classes.nodeValue}>{targetNodeValue}</span>
-                </button>
-
-                <span className={classes.pipeArrow} aria-hidden="true">
-                  →
-                </span>
-
-                <button
-                  type="button"
-                  className={classes.topologyNode}
-                  data-active={activeStep === "verify" ? "true" : undefined}
-                  aria-current={activeStep === "verify" ? "step" : undefined}
-                  onClick={() => selectStep("verify")}
-                >
-                  <Group justify="space-between" gap="xs" wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={500}>
-                      {t("mirrorSetup.topology.node.verify.step")}
-                    </Text>
-                    <Badge size="xs" variant="light">
-                      {t("mirrorSetup.step.verify.owner")}
-                    </Badge>
-                  </Group>
-                  <Text size="sm" fw={600}>
-                    {t("mirrorSetup.topology.node.verify.title")}
-                  </Text>
-                  <span className={classes.nodeValue} data-filled={sourceId ? "true" : undefined}>
-                    {sourceId || t("mirrorSetup.noSource")}
-                  </span>
-                </button>
+                </div>
               </div>
             </Stack>
           </div>
 
-          <div className={classes.stepper} role="tablist" aria-label={t("mirrorSetup.title")}>
-            {guide.steps.map((id, index) => {
-              const stepId = id as SetupStep;
-              const stats = stepInputStats(guide, site, stepId);
-              const isActive = activeStep === stepId;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  className={classes.stepButton}
-                  data-active={isActive ? "true" : undefined}
-                  onClick={() => selectStep(stepId)}
-                >
-                  <Group justify="space-between" gap={4} wrap="nowrap">
-                    <Text size="xs" c="dimmed" fw={600}>
-                      {index + 1}
-                    </Text>
-                    {stats.total > 0 && (
-                      <Badge
-                        size="xs"
-                        variant="light"
-                        color={stats.filled === stats.total ? "green" : "gray"}
-                      >
-                        {`${stats.filled}/${stats.total}`}
-                      </Badge>
-                    )}
-                  </Group>
-                  <Text size="xs" fw={600} truncate>
-                    {t(`mirrorSetup.step.${id}.short`)}
-                  </Text>
-                </button>
-              );
-            })}
-          </div>
+          <nav aria-label={t("mirrorSetup.steps.label")}>
+            <ol className={classes.stepper}>
+              {guide.steps.map((id, index) => {
+                const stats = stepInputStats(guide, site, id);
+                const title = t(`mirrorSetup.step.${id}.short`);
+                return (
+                  <li key={id}>
+                    <button
+                      type="button"
+                      aria-current={activeStep === id ? "step" : undefined}
+                      aria-label={t("mirrorSetup.steps.itemLabel", { index: index + 1, total: guide.steps.length, title })}
+                      className={classes.stepButton}
+                      onClick={() => selectStep(id)}
+                    >
+                      <Group justify="space-between" gap={4} wrap="nowrap">
+                        <Text size="xs" c="dimmed" fw={600}>
+                          {index + 1}
+                        </Text>
+                        {stats.total > 0 && (
+                          <Badge
+                            size="xs"
+                            variant="light"
+                            color={stats.filled === stats.total ? "green" : "gray"}
+                          >
+                            {`${stats.filled}/${stats.total}`}
+                          </Badge>
+                        )}
+                      </Group>
+                      <Text size="xs" fw={600} truncate>
+                        {title}
+                      </Text>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </nav>
 
           <section id={`setup-${activeStep}`} className={classes.workbench}>
             <Stack gap="lg">
@@ -550,13 +456,13 @@ export function MirrorSetup() {
                       )}
                       {sourceId && source?.engine && (
                         <SetupSourcePrecheck
+                          key={`${sourceId}:${sourceWritable}`}
                           sourceId={sourceId}
                           sourceName={source.name}
-                          engine={source.engine}
                           access={source.access}
                           credentialSet={source.captureCredentialSet}
                           credentialUpdatedAt={source.captureCredentialUpdatedAt}
-                          writable={Boolean(canWriteSources?.can && source.canWrite)}
+                          writable={sourceWritable}
                           onSaved={() => setSourceAttempt(value => value + 1)}
                         />
                       )}
@@ -671,41 +577,22 @@ export function MirrorSetup() {
                   )}
 
                   {activeStep === "verify" && (
-                    <Stack gap="sm">
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Stack gap={4}>
-                          <Text size="sm">{t("mirrorSetup.verify.step1")}</Text>
-                          {sourceId && (
-                            <ConsoleLink href={`/console/sources/${encodeURIComponent(sourceId)}`}>
-                              {t("mirrorSetup.openSource")}
-                            </ConsoleLink>
-                          )}
-                        </Stack>
-                      </div>
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Stack gap={4}>
-                          <Text size="sm">{t("mirrorSetup.verify.step2")}</Text>
-                          {sourceId && (
+                    <div className={classes.checkRow}>
+                      <CheckIcon size={16} />
+                      <Stack gap="xs">
+                        <Text size="sm">{t("mirrorSetup.step.verify.body")}</Text>
+                        {sourceId && (
+                          <Group gap="md">
                             <ConsoleLink href={`/console/catalog?source=${encodeURIComponent(sourceId)}`}>
                               {t("mirrorSetup.openCatalog")}
                             </ConsoleLink>
-                          )}
-                        </Stack>
-                      </div>
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Stack gap={4}>
-                          <Text size="sm">{t("mirrorSetup.verify.step3")}</Text>
-                          {sourceId && (
                             <ConsoleLink href={operationsHref("inventory", { source_id: sourceId })}>
                               {t("mirrorSetup.openInventory")}
                             </ConsoleLink>
-                          )}
-                        </Stack>
-                      </div>
-                    </Stack>
+                          </Group>
+                        )}
+                      </Stack>
+                    </div>
                   )}
                 </Stack>
 

@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { createElement, forwardRef, type ComponentProps, type ReactNode } from "react";
 import { MantineProvider } from "@mantine/core";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import en from "@/locales/en-US/common.json";
 import { MirrorSetup } from "./MirrorSetup";
@@ -120,7 +120,7 @@ function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
   return render(createElement(MirrorSetup), { wrapper: ({ children }: { children: ReactNode }) => createElement(MantineProvider, null, children) });
 }
 
-it("renders Source overview, navigates topology/stepper, updates live previews, and copies instruction from drawer", async () => {
+it("renders the component map, navigates setup steps, updates previews, and copies the instruction", async () => {
   renderSetup();
 
   // 1. Source overview renders endpoint & table without leaking username
@@ -128,6 +128,10 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   expect(screen.getAllByText(/public\.orders/).length).toBeGreaterThan(0);
   expect(document.body.textContent).not.toContain("secretuser");
   expect(screen.queryByRole("button", { name: "Find Source" })).toBeNull();
+  expect(state.checkCapture).not.toHaveBeenCalled();
+  expect(screen.getByText("Source DB")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Source DB" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Step 3 of 7: Target DB", current: "step" })).toBeTruthy();
 
   // 2. Deep-linking ?step=target opens #setup-target with bootstrap command & REFRAQ_MIRROR_TARGET
   const target = document.getElementById("setup-target");
@@ -136,9 +140,10 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   expect(target?.textContent).toContain("REFRAQ_MIRROR_TARGET");
   expect(document.getElementById("setup-source")).toBeNull();
 
-  // 3. Navigating to gateway step via stepper/topology updates URL and validates gateway origin
-  const gatewayTab = screen.getByRole("tab", { name: /Gateway/i });
-  fireEvent.click(gatewayTab);
+  // 3. Navigating to gateway step via the ordered step navigation updates URL and validates gateway origin
+  const gatewayStep = screen.getByRole("button", { name: /Gateway/i });
+  fireEvent.click(gatewayStep);
+  expect(screen.getByRole("button", { current: "step" })).toBe(gatewayStep);
   expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=gateway");
   const gatewaySection = document.getElementById("setup-gateway");
   expect(gatewaySection).toBeTruthy();
@@ -154,8 +159,7 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   expect(screen.queryByText("Use an https origin with a host and no user, path, query, or fragment.")).toBeNull();
 
   // 4. Navigating to config step shows live derived directory tree updating
-  const runtimeNode = screen.getByRole("button", { name: /Capture Runtime/i });
-  fireEvent.click(runtimeNode);
+  fireEvent.click(screen.getByRole("button", { name: /Runtime config/i }));
   expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=config");
   const configSection = document.getElementById("setup-config");
   expect(configSection).toBeTruthy();
@@ -170,9 +174,14 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   expect(screen.queryByRole("button", { name: "Preview instruction" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Copy instruction" })).toBeNull();
 
-  const verifyTab = screen.getByRole("tab", { name: /Verify/i });
-  fireEvent.click(verifyTab);
+  fireEvent.click(screen.getByRole("button", { name: /Verify/i }));
   expect(state.replace).toHaveBeenCalledWith("/console/mirrors/setup?source_id=source-1&step=verify");
+  const verify = document.getElementById("setup-verify");
+  expect(verify?.textContent).not.toMatch(/set (the write-only )?capture credential/i);
+  expect(verify?.querySelector('a[href="/console/sources/source-1"]')).toBeNull();
+  expect(verify?.querySelector('a[href="/console/catalog?source=source-1"]')).toBeTruthy();
+  expect(verify?.querySelector('a[href="/console/mirrors/inventory?source_id=source-1"]')).toBeTruthy();
+  expect(verify?.textContent).toContain(en["mirrorSetup.step.verify.body"]);
 
   fireEvent.click(screen.getByRole("button", { name: "Preview instruction" }));
   await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
@@ -181,6 +190,9 @@ it("renders Source overview, navigates topology/stepper, updates live previews, 
   await waitFor(() => expect(state.copyText).toHaveBeenCalledTimes(1));
   expect(state.copyText.mock.calls[0]?.[0]).toContain("source-1");
   expect(state.copyText.mock.calls[0]?.[0]).toContain("https://gateway.internal");
+  expect(state.copyText.mock.calls[0]?.[0]).toContain("In Catalog, turn synchronization on for each table you want to mirror.");
+  expect(state.copyText.mock.calls[0]?.[0]).toContain(en["mirrorSetup.step.verify.body"]);
+  expect(state.copyText.mock.calls[0]?.[0]).not.toContain("On the Source, set the capture credential.");
 });
 
 const precheckPass = {
@@ -190,8 +202,8 @@ const precheckPass = {
   engine: "postgresql",
   stages: [
     { key: "connectivity", status: "pass", items: [{ key: "connect", result: "pass" }] },
-    { key: "privileges", status: "pass", items: [] },
     { key: "changelog", status: "pass", items: [] },
+    { key: "privileges", status: "pass", items: [] },
     { key: "tables", status: "pass", items: [] },
   ],
 };
@@ -203,11 +215,56 @@ it("runs Capture Precheck inline in the Source step without leaving the page", a
 
   const checkBtn = await screen.findByRole("button", { name: "Check capture conditions" });
   expect(screen.queryByRole("link", { name: "Open Source precheck" })).toBeNull();
+  expect(state.checkCapture).not.toHaveBeenCalled();
 
   fireEvent.click(checkBtn);
   await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("source-1", {}));
   expect(await screen.findByText(/1\. Connection and scope/)).toBeTruthy();
+  expect(screen.getByLabelText("Capture credential")).toBeTruthy();
+  expect(screen.getByLabelText("Source capture precheck")).toBeTruthy();
+  expect(screen.getByText("4 passed")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: en["sources.precheck.brief.copy"] })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("discards the report when Source write permission is lost", async () => {
+  location.search = "source_id=source-1&step=source";
+  state.checkCapture.mockResolvedValue(precheckPass);
+  const { rerender } = renderSetup({ capture_credential_set: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Check capture conditions" }));
+  expect(await screen.findByLabelText(en["sources.precheck.title"])).toBeTruthy();
+
+  state.canWrite = false;
+  rerender(createElement(MirrorSetup));
+  expect(screen.getByText(en["mirrorSetup.precheck.forbidden"])).toBeTruthy();
+  expect(screen.queryByLabelText(en["sources.precheck.title"])).toBeNull();
+
+  state.canWrite = true;
+  rerender(createElement(MirrorSetup));
+  expect(screen.queryByLabelText(en["sources.precheck.title"])).toBeNull();
+});
+
+it("allows a new check after editing a pending login and ignores the earlier response", async () => {
+  location.search = "source_id=source-1&step=source";
+  let completeFirst!: (value: typeof precheckPass) => void;
+  const first = new Promise<typeof precheckPass>(resolve => { completeFirst = resolve; });
+  state.checkCapture.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...precheckPass, credential: "request" });
+  renderSetup();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Check capture conditions" }));
+  fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
+  const check = screen.getByRole("button", { name: "Check with this login" });
+  fireEvent.click(check);
+  expect(state.checkCapture).toHaveBeenCalledTimes(1);
+  fireEvent.change(screen.getByLabelText(/Capture username/, { selector: "input" }), { target: { value: "reader" } });
+  fireEvent.change(screen.getByLabelText(/Capture password/, { selector: "input" }), { target: { value: "example" } });
+  fireEvent.click(check);
+  expect(state.checkCapture).toHaveBeenCalledTimes(2);
+  expect(await screen.findByText(en["sources.precheck.credential.request"])).toBeTruthy();
+
+  await act(async () => { completeFirst(precheckPass); });
+  expect(screen.getByText(en["sources.precheck.credential.request"])).toBeTruthy();
+  expect(screen.queryByText(en["sources.precheck.credential.stored"])).toBeNull();
 });
 
 it("tests a temporary capture login and saves or clears the Source capture credential", async () => {
@@ -251,7 +308,8 @@ it("shows a permission hint instead of precheck actions when the Source is not w
   state.canWrite = false;
   renderSetup({ can_write: false });
 
-  expect(await screen.findByText("Source write permission is required to run Capture Precheck or update the capture credential.")).toBeTruthy();
+  expect(await screen.findByText("Source write permission is required to update this credential.")).toBeTruthy();
+  expect(screen.getByText("Source write permission is required to run Capture Precheck.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Check capture conditions" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Set capture credential" })).toBeNull();
 });

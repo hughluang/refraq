@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import en from "@/locales/en-US/common.json";
-import {
-  buildPrecheckReadinessBrief,
-  hasPrecheckFailures,
-} from "@/features/metadata/sources/precheckReadinessBrief";
+import { buildPrecheckReadinessBrief } from "@/features/metadata/sources/precheckReadinessBrief";
 import type { CaptureCheckResult } from "@/features/metadata/sources/types";
 
 const copy = en as Record<string, string>;
@@ -20,17 +17,6 @@ function translate(key: string, options?: Record<string, unknown>): string {
 }
 
 describe("precheckReadinessBrief", () => {
-  it("detects failures across items and tables", () => {
-    expect(hasPrecheckFailures([
-      { key: "connectivity", status: "pass", items: [{ key: "endpoint_connection", result: "pass" }] },
-    ])).toBe(false);
-
-    expect(hasPrecheckFailures([
-      { key: "connectivity", status: "pass", items: [{ key: "endpoint_connection", result: "pass" }] },
-      { key: "changelog", status: "fail", items: [{ key: "cdc_enabled", result: "fail" }] },
-    ])).toBe(true);
-  });
-
   it("builds a secret-free readiness specification with root failures, tables, and blocked summary", () => {
     const result: CaptureCheckResult = {
       ok: true,
@@ -95,7 +81,6 @@ describe("precheckReadinessBrief", () => {
 
     const brief = buildPrecheckReadinessBrief(translate, {
       result,
-      engine: "mssql",
       sourceId: "src_1",
       sourceName: "ERP Prod",
       endpointAccess: {
@@ -109,6 +94,7 @@ describe("precheckReadinessBrief", () => {
     });
 
     expect(brief).toContain("ERP Prod (src_1)");
+    expect(brief).toContain("mssql");
     expect(brief).toContain("db.internal:1433 · database=erp · schema=dbo");
     expect(brief).not.toContain("secret-user-must-not-appear");
     expect(brief).not.toContain("secret-password-must-not-appear");

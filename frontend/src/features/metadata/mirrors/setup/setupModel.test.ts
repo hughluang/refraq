@@ -131,12 +131,21 @@ it("keeps deploy-and-connect copy aligned and only interpolates known facts", ()
   expect(chosen(chinese)).toEqual(enKeys);
   expect(enKeys).toContain("fleet.setup");
   const known = new Set(Object.keys(instructionVariables(translate, selection("postgresql", {}, null)).vars));
-  known.add("tables");
+  const localTokens: Record<string, string[]> = {
+    "mirrorSetup.steps.itemLabel": ["index", "total", "title"],
+    "mirrorSetup.precheck.summary.pass": ["count"],
+    "mirrorSetup.precheck.summary.fail": ["count"],
+    "mirrorSetup.precheck.summary.blocked": ["count"],
+  };
   for (const key of enKeys) {
     expect(english[key]).not.toMatch(/[\u4e00-\u9fff]/);
     expect(english[key]).not.toContain("\n");
     expect(tokens(english[key])).toEqual(tokens(chinese[key]));
-    for (const token of tokens(english[key])) expect(known.has(token)).toBe(true);
+    if (key in localTokens) {
+      expect(tokens(english[key])).toEqual(localTokens[key]);
+    } else {
+      for (const token of tokens(english[key])) expect(known.has(token), `${key}: ${token}`).toBe(true);
+    }
   }
 });
 

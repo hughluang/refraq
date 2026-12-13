@@ -63,10 +63,10 @@ export type CaptureCheckResult = {
   ok: boolean;
   code?: string | null;
   message?: string | null;
-  advisory?: boolean;
-  credential?: "request" | "stored" | "access";
-  engine?: string;
-  stages?: CaptureCheckStage[];
+  advisory: true;
+  credential: "request" | "stored" | "access";
+  engine: Engine;
+  stages: CaptureCheckStage[];
 };
 
 export type ConnectorSpec = {

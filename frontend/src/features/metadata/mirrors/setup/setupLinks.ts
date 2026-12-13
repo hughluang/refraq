@@ -1,6 +1,4 @@
-export const SETUP_STEPS = ["source", "transport", "target", "gateway", "config", "runtime", "verify"] as const;
-
-export type SetupStep = typeof SETUP_STEPS[number];
+export type SetupStep = "source" | "transport" | "target" | "gateway" | "config" | "runtime" | "verify";
 
 const READINESS_STEP: Record<string, SetupStep> = {
   capture_admission: "runtime",
