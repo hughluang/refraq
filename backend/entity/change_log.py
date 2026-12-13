@@ -1028,12 +1028,30 @@ def _ensure_commit_order(conn: Connection) -> None:
 
     Existing committed rows are numbered in ``(xact, seq)`` order. The counter
     update is part of the writing transaction, so a rollback returns the numbers.
+    Legacy entries and counters are reconciled only when either structure is
+    first installed; an ordinary bootstrap keeps the live counter untouched.
     """
     entry = _entry_table()
     counter = _commit_counter_table()
     pending = _commit_pending_table()
     note = qualified_table(CHANGE_LOG_SCHEMA, _NOTE_COMMIT_FUNCTION)
     assign = qualified_table(CHANGE_LOG_SCHEMA, _ASSIGN_COMMIT_FUNCTION)
+    commit_seq_exists = bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS ("
+                "SELECT 1 FROM pg_attribute "
+                "WHERE attrelid = to_regclass(:entry) "
+                "AND attname = 'commit_seq' AND NOT attisdropped)"
+            ),
+            {"entry": entry},
+        ).scalar_one()
+    )
+    counter_exists = bool(
+        conn.execute(
+            text("SELECT to_regclass(:counter) IS NOT NULL"), {"counter": counter}
+        ).scalar_one()
+    )
     conn.exec_driver_sql(
         f"ALTER TABLE {entry} ADD COLUMN IF NOT EXISTS commit_seq bigint"
     )
@@ -1076,31 +1094,33 @@ def _ensure_commit_order(conn: Connection) -> None:
         f"FOR EACH ROW "
         f"EXECUTE FUNCTION {assign}()"
     )
-    conn.exec_driver_sql(f"LOCK TABLE {entry} IN SHARE ROW EXCLUSIVE MODE")
-    conn.exec_driver_sql(
-        f"WITH floors AS ("
-        f"SELECT entity_id, COALESCE(MAX(commit_seq), 0) AS floor "
-        f"FROM {entry} GROUP BY entity_id"
-        f"), numbered AS ("
-        f"SELECT e.entity_id, e.seq, "
-        f"f.floor + row_number() OVER ("
-        f"PARTITION BY e.entity_id ORDER BY e.xact, e.seq"
-        f") AS commit_seq "
-        f"FROM {entry} AS e "
-        f"JOIN floors AS f ON f.entity_id = e.entity_id "
-        f"WHERE e.commit_seq IS NULL"
-        f") "
-        f"UPDATE {entry} AS e SET commit_seq = numbered.commit_seq "
-        f"FROM numbered "
-        f"WHERE e.entity_id = numbered.entity_id AND e.seq = numbered.seq"
-    )
-    conn.exec_driver_sql(
-        f"INSERT INTO {counter} (entity_id, last_seq) "
-        f"SELECT entity_id, MAX(commit_seq) FROM {entry} "
-        f"WHERE commit_seq IS NOT NULL GROUP BY entity_id "
-        f"ON CONFLICT (entity_id) DO UPDATE "
-        f"SET last_seq = GREATEST({counter}.last_seq, EXCLUDED.last_seq)"
-    )
+    if not commit_seq_exists or not counter_exists:
+        conn.exec_driver_sql(f"LOCK TABLE {entry} IN SHARE ROW EXCLUSIVE MODE")
+        if not commit_seq_exists:
+            conn.exec_driver_sql(
+                f"WITH floors AS ("
+                f"SELECT entity_id, COALESCE(MAX(commit_seq), 0) AS floor "
+                f"FROM {entry} GROUP BY entity_id"
+                f"), numbered AS ("
+                f"SELECT e.entity_id, e.seq, "
+                f"f.floor + row_number() OVER ("
+                f"PARTITION BY e.entity_id ORDER BY e.xact, e.seq"
+                f") AS commit_seq "
+                f"FROM {entry} AS e "
+                f"JOIN floors AS f ON f.entity_id = e.entity_id "
+                f"WHERE e.commit_seq IS NULL"
+                f") "
+                f"UPDATE {entry} AS e SET commit_seq = numbered.commit_seq "
+                f"FROM numbered "
+                f"WHERE e.entity_id = numbered.entity_id AND e.seq = numbered.seq"
+            )
+        conn.exec_driver_sql(
+            f"INSERT INTO {counter} (entity_id, last_seq) "
+            f"SELECT entity_id, MAX(commit_seq) FROM {entry} "
+            f"WHERE commit_seq IS NOT NULL GROUP BY entity_id "
+            f"ON CONFLICT (entity_id) DO UPDATE "
+            f"SET last_seq = GREATEST({counter}.last_seq, EXCLUDED.last_seq)"
+        )
     mark = _purge_mark_table()
     conn.exec_driver_sql(
         f"UPDATE {mark} AS m SET commit_seq = COALESCE(("

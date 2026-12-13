@@ -15,7 +15,7 @@ import time
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import DataError, ProgrammingError
 
@@ -92,7 +92,9 @@ def _sign(secret: bytes, payload: dict[str, object]) -> str:
     return base64.b64encode(body).decode("ascii") + "." + digest
 
 
-def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls() -> None:
+def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     if not _postgres_available():
         pytest.skip("Postgres not available (start: docker compose up -d)")
 
@@ -156,9 +158,51 @@ def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls() -> None:
 
         second = run_bootstrap(admin_url, owner_url, reader_url, signer_url)
         assert second.moved == 2
+
+        statements: list[str] = []
+        original_create_engine = run_bootstrap.__globals__["create_engine"]
+
+        def create_observed_engine(url: str, **kwargs: object):  # type: ignore[no-untyped-def]
+            engine = original_create_engine(url, **kwargs)
+            if url == admin_url:
+                def record_statement(
+                    _conn: object,
+                    _cursor: object,
+                    statement: str,
+                    _params: object,
+                    _context: object,
+                    _many: bool,
+                ) -> None:
+                    statements.append(statement)
+
+                event.listen(
+                    engine,
+                    "before_cursor_execute",
+                    record_statement,
+                )
+            return engine
+
+        monkeypatch.setitem(
+            run_bootstrap.__globals__, "create_engine", create_observed_engine
+        )
         third = run_bootstrap(admin_url, owner_url, reader_url, signer_url)
         assert third.moved == 0
         assert third.secured_tables >= 1
+        assert not any(
+            "LOCK TABLE \"entity_change_log\".\"entry\"" in statement
+            for statement in statements
+        )
+        backfills = [
+            statement
+            for statement in statements
+            if statement.lstrip().startswith("WITH floors AS")
+            or (
+                statement.lstrip().startswith(
+                    "INSERT INTO \"entity_change_log\".\"commit_counter\""
+                )
+            )
+        ]
+        assert not backfills, backfills
         admin = create_engine(admin_url)
         try:
             with admin.connect() as conn:

@@ -164,7 +164,7 @@ def get_entity_reader_engine() -> Engine:
         _reader_database_url(),
         pool_size=cap.reader_fast_pool_size,
         max_overflow=0,
-        statement_timeout=False,
+        role_managed_timeouts=True,
     )
 
 
@@ -176,7 +176,7 @@ def get_entity_reader_slow_engine() -> Engine:
         _reader_database_url(),
         pool_size=max(1, cap.reader_slow_pool_size),
         max_overflow=0,
-        statement_timeout=False,
+        role_managed_timeouts=True,
         pool_timeout=0.05,
     )
 
@@ -196,7 +196,7 @@ def _engine(
     *,
     pool_size: int | None = None,
     max_overflow: int | None = None,
-    statement_timeout: bool = True,
+    role_managed_timeouts: bool = False,
     pool_timeout: float | None = None,
 ) -> Engine:
     cap = get_runtime_capacity()
@@ -210,22 +210,30 @@ def _engine(
         ),
         pool_recycle=cap.entity_pool_recycle_sec or -1,
         pool_pre_ping=True,
-        connect_args=_connect_args(url, statement_timeout=statement_timeout),
+        connect_args=_connect_args(
+            url,
+            role_managed_timeouts=role_managed_timeouts,
+        ),
     )
 
 
 def _connect_args(
-    database_url: str, *, statement_timeout: bool = True
+    database_url: str,
+    *,
+    role_managed_timeouts: bool = False,
 ) -> dict[str, str | int]:
     if not database_url.startswith("postgresql"):
         return {}
-    options = [
-        "-c TimeZone=UTC",
-        f"-c lock_timeout={_LOCK_TIMEOUT_MS}",
-        f"-c idle_in_transaction_session_timeout={_IDLE_IN_TRANSACTION_MS}",
-    ]
+    options = ["-c TimeZone=UTC"]
+    if not role_managed_timeouts:
+        options.extend(
+            [
+                f"-c lock_timeout={_LOCK_TIMEOUT_MS}",
+                f"-c idle_in_transaction_session_timeout={_IDLE_IN_TRANSACTION_MS}",
+            ]
+        )
     cap = get_runtime_capacity()
-    if statement_timeout and cap.statement_timeout_ms is not None:
+    if not role_managed_timeouts and cap.statement_timeout_ms is not None:
         options.append(f"-c statement_timeout={int(cap.statement_timeout_ms)}")
     return {
         "options": " ".join(options),

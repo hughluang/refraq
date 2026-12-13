@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
+from sqlalchemy.engine import Connection
 
 from backend.entity.bootstrap import (
     BootstrapPlanError,
@@ -18,6 +21,7 @@ from backend.entity.bootstrap import (
     schema_statements,
     secure_existing_table_statements,
 )
+from backend.entity.change_log import _ensure_commit_order
 from backend.entity.ddl import (
     ACL_OWNER_ROLE,
     ENTITY_OWNER_ROLE,
@@ -28,6 +32,51 @@ from backend.entity.ddl import (
     READER_ROLE,
     ident,
 )
+
+
+class _ScalarResult:
+    def __init__(self, value: bool) -> None:
+        self._value = value
+
+    def scalar_one(self) -> bool:
+        return self._value
+
+
+class _CommitOrderConnection:
+    def __init__(self, *, commit_seq_exists: bool, counter_exists: bool) -> None:
+        self._catalog_results = iter((commit_seq_exists, counter_exists))
+        self.statements: list[str] = []
+
+    def execute(self, _statement: object, _params: object) -> _ScalarResult:
+        return _ScalarResult(next(self._catalog_results))
+
+    def exec_driver_sql(self, statement: str) -> None:
+        self.statements.append(statement)
+
+
+@pytest.mark.parametrize(
+    ("commit_seq_exists", "counter_exists", "backfill", "counter_seed"),
+    [(True, True, False, False), (False, True, True, True), (True, False, False, True)],
+)
+def test_commit_order_bootstrap_reconciles_only_missing_structures(
+    commit_seq_exists: bool,
+    counter_exists: bool,
+    backfill: bool,
+    counter_seed: bool,
+) -> None:
+    connection = _CommitOrderConnection(
+        commit_seq_exists=commit_seq_exists,
+        counter_exists=counter_exists,
+    )
+    _ensure_commit_order(cast(Connection, connection))
+    assert any(statement.startswith("LOCK TABLE") for statement in connection.statements) == (
+        backfill or counter_seed
+    )
+    assert any(statement.startswith("WITH floors AS") for statement in connection.statements) == backfill
+    assert any(
+        statement.startswith('INSERT INTO "entity_change_log"."commit_counter"')
+        for statement in connection.statements
+    ) == counter_seed
 
 
 def test_role_statements_create_then_alter_and_quote_passwords() -> None:

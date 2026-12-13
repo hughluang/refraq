@@ -13,6 +13,7 @@ from backend.core.config import (
 from backend.core.runtime import reset_runtime_capacity, set_process_role
 from backend.entity.ddl import ENTITY_SCHEMAS
 from backend.entity.entity_db import (
+    _connect_args,
     get_entity_engine,
     get_entity_reader_engine,
     open_entity_reader_pool_when_persistent,
@@ -26,6 +27,9 @@ def test_entity_database_must_differ_from_metadata() -> None:
     require_distinct_entity_database(
         owner, "postgresql+psycopg://refraq:pw@localhost:5432/refraq"
     )
+    require_distinct_entity_database(
+        owner, "postgresql+psycopg://refraq:pw@metadata-postgres:5432/refraq_entity"
+    )
     with pytest.raises(ValueError, match="ENTITY_DATABASE_URL"):
         require_distinct_entity_database(
             owner, "postgresql+psycopg://refraq:pw@localhost:5432/refraq_entity"
@@ -34,7 +38,7 @@ def test_entity_database_must_differ_from_metadata() -> None:
 
 def test_reader_url_is_required_and_names_the_owner_database() -> None:
     owner = "postgresql+psycopg://refraq_entity_owner:pw@127.0.0.1:5432/refraq_entity"
-    reader = "postgresql+psycopg://refraq_reader:pw@localhost:5432/refraq_entity"
+    reader = "postgresql+psycopg://refraq_reader:pw@pgbouncer:5432/refraq_entity"
     assert require_entity_reader_database_url(reader, owner_url=owner) == reader
     with pytest.raises(ValueError, match="ENTITY_READER_DATABASE_URL"):
         require_entity_reader_database_url(None, owner_url=owner)
@@ -43,6 +47,26 @@ def test_reader_url_is_required_and_names_the_owner_database() -> None:
             "postgresql+psycopg://refraq_reader:pw@127.0.0.1:5432/other",
             owner_url=owner,
         )
+
+
+def test_reader_connect_args_leave_timeouts_to_role_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REFRAQ_PROCESS_ROLE", "api")
+    monkeypatch.setenv("REFRAQ_DB_STATEMENT_TIMEOUT_MS", "90000")
+    reset_runtime_capacity()
+    try:
+        connect_args = _connect_args(
+            "postgresql+psycopg://refraq_reader:pw@pgbouncer:5432/refraq_entity",
+            role_managed_timeouts=True,
+        )
+        options = str(connect_args.get("options") or "")
+        assert "TimeZone=UTC" in options
+        assert "lock_timeout" not in options
+        assert "idle_in_transaction_session_timeout" not in options
+        assert "statement_timeout" not in options
+    finally:
+        reset_runtime_capacity()
 
 
 class _Role:

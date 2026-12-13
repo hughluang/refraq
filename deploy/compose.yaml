@@ -73,7 +73,7 @@ services:
   # Transaction-mode pool for refraq_reader only. Owner, signer, and worker
   # stay on postgres because they use session-level advisory locks.
   pgbouncer:
-    image: edoburu/pgbouncer:1.23.1-p0
+    image: edoburu/pgbouncer:v1.23.1-p3
     environment:
       DATABASE_URL: postgresql://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@postgres:5432/refraq_entity
       POOL_MODE: transaction
@@ -128,6 +128,8 @@ services:
       MIMALLOC_PURGE_DELAY: "0"
     volumes:
       - refraq_datasets:/var/lib/refraq/datasets
+    tmpfs:
+      - /tmp/refraq-prometheus
     depends_on:
       postgres:
         condition: service_healthy

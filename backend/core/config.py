@@ -262,9 +262,7 @@ def require_entity_reader_database_url(
             "persistent API requires ENTITY_READER_DATABASE_URL "
             "to open the entity reader pool"
         )
-    if owner_url is not None and database_target(cleaned) != database_target(
-        owner_url
-    ):
+    if owner_url is not None and _database_name(cleaned) != _database_name(owner_url):
         raise ValueError(
             "ENTITY_READER_DATABASE_URL must name the same database as "
             "ENTITY_DATABASE_URL"
@@ -280,7 +278,7 @@ def require_entity_signer_database_url(url: str | None, *, reader_url: str) -> s
             "Entity MCP requires ENTITY_SIGNER_DATABASE_URL "
             "to open the entity signer pool"
         )
-    if database_target(cleaned) != database_target(reader_url):
+    if _database_name(cleaned) != _database_name(reader_url):
         raise ValueError(
             "ENTITY_SIGNER_DATABASE_URL must name the same database as "
             "ENTITY_READER_DATABASE_URL"
@@ -305,6 +303,11 @@ def database_target(url: str) -> tuple[str, int, str]:
     if host in _LOOPBACK_HOSTS:
         host = "localhost"
     return host, int(parsed.port or 5432), parsed.database or ""
+
+
+def _database_name(url: str) -> str:
+    """Return the database name independently of its connection endpoint."""
+    return make_url(url).database or ""
 
 
 @lru_cache

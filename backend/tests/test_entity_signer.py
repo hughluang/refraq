@@ -28,8 +28,8 @@ from backend.entity.entity_db import (
 
 SIGNER_ROLE = "refraq_signer"
 _OWNER = "postgresql+psycopg://refraq_entity_owner:pw@127.0.0.1:5432/refraq_entity"
-_READER = "postgresql+psycopg://refraq_reader:pw@127.0.0.1:5432/refraq_entity"
-_SIGNER = "postgresql+psycopg://refraq_signer:pw@127.0.0.1:5432/refraq_entity"
+_READER = "postgresql+psycopg://refraq_reader:pw@pgbouncer:5432/refraq_entity"
+_SIGNER = "postgresql+psycopg://refraq_signer:pw@postgres:5432/refraq_entity"
 _METADATA = "postgresql+psycopg://refraq:pw@127.0.0.1:5432/refraq"
 _OTHER = "postgresql+psycopg://refraq_signer:pw@127.0.0.1:5432/other_entity"
 
