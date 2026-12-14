@@ -234,10 +234,10 @@ def test_http_and_mcp_read_live_page_limits(
     _seed_material()
     secret, _ = _pat(client)
     seen = []
-    monkeypatch.setattr(sql, "entity_read_connection", lambda ctx: nullcontext(None))
+    monkeypatch.setattr(sql, "entity_read_connection", lambda ctx, *, lane="fast": nullcontext(None))
     def offset(conn, target, **kwargs):
         seen.append(kwargs["limit"])
-        return [], 0
+        return [], None
     def keyset_page(conn, target, **kwargs):
         seen.append(kwargs["limit"])
         return [], None
@@ -259,8 +259,11 @@ def test_http_and_mcp_read_live_page_limits(
     for value in (201, 1000, None, 1):
         http, mcp = request(value)
         assert http.status_code == 200, http.text
-        assert http.json()["limit"] == mcp["limit"] == (50 if value is None else value)
-    assert seen == [201, 201, 1000, 1000, 50, 50, 1, 1]
+        assert http.json() == mcp
+        assert mcp["limit"] == (50 if value is None else value)
+    # Offset reads probe one extra row here. Keyset reads probe inside query_keyset.
+    extra = 0 if keyset else 1
+    assert seen == [limit + extra for limit in (201, 1000, 50, 1) for _ in range(2)]
     http, mcp = request(1001)
     assert http.status_code == 422
     assert http.json()["detail"] == mcp["error"]["message"] == "limit must be <= 1000"
@@ -281,7 +284,7 @@ def test_query_offset_has_no_maximum() -> None:
     from backend.entity.data.paging import resolve_offset_query
     from backend.entity.errors import EntityRequestInvalid
 
-    assert resolve_offset_query({"offset": 10001, "limit": 50}, maximum=200) == (50, 10001, True)
+    assert resolve_offset_query({"offset": 10001, "limit": 50}, maximum=200) == (50, 10001, "none")
     with pytest.raises(EntityRequestInvalid, match="offset must be an integer >= 0"):
         resolve_offset_query({"offset": -1}, maximum=200)
 

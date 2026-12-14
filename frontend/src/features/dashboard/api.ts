@@ -1,4 +1,3 @@
-import { entityDataPath } from "@/features/entities/definitions/dataPath";
 import { ApiError, apiClient } from "@/lib/api";
 
 import type {
@@ -51,26 +50,6 @@ export function fetchUserFacets(signal?: AbortSignal) {
 export function fetchJobFacets(kind: string | undefined, signal?: AbortSignal) {
   const query = kind ? `?kind=${encodeURIComponent(kind)}` : "";
   return apiClient<JobFacets>(`/jobs/facets${query}`, { signal });
-}
-
-export function queryEntityPeek(
-  tableName: string,
-  body: {
-    limit: number;
-    include_total: boolean;
-    fields?: string[];
-    filters?: Record<string, unknown>;
-    sort?: { field: string; direction: "asc" | "desc" };
-  },
-) {
-  return apiClient<{
-    items: Record<string, unknown>[];
-    total: number | null;
-  }>(entityDataPath(tableName, "query"), {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
 }
 
 export async function fetchGovernanceFeed(

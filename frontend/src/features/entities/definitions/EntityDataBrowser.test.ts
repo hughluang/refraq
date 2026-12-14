@@ -134,6 +134,7 @@ describe("EntityDataBrowser", () => {
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [{ row_id: 1, sku: "ABC" }],
       total: 1,
+      has_more: false,
       limit: 50,
       offset: 0,
     });
@@ -166,7 +167,7 @@ describe("EntityDataBrowser", () => {
         { row_id: 2, owner: "user_hidden", __withheld: ["owner"], masked: "hash" },
         { row_id: 3, owner: null, masked: "REDACTED" },
       ],
-      clear_user_fields: ["owner"], total: 3, limit: 50, offset: 0,
+      clear_user_fields: ["owner"], total: 3, has_more: false, limit: 50, offset: 0,
     });
     renderBrowser();
     expect(await screen.findByText("Lee (ec002)")).toBeTruthy();
@@ -187,7 +188,7 @@ describe("EntityDataBrowser", () => {
     });
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [{ row_id: 1, owner: "usr_A" }, { row_id: 2, owner: "usr_missing" }],
-      clear_user_fields: ["owner"], total: 2, limit: 50, offset: 0,
+      clear_user_fields: ["owner"], total: 2, has_more: false, limit: 50, offset: 0,
     });
     const fetchLabels = vi.fn()
       .mockResolvedValueOnce(Response.json({}, { status: 503 }))
@@ -225,6 +226,7 @@ describe("EntityDataBrowser", () => {
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [{ row_id: 1, seen_at: seenAt }],
       total: 1,
+      has_more: false,
       limit: 50,
       offset: 0,
     });
@@ -234,6 +236,7 @@ describe("EntityDataBrowser", () => {
     expect(queryDataRows).toHaveBeenCalledWith("material", {
       limit: 50,
       offset: 0,
+      total_mode: "exact",
       resolve_references: true,
     });
   });
@@ -248,6 +251,7 @@ describe("EntityDataBrowser", () => {
     expect(queryDataRows).toHaveBeenCalledWith("material", {
       limit: 50,
       offset: 0,
+      total_mode: "exact",
       resolve_references: true,
     });
     expect(screen.getByText("common.showing")).toBeTruthy();
@@ -275,6 +279,7 @@ describe("EntityDataBrowser", () => {
       limit: 50,
       offset: 0,
       narrow: { type: "role", id: "role_operator" },
+      total_mode: "exact",
       resolve_references: true,
     });
     expect(listAccountGroups).not.toHaveBeenCalled();
@@ -333,6 +338,7 @@ describe("EntityDataBrowser", () => {
       limit: 50,
       offset: 0,
       narrow: { type: "group", id: "grp_east" },
+      total_mode: "exact",
       resolve_references: true,
     });
   });
@@ -420,6 +426,7 @@ describe("EntityDataBrowser", () => {
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [],
       total: 0,
+      has_more: false,
       limit: 50,
       offset: 0,
     });
@@ -436,6 +443,7 @@ describe("EntityDataBrowser", () => {
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [],
       total: 0,
+      has_more: false,
       limit: 50,
       offset: 0,
     });
@@ -453,25 +461,51 @@ describe("EntityDataBrowser", () => {
     expect(await screen.findByText("entities.data.empty")).toBeTruthy();
   });
 
-  it("requests the next page when more than 50 rows exist", async () => {
-    vi.mocked(queryDataRows).mockResolvedValue({
-      items: [{ row_id: 1, sku: "ABC" }],
-      total: 80,
-      limit: 50,
-      offset: 0,
+  it("distinguishes no filter matches from an empty entity", async () => {
+    const url = new URL(window.location.href);
+    writeDataQuery(url.searchParams, {
+      ...EMPTY_DATA_QUERY, lookup: { field: "sku", value: "MISSING" },
     });
+    window.history.replaceState(null, "", url);
+    vi.mocked(queryDataRows).mockResolvedValueOnce({
+      items: [], total: 0, has_more: false, limit: 50, offset: 0,
+    });
+    renderBrowser();
+
+    expect(await screen.findByText("entities.data.noMatches")).toBeTruthy();
+    const table = within(screen.getByRole("table"));
+    fireEvent.click(table.getByRole("button", { name: "common.filters.clear" }));
+    expect(await screen.findByText("ABC")).toBeTruthy();
+  });
+
+  it("offers a retry if the exact count is missing from a successful response", async () => {
+    const api = await vi.importActual<typeof import("./accessApi")>("./accessApi");
+    vi.mocked(queryDataRows).mockImplementationOnce(api.queryDataRows);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({
+      items: [{ row_id: 1, sku: "ABC" }], total: null, has_more: false, limit: 50, offset: 0,
+    })));
+    renderBrowser();
+
+    const notice = await screen.findByRole("alert");
+    fireEvent.click(within(notice).getByRole("button", { name: "common.retry" }));
+    expect(await screen.findByText("ABC")).toBeTruthy();
+  });
+
+  it("shows rows and opens the next page when counts are opt-in", async () => {
+    vi.mocked(queryDataRows).mockImplementation(async (_table, body) => ({
+      items: [{ row_id: 1 + (body.offset ?? 0), sku: body.offset === 50 ? "DEF" : "ABC" }],
+      total: body.total_mode === "exact" ? 80 : null,
+      has_more: body.offset === 0,
+      limit: 50,
+      offset: body.offset ?? 0,
+    }));
     renderBrowser();
     await screen.findByText("ABC");
 
     fireEvent.click(screen.getByRole("button", { name: "2" }));
 
-    await waitFor(() => {
-      expect(queryDataRows).toHaveBeenCalledWith("material", {
-        limit: 50,
-        offset: 50,
-        resolve_references: true,
-      });
-    });
+    expect(await screen.findByText("DEF")).toBeTruthy();
+    expect(screen.queryByText("ABC")).toBeNull();
     expect(loadDataSchema).toHaveBeenCalledTimes(1);
   });
 
@@ -523,6 +557,7 @@ describe("EntityDataBrowser", () => {
     vi.mocked(queryDataRows).mockImplementation(async (_table, body) => ({
       items: [{ row_id: 1, sku: "narrow" in body ? "NARROW" : "FULL" }],
       total: 1,
+      has_more: false,
       limit: 50,
       offset: 0,
     }));
@@ -544,7 +579,7 @@ describe("EntityDataBrowser", () => {
     url.searchParams.set("dataPage", "2");
     window.history.replaceState(null, "", url);
     vi.mocked(queryDataRows).mockResolvedValue({
-      items: [{ row_id: 51, sku: "ABC" }], total: 71, limit: 50, offset: 50,
+      items: [{ row_id: 51, sku: "ABC" }], total: 71, has_more: false, limit: 50, offset: 50,
     });
     renderBrowser();
     expect(await screen.findByText("ABC")).toBeTruthy();
@@ -553,6 +588,7 @@ describe("EntityDataBrowser", () => {
       sort: { field: "sku", direction: "desc" },
       limit: 50,
       offset: 50,
+      total_mode: "exact",
       resolve_references: true,
     });
   });
@@ -571,6 +607,7 @@ describe("EntityDataBrowser", () => {
       limit: 50,
       offset: 0,
       narrow: { type: "user" },
+      total_mode: "exact",
       resolve_references: true,
     });
     expect(window.location.search).toContain("tab=data");

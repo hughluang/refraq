@@ -213,10 +213,12 @@ export type DataQueryBody = DataSchemaBody & {
   fields?: string[];
   limit?: number;
   offset?: number;
-  include_total?: boolean;
+  total_mode: "none" | "exact";
   resolve_references?: boolean;
   include_clear_user_fields?: boolean;
 };
+
+export type CountedDataQuery = DataQueryBody & { total_mode: "exact" };
 
 export function loadDataSchema(tableName: string, body: DataSchemaBody) {
   return apiClient<DataSchema>(entityDataPath(tableName, "schema"), {
@@ -226,20 +228,35 @@ export function loadDataSchema(tableName: string, body: DataSchemaBody) {
   });
 }
 
-export function queryDataRows(tableName: string, body: DataQueryBody) {
-  return apiClient<{
-    items: Record<string, unknown>[];
-    total: number | null;
-    limit: number;
-    offset: number;
-    references?: DataReferenceMap;
-    clear_user_fields?: string[];
-  }>(entityDataPath(tableName, "query"), {
+type DataPage = {
+  items: Record<string, unknown>[];
+  total: number | null;
+  has_more: boolean;
+  limit: number;
+  offset: number;
+  references?: DataReferenceMap;
+  clear_user_fields?: string[];
+};
+
+export function queryDataRows(
+  tableName: string,
+  body: CountedDataQuery,
+): Promise<DataPage & { total: number }>;
+export function queryDataRows(tableName: string, body: DataQueryBody): Promise<DataPage>;
+export async function queryDataRows(tableName: string, body: DataQueryBody) {
+  const page = await apiClient<DataPage>(entityDataPath(tableName, "query"), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: stringifyEntityDataJson(body),
     parseJson: parseEntityDataJson,
   });
+  if (
+    body.total_mode === "exact" &&
+    (page.total == null || !Number.isSafeInteger(page.total) || page.total < 0)
+  ) {
+    throw new Error("Entity query did not return a valid exact total");
+  }
+  return page;
 }
 
 export type DataRowLocator =

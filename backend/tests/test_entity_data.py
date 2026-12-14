@@ -169,6 +169,28 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls):
         reset_settings_cache()
 
 
+def test_keyset_continues_without_projecting_row_id(data_client) -> None:
+    client, stem, _, _ = data_client
+    base = f"/data/v1/entities/{stem}"
+    created = client.post(
+        f"{base}/create-many",
+        json={"items": [{"values": {"sku": sku}} for sku in ("A", "B")]},
+    )
+    assert created.status_code == 201, created.text
+    first_id = created.json()["rows"][0]["row_id"]
+    for after, sku, expected_next in [(None, "A", first_id), (first_id, "B", None)]:
+        response = client.post(
+            f"{base}/query",
+            json={"fields": ["sku"], "limit": 1, "after_row_id": after},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "items": [{"sku": sku}],
+            "limit": 1,
+            "next_after_row_id": expected_next,
+        }
+
+
 def test_large_pages_follow_live_parameter_and_internal_read_limit(data_client) -> None:
     from backend.admin.system_parameters import reset_parameter, set_parameter
     from backend.admin.user_store import get_user_store
@@ -316,10 +338,22 @@ def test_create_get_update_delete_query_and_upsert(data_client) -> None:
 
     no_total = client.post(
         f"/data/v1/entities/{stem}/query",
-        json={"include_total": False, "limit": 10},
+        json={"include_total": True, "limit": 1},
     )
     assert no_total.status_code == 200
     assert no_total.json()["total"] is None
+    assert no_total.json()["has_more"] is True
+    assert len(no_total.json()["items"]) == 1
+
+    estimated = client.post(
+        f"/data/v1/entities/{stem}/query",
+        json={"total_mode": "estimated", "limit": 1},
+    )
+    assert estimated.status_code == 200, estimated.text
+    assert estimated.json()["items"] == no_total.json()["items"]
+    assert estimated.json()["total"] is None
+    assert estimated.json()["has_more"] is True
+    assert isinstance(estimated.json()["estimated_total"], int)
 
     keyset = client.post(
         f"/data/v1/entities/{stem}/query",

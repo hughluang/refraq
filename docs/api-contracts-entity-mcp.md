@@ -195,13 +195,25 @@ Result: `{ "row": <Entity Data API get object> }`.
 
 ### 6.2 `query_rows`
 
-Arguments: `table_name`, and the Entity Data API query fields `filters`, `fields`, `sort`, `limit`, `offset`, `include_total`, `after_row_id`. A null optional field is omitted, so an omitted `after_row_id` stays offset mode. JSON `null` for `after_row_id` is the first keyset page. `after_row_id` together with `offset`, `include_total`, or `sort` is `REQUEST_INVALID`. `sort` is `{"field": "<attribute|row_id>", "direction": "asc"|"desc"}` and no other keys. `field` is `row_id` or a visible scalar attribute. `filters` is one leaf or one group. A leaf is `{"field": "<attribute|row_id>", "op": "<op>", "value": <value>}`. `is_null` and `is_not_null` omit `value`. `between` takes `[low, high]`. `in`, `not_in`, `has_any_keys`, and `has_all_keys` take a non-empty array. Groups are `{"all": [<node>, ...]}`, `{"any": [<node>, ...]}`, and `{"not": <node>}`. An object keyed by column name is not a filter. `op` is one of the operators `describe_entity` advertises for that attribute. `fields`, when sent, is a non-empty array of attribute names and may include `row_id`. It must not include `__withheld`. Omitted `fields` returns `row_id` and every visible attribute. Omitted `include_total` counts an offset page. `include_total` false skips that count and returns `total` null. A filter tree, operator, operand, or unknown, hidden, or unsortable field that fails in the Entity Data service is `ENTITY_ROW_INVALID` or `REQUEST_INVALID` from that service, and the query still writes an Entity Access Log row.
+Supply `table_name` and any of the Entity Data API query fields `filters`, `fields`, `sort`, `limit`, `offset`, `total_mode` and `after_row_id`. Optional nulls are omitted except for `after_row_id`. Omitting that key selects offset mode. Sending JSON null starts a keyset walk. Keyset mode rejects `offset`, `sort` and any `total_mode` other than `none` with `REQUEST_INVALID`. The legacy boolean `include_total` is ignored in both modes.
+
+An offset query accepts a single `sort` object with exactly two keys, `field` and `direction`. The direction is `asc` or `desc`. The field is `row_id` or a visible scalar attribute.
+
+`filters` is one leaf or one group. A leaf is `{"field": "<attribute|row_id>", "op": "<op>", "value": <value>}`. `is_null` and `is_not_null` omit `value`. `between` takes `[low, high]`. `in`, `not_in`, `has_any_keys`, and `has_all_keys` take a non-empty array. Groups are `{"all": [<node>, ...]}`, `{"any": [<node>, ...]}`, and `{"not": <node>}`. An object keyed by column name is not a filter. `op` is one of the operators `describe_entity` advertises for that attribute. `fields`, when sent, is a non-empty array of attribute names and may include `row_id`. It must not include `__withheld`. Omitted `fields` returns `row_id` and every visible attribute. A filter tree, operator, operand, or unknown, hidden, or unsortable field that fails in the Entity Data service is `ENTITY_ROW_INVALID` or `REQUEST_INVALID` from that service, and the query still writes an Entity Access Log row.
 
 `limit` defaults to 50 and must be an integer from 1 through the effective `entity_page_limit_max`, shared with HTTP Entity Data offset/keyset queries and access preview. The parameter belongs to owner/group `entity`, has seed 200, and is configurable from 50 through 10000; requests of 1–49 remain valid. Pagination validation reads the effective maximum once per call. Changes apply to subsequent calls without restart or another Entity bootstrap, not to in-flight calls. Excess returns the tool-error envelope with code `REQUEST_INVALID` (AppError status 422) and message `limit must be <= {effective_max}`; the corresponding HTTP Entity Data failure uses that text as `detail`. Tool descriptions describe a configurable maximum rather than caching its current value.
 
 `offset` must be an integer >= 0 and has no maximum. An invalid `limit` or `offset` is `REQUEST_INVALID`. These tools do not clamp either value. Management/discovery list limits are unchanged; `run_sql` uses the unrelated `entity_query_max_rows` (§9). Larger pages increase database work, memory use, and response size; the configurable range is not a capacity guarantee.
 
-The result is the Entity Data envelope unchanged: offset mode `{ "items", "total", "limit", "offset" }`, or keyset mode `{ "items", "limit", "next_after_row_id" }` (`docs/api-contracts-entity-data.md` §7). Page data is read once without artificial batching; keyset reads `limit + 1` for its probe. An offset `include_total` count remains a separate query.
+The result follows `docs/api-contracts-entity-data.md` §7. Offset pages contain `items`, `total`, `has_more`, `limit` and `offset`. Use `has_more` to decide whether to fetch another page.
+
+| `total_mode` | Count behavior |
+| --- | --- |
+| `none` (default) | `total` is null. One extra row determines `has_more`. |
+| `estimated` | The same probe applies. `total` stays null and `estimated_total` holds the planner estimate when available. |
+| `exact` | A separate count supplies the filtered `total`. |
+
+Keyset pages contain `items`, `limit` and `next_after_row_id`. Repeat the query with that continuation until it is null. The service reads one extra row and derives the continuation from the last returned row even when `fields` omits `row_id`.
 
 ## 7. SQL Gate And Name Binding
 

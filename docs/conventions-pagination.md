@@ -19,7 +19,7 @@ Related boundaries:
 
 ## 2. Offset Page
 
-Every HTTP collection list that pages uses this envelope, except Catalog Search (**Top-K Read**, §4.1) and the entity change-log list (**Change Log Sequence Page**, §4.3). The envelope is always complete; omitting `limit` / `offset` applies the endpoint defaults and still returns all four fields.
+HTTP collection lists use this envelope by default. Catalog Search (§4.1), Entity Data keyset queries (§4.2) and the entity change-log list (§4.3) have separate envelopes. Omitting `limit` and `offset` applies the endpoint defaults and still returns all four fields.
 
 ```json
 {
@@ -47,6 +47,8 @@ Query parameters:
 The convention owns param names, envelope keys, the ordering guarantee, and the requirement that every Offset Page endpoint declare a max `limit`. Default and max `limit` stay per endpoint and are documented in that endpoint's API contract.
 
 `total` is a real count of the filtered set (`COUNT(*)` on the same predicates, or `len` of the filtered in-memory set). Do not compute `total` by loading every row. Do not rename it `total_count`.
+
+Entity Data offset queries and their MCP counterpart `query_rows` have one exception to mandatory counting. They add `has_more` and return a numeric `total` only for `total_mode: exact`. Otherwise `total` is null. See `docs/api-contracts-entity-data.md` §7 for the optional estimate and count modes.
 
 Pagination bounds the **response**. It does not bound the table. A clock-appended stream (Jobs) still grows; retention is a separate mechanism.
 
@@ -103,7 +105,7 @@ Catalog Sample and Controlled Query are row peeks, not collection lists. They ke
 
 ## 7. Console
 
-Paged Management Console tables use one footer: `ListPager` (`frontend/src/components/display/ListPager.tsx`), composed by `ListTable` (`docs/ui-console-layout.md`). Count text always renders; page numbers render only when there is more than one page. `ListTable` disables paging while the first page is loading or existing rows are refreshing. Filter controls stay in the content toolbar. Do not hand-roll prev/next buttons for an Offset Page. Catalog Columns uses the same Console module through an in-memory Offset Page adapter over the object payload; it is not an HTTP Offset Page. The entity change-log list is a **Change Log Sequence Page** (§4.3). It has no total and does not jump to a page number, so it does not use `ListTable` or `ListPager`. Older is shown when `next_cursor` is present, including when `items` is empty. The empty-history sentence is only the first page of an exhausted range. A continuation page that is empty, and a later page that is exhausted and empty, do not use that sentence. A rejected cursor shows the problem message and does not request another page by itself.
+Paged Management Console tables use one footer: `ListPager` (`frontend/src/components/display/ListPager.tsx`), composed by `ListTable` (`docs/ui-console-layout.md`). The Entity data browser requests `total_mode: exact` for this footer. Count text always renders; page numbers render only when there is more than one page. `ListTable` disables paging while the first page is loading or existing rows are refreshing. Filter controls stay in the content toolbar. Do not hand-roll prev/next buttons for an Offset Page. Catalog Columns uses the same Console module through an in-memory Offset Page adapter over the object payload; it is not an HTTP Offset Page. The entity change-log list is a **Change Log Sequence Page** (§4.3). It has no total and does not jump to a page number, so it does not use `ListTable` or `ListPager`. Older is shown when `next_cursor` is present, including when `items` is empty. The empty-history sentence is only the first page of an exhausted range. A continuation page that is empty, and a later page that is exhausted and empty, do not use that sentence. A rejected cursor shows the problem message and does not request another page by itself.
 
 Pickers that need a closed option set (role Select, Source Select) fetch one page at that list's documented max `limit`. They are not a second envelope.
 
@@ -111,7 +113,7 @@ Pickers that need a closed option set (role Select, Source Select) fetch one pag
 
 1. A collection list that pages with `{ "items": [...] }` only.
 2. Returning `total` / `limit` / `offset` only “when pagination params are used”.
-3. A third envelope (`has_more` on a collection list, `total_count`, cursor without §4 admission, Top-K Read without §4.1 admission, Entity Data Keyset Page without §4.2 admission, Change Log Sequence Page without §4.3 admission).
+3. A third envelope (`has_more` on a collection list outside the Entity Data exception in §2, `total_count`, cursor without §4 admission, Top-K Read without §4.1 admission, Entity Data Keyset Page without §4.2 admission, Change Log Sequence Page without §4.3 admission).
 4. Newest-first Offset Pages ordered by `created_at` without an `id` (or equivalent) tiebreaker.
 5. Computing Offset Page `total` by materializing every filtered row.
 6. A default `limit` with no documented max cap.

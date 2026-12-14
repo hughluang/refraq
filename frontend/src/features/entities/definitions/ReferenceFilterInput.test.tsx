@@ -78,7 +78,7 @@ describe("reference filter lookup", () => {
   it("shows a rejected lookup and clears it when a later lookup succeeds", async () => {
     vi.mocked(queryDataRows)
       .mockRejectedValueOnce(new Error("down"))
-      .mockResolvedValueOnce({ items: [], total: null, limit: 20, offset: 0 });
+      .mockResolvedValueOnce({ items: [], total: null, has_more: false, limit: 20, offset: 0 });
     mount();
     fireEvent.focus(screen.getByRole("textbox", { name: "Locator" }));
     expect(await screen.findByText(FAILED)).toBeTruthy();
@@ -96,12 +96,15 @@ describe("reference filter lookup", () => {
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [],
       total: null,
+      has_more: false,
       limit: 20,
       offset: 0,
     });
     mount();
     fireEvent.focus(screen.getByRole("textbox", { name: "Locator" }));
-    await waitFor(() => expect(queryDataRows).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryDataRows).toHaveBeenCalledWith(
+      "locators", expect.objectContaining({ total_mode: "none" }),
+    ));
     expect(screen.queryByText(FAILED)).toBeNull();
   });
 });

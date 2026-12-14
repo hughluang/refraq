@@ -21,7 +21,7 @@ import { Callout } from "@/components/feedback/Callout";
 import { ProblemDetails } from "@/components/feedback/ProblemDetails";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { listAccountGroups } from "@/features/account/api";
-import { loadDataSchema, queryDataRows, type DataQueryBody } from "./accessApi";
+import { loadDataSchema, queryDataRows, type CountedDataQuery } from "./accessApi";
 import {
   classifyAccessProblem,
   dataAccessExpired,
@@ -280,7 +280,11 @@ function pageRequest(
   }
   const compiled = compileDataQuery(query, schema);
   if (!compiled.ok) return { error: compiled.error } as const;
-  const body: DataQueryBody = { limit: size, offset: pageToOffset(page, size) };
+  const body: CountedDataQuery = {
+    limit: size,
+    offset: pageToOffset(page, size),
+    total_mode: "exact",
+  };
   if (compiled.filters) body.filters = compiled.filters;
   if (sort) body.sort = sort;
   if (fields !== null) {
@@ -395,20 +399,14 @@ function ScopedData({
     })
       .then((page) => {
         if (!current) return;
-        if (page.total == null) {
-          setFailure(true);
-          setBusy(false);
-          return;
-        }
-        const pageTotal = page.total;
-        const lastPage = Math.max(1, pageCountOf(pageTotal, options.size));
+        const lastPage = Math.max(1, pageCountOf(page.total, options.size));
         if (options.page > lastPage) {
           changeDataPage(lastPage);
           return;
         }
         setResult({
           items: page.items,
-          total: pageTotal,
+          total: page.total,
           references: page.references,
           clearUserFields: page.clear_user_fields,
           request: requestKey,

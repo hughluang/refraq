@@ -441,6 +441,36 @@ def test_query_rows_live_parameter_on_reader_connection(rows_world) -> None:
     assert _call(query, secret, table_name=stem, limit=201)["error"]["message"] == "limit must be <= 200"
 
 
+def test_query_rows_counts_and_continuation_with_only_business_fields(rows_world) -> None:
+    def query(**paging):
+        return _call(
+            rows_world["query_rows"], rows_world["masked_secret"],
+            table_name=rows_world["stem"], fields=["sku"], limit=1,
+            filters={"field": "sku", "op": "contains", "value": "-"},
+            **paging,
+        )
+
+    for mode in ("none", "estimated", "exact"):
+        page = query(total_mode=mode)
+        assert page["items"] == [{"sku": "E-HIGH"}]
+        assert page["has_more"] is True
+        assert page["total"] == (2 if mode == "exact" else None)
+        if mode == "estimated":
+            assert isinstance(page["estimated_total"], int)
+        else:
+            assert "estimated_total" not in page
+
+    first = query(after_row_id=None)
+    assert first == {
+        "items": [{"sku": "E-HIGH"}],
+        "limit": 1,
+        "next_after_row_id": rows_world["row_ids"]["E-HIGH"],
+    }
+    assert query(after_row_id=first["next_after_row_id"]) == {
+        "items": [{"sku": "E-LOW"}], "limit": 1, "next_after_row_id": None,
+    }
+
+
 def test_two_users_see_different_rows_columns_masks_and_withheld_cells(
     rows_world: dict[str, Any],
 ) -> None:

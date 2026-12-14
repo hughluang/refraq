@@ -81,7 +81,7 @@ export function ReferenceFilterInput({
         fields,
         filters,
         limit: 20,
-        include_total: false,
+        total_mode: "none",
         ...narrow,
       })
         .then((res) => {

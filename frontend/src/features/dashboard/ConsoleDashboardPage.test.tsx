@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GRID_MAX_ROWS } from "@/features/dashboard/grid/gridMath";
+import { BizEntityDataWindow } from "./widgets/BizEntityDataWindow";
 import { clearRecents, rememberRecent } from "@/lib/recents";
 import {
   resetSessionStoreForTests,
@@ -159,6 +160,18 @@ function shell(node: ReactNode) {
   );
 }
 
+function entityWindow(config: Record<string, unknown>, title = "Orders preview") {
+  return (
+    <BizEntityDataWindow
+      item={{
+        ...LAYOUT.items[0], id: title, kind: "biz_entity_data",
+        config: { entity_id: "ent_1", limit: 1, ...config },
+      }}
+      chrome={{ title, editMode: false, dragging: false, configurable: false, dragHandleProps: {} }}
+    />
+  );
+}
+
 async function renderHome() {
   const { useModuleIdentityStore } = await import("@/features/console/module-identity");
   useModuleIdentityStore.setState({
@@ -202,9 +215,67 @@ describe("console dashboard home", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     clearRecents(USER.id);
     resetSessionStoreForTests();
     cleanup();
+  });
+
+  it.each([
+    ["stat", "exact", "80", false],
+    ["stat_and_table", "exact", "80", false],
+    [undefined, "exact", "80", false],
+    ["table", "none", "SKU-1", false],
+    ["table", "none", "Nothing on the home canvas", true],
+  ])("uses %s mode with %s counting to show %s", async (mode, count, expected, empty) => {
+    const items = empty ? "[]" : '[{"sku":"SKU-1","meta":{"id":9223372036854775807}}]';
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (url === "/api/entities/ent_1") {
+        return Response.json({ entity: { table_name: "orders", name: "Orders" } });
+      }
+      const { total_mode } = JSON.parse(String(init.body));
+      const total = total_mode === "exact" ? 80 : null;
+      return new Response(
+        `{"items":${items},"total":${total},"has_more":${!empty},"limit":1,"offset":0}`,
+      );
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(shell(entityWindow({ mode })));
+    expect(await screen.findByText(expected)).toBeTruthy();
+    expect(fetch.mock.calls[1][0]).toBe("/api/data/v1/entities/orders/query");
+    expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toEqual({ limit: 1, total_mode: count });
+    if (mode !== "stat" && !empty) {
+      expect(within(screen.getByRole("table")).getByText('{"id":9223372036854775807}')).toBeTruthy();
+    } else {
+      expect(screen.queryByRole("table")).toBeNull();
+    }
+  });
+
+  it("keeps separate previews for different columns and sort orders on one entity", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      if (url === "/api/entities/ent_1") {
+        return Response.json({ entity: { table_name: "orders", name: "Orders" } });
+      }
+      const { fields, sort } = JSON.parse(String(init.body));
+      const value = fields[0] === "sku" ? "SKU-1" : sort.direction === "asc" ? 12 : 90;
+      return Response.json({
+        items: [{ [fields[0]]: value }], total: null, has_more: true, limit: 1, offset: 0,
+      });
+    }));
+    const config = {
+      mode: "table", columns: ["price"], order_by: [{ field: "price", direction: "asc" }],
+    };
+    render(shell(
+      <>
+        {entityWindow(config, "Lowest price")}
+        {entityWindow({ ...config, columns: ["sku"] }, "Cheapest SKU")}
+        {entityWindow({ ...config, order_by: [{ field: "price", direction: "desc" }] }, "Highest price")}
+      </>,
+    ));
+    for (const [name, value] of [["Lowest price", "12"], ["Cheapest SKU", "SKU-1"], ["Highest price", "90"]]) {
+      const preview = within(screen.getByRole("region", { name }));
+      expect(await preview.findByRole("cell", { name: value })).toBeTruthy();
+    }
   });
 
   it("keeps a failed window isolated and shows recent records without module cards", async () => {

@@ -1,5 +1,7 @@
 "use client";
 
+import { stringify } from "lossless-json";
+
 import classes from "./observation.module.css";
 
 export type DataPeekColumn = {
@@ -18,10 +20,9 @@ function colTierClass(index: number): string {
   return "";
 }
 
-function formatCell(val: unknown): string {
-  if (val === null || val === undefined) return "—";
-  if (typeof val === "object") return JSON.stringify(val);
-  return String(val);
+function formatCell(val: unknown) {
+  if (val == null) return "—";
+  return typeof val === "object" ? stringify(val) : String(val);
 }
 
 export function DataPeek({ columns, rows }: DataPeekProps) {

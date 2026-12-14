@@ -965,40 +965,38 @@ def query_keyset(
     after_row_id: int | None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     fetch = limit + 1
+    # The continuation needs the last returned row's id even for a narrower projection.
+    include_row_id = ROW_ID_COLUMN in fields
+    read_fields = fields if include_row_id else [*fields, ROW_ID_COLUMN]
     if _page_through_profile(compiled, row_dependent):
         items = _profile_page_rows(
             conn,
             target,
-            fields=fields,
+            fields=read_fields,
             compiled=compiled,
             limit=fetch,
             offset=0,
             after=after_row_id,
         )
     else:
+        # With row_id ordering, only a non-leakproof filter takes this path.
         where_sql, params = _where(compiled)
-        params = dict(params)
         if after_row_id is not None:
-            key = "_after"
-            params[key] = after_row_id
-            clause = f"{ident('row_id')} > :{key}"
-            where_sql = (
-                f"{where_sql} AND {clause}"
-                if where_sql
-                else f" WHERE {clause}"
-            )
-        select_cols = ", ".join(ident(name) for name in fields)
+            where_sql += f" AND {ident(ROW_ID_COLUMN)} > :_after"
+            params["_after"] = after_row_id
+        select_cols = ", ".join(ident(name) for name in read_fields)
         sql = (
             f"SELECT {select_cols} FROM {_read_from(target)}{where_sql} "
-            f"ORDER BY {ident('row_id')} ASC LIMIT :_limit"
+            f"ORDER BY {ident(ROW_ID_COLUMN)} ASC LIMIT :_limit"
         )
         params["_limit"] = fetch
         rows = conn.execute(text(sql), params).all()
-        items = [decode_row(fields, tuple(row), target) for row in rows]
+        items = [decode_row(read_fields, tuple(row), target) for row in rows]
     page = items[:limit]
-    next_after: int | None = None
-    if len(items) > limit:
-        next_after = int(page[-1]["row_id"])
+    next_after = page[-1][ROW_ID_COLUMN] if len(items) > limit else None
+    if not include_row_id:
+        for item in page:
+            del item[ROW_ID_COLUMN]
     return page, next_after
 
 

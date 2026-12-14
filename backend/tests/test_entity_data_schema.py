@@ -180,8 +180,10 @@ def test_query_resolves_page_limit_once(client: TestClient, monkeypatch, body) -
     set_parameter("entity_page_limit_max", 1000, actor_user_id=None)
     resolver = Mock(wraps=resolve_int)
     monkeypatch.setattr(service, "resolve_int", resolver)
-    monkeypatch.setattr(service.data_sql, "entity_read_connection", lambda ctx: nullcontext(None))
-    offset = Mock(return_value=([], 0))
+    monkeypatch.setattr(
+        service.data_sql, "entity_read_connection", lambda ctx, *, lane="fast": nullcontext(None)
+    )
+    offset = Mock(return_value=([], None))
     keyset = Mock(return_value=([], None))
     monkeypatch.setattr(service.data_sql, "query_offset", offset)
     monkeypatch.setattr(service.data_sql, "query_keyset", keyset)
@@ -191,8 +193,11 @@ def test_query_resolves_page_limit_once(client: TestClient, monkeypatch, body) -
     assert response.status_code == 200, response.text
     assert response.json()["limit"] == 1000
     resolver.assert_called_once_with("entity_page_limit_max")
-    query = keyset if "after_row_id" in body else offset
-    assert query.call_args.kwargs["limit"] == 1000
+    if "after_row_id" in body:
+        assert keyset.call_args.kwargs["limit"] == 1000
+    else:
+        assert offset.call_args.kwargs["limit"] == 1001
+        assert response.json()["has_more"] is False
 
 
 def test_schema_resolves_page_limit_once(client: TestClient, monkeypatch) -> None:

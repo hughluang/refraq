@@ -4,7 +4,7 @@ import { useTranslate } from "@refinedev/core";
 
 import { DataPeek, StatStrip, WidgetFrame } from "@/components/observation";
 import { getEntity } from "@/features/entities/definitions/api";
-import { queryEntityPeek } from "@/features/dashboard/api";
+import { queryDataRows, type DataQueryBody } from "@/features/entities/definitions/accessApi";
 
 import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
 
@@ -38,57 +38,55 @@ function configuredColumns(config: Record<string, unknown>): string[] | undefine
 export function BizEntityDataWindow({ item, chrome }: WindowProps) {
   const t = useTranslate();
   const entityId = textConfig(item.config, "entity_id");
-  const mode = textConfig(item.config, "mode") || "stat_and_table";
+  const statOnly = item.config.mode === "stat";
   const limitRaw = item.config.limit;
-  const limit = typeof limitRaw === "number" ? Math.min(10, Math.max(1, limitRaw)) : 5;
+  const body: DataQueryBody = {
+    limit: typeof limitRaw === "number" ? Math.min(10, Math.max(1, limitRaw)) : 5,
+    total_mode: item.config.mode === "table" ? "none" : "exact",
+    fields: configuredColumns(item.config),
+    filters: configuredFilters(item.config),
+    sort: configuredSort(item.config),
+  };
   const query = useWidgetQuery(
-    ["entity-data", entityId, mode, limit, JSON.stringify(item.config.where ?? null)],
+    ["entity-data", entityId, body],
     async (signal) => {
       const entity = await getEntity(entityId, { signal });
-      const rows = await queryEntityPeek(entity.entity.table_name, {
-        limit,
-        include_total: true,
-        fields: configuredColumns(item.config),
-        filters: configuredFilters(item.config),
-        sort: configuredSort(item.config),
-      });
-      return { name: entity.entity.name, tableName: entity.entity.table_name, rows };
+      const { items, total } = await queryDataRows(entity.entity.table_name, body);
+      return { name: entity.entity.name, items, total };
     },
     Boolean(entityId),
   );
   const data = query.data;
-  const showStat = mode !== "table";
-  const showTable = mode !== "stat";
-  const columns = (configuredColumns(item.config) ??
-    Object.keys(data?.rows.items[0] ?? {}).slice(0, 5)
-  ).map((key) => ({ key, label: key }));
+  const empty = data?.total === null ? data.items.length === 0 : data?.total === 0;
+  const columns = (body.fields ?? Object.keys(data?.items[0] ?? {}).slice(0, 5))
+    .map((key) => ({ key, label: key }));
 
   return (
     <WidgetFrame
       {...chrome}
       scope={data?.name ?? (textConfig(item.config, "title") || null)}
-      state={entityId ? frameState(query, Boolean(data && data.rows.total === 0)) : "unconfigured"}
-      loadingKind={showTable ? "list" : "stat"}
+      state={entityId ? frameState(query, empty) : "unconfigured"}
+      loadingKind={statOnly ? "stat" : "list"}
       moduleHref={entityId ? `/console/entities/${entityId}` : "/console/entities"}
       onRetry={() => void query.refetch()}
       onConfigure={chrome.onConfigure}
     >
       {data ? (
         <>
-          {showStat ? (
+          {data.total !== null ? (
             <StatStrip
-              hero={mode === "stat"}
-              standalone={mode === "stat"}
+              hero={statOnly}
+              standalone={statOnly}
               items={[
                 {
                   id: "rows",
                   label: t("dashboard.signals.metric.rows"),
-                  value: data.rows.total ?? data.rows.items.length,
+                  value: data.total,
                 },
               ]}
             />
           ) : null}
-          {showTable ? <DataPeek columns={columns} rows={data.rows.items} /> : null}
+          {!statOnly && <DataPeek columns={columns} rows={data.items} />}
         </>
       ) : null}
     </WidgetFrame>
