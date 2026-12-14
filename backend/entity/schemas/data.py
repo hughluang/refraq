@@ -281,6 +281,7 @@ class EntityDataGetRequest(BaseModel):
     business_key: str | int | None = None
     narrow: SchemaNarrowIn | None = None
     resolve_references: bool = False
+    include_clear_user_fields: bool = False
 
 
 class EntityDataQueryRequest(BaseModel):
@@ -298,3 +299,4 @@ class EntityDataQueryRequest(BaseModel):
     after_row_id: int | None = None
     narrow: SchemaNarrowIn | None = None
     resolve_references: bool = False
+    include_clear_user_fields: bool = False

@@ -92,6 +92,20 @@ Purpose: list User records.
 }
 ```
 
+### 3.1 `POST /users/labels`
+
+This read requires `users:read` on the general API. The request accepts only `ids`, an array of 1 to 200 User ids of 1 to 64 characters each. Invalid bodies return `422`. Clients split larger selections into batches.
+
+```json
+{ "ids": ["user_01", "user_unknown", "user_01"] }
+```
+
+The `200` response lists each existing User once in order of first appearance. Disabled Users remain resolvable. Unknown ids are omitted.
+
+```json
+{ "items": [{ "id": "user_01", "display_name": "Ada", "account": "ada01" }] }
+```
+
 ## 4. `POST /users`
 
 Purpose: create a new User.

@@ -31,6 +31,7 @@ class SourceMembership:
     subject_name: str | None
     created_at: datetime
     updated_at: datetime
+    subject_account: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

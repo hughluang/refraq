@@ -10,7 +10,7 @@ import {
   RecordPicker,
   RECORD_PICKER_DEBOUNCE_MS,
 } from "@/components/form/RecordPicker";
-import type { RecordOption, RecordPickerAdapter } from "@/components/form/recordPickerAdapters";
+import { roleRecordAdapter, sourceRecordAdapter, userRecordAdapter, type RecordOption, type RecordPickerAdapter } from "@/components/form/recordPickerAdapters";
 
 vi.mock("@refinedev/core", () => ({
   useTranslate: () => (key: string) => key,
@@ -62,6 +62,50 @@ describe("RecordPicker", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("retains resolved roles through partial failures and retries without caching false names", async () => {
+    let restored = false;
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path.endsWith("/gone")) return Response.json({ code: "ROLE_NOT_FOUND" }, { status: 404 });
+      if (path.endsWith("/denied")) return Response.json({ code: "AUTH_FORBIDDEN" }, { status: 403 });
+      if (path.endsWith("/new") && !restored) return Response.json({}, { status: 503 });
+      const id = path.split("/").at(-1);
+      return Response.json({ role: { id, name: id === "new" ? "Supervisor" : "Finance", key: id } });
+    });
+    mount(createElement(RecordMultiPicker, {
+      editable: false, label: "Roles", adapter: roleRecordAdapter(), value: ["team", "new", "gone", "denied"],
+    }));
+    expect(await screen.findByText("Finance")).toBeTruthy();
+    expect(screen.getByText("recordPicker.missing (gone)")).toBeTruthy();
+    expect(screen.getByText("recordPicker.forbidden (denied)")).toBeTruthy();
+    expect(screen.getByText("recordPicker.unavailable (new)")).toBeTruthy();
+    restored = true;
+    fireEvent.click(screen.getByText("common.retry"));
+    expect(await screen.findByText("Supervisor")).toBeTruthy();
+    expect(screen.getByText("Finance")).toBeTruthy();
+  });
+
+  it("keeps hidden sources opaque and reloads user labels after remount", async () => {
+    let name = "Initial";
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path.endsWith("/users/labels") && init?.body === '{"ids":["user_1"]}') {
+        return Response.json({ items: [{ id: "user_1", display_name: name, account: "ada" }] });
+      }
+      return Response.json({ code: "SOURCE_NOT_FOUND" }, { status: 404 });
+    });
+    mount(createElement(RecordPicker, { editable: false, adapter: sourceRecordAdapter(), value: "src_aB" }));
+    expect(await screen.findByText("recordPicker.unavailable (src_aB)")).toBeTruthy();
+    const show = () => mount(createElement(RecordPicker, {
+      editable: false, adapter: userRecordAdapter(), value: "user_1",
+    }));
+    show();
+    expect(await screen.findByText("Initial")).toBeTruthy();
+    cleanup();
+    name = "Renamed";
+    show();
+    expect(await screen.findByText("Renamed")).toBeTruthy();
   });
 
   it("debounces server search", async () => {

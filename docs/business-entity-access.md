@@ -67,7 +67,7 @@ Reason: `users:write` already assigns a User's Role, which is the strongest acce
 
 `user` is an **Attribute Type** whose value is the id of one User. It is single-valued. `config` is `{}`. The physical column is `VARCHAR(64)`. It may be `required`, `unique`, or `indexed`. It is not a valid **Business Key**.
 
-A row write must name an existing User; a disabled User is accepted. Values stay stored after the referenced User is disabled. Outbound values are the User id. Display surfaces resolve the id to the User's account and display name.
+A row write must name an existing User; a disabled User is accepted. Values stay stored after the referenced User is disabled. Outbound values are the User id. The Console resolves a clear User id in a table, record detail or preview only when the viewer has effective `users:read` on the general API. It displays the name with a distinct account in parentheses. Without that permission or when resolution fails, it keeps the original id. Masked, withheld, null and uncertain values never trigger directory lookups. The viewer's directory permission applies even when previewing another User.
 
 Filters accept `eq`, `ne`, `in`, and `is_null`. Row rules may compare a `user` attribute with the caller's own User id (`subject_id`) or with a Subject Attribute whose `value_type` is `user`.
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getDataRow, loadDataSchema } from "@/features/entities/definitions/accessApi";
 import { EntityDataColumns, EntityDataResults } from "@/features/entities/definitions/EntityDataResults";
 import type { DataSchema } from "@/features/entities/definitions/accessTypes";
+import { useSessionStore, type CurrentUser } from "@/providers/session-store";
 import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 
@@ -36,7 +37,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 });
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); useSessionStore.setState({ user: null }); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
 it("leads with the business key, sorts scalars, and falls back to row_id after hiding the key", () => {
   const view = render(<MantineProvider env="test"><EntityDataResults {...props} /></MantineProvider>);
@@ -183,8 +184,9 @@ it("renders resolved reference labels and supports chained perspective drill-thr
   fireEvent.click(screen.getByRole("button", { name: /Bin A1/ }));
   const drawer = within(await screen.findByRole("dialog"));
   expect(await drawer.findByText("code")).toBeTruthy();
-  expect(loadDataSchema).toHaveBeenCalledWith("locators", {});
+  expect(loadDataSchema).toHaveBeenCalledWith("locators", props.narrow);
   expect(getDataRow).toHaveBeenCalledWith("locators", {
+    ...props.narrow,
     row_id: 10,
     resolve_references: true,
   });
@@ -276,4 +278,75 @@ it("shows a dictionary label without the stored code and keeps the code on hover
   expect(drawer.queryByText("national_exam")).toBeNull();
   fireEvent.click(drawer.getByRole("button", { name: /copyValue channel/ }));
   expect(copyText).toHaveBeenCalledWith("national_exam");
+});
+
+it("uses the detail response for user labels and copies the original user ID", async () => {
+  useSessionStore.setState({ user: { id: "viewer", permissions: ["users:read"] } as CurrentUser });
+  vi.stubGlobal("fetch", async () => Response.json({
+    items: [{ id: "user_A", display_name: "Lee", account: "ec002" }],
+  }));
+  const page = { ...schema, attributes: [{ name: "owner", type: "user" }] };
+  vi.mocked(getDataRow).mockResolvedValue({
+    row: { row_id: 17, owner: "user_A" }, clear_user_fields: ["owner"],
+  });
+  render(<MantineProvider env="test"><EntityDataResults {...props} schema={page} /></MantineProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "17" }));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(await detail.findByText("Lee (ec002)")).toBeTruthy();
+  expect(getDataRow).toHaveBeenCalledWith("orders", expect.objectContaining({ include_clear_user_fields: true }));
+  fireEvent.click(detail.getByRole("button", { name: "entities.data.grid.copyValue owner" }));
+  expect(copyText).toHaveBeenCalledWith("user_A");
+});
+
+it("refreshes an open detail when the viewer gains directory access", async () => {
+  useSessionStore.setState({ user: { id: "viewer", permissions: [] } as CurrentUser });
+  const page = { ...schema, attributes: [{ name: "owner", type: "user" }] };
+  const fetchLabels = vi.fn(async () => Response.json({
+    items: [{ id: "user_B", display_name: "Lee", account: "ec002" }],
+  }));
+  vi.stubGlobal("fetch", fetchLabels);
+  vi.mocked(getDataRow)
+    .mockResolvedValueOnce({ row: { row_id: 17, owner: "user_A" } })
+    .mockResolvedValueOnce({ row: { row_id: 17, owner: "user_B" }, clear_user_fields: ["owner"] });
+  render(<MantineProvider env="test"><EntityDataResults {...props} schema={page} /></MantineProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "17" }));
+  expect(await screen.findByText("user_A")).toBeTruthy();
+  expect(fetchLabels).not.toHaveBeenCalled();
+  act(() => useSessionStore.setState({ user: { id: "viewer", permissions: ["users:read"] } as CurrentUser }));
+  expect(await screen.findByText("Lee (ec002)")).toBeTruthy();
+  expect(getDataRow).toHaveBeenLastCalledWith("orders", expect.objectContaining({ include_clear_user_fields: true }));
+  expect(fetchLabels).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ body: '{"ids":["user_B"]}' }));
+});
+
+it("batches distinct users and ignores late labels for a previous page", async () => {
+  useSessionStore.setState({ user: { id: "viewer", permissions: ["users:read"] } as CurrentUser });
+  const requests: string[][] = [];
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  vi.stubGlobal("fetch", async (_path: string, init: RequestInit) => {
+    const ids = JSON.parse(String(init.body)).ids as string[];
+    requests.push(ids);
+    if (requests.length === 1) return pending;
+    if (requests.length === 2) return Response.json({ items: [] });
+    return Response.json({ items: [{ id: "usr_0", display_name: "Current", account: "ops" }] });
+  });
+  const pageSchema: DataSchema = { ...schema, attributes: [{ name: "owner", type: "user" }] };
+  const page = (size: number) => (
+    <MantineProvider env="test">
+      <EntityDataResults {...props} schema={pageSchema} clearUserFields={["owner"]}
+        rows={Array.from({ length: size }, (_, i) => ({ row_id: i + 1, owner: "usr_" + (i % 201) }))} />
+    </MantineProvider>
+  );
+  const view = render(page(202));
+  await waitFor(() => expect(requests.map(ids => ids.length)).toEqual([200, 1]));
+  expect(requests[1]).toEqual(["usr_200"]);
+  expect(screen.getByText("usr_200")).toBeTruthy();
+  view.rerender(page(1));
+  expect(await screen.findByText("Current (ops)")).toBeTruthy();
+  await act(async () => {
+    finish(Response.json({ items: [{ id: "usr_0", display_name: "Previous", account: "old" }] }));
+    await pending;
+  });
+  expect(screen.queryByText("Previous (old)")).toBeNull();
+  expect(screen.getByText("Current (ops)")).toBeTruthy();
 });

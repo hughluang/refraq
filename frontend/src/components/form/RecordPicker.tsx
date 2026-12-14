@@ -3,6 +3,7 @@
 import {
   Button,
   Combobox,
+  Flex,
   Group,
   Input,
   InputBase,
@@ -17,12 +18,12 @@ import {
 import { useTranslate } from "@refinedev/core";
 import {
   useEffect,
-  useRef,
   useState,
   type FocusEventHandler,
   type ReactNode,
 } from "react";
 
+import { useViewerScope } from "@/features/identity/useViewerScope";
 import { FieldChrome } from "@/components/form/FieldChrome";
 import { FieldMode } from "@/components/form/FieldMode";
 import { CheckIcon } from "@/components/icons";
@@ -32,16 +33,18 @@ import {
   type FieldChromeProps,
 } from "@/components/form/fieldNotes";
 import {
-  isAbortError,
+  resolutionFailure,
+  type Resolution,
   type RecordOption,
   type RecordPickerAdapter,
+  type PagedRecordPickerAdapter,
 } from "@/components/form/recordPickerAdapters";
 
 export type { RecordOption, RecordPickerAdapter } from "@/components/form/recordPickerAdapters";
 
 export const RECORD_PICKER_DEBOUNCE_MS = 250;
 
-type SearchStatus = "idle" | "searching" | "ready" | "error";
+type SearchStatus = "searching" | "ready" | "error";
 
 type FormPassthrough = {
   defaultValue?: unknown;
@@ -50,14 +53,13 @@ type FormPassthrough = {
 };
 
 type Chrome = FieldChromeProps & {
-  adapter: RecordPickerAdapter;
+  adapter: RecordPickerAdapter | PagedRecordPickerAdapter;
   editable: boolean;
   label?: ReactNode;
   description?: ReactNode;
   required?: boolean;
   error?: ReactNode;
   disabled?: boolean;
-  clearable?: boolean;
   excludeIds?: readonly string[];
   placeholder?: string;
   id?: string;
@@ -68,133 +70,172 @@ type Chrome = FieldChromeProps & {
   onFocus?: FocusEventHandler<HTMLButtonElement | HTMLInputElement>;
 };
 
-export type RecordPickerProps = Chrome &
-  FormPassthrough & {
-    value?: string | null;
-    onChange?: (value: string | null, option: RecordOption | null) => void;
-  };
+type SingleSelection =
+  | { clearable?: false; onChange?: (value: string, option: RecordOption) => void }
+  | { clearable: true; onChange?: (value: string | null, option: RecordOption | null) => void };
+
+export type RecordPickerProps = Chrome & FormPassthrough & SingleSelection & {
+  value?: string | null;
+};
 
 export type RecordMultiPickerProps = Chrome &
   FormPassthrough & {
+    clearable?: boolean;
     value?: readonly string[];
     onChange?: (value: string[]) => void;
   };
 
 function useResolved(
-  adapter: RecordPickerAdapter,
+  adapter: RecordPickerAdapter | PagedRecordPickerAdapter,
   ids: readonly string[],
   known: readonly RecordOption[] | undefined,
 ) {
-  const cache = useRef(new Map<string, RecordOption>());
-  const [, bump] = useState(0);
-  for (const option of known ?? []) {
-    if (option.id) cache.current.set(option.id, option);
-  }
-  const key = ids.filter((id) => id !== "").join("\0");
+  const t = useTranslate();
+  const viewer = useViewerScope();
+  const [result, setResult] = useState({ adapter, viewer, entries: new Map<string, Resolution>() });
+  const entries = result.adapter === adapter && result.viewer === viewer
+    ? result.entries : new Map<string, Resolution>();
+  const embedded = new Map(known?.map(option => [option.id, option]));
+  const selection = JSON.stringify(ids);
+  const pending = JSON.stringify([...new Set(ids.filter(id => !embedded.has(id) && !entries.has(id)))]);
   useEffect(() => {
-    const missing = (key === "" ? [] : key.split("\0")).filter((id) => !cache.current.has(id));
-    if (missing.length === 0) return;
-    const controller = new AbortController();
-    let cancelled = false;
-    void adapter
-      .resolve(missing, controller.signal)
-      .then((found) => {
-        if (cancelled) return;
-        for (const option of found) cache.current.set(option.id, option);
-        for (const id of missing) {
-          if (!cache.current.has(id)) cache.current.set(id, { id, name: id, key: id });
-        }
-        bump((value) => value + 1);
-      })
-      .catch((error: unknown) => {
-        if (cancelled || isAbortError(error)) return;
-        for (const id of missing) {
-          if (!cache.current.has(id)) cache.current.set(id, { id, name: id, key: id });
-        }
-        bump((value) => value + 1);
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [adapter, key]);
+    const selected = new Set<string>(JSON.parse(selection));
+    setResult(previous => {
+      if (previous.viewer !== viewer || previous.adapter !== adapter) {
+        return { adapter, viewer, entries: new Map() };
+      }
+      const kept = new Map([...previous.entries].filter(([id]) => selected.has(id)));
+      return kept.size === previous.entries.size ? previous : { adapter, viewer, entries: kept };
+    });
+  }, [selection, viewer, adapter]);
 
+  useEffect(() => {
+    const missing: string[] = JSON.parse(pending);
+    if (!missing.length) return;
+    const controller = new AbortController();
+    function accept(found: Resolution[]) {
+      if (controller.signal.aborted) return;
+      const byId = new Map(found.map(item => [item.id, item]));
+      setResult(previous => {
+        const next = new Map(previous.entries);
+        for (const id of missing) next.set(id, byId.get(id) ?? { id, error: "unavailable" });
+        return { adapter, viewer, entries: next };
+      });
+    }
+    void adapter.resolve(missing, controller.signal).then(accept, error => {
+      accept(missing.map(id => resolutionFailure(id, error)));
+    });
+    return () => controller.abort();
+  }, [adapter, viewer, pending]);
+
+  function get(id: string) {
+    const item = embedded.get(id) ?? entries.get(id);
+    return item && !("error" in item) ? item : undefined;
+  }
+  const retryable = ids.filter(id => {
+    const item = entries.get(id);
+    return !embedded.has(id) && item && "error" in item && item.retry;
+  });
   return {
-    get(id: string) {
-      return cache.current.get(id);
+    get,
+    label(id: string) {
+      const option = get(id);
+      if (option) return <OptionLabel option={option} />;
+      const item = entries.get(id);
+      return item && "error" in item
+        ? <span>{t(`recordPicker.${item.error}`)} ({id})</span>
+        : <span>{t("common.loading")}</span>;
     },
+    retry: retryable.length ? (
+      <Button type="button" variant="subtle" size="xs" onClick={() => {
+        const next = new Map(entries);
+        for (const id of retryable) next.delete(id);
+        setResult({ adapter, viewer, entries: next });
+      }}>{t("common.retry")}</Button>
+    ) : null,
     remember(option: RecordOption) {
-      cache.current.set(option.id, option);
-      bump((value) => value + 1);
+      setResult({ adapter, viewer, entries: new Map(entries).set(option.id, option) });
     },
   };
 }
 
 function useRecordSearch(
-  adapter: RecordPickerAdapter,
+  adapter: RecordPickerAdapter | PagedRecordPickerAdapter,
   query: string,
   active: boolean,
   retryNonce: number,
 ) {
+  const viewer = useViewerScope();
   const [options, setOptions] = useState<RecordOption[]>([]);
-  const [status, setStatus] = useState<SearchStatus>("idle");
-  const optionsRef = useRef(options);
-  optionsRef.current = options;
-  const seqRef = useRef(0);
+  const [status, setStatus] = useState<SearchStatus>("searching");
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [offset, setOffset] = useState(0);
+
+  useEffect(() => {
+    setOffset(0);
+    setOptions([]);
+    setNextOffset(null);
+  }, [active, adapter, query, viewer]);
 
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    const seq = ++seqRef.current;
-    const delay = query.trim() === "" ? 0 : RECORD_PICKER_DEBOUNCE_MS;
+    const delay = !query.trim() || offset ? 0 : RECORD_PICKER_DEBOUNCE_MS;
     setStatus("searching");
-    const timer = window.setTimeout(() => {
-      void adapter.search(query.trim(), controller.signal).then(
-        (items) => {
-          if (seq !== seqRef.current || controller.signal.aborted) return;
-          setOptions(items);
-          setStatus("ready");
-        },
-        (error: unknown) => {
-          if (seq !== seqRef.current || controller.signal.aborted || isAbortError(error)) return;
-          setOptions([]);
-          setStatus("error");
-        },
-      );
+    const timer = window.setTimeout(async () => {
+      const { signal } = controller;
+      try {
+        const page = "searchPage" in adapter
+          ? await adapter.searchPage(query.trim(), offset, signal)
+          : { items: await adapter.search(query.trim(), signal), nextOffset: null };
+        if (signal.aborted) return;
+        setOptions(previous => offset ? [...previous, ...page.items] : page.items);
+        setNextOffset(page.nextOffset);
+        setStatus("ready");
+      } catch {
+        if (!signal.aborted) setStatus("error");
+      }
     }, delay);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [active, adapter, query, retryNonce]);
+  }, [active, adapter, query, retryNonce, offset, viewer]);
 
-  return { options, optionsRef, status };
+  const t = useTranslate();
+  const more = status === "ready" && nextOffset != null ? (
+    <Combobox.Footer>
+      <Button type="button" variant="subtle" size="xs" onMouseDown={e => e.preventDefault()}
+        onClick={() => setOffset(nextOffset)}>{t("recordPicker.more")}</Button>
+    </Combobox.Footer>
+  ) : null;
+  return { options, status, more };
 }
 
 function OptionLabel({ option }: { option: RecordOption }) {
   return (
-    <Group gap={6} wrap="nowrap" align="baseline">
+    <Flex component="span" gap={6} wrap="nowrap" align="baseline">
       <Text size="sm" component="span">
         {option.name}
       </Text>
-      <Text size="xs" c="dimmed" ff="monospace" component="span">
-        {option.key}
-      </Text>
-    </Group>
+      {option.key && option.key !== option.name ? (
+        <Text size="xs" c="dimmed" ff="monospace" component="span">{option.key}</Text>
+      ) : null}
+    </Flex>
   );
 }
 
 function SearchState({
   status,
-  count,
+  empty,
   onRetry,
 }: {
   status: SearchStatus;
-  count: number;
+  empty: boolean;
   onRetry: () => void;
 }) {
   const t = useTranslate();
-  if (status === "searching" || status === "idle") {
+  if (status === "searching") {
     return <Combobox.Empty>{t("recordPicker.searching")}</Combobox.Empty>;
   }
   if (status === "error") {
@@ -215,7 +256,7 @@ function SearchState({
       </Combobox.Empty>
     );
   }
-  if (count === 0) {
+  if (empty) {
     return <Combobox.Empty>{t("recordPicker.empty")}</Combobox.Empty>;
   }
   return null;
@@ -229,10 +270,6 @@ function visibleOptions(options: readonly RecordOption[], excludeIds: readonly s
 
 type Resolved = ReturnType<typeof useResolved>;
 
-function optionOf(id: string, resolved: Resolved, options: readonly RecordOption[]) {
-  return options.find((option) => option.id === id) ?? resolved.get(id) ?? null;
-}
-
 export function RecordPicker({
   adapter,
   editable,
@@ -245,28 +282,21 @@ export function RecordPicker({
   required,
   error,
   disabled = false,
-  clearable = false,
   excludeIds,
   placeholder,
   value,
-  onChange,
   onBlur,
   onFocus,
   known,
   w,
   style,
   id,
+  ...selection
 }: RecordPickerProps) {
   const selectedId = value != null && value !== "" ? value : null;
   const resolved = useResolved(adapter, selectedId ? [selectedId] : [], known);
-  const selected = selectedId ? resolved.get(selectedId) : undefined;
   const merged = bare ? [] : collectNotes(error, notes);
-  const display = selected ? (
-    <OptionLabel option={selected} />
-  ) : selectedId ? (
-    selectedId
-  ) : undefined;
-  return (
+  const field = (
     <FieldMode
       editable={editable}
       label={label}
@@ -274,7 +304,7 @@ export function RecordPicker({
       helper={bare ? undefined : helper}
       notes={merged}
       openSignal={openSignal}
-      value={display}
+      value={selectedId ? resolved.label(selectedId) : undefined}
       style={style}
       w={w}
     >
@@ -291,18 +321,16 @@ export function RecordPicker({
       >
         {({ id: controlId, invalid, describedBy }) => (
           <SingleControl
+            {...selection}
             id={controlId}
             invalid={invalid}
             describedBy={describedBy}
             adapter={adapter}
             disabled={disabled}
-            clearable={clearable}
             excludeIds={excludeIds}
             placeholder={placeholder}
             selectedId={selectedId}
-            selected={selected}
             resolved={resolved}
-            onChange={onChange}
             onBlur={onBlur}
             onFocus={onFocus}
           />
@@ -310,6 +338,7 @@ export function RecordPicker({
       </FieldChrome>
     </FieldMode>
   );
+  return <>{field}{resolved.retry}</>;
 }
 
 function SingleControl({
@@ -322,24 +351,20 @@ function SingleControl({
   excludeIds,
   placeholder,
   selectedId,
-  selected,
   resolved,
   onChange,
   onBlur,
   onFocus,
-}: {
+}: SingleSelection & {
   id: string;
   invalid: boolean;
   describedBy?: string;
-  adapter: RecordPickerAdapter;
+  adapter: RecordPickerAdapter | PagedRecordPickerAdapter;
   disabled: boolean;
-  clearable: boolean;
   excludeIds?: readonly string[];
   placeholder?: string;
   selectedId: string | null;
-  selected: RecordOption | undefined;
   resolved: Resolved;
-  onChange?: (value: string | null, option: RecordOption | null) => void;
   onBlur?: FocusEventHandler<HTMLButtonElement | HTMLInputElement>;
   onFocus?: FocusEventHandler<HTMLButtonElement | HTMLInputElement>;
 }) {
@@ -358,7 +383,7 @@ function SingleControl({
       combobox.resetSelectedOption();
     },
   });
-  const { options, optionsRef, status } = useRecordSearch(adapter, search, active, retryNonce);
+  const { options, status, more } = useRecordSearch(adapter, search, active, retryNonce);
   const shown = visibleOptions(options, excludeIds);
   const showClear = clearable && selectedId != null && !disabled;
   const prompt = placeholder ?? t("recordPicker.placeholder");
@@ -368,8 +393,8 @@ function SingleControl({
       store={combobox}
       withinPortal
       onOptionSubmit={(next) => {
-        const option = optionOf(next, resolved, optionsRef.current);
-        if (option) resolved.remember(option);
+        const option = shown.find(item => item.id === next)!;
+        resolved.remember(option);
         onChange?.(next, option);
         combobox.closeDropdown();
       }}
@@ -402,9 +427,7 @@ function SingleControl({
           onFocus={onFocus}
           onBlur={onBlur}
         >
-          {selected ? (
-            <OptionLabel option={selected} />
-          ) : (
+          {selectedId ? resolved.label(selectedId) : (
             <Input.Placeholder>{prompt}</Input.Placeholder>
           )}
         </InputBase>
@@ -422,7 +445,7 @@ function SingleControl({
         <Combobox.Options>
           <SearchState
             status={status}
-            count={shown.length}
+            empty={!shown.length && !more}
             onRetry={() => setRetryNonce((value) => value + 1)}
           />
           {status === "ready"
@@ -433,6 +456,7 @@ function SingleControl({
               ))
             : null}
         </Combobox.Options>
+        {more}
       </Combobox.Dropdown>
     </Combobox>
   );
@@ -468,13 +492,10 @@ export function RecordMultiPicker({
   const display =
     ids.length === 0 ? undefined : (
       <Stack gap={4}>
-        {ids.map((item) => {
-          const option = resolved.get(item) ?? { id: item, name: item, key: item };
-          return <OptionLabel key={item} option={option} />;
-        })}
+        {ids.map((item, index) => <div key={`${index}:${item}`}>{resolved.label(item)}</div>)}
       </Stack>
     );
-  return (
+  const field = (
     <FieldMode
       editable={editable}
       label={label}
@@ -517,6 +538,7 @@ export function RecordMultiPicker({
       </FieldChrome>
     </FieldMode>
   );
+  return <>{field}{resolved.retry}</>;
 }
 
 function MultiControl({
@@ -537,7 +559,7 @@ function MultiControl({
   id: string;
   invalid: boolean;
   describedBy?: string;
-  adapter: RecordPickerAdapter;
+  adapter: RecordPickerAdapter | PagedRecordPickerAdapter;
   disabled: boolean;
   clearable: boolean;
   excludeIds?: readonly string[];
@@ -563,18 +585,18 @@ function MultiControl({
       combobox.resetSelectedOption();
     },
   });
-  const { options, optionsRef, status } = useRecordSearch(adapter, search, active, retryNonce);
+  const { options, status, more } = useRecordSearch(adapter, search, active, retryNonce);
   const shown = visibleOptions(options, excludeIds);
   const prompt = placeholder ?? t("recordPicker.placeholder");
   const showClear = clearable && ids.length > 0 && !disabled;
 
   function toggle(next: string) {
-    const option = optionOf(next, resolved, optionsRef.current);
-    if (option) resolved.remember(option);
-    const current = [...ids];
-    onChange?.(
-      current.includes(next) ? current.filter((item) => item !== next) : [...current, next],
-    );
+    if (ids.includes(next)) {
+      onChange?.(ids.filter(item => item !== next));
+      return;
+    }
+    resolved.remember(shown.find(item => item.id === next)!);
+    onChange?.([...ids, next]);
   }
 
   return (
@@ -603,24 +625,19 @@ function MultiControl({
           rightSectionPointerEvents={showClear ? "all" : "none"}
         >
           <Pill.Group>
-            {ids.map((item) => {
-              const option = resolved.get(item) ?? { id: item, name: item, key: item };
+            {ids.map((item, index) => {
+              const option = resolved.get(item);
               return (
                 <Pill
-                  key={item}
+                  key={`${index}:${item}`}
                   withRemoveButton={!disabled}
                   onRemove={() => onChange?.(ids.filter((current) => current !== item))}
                   removeButtonProps={{
-                    "aria-label": `${t("recordPicker.remove")} ${option.name}`,
+                    "aria-label": `${t("recordPicker.remove")} ${option?.name ?? item}`,
                     "aria-hidden": false,
                   }}
                 >
-                  <Group gap={6} wrap="nowrap">
-                    <span>{option.name}</span>
-                    <Text span size="xs" c="dimmed" ff="monospace">
-                      {option.key}
-                    </Text>
-                  </Group>
+                  {resolved.label(item)}
                 </Pill>
               );
             })}
@@ -659,7 +676,7 @@ function MultiControl({
         <Combobox.Options>
           <SearchState
             status={status}
-            count={shown.length}
+            empty={!shown.length && !more}
             onRetry={() => setRetryNonce((value) => value + 1)}
           />
           {status === "ready"
@@ -677,6 +694,7 @@ function MultiControl({
               ))
             : null}
         </Combobox.Options>
+        {more}
       </Combobox.Dropdown>
     </Combobox>
   );

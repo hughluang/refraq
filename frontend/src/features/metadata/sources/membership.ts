@@ -12,6 +12,7 @@ export type MembershipSubject = {
   id: string;
   display_name: string | null;
   missing: boolean;
+  account?: string;
 };
 
 export type SourceMembership = {
@@ -58,13 +59,6 @@ export function membershipKindLabel(t: Translate, kind: string): string {
 
 export function membershipPathLabel(t: Translate, kind: string): string {
   return catalogLabel(t, `sources.membership.path.${kind}`, kind);
-}
-
-export function membershipSubjectLabel(t: Translate, subject: MembershipSubject): string {
-  if (subject.missing || subject.display_name == null || subject.display_name.trim() === "") {
-    return t("sources.membership.subjectMissing");
-  }
-  return subject.display_name;
 }
 
 export function contributionPath(t: Translate, contributions: readonly SourceAccessContribution[]): string {

@@ -21,6 +21,7 @@ import {
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
+import { subjectLabel } from "@/features/identity/subjectLabel";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import {
@@ -698,7 +699,7 @@ function GrantInspector({
       {existing ? (
         <Group justify="space-between" wrap="nowrap">
           <Text size="sm" fw={600}>
-            {existing.subject.display_name || existing.subject.id}
+            {subjectLabel(t, existing.subject)}
           </Text>
           <Badge size="xs" variant="light">
             {t(`entities.access.subject.${existing.subject.type}`)}
@@ -874,7 +875,7 @@ function GrantInspector({
         onClose={() => setConfirmRevoke(false)}
         title={t("entities.access.grants.revokeTitle")}
         body={t("entities.access.grants.revokeBody", {
-          name: existing?.subject.display_name || existing?.subject.id || "",
+          name: existing ? subjectLabel(t, existing.subject) : "",
         })}
         confirmLabel={t("entities.access.grants.delete")}
         confirmColor="red"
@@ -1442,7 +1443,6 @@ function RestrictionInspector({
   );
   const [subjects, setSubjects] = useState<AccessSubject[]>(existing?.applies_to.subjects ?? []);
   const [pickType, setPickType] = useState<"user" | "role" | "group">("user");
-  const [pickId, setPickId] = useState<string | null>(null);
   const [actions, setActions] = useState<string[]>(existing?.actions ?? [...GRANT_ACTIONS]);
   const [denyColumns, setDenyColumns] = useState<string[]>(existing?.deny_columns ?? []);
   const [ceilings, setCeilings] = useState<{ attribute_id: string; level: string }[]>(
@@ -1498,46 +1498,51 @@ function RestrictionInspector({
               ]}
               value={pickType}
               allowDeselect={false}
-              onChange={(val) => {
-                setPickType((val as "user" | "role" | "group") ?? "user");
-                setPickId(null);
-              }}
+              onChange={(val) => setPickType(val as AccessSubject["type"])}
             />
             <RecordPicker
               key={pickType}
               editable
               adapter={subjectAdapter}
-              value={pickId}
-              onChange={(val) => {
-                setPickId(val);
-                if (!val) return;
-                if (!subjects.some((s) => s.type === pickType && s.id === val)) {
-                  setSubjects((prev) => [...prev, { type: pickType, id: val }]);
-                }
-                setPickId(null);
+              onChange={(_, option) => {
+                if (subjects.some(s => s.type === pickType && s.id === option.id)) return;
+                setSubjects(prev => [...prev, {
+                  type: pickType,
+                  id: option.id,
+                  display_name: option.name,
+                  account: pickType === "user" ? option.key : undefined,
+                }]);
               }}
             />
           </Group>
           <Group gap={4} wrap="wrap">
-            {subjects.map((sub) => (
-              <Badge
-                key={`${sub.type}:${sub.id}`}
-                size="sm"
-                variant="light"
-                rightSection={
-                  <CloseButton
-                    size="xs"
-                    onClick={() =>
-                      setSubjects((prev) =>
-                        prev.filter((s) => !(s.type === sub.type && s.id === sub.id)),
-                      )
-                    }
-                  />
-                }
-              >
-                {sub.display_name || sub.id}
-              </Badge>
-            ))}
+            {subjects.map((draft) => {
+              const sub = existing?.applies_to.subjects.find(
+                (saved) => saved.type === draft.type && saved.id === draft.id,
+              ) ?? draft;
+              const label = subjectLabel(t, sub);
+              return (
+                <Badge
+                  key={`${sub.type}:${sub.id}`}
+                  tt="none"
+                  size="sm"
+                  variant="light"
+                  rightSection={
+                    <CloseButton
+                      size="xs"
+                      aria-label={`${t("recordPicker.remove")} ${label}`}
+                      onClick={() =>
+                        setSubjects((prev) =>
+                          prev.filter((s) => !(s.type === sub.type && s.id === sub.id)),
+                        )
+                      }
+                    />
+                  }
+                >
+                  {label}
+                </Badge>
+              );
+            })}
           </Group>
         </Stack>
       ) : null}

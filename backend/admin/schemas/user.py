@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 UserStatus = Literal["active", "disabled"]
 IdentitySource = Literal["local", "oidc", "system"]
@@ -71,3 +71,19 @@ class UpdateRoleRequest(BaseModel):
 
 class UpdateRoleResponse(BaseModel):
     user: UserSummary
+
+
+class UserLabelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=200)
+
+
+class UserLabelOut(BaseModel):
+    id: str
+    display_name: str
+    account: str
+
+
+class UserLabelsResponse(BaseModel):
+    items: list[UserLabelOut]

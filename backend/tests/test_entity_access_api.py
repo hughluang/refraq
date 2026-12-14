@@ -11,6 +11,7 @@ from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import seed_roles
 from backend.admin.security import hash_password
 from backend.admin.user_store import get_user_store
+from backend.entity.access.records import RestrictionRecord
 from backend.entity.access.store import get_access_store
 from backend.entity.ids import new_entity_id, new_version_id
 from backend.entity.lifecycle import PUBLISHED
@@ -456,3 +457,77 @@ def test_access_management_endpoints_avoid_ddl_render_and_unused_population(
 
     people = original_population()
     assert len(people) >= 1
+
+
+def test_subject_projection_follows_directory_permission_and_group_lifecycle(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("backend.entity.access.jobs.dispatch_entity_job", lambda job: job.id)
+    _login(client, "admin")
+    base = f"/entities/{_entity()}/access"
+    group = client.post("/user-groups", json={"key": "ops", "name": "People Ops"}).json()["group"]
+    user = get_user_store().get_by_account("manager")
+    assert user
+    refs = [
+        {"type": "user", "id": user.id},
+        {"type": "role", "id": "role_access"},
+        {"type": "group", "id": group["id"]},
+    ]
+    expected = [
+        {**refs[0], "display_name": "Manager", "missing": False, "account": "manager"},
+        {**refs[1], "display_name": "Access manager", "missing": False},
+        {**refs[2], "display_name": "People Ops", "missing": False},
+    ]
+    profile = client.post(base + "/profiles", json={
+        "key": "hr", "name": "HR", "columns": [{"attribute_id": "att_name", "level": "clear"}],
+    }).json()["profile"]
+    grant = client.post(base + "/grants", json={
+        "subject": refs[0], "profile_id": profile["id"], "actions": ["read"],
+    }).json()["grant"]
+    url = base + "/restrictions"
+    created = client.post(url, json={
+        "applies_to": {"mode": "except", "subjects": refs}, "deny_columns": ["att_name"],
+    }).json()["restriction"]
+    assert created["applies_to"] == {"mode": "except", "subjects": expected}
+    assert grant["subject"] == expected[0]
+    path = url + "/" + created["id"]
+    assert client.patch(path, json={"applies_to": created["applies_to"]}).status_code == 422
+    changed = client.patch(path, json={"applies_to": {"mode": "only", "subjects": refs}})
+    assert changed.json()["restriction"]["applies_to"]["subjects"] == expected
+    assert client.get(url).json()["restrictions"][0]["applies_to"]["subjects"] == expected
+    assert client.get(base + "/grants").json()["items"][0]["subject"] == expected[0]
+    group_url = "/user-groups/" + group["id"]
+    assert client.patch(group_url, json={"name": "New Ops"}).is_success
+    assert client.get(path).json()["restriction"]["applies_to"]["subjects"][2]["display_name"] == "New Ops"
+    assert client.delete(group_url).is_success
+    _login(client, "manager")
+    summary = client.get(base).json()
+    expected[0].pop("account")
+    expected[2].update(display_name=None, missing=True)
+    assert summary["restrictions"][0]["applies_to"]["subjects"] == expected
+    assert summary["grants"][0]["subject"] == expected[0]
+    assert client.patch(path, json={"applies_to": {"mode": "all", "subjects": []}}).json()[
+        "restriction"
+    ]["applies_to"] == {"mode": "all", "subjects": []}
+
+
+def test_summary_accepts_all_restriction_without_stored_subjects(client: TestClient) -> None:
+    _login(client, "manager")
+    entity_id = _entity()
+    now = datetime.now(timezone.utc)
+    get_access_store().insert_restriction(
+        RestrictionRecord(
+            id="ear_all",
+            entity_id=entity_id,
+            applies_to={"mode": "all"},
+            row_rule=None,
+            deny_columns=["name"],
+            ceilings=[],
+            actions=["read"],
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    response = client.get(f"/entities/{entity_id}/access")
+    assert response.status_code == 200, response.text
+    assert response.json()["restrictions"][0]["applies_to"] == {"mode": "all", "subjects": []}

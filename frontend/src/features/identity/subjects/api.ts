@@ -151,8 +151,8 @@ export function deleteSubjectAttribute(id: string) {
   return apiClient<void>(`/subject-attributes/${id}`, { method: "DELETE" });
 }
 
-export function getUser(id: string, init?: { signal?: AbortSignal }) {
-  return apiClient<{ user: UserRow }>(`/users/${id}`, { signal: init?.signal });
+export function getUser(id: string) {
+  return apiClient<{ user: UserRow }>(`/users/${id}`);
 }
 
 export function getUserGroups(userId: string) {

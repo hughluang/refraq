@@ -41,6 +41,7 @@ import {
 } from "@/features/entities/definitions/attributeDraftValidation";
 import { EntityAttributesTab } from "@/features/entities/definitions/EntityAttributesTab";
 import { EntityAccessTab } from "@/features/entities/definitions/EntityAccessTab";
+import { domLiveSchedule, httpAccessPort } from "@/features/entities/definitions/accessWorkbench";
 import { EntityChangeLogTab } from "@/features/entities/definitions/EntityChangeLogTab";
 import { EntityDataBrowser } from "@/features/entities/definitions/EntityDataBrowser";
 import { EntityChangeLogFields } from "@/features/entities/definitions/EntityChangeLogFields";
@@ -912,7 +913,12 @@ export function EntityRecord(props: Props) {
         showChangeLog={mode !== "create" && canData && recordingOn}
         access={
           entityId ? (
-            <EntityAccessTab entityId={entityId} canPreviewRows={canData} />
+            <EntityAccessTab
+              entityId={entityId}
+              canPreviewRows={canData}
+              port={httpAccessPort}
+              schedule={domLiveSchedule}
+            />
           ) : null
         }
         data={

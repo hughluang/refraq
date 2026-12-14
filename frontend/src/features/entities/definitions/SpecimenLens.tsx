@@ -17,6 +17,8 @@ import {
 } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 
+import { useUserCells } from "./useUserCells";
+import { subjectLabel } from "@/features/identity/subjectLabel";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import { userRecordAdapter } from "@/components/form/recordPickerAdapters";
 import {
@@ -66,6 +68,12 @@ export function SpecimenLens({
   const t = useTranslate();
   const ladders = summary.ladders;
   const profiles = summary.profiles;
+  const attributes = preview?.schema.attributes ?? [];
+  const clearFields = attributes.filter(attr => {
+    const levels = attr.presentation?.levels;
+    return levels?.length && levels.every(level => level.mode === "clear");
+  }).map(attr => attr.name);
+  const userLabel = useUserCells(preview?.rows?.items ?? [], attributes, clearFields);
 
   const narrowOptions = [
     { value: "none", label: t("entities.access.workbench.narrowAll") },
@@ -105,8 +113,8 @@ export function SpecimenLens({
             </>
           ) : (
             <>
-              <Badge size="md" variant="light" leftSection={<UserIcon size={12} />}>
-                {pin.displayName}
+              <Badge tt="none" size="md" variant="light" leftSection={<UserIcon size={12} />}>
+                {subjectLabel(t, pin.user)}
               </Badge>
               <Select
                 size="xs"
@@ -121,7 +129,7 @@ export function SpecimenLens({
               <Switch
                 size="xs"
                 label={t("entities.access.preview.includeRows")}
-                checked={pin.includeRows && canPreviewRows}
+                checked={pin.includeRows}
                 disabled={!canPreviewRows || previewBusy}
                 onChange={(e) =>
                   void dispatch({
@@ -155,16 +163,16 @@ export function SpecimenLens({
               aria-label={t("entities.access.preview")}
               placeholder={t("entities.access.workbench.inspectUserPlaceholder")}
               adapter={userRecordAdapter()}
-              value={pin.kind === "user" ? pin.userId : null}
-              onChange={(userId) => {
-                if (!userId) {
-                  void dispatch({ kind: "pin_profiles" });
-                  return;
-                }
+              value={pin.kind === "user" ? pin.user.id : null}
+              known={pin.kind === "user" ? [{
+                id: pin.user.id,
+                name: pin.user.display_name || pin.user.id,
+                key: pin.user.account ?? "",
+              }] : undefined}
+              onChange={(_, option) => {
                 void dispatch({
                   kind: "pin_user",
-                  userId,
-                  displayName: userId,
+                  user: { type: "user", id: option.id, display_name: option.name, account: option.key },
                   includeRows: canPreviewRows,
                 });
               }}
@@ -385,6 +393,12 @@ export function SpecimenLens({
                   );
                 })
               )
+            ) : !preview ? (
+              <Table.Tr>
+                <Table.Td colSpan={ladders.length + 1}>
+                  {t(previewBusy ? "common.loading" : "status.unloaded")}
+                </Table.Td>
+              </Table.Tr>
             ) : (
               <>
                 {/* Authoritative User Shape Row */}
@@ -395,7 +409,7 @@ export function SpecimenLens({
                     </Text>
                   </Table.Td>
                   {ladders.map((ladder) => {
-                    const attr = preview?.schema.attributes.find(
+                    const attr = attributes.find(
                       (a) => a.name === ladder.attribute_name,
                     );
                     if (!attr) {
@@ -446,8 +460,8 @@ export function SpecimenLens({
                 </Table.Tr>
 
                 {/* Authoritative User Data Rows */}
-                {(preview?.rows?.items ?? []).map((row, rowIndex) => {
-                  const held = withheldNames(row, preview?.schema.withheld_field ?? null);
+                {(preview.rows?.items ?? []).map((row, rowIndex) => {
+                  const held = withheldNames(row, preview.schema.withheld_field);
                   const sourcesMap =
                     row.__sources && typeof row.__sources === "object"
                       ? (row.__sources as Record<string, unknown>)
@@ -460,7 +474,7 @@ export function SpecimenLens({
                         </Text>
                       </Table.Td>
                       {ladders.map((ladder) => {
-                        const attr = preview?.schema.attributes.find(
+                        const attr = attributes.find(
                           (a) => a.name === ladder.attribute_name,
                         );
                         if (!attr) {
@@ -506,7 +520,7 @@ export function SpecimenLens({
                                 ? t("entities.access.cell.withheld")
                                 : cell.kind === "empty"
                                   ? t("entities.access.cell.empty")
-                                  : cell.text}
+                                  : userLabel(row, attr) ?? cell.text}
                             </Text>
                           </Table.Td>
                         );

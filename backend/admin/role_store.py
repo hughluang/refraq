@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Protocol
@@ -31,6 +32,7 @@ class RoleStore(Protocol):
     def count(self) -> int: ...
     def get_by_id(self, role_id: str) -> RoleRecord | None: ...
 
+    def get_by_ids(self, ids: Iterable[str]) -> dict[str, RoleRecord]: ...
     def get_by_key(self, key: str) -> RoleRecord | None: ...
     def list_roles(
         self, *, q: str | None = None, limit: int | None = None, offset: int = 0
@@ -75,6 +77,10 @@ class MemoryRoleStore:
     def get_by_id(self, role_id: str) -> RoleRecord | None:
         with self._lock:
             return self._by_id.get(role_id)
+
+    def get_by_ids(self, ids: Iterable[str]) -> dict[str, RoleRecord]:
+        with self._lock:
+            return {key: self._by_id[key] for key in set(ids) if key in self._by_id}
 
     def get_by_key(self, key: str) -> RoleRecord | None:
         with self._lock:
@@ -131,6 +137,14 @@ class SqlRoleStore:
         with session_scope() as session:
             row = session.get(RoleRow, role_id)
             return _row_to_role(row) if row else None
+
+    def get_by_ids(self, ids: Iterable[str]) -> dict[str, RoleRecord]:
+        keys = set(ids)
+        if not keys:
+            return {}
+        with session_scope() as session:
+            rows = session.scalars(select(RoleRow).where(RoleRow.id.in_(keys)))
+            return {row.id: _row_to_role(row) for row in rows}
 
     def get_by_key(self, key: str) -> RoleRecord | None:
         with session_scope() as session:

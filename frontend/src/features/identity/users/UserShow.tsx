@@ -36,6 +36,7 @@ import {
   SubjectValuesEditor,
 } from "@/features/identity/subjects/SubjectValuesEditor";
 import type { SubjectAttribute, SubjectValues } from "@/features/identity/subjects/types";
+import { useUserLabels } from "@/features/identity/users/useUserLabels";
 import { updateUserRole } from "@/features/identity/users/api";
 import type { UserRow } from "@/features/identity/users/types";
 import { ApiError } from "@/lib/api";
@@ -67,10 +68,13 @@ export function UserShow({ userId }: Props) {
   const [roleId, setRoleId] = useState<string | null>(null);
   const [roleKnown, setRoleKnown] = useState<RecordOption | null>(null);
   const [lostConsole, setLostConsole] = useState(false);
+  const [knownGroups, setKnownGroups] = useState<RecordOption[]>([]);
   const [groupIds, setGroupIds] = useState<string[]>([]);
   const [definitions, setDefinitions] = useState<SubjectAttribute[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
   const [effective, setEffective] = useState<SubjectValues>({});
+  const userKeys = new Set(definitions.filter(d => d.value_type === "user").map(d => d.key));
+  const labels = useUserLabels([...userKeys].flatMap(key => (effective[key] ?? []).map(String)), effective);
   const [sourceAccess, setSourceAccess] = useState<UserSourceAccessItem[]>([]);
   const [failure, setFailure] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -106,6 +110,7 @@ export function UserShow({ userId }: Props) {
         setRoleId(loaded.user.role_id);
         setRoleKnown(knownRole(loaded.user));
       }
+      setKnownGroups(membership.groups);
       setGroupIds(membership.groups.map((group) => group.id));
       setDefinitions(defs);
       setEffective(values.effective);
@@ -175,6 +180,7 @@ export function UserShow({ userId }: Props) {
     setBusy(true);
     try {
       const saved = await putUserGroups(userId, groupIds);
+      setKnownGroups(saved.groups);
       setGroupIds(saved.groups.map((group) => group.id));
       const values = await getUserSubjectValues(userId);
       setEffective(values.effective);
@@ -283,6 +289,7 @@ export function UserShow({ userId }: Props) {
             editable={editable}
             label={t("users.groups.title")}
             adapter={userGroupRecordAdapter()}
+            known={knownGroups}
             value={groupIds}
             onChange={setGroupIds}
           />
@@ -316,7 +323,7 @@ export function UserShow({ userId }: Props) {
           </Text>
           <FieldDisplay
             label={t("subjectAttributes.values.effective")}
-            value={formatSubjectValues(effective) || t("subjectAttributes.values.none")}
+            value={formatSubjectValues(effective, userKeys, labels) || t("subjectAttributes.values.none")}
           />
         </Stack>
         <Stack gap="sm">

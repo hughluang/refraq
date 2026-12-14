@@ -1,3 +1,4 @@
+import { ApiError } from "@/lib/api";
 import { listDictionaries, getDictionary } from "@/features/entities/dictionaries/api";
 import type { Dictionary } from "@/features/entities/dictionaries/types";
 import { getEntity, listEntities } from "@/features/entities/definitions/api";
@@ -8,9 +9,9 @@ import type { RoleRow } from "@/features/identity/roles/types";
 import { listCatalogSources } from "@/features/metadata/catalog/api/catalog";
 import { getSource, listSources } from "@/features/metadata/sources/api/sources";
 import type { Source } from "@/features/metadata/sources/types";
-import { getUser, getUserGroup, listUserGroups } from "@/features/identity/subjects/api";
+import { getUserGroup, listUserGroups } from "@/features/identity/subjects/api";
 import type { UserGroup } from "@/features/identity/subjects/types";
-import { listUsers } from "@/features/identity/users/api";
+import { listUsers, loadUserLabels, type UserLabel } from "@/features/identity/users/api";
 import type { UserRow } from "@/features/identity/users/types";
 
 export const RECORD_PICKER_LIMIT = 20;
@@ -21,44 +22,55 @@ export type RecordOption = {
   key: string;
 };
 
-export type RecordPickerAdapter = {
-  search: (q: string, signal: AbortSignal) => Promise<RecordOption[]>;
-  resolve: (ids: readonly string[], signal?: AbortSignal) => Promise<RecordOption[]>;
+export type Resolution = RecordOption | {
+  id: string;
+  error: "missing" | "forbidden" | "unavailable";
+  retry?: boolean;
 };
 
-export function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
+export type RecordPickerAdapter = {
+  search: (q: string, signal: AbortSignal) => Promise<RecordOption[]>;
+  resolve: (ids: readonly string[], signal: AbortSignal) => Promise<Resolution[]>;
+};
+
+export type PagedRecordPickerAdapter = {
+  searchPage(q: string, offset: number, signal: AbortSignal): Promise<{
+    items: RecordOption[];
+    nextOffset: number | null;
+  }>;
+  resolve: RecordPickerAdapter["resolve"];
+};
 
 function trimmed(q: string): string | undefined {
   const value = q.trim();
   return value === "" ? undefined : value;
 }
 
-async function mapCached(
-  ids: readonly string[],
-  cache: Map<string, RecordOption>,
-  load: (id: string, signal?: AbortSignal) => Promise<RecordOption | null>,
-  signal?: AbortSignal,
-): Promise<RecordOption[]> {
-  const missing = [...new Set(ids.filter((id) => id !== "" && !cache.has(id)))];
-  await Promise.all(
-    missing.map(async (id) => {
-      try {
-        const option = await load(id, signal);
-        if (option) cache.set(option.id, option);
-      } catch (error) {
-        if (isAbortError(error)) throw error;
-      }
-    }),
-  );
-  return ids.flatMap((id) => {
-    const hit = cache.get(id);
-    return hit ? [hit] : [];
-  });
+export function resolutionFailure(id: string, error: unknown): Resolution {
+  if (error instanceof ApiError) {
+    if (error.status === 403) return { id, error: "forbidden" };
+    if (error.status === 404 && [
+      "ROLE_NOT_FOUND", "USER_GROUP_NOT_FOUND", "DICTIONARY_NOT_FOUND",
+    ].includes(error.code)) return { id, error: "missing" };
+    return { id, error: "unavailable", retry: error.status >= 500 || error.status === 429 };
+  }
+  return { id, error: "unavailable", retry: true };
 }
 
-function userOption(user: UserRow): RecordOption {
+export function resolveEach(
+  ids: readonly string[],
+  load: (id: string) => Promise<Resolution>,
+): Promise<Resolution[]> {
+  return Promise.all([...new Set(ids)].map(async (id): Promise<Resolution> => {
+    try {
+      return await load(id);
+    } catch (error) {
+      return resolutionFailure(id, error);
+    }
+  }));
+}
+
+function userOption(user: UserLabel): RecordOption {
   return {
     id: user.id,
     name: user.display_name.trim() || user.account,
@@ -86,28 +98,13 @@ function entityOption(entity: BusinessEntity): RecordOption {
   };
 }
 
-type DictionarySummary = {
-  id: string;
-  name: string;
-  display_name: string;
-  deprecated_at?: Dictionary["deprecated_at"];
-};
-
-function dictionaryOption(dictionary: DictionarySummary): RecordOption {
+function dictionaryOption(dictionary: Dictionary): RecordOption {
   return {
     id: dictionary.id,
-    name: dictionary.display_name.trim() || dictionary.name,
+    name: dictionary.display_name,
     key: dictionary.name,
   };
 }
-
-const userCache = new Map<string, RecordOption>();
-const roleCache = new Map<string, RecordOption>();
-const sourceCache = new Map<string, RecordOption>();
-const groupCache = new Map<string, RecordOption>();
-const entityCache = new Map<string, RecordOption>();
-const dictionaryCache = new Map<string, RecordOption>();
-const dictionaryRecords = new Map<string, DictionarySummary>();
 
 const userAdapters = new Map<string, RecordPickerAdapter>();
 const entityAdapters = new Map<string, RecordPickerAdapter>();
@@ -128,20 +125,16 @@ export function userRecordAdapter(filter?: {
         offset: 0,
         signal,
       });
-      const options = result.items.map(userOption);
-      for (const option of options) userCache.set(option.id, option);
-      return options;
+      return result.items.map(userOption);
     },
-    resolve(ids, signal) {
-      return mapCached(
-        ids,
-        userCache,
-        async (id, inner) => {
-          const loaded = await getUser(id, { signal: inner });
-          return userOption(loaded.user);
-        },
-        signal,
-      );
+    async resolve(ids, signal) {
+      const { found, errors } = await loadUserLabels(ids, signal);
+      return ids.map((id): Resolution => {
+        const user = found.get(id);
+        if (user) return userOption(user);
+        if (errors.has(id)) return resolutionFailure(id, errors.get(id));
+        return { id, error: "missing" };
+      });
     },
   };
   userAdapters.set(key, adapter);
@@ -160,20 +153,13 @@ const roleAdapter: RecordPickerAdapter = {
       offset: 0,
       signal,
     });
-    const options = page.items.map(roleOption);
-    for (const option of options) roleCache.set(option.id, option);
-    return options;
+    return page.items.map(roleOption);
   },
   resolve(ids, signal) {
-    return mapCached(
-      ids,
-      roleCache,
-      async (id, inner) => {
-        const loaded = await getRole(id, { signal: inner });
-        return roleOption(loaded.role);
-      },
-      signal,
-    );
+    return resolveEach(ids, async id => {
+      const { role } = await getRole(id, { signal });
+      return roleOption(role);
+    });
   },
 };
 
@@ -189,20 +175,13 @@ const sourceAdapter: RecordPickerAdapter = {
       offset: 0,
       signal,
     });
-    const options = page.items.map(sourceOption);
-    for (const option of options) sourceCache.set(option.id, option);
-    return options;
+    return page.items.map(sourceOption);
   },
   resolve(ids, signal) {
-    return mapCached(
-      ids,
-      sourceCache,
-      async (id, inner) => {
-        const loaded = await getSource(id, { signal: inner });
-        return sourceOption(loaded.source);
-      },
-      signal,
-    );
+    return resolveEach(ids, async id => {
+      const { source } = await getSource(id, { signal });
+      return sourceOption(source);
+    });
   },
 };
 
@@ -218,20 +197,13 @@ const groupAdapter: RecordPickerAdapter = {
       offset: 0,
       signal,
     });
-    const options = page.items.map(groupOption);
-    for (const option of options) groupCache.set(option.id, option);
-    return options;
+    return page.items.map(groupOption);
   },
   resolve(ids, signal) {
-    return mapCached(
-      ids,
-      groupCache,
-      async (id, inner) => {
-        const loaded = await getUserGroup(id, { signal: inner });
-        return groupOption(loaded.group);
-      },
-      signal,
-    );
+    return resolveEach(ids, async id => {
+      const { group } = await getUserGroup(id, { signal });
+      return groupOption(group);
+    });
   },
 };
 
@@ -250,33 +222,17 @@ export function entityRecordAdapter(
         offset: 0,
         signal,
       });
-      const options = page.items.map(entityOption);
-      for (const option of options) entityCache.set(option.id, option);
-      return options;
+      return page.items.map(entityOption);
     },
     resolve(ids, signal) {
-      return mapCached(
-        ids,
-        entityCache,
-        async (id, inner) => {
-          const loaded = await getEntity(id, { signal: inner });
-          return entityOption(loaded.entity);
-        },
-        signal,
-      );
+      return resolveEach(ids, async id => {
+        const { entity } = await getEntity(id, { signal });
+        return entityOption(entity);
+      });
     },
   };
   entityAdapters.set(key, adapter);
   return adapter;
-}
-
-export function cachedDictionary(id: string): DictionarySummary | undefined {
-  return dictionaryRecords.get(id);
-}
-
-export function rememberDictionary(dictionary: DictionarySummary) {
-  dictionaryRecords.set(dictionary.id, dictionary);
-  dictionaryCache.set(dictionary.id, dictionaryOption(dictionary));
 }
 
 export function dictionaryRecordAdapter(): RecordPickerAdapter {
@@ -292,20 +248,13 @@ const dictionaryAdapter: RecordPickerAdapter = {
       offset: 0,
       signal,
     });
-    for (const item of page.items) rememberDictionary(item);
     return page.items.map(dictionaryOption);
   },
   resolve(ids, signal) {
-    return mapCached(
-      ids,
-      dictionaryCache,
-      async (id, inner) => {
-        const loaded = await getDictionary(id, { signal: inner });
-        rememberDictionary(loaded.dictionary);
-        return dictionaryOption(loaded.dictionary);
-      },
-      signal,
-    );
+    return resolveEach(ids, async id => {
+      const { dictionary } = await getDictionary(id, { signal });
+      return dictionaryOption(dictionary);
+    });
   },
 };
 
@@ -313,8 +262,10 @@ export const catalogSourceAdapter: RecordPickerAdapter = {
   async search(q, signal) {
     return (await listCatalogSources({ q, limit: RECORD_PICKER_LIMIT, signal })).items;
   },
-  async resolve(ids, signal) {
-    const pages = await Promise.all(ids.map(source_id => listCatalogSources({ source_id, signal })));
-    return pages.flatMap(page => page.items);
+  resolve(ids, signal) {
+    return resolveEach(ids, async source_id => {
+      const page = await listCatalogSources({ source_id, signal });
+      return page.items.find(item => item.id === source_id) ?? { id: source_id, error: "unavailable" };
+    });
   },
 };

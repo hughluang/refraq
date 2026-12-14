@@ -31,6 +31,9 @@ from backend.admin.user_store import IdentitySource, UserRecord, UserStore, get_
 from backend.admin.federation.binding_store import get_binding_store
 from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.schemas.user import (
+    UserLabelOut,
+    UserLabelsRequest,
+    UserLabelsResponse,
     CreateUserRequest,
     CreateUserResponse,
     GetUserResponse,
@@ -121,6 +124,22 @@ def get_user_facets(
         disabled=disabled,
         federated_bound_users=bound_users,
         pending_identities_active=pending_active,
+    )
+
+
+@router.post("/labels", response_model=UserLabelsResponse)
+def read_user_labels(
+    body: UserLabelsRequest,
+    _user: UserRecord = Depends(require_permission("users:read")),
+    users: UserStore = Depends(get_user_store),
+) -> UserLabelsResponse:
+    ids = dict.fromkeys(body.ids)
+    records = users.get_by_ids(ids)
+    return UserLabelsResponse(
+        items=[
+            UserLabelOut.model_validate(records[key], from_attributes=True)
+            for key in ids if key in records
+        ]
     )
 
 

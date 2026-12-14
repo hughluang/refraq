@@ -2,6 +2,7 @@ export type AccessSubject = {
   type: "user" | "role" | "group";
   id: string;
   display_name?: string | null;
+  account?: string | null;
   missing?: boolean;
 };
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Response
 
-from backend.admin.deps import get_actor_token_id, require_permission, resolve_user_permissions
-from backend.admin.role_store import get_role_store
+from backend.admin.deps import get_actor_token_id, get_current_principal, require_permission
+from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.entity.schemas.access import (
@@ -27,16 +27,17 @@ from backend.entity.access import service
 router = APIRouter(tags=["entity-access"])
 
 
-def _caller_permissions(user: UserRecord) -> set[str]:
-    return set(resolve_user_permissions(user, get_role_store()))
+def _access_viewer(viewer: Principal = Depends(get_current_principal)) -> Principal:
+    viewer.require("entity:access_manage")
+    return viewer
 
 
 @router.get("/entities/{entity_id}/access", response_model=AccessSummaryResponse)
 def http_access_summary(
     entity_id: str,
-    _: UserRecord = Depends(require_permission("entity:access_manage")),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    return service.summary(entity_id)
+    return service.summary(entity_id, viewer=viewer)
 
 
 @router.get("/entities/{entity_id}/access/ladders")
@@ -161,9 +162,9 @@ def http_delete_profile(
 def http_list_grants(
     entity_id: str,
     page: PageParams = Depends(page_params(ENTITY_LIST)),
-    _: UserRecord = Depends(require_permission("entity:access_manage")),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    return service.list_grants(entity_id, limit=page.limit, offset=page.offset)
+    return service.list_grants(entity_id, limit=page.limit, offset=page.offset, viewer=viewer)
 
 
 @router.post(
@@ -174,19 +175,19 @@ def http_list_grants(
 def http_create_grant(
     entity_id: str,
     body: GrantCreate,
-    user: UserRecord = Depends(require_permission("entity:access_manage")),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
     return service.create_grant(
         entity_id,
+        viewer=viewer,
         subject=body.subject.model_dump(),
         profile_id=body.profile_id,
         row_rule=body.row_rule,
         actions=body.actions,
         status=body.status,
         valid_until=body.valid_until,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -197,9 +198,9 @@ def http_create_grant(
 def http_get_grant(
     entity_id: str,
     grant_id: str,
-    _: UserRecord = Depends(require_permission("entity:access_manage")),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    return service.get_grant(entity_id, grant_id)
+    return service.get_grant(entity_id, grant_id, viewer=viewer)
 
 
 @router.patch(
@@ -210,20 +211,20 @@ def http_update_grant(
     entity_id: str,
     grant_id: str,
     body: GrantPatch,
-    user: UserRecord = Depends(require_permission("entity:access_manage")),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
     return service.update_grant(
         entity_id,
         grant_id,
+        viewer=viewer,
         fields=set(body.model_fields_set),
         profile_id=body.profile_id,
         row_rule=body.row_rule,
         actions=body.actions,
         status=body.status,
         valid_until=body.valid_until,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -246,27 +247,27 @@ def http_delete_grant(
 @router.get("/entities/{entity_id}/access/restrictions")
 def http_list_restrictions(
     entity_id: str,
-    _: UserRecord = Depends(require_permission("entity:access_manage")),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    return service.list_restrictions(entity_id)
+    return service.list_restrictions(entity_id, viewer=viewer)
 
 
 @router.post("/entities/{entity_id}/access/restrictions", status_code=201)
 def http_create_restriction(
     entity_id: str,
     body: RestrictionCreate,
-    user: UserRecord = Depends(require_permission("entity:access_manage")),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
     return service.create_restriction(
         entity_id,
+        viewer=viewer,
         applies_to=body.applies_to.model_dump(),
         row_rule=body.row_rule,
         deny_columns=body.deny_columns,
         ceilings=[item.model_dump() for item in body.ceilings],
         actions=body.actions,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -274,9 +275,9 @@ def http_create_restriction(
 def http_get_restriction(
     entity_id: str,
     restriction_id: str,
-    _: UserRecord = Depends(require_permission("entity:access_manage")),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    return service.get_restriction(entity_id, restriction_id)
+    return service.get_restriction(entity_id, restriction_id, viewer=viewer)
 
 
 @router.patch("/entities/{entity_id}/access/restrictions/{restriction_id}")
@@ -284,12 +285,12 @@ def http_update_restriction(
     entity_id: str,
     restriction_id: str,
     body: RestrictionPatch,
-    user: UserRecord = Depends(require_permission("entity:access_manage")),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
     return service.update_restriction(
         entity_id,
         restriction_id,
+        viewer=viewer,
         fields=set(body.model_fields_set),
         applies_to=body.applies_to.model_dump() if body.applies_to is not None else None,
         row_rule=body.row_rule,
@@ -300,8 +301,8 @@ def http_update_restriction(
             else None
         ),
         actions=body.actions,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -327,8 +328,7 @@ def http_delete_restriction(
 def http_preview(
     entity_id: str,
     body: PreviewIn,
-    user: UserRecord = Depends(require_permission("entity:access_manage")),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
     return service.preview(
         entity_id,
@@ -338,7 +338,7 @@ def http_preview(
         filters=body.filters,
         limit=body.limit,
         offset=body.offset,
-        caller_user_id=user.id,
-        caller_permissions=_caller_permissions(user),
-        actor_token_id=actor_token_id,
+        caller_user_id=viewer.user_id,
+        caller_permissions=set(viewer.effective_permissions),
+        actor_token_id=viewer.actor_token_id,
     )

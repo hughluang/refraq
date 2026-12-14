@@ -4,19 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Response, status
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import (
-    get_actor_token_id,
-    get_current_user,
-    require_permission,
-    resolve_user_permissions,
-)
+from backend.admin.deps import get_current_principal
 from backend.admin.errors import AuthForbidden
-from backend.admin.permissions import permissions_include
-from backend.admin.role_store import get_role_store
-from backend.admin.user_store import UserRecord
+from backend.admin.principal import Principal
 from backend.core.errors import AppError
 from backend.metadata.errors import SourceNotFound
 from backend.metadata.schemas.source_memberships import (
@@ -40,8 +33,6 @@ from backend.metadata.source_access import (
 from backend.metadata.sources.store import get_source_store
 
 router = APIRouter(tags=["source-memberships"])
-
-_MANAGE = require_permission("sources:access_manage")
 
 
 class SourceMembershipNotFound(AppError):
@@ -83,9 +74,9 @@ def explained_sources_for_user(user_id: str) -> list[dict[str, Any]]:
     return items
 
 
-def _holds_access_manage(user: UserRecord) -> bool:
-    permissions = resolve_user_permissions(user, get_role_store())
-    return permissions_include(permissions, "sources:access_manage")
+def _membership_manager(viewer: Principal = Depends(get_current_principal)) -> Principal:
+    viewer.require("sources:access_manage")
+    return viewer
 
 
 def _require_source(source_id: str) -> None:
@@ -93,11 +84,11 @@ def _require_source(source_id: str) -> None:
         raise SourceNotFound()
 
 
-def _authorize_source_list(user: UserRecord, source_id: str) -> None:
+def _authorize_source_list(viewer: Principal, source_id: str) -> None:
     _require_source(source_id)
-    if _holds_access_manage(user):
+    if viewer.has("sources:access_manage"):
         return
-    level = effective_level(user.id, source_id)
+    level = effective_level(viewer, source_id)
     if level == "maintainer":
         return
     if level is None:
@@ -113,6 +104,7 @@ def _membership_out(row: SourceMembership) -> MembershipOut:
             id=row.subject_id,
             display_name=row.subject_name,
             missing=row.subject_name is None,
+            **({"account": row.subject_account} if row.subject_account is not None else {}),
         ),
         target=row.target,
         level=row.level,
@@ -121,9 +113,9 @@ def _membership_out(row: SourceMembership) -> MembershipOut:
     )
 
 
-def _list_response(target: str) -> MembershipListResponse:
+def _list_response(target: str, viewer: Principal) -> MembershipListResponse:
     return MembershipListResponse(
-        items=[_membership_out(row) for row in list_memberships(target=target)]
+        items=[_membership_out(row) for row in list_memberships(target=target, viewer=viewer)]
     )
 
 
@@ -136,16 +128,15 @@ def _on_target(target: str, membership_id: str) -> SourceMembership:
 
 def _audit(
     *,
-    user: UserRecord,
-    actor_token_id: str | None,
+    viewer: Principal,
     action: str,
     row: SourceMembership,
     old_level: str | None,
     new_level: str | None,
 ) -> None:
     persist_audit_event(
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
         resource_type="source_membership",
         resource_id=row.id,
         action=action,
@@ -162,18 +153,17 @@ def _audit(
 def _create(
     target: str,
     body: MembershipCreateIn,
-    request: Request,
-    user: UserRecord,
+    viewer: Principal,
 ) -> MembershipResponse:
     created = create_membership(
+        viewer=viewer,
         subject_type=body.subject.type,
         subject_id=body.subject.id,
         target=target,
         level=body.level,
     )
     _audit(
-        user=user,
-        actor_token_id=get_actor_token_id(request),
+        viewer=viewer,
         action="source_membership.create",
         row=created,
         old_level=None,
@@ -186,16 +176,14 @@ def _change(
     target: str,
     membership_id: str,
     body: MembershipLevelIn,
-    request: Request,
-    user: UserRecord,
+    viewer: Principal,
 ) -> MembershipResponse:
     current = _on_target(target, membership_id)
-    updated = change_level(membership_id, body.level)
+    updated = change_level(membership_id, body.level, viewer=viewer)
     if updated is None:
         raise SourceMembershipNotFound()
     _audit(
-        user=user,
-        actor_token_id=get_actor_token_id(request),
+        viewer=viewer,
         action="source_membership.update",
         row=updated,
         old_level=current.level,
@@ -207,15 +195,13 @@ def _change(
 def _delete(
     target: str,
     membership_id: str,
-    request: Request,
-    user: UserRecord,
+    viewer: Principal,
 ) -> Response:
     current = _on_target(target, membership_id)
     if not delete_membership(membership_id):
         raise SourceMembershipNotFound()
     _audit(
-        user=user,
-        actor_token_id=get_actor_token_id(request),
+        viewer=viewer,
         action="source_membership.delete",
         row=current,
         old_level=current.level,
@@ -224,43 +210,43 @@ def _delete(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/sources/{source_id}/memberships", response_model=MembershipListResponse)
+@router.get("/sources/{source_id}/memberships", response_model=MembershipListResponse, response_model_exclude_unset=True)
 def list_source_memberships(
     source_id: str,
-    user: UserRecord = Depends(get_current_user),
+    viewer: Principal = Depends(get_current_principal),
 ) -> MembershipListResponse:
-    _authorize_source_list(user, source_id)
-    return _list_response(source_id)
+    _authorize_source_list(viewer, source_id)
+    return _list_response(source_id, viewer)
 
 
 @router.post(
     "/sources/{source_id}/memberships",
     status_code=status.HTTP_201_CREATED,
     response_model=MembershipResponse,
+    response_model_exclude_unset=True,
 )
 def create_source_membership(
     source_id: str,
     body: MembershipCreateIn,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> MembershipResponse:
     _require_source(source_id)
-    return _create(source_id, body, request, user)
+    return _create(source_id, body, viewer)
 
 
 @router.patch(
     "/sources/{source_id}/memberships/{membership_id}",
     response_model=MembershipResponse,
+    response_model_exclude_unset=True,
 )
 def change_source_membership(
     source_id: str,
     membership_id: str,
     body: MembershipLevelIn,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> MembershipResponse:
     _require_source(source_id)
-    return _change(source_id, membership_id, body, request, user)
+    return _change(source_id, membership_id, body, viewer)
 
 
 @router.delete(
@@ -270,44 +256,43 @@ def change_source_membership(
 def delete_source_membership(
     source_id: str,
     membership_id: str,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> Response:
     _require_source(source_id)
-    return _delete(source_id, membership_id, request, user)
+    return _delete(source_id, membership_id, viewer)
 
 
-@router.get("/source-memberships", response_model=MembershipListResponse)
+@router.get("/source-memberships", response_model=MembershipListResponse, response_model_exclude_unset=True)
 def list_every_source_memberships(
-    _user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> MembershipListResponse:
-    return _list_response(EVERY_SOURCE_TARGET)
+    return _list_response(EVERY_SOURCE_TARGET, viewer)
 
 
 @router.post(
     "/source-memberships",
     status_code=status.HTTP_201_CREATED,
     response_model=MembershipResponse,
+    response_model_exclude_unset=True,
 )
 def create_every_source_membership(
     body: MembershipCreateIn,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> MembershipResponse:
-    return _create(EVERY_SOURCE_TARGET, body, request, user)
+    return _create(EVERY_SOURCE_TARGET, body, viewer)
 
 
 @router.patch(
     "/source-memberships/{membership_id}",
     response_model=MembershipResponse,
+    response_model_exclude_unset=True,
 )
 def change_every_source_membership(
     membership_id: str,
     body: MembershipLevelIn,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> MembershipResponse:
-    return _change(EVERY_SOURCE_TARGET, membership_id, body, request, user)
+    return _change(EVERY_SOURCE_TARGET, membership_id, body, viewer)
 
 
 @router.delete(
@@ -316,7 +301,6 @@ def change_every_source_membership(
 )
 def delete_every_source_membership(
     membership_id: str,
-    request: Request,
-    user: UserRecord = Depends(_MANAGE),
+    viewer: Principal = Depends(_membership_manager),
 ) -> Response:
-    return _delete(EVERY_SOURCE_TARGET, membership_id, request, user)
+    return _delete(EVERY_SOURCE_TARGET, membership_id, viewer)

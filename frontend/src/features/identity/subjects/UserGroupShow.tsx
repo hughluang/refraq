@@ -5,6 +5,7 @@ import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { userAttributeLabel } from "@/features/identity/subjectLabel";
 import { ListTable } from "@/components/display/ListTable";
 import { RecordReference } from "@/components/display/RecordReference";
 import { RowActions } from "@/components/display/RowActions";
@@ -179,7 +180,7 @@ export function UserGroupShow({ groupId }: Props) {
   function addMember() {
     if (!member) return;
     const userId = member.id;
-    const recordName = member.name || userId;
+    const recordName = userAttributeLabel({ id: userId, display_name: member.name, account: member.key });
     membership.run({
       safety: "undoable",
       key: "add",
@@ -271,7 +272,7 @@ export function UserGroupShow({ groupId }: Props) {
                 value={member?.id ?? null}
                 editable
                 clearable
-                onChange={(id, option) => setMember(id && option ? option : null)}
+                onChange={(_, option) => setMember(option)}
               />
               <Button
                 size="sm"
@@ -296,12 +297,12 @@ export function UserGroupShow({ groupId }: Props) {
             }
           >
             {members.items.map((member) => {
-              const recordName = member.display_name || member.account;
+              const recordName = userAttributeLabel(member);
               return (
                 <Table.Tr key={member.id}>
                   <Table.Td>
                     <RecordReference
-                      name={recordName}
+                      name={member.display_name || member.account}
                       recordKey={member.account}
                       href={`/console/users/${member.id}`}
                     />

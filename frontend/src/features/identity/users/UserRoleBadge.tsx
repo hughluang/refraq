@@ -18,7 +18,7 @@ export function UserRoleBadge({ roleName, roleKey }: UserRoleBadgeProps) {
     );
   }
   return (
-    <Badge color={roleKey === "super_admin" ? "red" : "blue"} variant="light">
+    <Badge tt="none" color={roleKey === "super_admin" ? "red" : "blue"} variant="light">
       {roleName ?? roleKey}
     </Badge>
   );

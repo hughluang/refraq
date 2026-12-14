@@ -10,6 +10,7 @@ import {
 } from "@refinedev/core";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 
+import { userAttributeLabel } from "@/features/identity/subjectLabel";
 import { CreateListAction } from "@/components/access/CreateListAction";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { FormDialog } from "@/components/form/FormDialog";
@@ -172,7 +173,7 @@ export function UserList() {
     if (statusAction.submitting) return;
     if (next !== "active" && next !== "disabled") return;
     if (next === row.status) return;
-    const recordName = row.display_name || row.account;
+    const recordName = userAttributeLabel(row);
     if (next === "disabled") {
       statusAction.run({
         safety: "confirm",
@@ -327,7 +328,7 @@ export function UserList() {
             <Table.Td>{showInstant(row.last_login_at)}</Table.Td>
             <Table.Td>
               <RowActions
-                recordName={row.display_name || row.account}
+                recordName={userAttributeLabel(row)}
                 verbs={[
                   {
                     key: "unfederate",

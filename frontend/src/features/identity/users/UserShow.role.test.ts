@@ -46,8 +46,8 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/providers/session-store", () => ({
-  useSessionStore: (selector?: (state: { user: { id: string } | null }) => unknown) =>
-    selector ? selector({ user: sessionUser.id ? { id: sessionUser.id } : null }) : { user: null },
+  useSessionStore: (selector?: (state: { user: { id: string; permissions: string[] } | null }) => unknown) =>
+    selector ? selector({ user: sessionUser.id ? { id: sessionUser.id, permissions: ["users:read"] } : null }) : { user: null },
   getCurrentUser: () =>
     sessionUser.id
       ? { id: sessionUser.id, permissions: ["console:access", "users:write"] }
@@ -68,7 +68,8 @@ vi.mock("@/features/identity/subjects/api", () => ({
   getUserSourceAccess: vi.fn().mockResolvedValue({ items: [] }),
 }));
 
-vi.mock("@/features/identity/users/api", () => ({
+vi.mock("@/features/identity/users/api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/features/identity/users/api")>(),
   updateUserRole: (...args: unknown[]) => updateUserRole(...args),
 }));
 
@@ -173,6 +174,28 @@ describe("User role binding", () => {
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses embedded groups and resolves inherited User values by definition", async () => {
+    sessionUser.id = "viewer";
+    const directory = await import("@/features/identity/subjects/api");
+    vi.mocked(directory.getUserGroups).mockResolvedValueOnce({ groups: [{
+      id: "grp_ops", key: "ops", name: "Operations", description: null, member_count: 1, created_at: "", updated_at: "",
+    }] });
+    vi.mocked(directory.listAllSubjectAttributes).mockResolvedValueOnce([{
+      id: "att_1", key: "lead", name: "Lead", description: null, dictionary_id: null,
+      value_type: "user", multi_value: false, created_at: "", updated_at: "",
+    }]);
+    vi.mocked(directory.getUserSubjectValues).mockResolvedValueOnce({
+      values: {}, effective: { lead: ["usr_1"], note: ["usr_1"] },
+    });
+    vi.stubGlobal("fetch", async () => Response.json({
+      items: [{ id: "usr_1", display_name: "Lee", account: "ec002" }],
+    }));
+    await renderUser();
+    expect(await screen.findByText(/lead: Lee \(ec002\).*note: usr_1/)).toBeTruthy();
+    expect(screen.getByText("Operations")).toBeTruthy();
   });
 
   it("shows the current role and saves a replacement", async () => {

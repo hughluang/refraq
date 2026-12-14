@@ -49,6 +49,7 @@ import {
   indexReferenceGroup,
   presentReferenceCell,
 } from "@/features/entities/definitions/referencePresentation";
+import { useUserCells } from "./useUserCells";
 import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 import { presentConsoleNotification } from "@/providers/notification-provider";
@@ -81,6 +82,7 @@ type PerspectiveFrame = {
   schema: DataSchema | null;
   row: Row | null;
   references?: DataReferenceMap;
+  clearUserFields?: string[];
   loading: boolean;
   failed: boolean;
   attempt: number;
@@ -140,6 +142,7 @@ function plainCellValue(row: Row, attribute: DataAttribute, withheld: string[], 
 }
 
 type Props = {
+  includeClearUserFields: boolean;
   initialSeed: PerspectiveSeed;
   rootTableName: string;
   rootNarrow: DataSchemaBody;
@@ -149,6 +152,7 @@ type Props = {
 };
 
 export function RecordPerspectiveDrawer({
+  includeClearUserFields,
   initialSeed,
   rootTableName,
   rootNarrow,
@@ -185,6 +189,8 @@ export function RecordPerspectiveDrawer({
   const [frames, setFrames] = useState<PerspectiveFrame[]>(() => [makeFrame(initialSeed)]);
   const active = frames[frames.length - 1]!;
   const isRootFrame = frames.length === 1;
+  const rows = useMemo(() => active.row ? [active.row] : [], [active.row]);
+  const userLabel = useUserCells(rows, active.schema?.attributes ?? [], active.clearUserFields);
 
   useEffect(() => {
     if (!active.loading) return;
@@ -204,6 +210,7 @@ export function RecordPerspectiveDrawer({
       ...active.locator,
       ...active.narrow,
       resolve_references: true,
+      ...(includeClearUserFields ? { include_clear_user_fields: true } : {}),
     });
 
     void Promise.all([schemaPromise, rowPromise])
@@ -219,6 +226,7 @@ export function RecordPerspectiveDrawer({
                   entityName: item.entityName ?? loadedSchema.entity.name,
                   row: rowRes.row,
                   references: rowRes.references,
+                  clearUserFields: rowRes.clear_user_fields,
                   loading: false,
                   failed: false,
                 }
@@ -248,7 +256,7 @@ export function RecordPerspectiveDrawer({
     return () => {
       current = false;
     };
-  }, [active.id, active.loading, active.attempt, active.tableName, active.narrow, active.locator, active.schema, isRootFrame, schemaCache]);
+  }, [includeClearUserFields, active.id, active.loading, active.attempt, active.tableName, active.narrow, active.locator, active.schema, isRootFrame, schemaCache]);
 
   useEffect(() => {
     const el = bodyRef.current;
@@ -586,7 +594,7 @@ export function RecordPerspectiveDrawer({
                       ) : dictLabel ? (
                         <span title={`${dictLabel.label} (${dictLabel.code})`}>{dictLabel.label}</span>
                       ) : (
-                        plain.text
+                        userLabel(row, attribute) ?? plain.text
                       )}
                     </dd>
                   </div>

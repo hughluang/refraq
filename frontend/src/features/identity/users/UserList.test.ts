@@ -198,6 +198,19 @@ describe("UserList claim dialog", () => {
     resetNotifications();
   });
 
+  it("preserves role casing and disambiguates the disable confirmation", async () => {
+    usersApi.list.mockResolvedValue({ ...emptyPage(), total: 1, items: [{
+      id: "usr_a", account: "ec002", display_name: "Lee", status: "active",
+      identity_source: "local", role_name: "Ops Lead", role_key: "ops", last_login_at: null,
+    }] });
+    const { UserList } = await import("@/features/identity/users/UserList");
+    render(shell(createElement(UserList)));
+    const badge = (await screen.findByText("Ops Lead")).closest(".mantine-Badge-root")!;
+    expect(getComputedStyle(badge).textTransform).toBe("none");
+    fireEvent.click(screen.getByText("Disabled"));
+    expect(await screen.findByText("Disable Lee (ec002)?")).toBeTruthy();
+  });
+
   it("shows one error notification and no save alert when the claim is rejected", async () => {
     federationApi.claim.mockRejectedValue(
       new ApiError(500, "NO_SUCH_CODE", "Raw English detail", "req-claim"),

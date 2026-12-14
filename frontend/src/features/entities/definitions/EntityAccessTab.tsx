@@ -4,6 +4,7 @@ import { Badge, Button, Group, Progress, Skeleton, Stack, Text } from "@mantine/
 import { useNotification, useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState } from "react";
 
+import { useViewerScope } from "@/features/identity/useViewerScope";
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { PlusIcon, ShieldLockIcon } from "@/components/icons";
@@ -17,22 +18,19 @@ import {
 } from "@/features/entities/definitions/accessLogic";
 import {
   openAccessWorkbench,
-  type AccessPort,
+  type AccessWorkbenchOptions,
   type AccessWorkbenchSession,
   type AccessWorkbenchSnapshot,
-  type LiveSchedulePort,
 } from "@/features/entities/definitions/accessWorkbench";
 
 import classes from "./AccessWorkbench.module.css";
 
-type Props = {
-  entityId: string;
-  canPreviewRows: boolean;
-  port?: AccessPort;
-  schedule?: LiveSchedulePort;
-};
+export function EntityAccessTab(props: AccessWorkbenchOptions) {
+  const scope = useViewerScope();
+  return <AccessTabSession key={scope} {...props} />;
+}
 
-export function EntityAccessTab({ entityId, canPreviewRows, port, schedule }: Props) {
+function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWorkbenchOptions) {
   const t = useTranslate();
   const { open } = useNotification();
   const sessionRef = useRef<AccessWorkbenchSession | null>(null);

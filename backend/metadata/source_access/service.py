@@ -16,11 +16,11 @@ from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY
 from backend.admin.roles import effective_permissions as role_effective_permissions
 from backend.admin.subjects import (
+    SubjectLabel,
     existing_group_ids,
     existing_user_ids,
-    group_labels,
+    project_subjects,
     user_group_ids,
-    user_labels,
 )
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
@@ -67,46 +67,25 @@ class _Actor:
     permission_ceiling: frozenset[str] | None = None
 
 
-class _Subjects:
-    """Subject names for one call. Not retained after the call returns.
+_SubjectLabels = dict[tuple[str, str], SubjectLabel]
 
-    A missing name means the subject is gone. Foundation names are required,
-    so each label map is the existence check.
-    """
 
-    def __init__(self, rows: list[StoredMembership]) -> None:
-        user_ids = [row.subject_id for row in rows if row.subject_type == "user"]
-        group_ids = [row.subject_id for row in rows if row.subject_type == "group"]
-        self._user_names = {
-            user_id: label.display_name
-            for user_id, label in user_labels(user_ids).items()
-        }
-        self._group_names = dict(group_labels(group_ids))
-        self._role_names: dict[str, str] = {}
-        for role_id in {row.subject_id for row in rows if row.subject_type == "role"}:
-            role = get_role_store().get_by_id(role_id)
-            if role is not None:
-                self._role_names[role_id] = role.name
-
-    def name(self, subject_type: str, subject_id: str) -> str | None:
-        if subject_type == "user":
-            return self._user_names.get(subject_id)
-        if subject_type == "group":
-            return self._group_names.get(subject_id)
-        if subject_type == "role":
-            return self._role_names.get(subject_id)
-        return None
+def _subject_labels(rows: Iterable[StoredMembership], *, viewer: Principal | None) -> _SubjectLabels:
+    return project_subjects(
+        ((row.subject_type, row.subject_id) for row in rows), viewer=viewer
+    )
 
 
 def create_membership(
     *,
+    viewer: Principal | None = None,
     subject_type: str,
     subject_id: str,
     target: str,
     level: str,
 ) -> SourceMembership:
     record = _new_record(subject_type, subject_id, target, level)
-    return _present(get_source_access_store().insert(record))
+    return _present(get_source_access_store().insert(record), viewer)
 
 
 def create_membership_on(
@@ -121,12 +100,14 @@ def create_membership_on(
     return _present(get_source_access_store().insert_on(session, record))
 
 
-def change_level(membership_id: str, level: str) -> SourceMembership | None:
+def change_level(
+    membership_id: str, level: str, *, viewer: Principal | None = None
+) -> SourceMembership | None:
     _require_level(level)
     stored = get_source_access_store().update_level(membership_id, level, utc_now())
     if stored is None:
         return None
-    return _present(stored)
+    return _present(stored, viewer)
 
 
 def change_level_on(
@@ -157,11 +138,13 @@ def delete_for_source_on(session: Session | None, source_id: str) -> None:
     get_source_access_store().delete_for_source_on(session, source_id)
 
 
-def list_memberships(*, target: str | None = None) -> tuple[SourceMembership, ...]:
+def list_memberships(
+    *, target: str | None = None, viewer: Principal | None = None
+) -> tuple[SourceMembership, ...]:
     rows = get_source_access_store().list_memberships()
     if target is not None:
         rows = [row for row in rows if row.target == target]
-    subjects = _Subjects(rows)
+    subjects = _subject_labels(rows, viewer=viewer)
     listed = [_to_public(row, subjects) for row in rows]
     listed.sort(key=lambda row: (row.target, row.subject_type, row.subject_id, row.id))
     return tuple(listed)
@@ -250,7 +233,7 @@ def source_ids_for(user_id: Principal | str, permission: str) -> SourceIdSet:
     if _is_super(actor):
         return _ALL_SOURCES
     rows = get_source_access_store().list_memberships()
-    subjects = _Subjects(rows)
+    subjects = _subject_labels(rows, viewer=None)
     ids: set[str] = set()
     for row in rows:
         if _match_name(actor, row, subjects, None) is None:
@@ -268,7 +251,7 @@ def explain_user(user_id: str) -> tuple[ExplainedSource, ...]:
     if actor.user_id is None:
         return ()
     rows = get_source_access_store().list_memberships()
-    subjects = _Subjects(rows)
+    subjects = _subject_labels(rows, viewer=None)
     sources, _total = get_source_store().list_sources(limit=None)
     explained: list[ExplainedSource] = []
     for source in sources:
@@ -343,7 +326,7 @@ def _level(actor: _Actor, source_id: str) -> str | None:
     if _is_super(actor):
         return "maintainer"
     rows = get_source_access_store().list_memberships()
-    subjects = _Subjects(rows)
+    subjects = _subject_labels(rows, viewer=None)
     return _highest(
         row.level
         for row in rows
@@ -379,7 +362,7 @@ def _subject_matches(actor: _Actor, row: StoredMembership) -> bool:
 def _match_name(
     actor: _Actor,
     row: StoredMembership,
-    subjects: _Subjects,
+    subjects: _SubjectLabels,
     source_id: str | None,
 ) -> str | None:
     if not _subject_matches(actor, row):
@@ -388,7 +371,7 @@ def _match_name(
         row.target == source_id or row.target == EVERY_SOURCE_TARGET
     ):
         return None
-    return subjects.name(row.subject_type, row.subject_id)
+    return subjects[row.subject_type, row.subject_id]["display_name"]
 
 
 def _max_level(levels: Iterable[str]) -> str:
@@ -415,7 +398,7 @@ def _kind(row: StoredMembership) -> str:
 def _contributions(
     actor: _Actor,
     rows: list[StoredMembership],
-    subjects: _Subjects,
+    subjects: _SubjectLabels,
     source_id: str,
 ) -> list[AccessContribution]:
     contributions: list[AccessContribution] = []
@@ -447,18 +430,20 @@ def _contributions(
     return contributions
 
 
-def _present(record: StoredMembership) -> SourceMembership:
-    return _to_public(record, _Subjects([record]))
+def _present(record: StoredMembership, viewer: Principal | None = None) -> SourceMembership:
+    return _to_public(record, _subject_labels([record], viewer=viewer))
 
 
-def _to_public(record: StoredMembership, subjects: _Subjects) -> SourceMembership:
+def _to_public(record: StoredMembership, subjects: _SubjectLabels) -> SourceMembership:
+    subject = subjects[record.subject_type, record.subject_id]
     return SourceMembership(
         id=record.id,
         subject_type=record.subject_type,
         subject_id=record.subject_id,
         target=record.target,
         level=record.level,
-        subject_name=subjects.name(record.subject_type, record.subject_id),
+        subject_name=subject["display_name"],
+        subject_account=subject.get("account"),
         created_at=record.created_at,
         updated_at=record.updated_at,
     )

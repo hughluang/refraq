@@ -275,9 +275,10 @@ def get_row_response(
     ) as session:
         access = session.access
         column, value = _locator(
-            body, access.target, verb="get", extra={"resolve_references"}
+            body, access.target, verb="get", extra={"resolve_references", "include_clear_user_fields"}
         )
-        resolve_refs = _read_resolve_references(body)
+        resolve_refs = _read_flag(body, "resolve_references")
+        include_users = _read_flag(body, "include_clear_user_fields")
         with data_sql.entity_read_connection(read_context(access)) as conn:
             row = data_sql.select_by_column(
                 conn,
@@ -288,6 +289,8 @@ def get_row_response(
             )
         session.set_row_count(1)
         response: dict[str, Any] = {"row": row}
+        if include_users:
+            response["clear_user_fields"] = _clear_user_fields(access)
         if resolve_refs:
             response["references"] = resolve_references_for_rows(access, [row])
         return response
@@ -367,14 +370,15 @@ def query_rows(
         known = {
             "filters", "fields", "sort", "limit", "offset",
             "include_total", "total_mode", "after_row_id", "narrow",
-            "resolve_references",
+            "resolve_references", "include_clear_user_fields",
         }
         unknown = set(body) - known
         if unknown:
             raise EntityRequestInvalid(
                 f"Unknown top-level key(s): {', '.join(sorted(unknown))}"
             )
-        resolve_refs = _read_resolve_references(body)
+        resolve_refs = _read_flag(body, "resolve_references")
+        include_users = _read_flag(body, "include_clear_user_fields")
         keyset = "after_row_id" in body
         if keyset and "sort" in body:
             raise EntityRequestInvalid("after_row_id cannot be combined with sort")
@@ -412,6 +416,8 @@ def query_rows(
                 "limit": limit,
                 "next_after_row_id": next_after,
             }
+            if include_users:
+                response["clear_user_fields"] = _clear_user_fields(access, fields)
             if resolve_refs:
                 response["references"] = resolve_references_for_rows(
                     access, items, fields=fields
@@ -466,6 +472,8 @@ def query_rows(
         }
         if page.estimated_total is not None:
             offset_response["estimated_total"] = page.estimated_total
+        if include_users:
+            offset_response["clear_user_fields"] = _clear_user_fields(access, fields)
         if resolve_refs:
             offset_response["references"] = resolve_references_for_rows(
                 access, page.items, fields=fields
@@ -767,10 +775,23 @@ def _resolve_fields(raw: Any, target: HeadTarget) -> list[str]:
     return out
 
 
-def _read_resolve_references(body: dict[str, Any]) -> bool:
-    raw = body.get("resolve_references", False)
+def _clear_user_fields(access: DataAccess, fields: list[str] | None = None) -> list[str]:
+    """Only the policy used for this read can certify the returned columns."""
+    selected = set(fields) if fields is not None else None
+    return [
+        column.attr.name
+        for column in access.outcome.columns
+        if column.attr.type == "user"
+        and (selected is None or column.attr.name in selected)
+        and column.levels
+        and all(level.mode == "clear" for level in column.levels)
+    ]
+
+
+def _read_flag(body: dict[str, Any], key: str) -> bool:
+    raw = body.get(key, False)
     if not isinstance(raw, bool):
-        raise EntityRequestInvalid("resolve_references must be a boolean")
+        raise EntityRequestInvalid(f"{key} must be a boolean")
     return raw
 
 

@@ -4,8 +4,6 @@ import type { AccessLadder, AccessSummary } from "@/features/entities/definition
 import {
   availableOperandKinds,
   formatMaskSample,
-  manualLiveSchedule,
-  memoryAccessPort,
   openAccessWorkbench,
   parseRuleTree,
   ruleTreeMetrics,
@@ -13,6 +11,7 @@ import {
   summarizeRuleCompact,
   type RuleTreeNode,
 } from "@/features/entities/definitions/accessWorkbench";
+import { manualLiveSchedule, memoryAccessPort } from "./accessWorkbench.fixtures";
 
 function makeSummary(overrides: Partial<AccessSummary> = {}): AccessSummary {
   return {
@@ -154,6 +153,25 @@ describe("accessWorkbench rule codec & mask samples", () => {
 });
 
 describe("openAccessWorkbench session", () => {
+  it("keeps the retry action when reloading after a successful write fails", async () => {
+    const port = memoryAccessPort(makeSummary());
+    const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: false, port, schedule: manualLiveSchedule() });
+    await session.dispatch({ kind: "reload" });
+    const error = new Error("Unavailable");
+    port.failNext("loadSummary", error);
+    const saved = await session.dispatch({
+      kind: "toggle_grant_status", grant: session.snapshot().summary!.grants[0]!,
+    });
+    expect(saved).toBe(true);
+    expect(session.snapshot()).toMatchObject({
+      busyId: null, freshness: "stale", lastNotification: { type: "error", error, retry: "load" },
+    });
+    await session.dispatch({ kind: "reload" });
+    expect(session.snapshot().freshness).toBe("current");
+    expect(session.snapshot().summary?.grants[0].status).toBe("disabled");
+    session.dispose();
+  });
+
   it("mutates profile cells and toggles grant status via AccessPort", async () => {
     const port = memoryAccessPort(makeSummary());
     const schedule = manualLiveSchedule();
@@ -241,8 +259,7 @@ describe("openAccessWorkbench session", () => {
     await session.dispatch({ kind: "reload" });
     await session.dispatch({
       kind: "pin_user",
-      userId: "usr_ada",
-      displayName: "Ada",
+      user: { type: "user", id: "usr_ada", display_name: "Ada" },
       includeRows: true,
     });
     expect(session.snapshot().pin.kind).toBe("user");
@@ -261,4 +278,59 @@ describe("openAccessWorkbench session", () => {
     expect(session.snapshot().hover).toMatchObject({ kind: "cell", sources: ["grt_1"] });
     session.dispose();
   });
+});
+
+it("only publishes the current preview, even after a late error, retry or exit", async () => {
+  const port = memoryAccessPort(makeSummary());
+  type Result = Awaited<ReturnType<typeof port.preview>>;
+  const pending: { finish(): void; fail(): void }[] = [];
+  port.preview = (_, body) => new Promise<Result>((resolve, reject) => {
+    pending.push({
+      finish: () => resolve({
+        policy_revision: 1,
+        effective_grants: [body.subject.id],
+        schema: { entity: { table_name: "demo", name: "Demo", writable: false },
+          attributes: [], business_key: null, withheld_field: null },
+        rows: null,
+      }),
+      fail: () => reject(new Error("Old preview")),
+    });
+  });
+  const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: true, port, schedule: manualLiveSchedule() });
+  await session.dispatch({ kind: "reload" });
+  const pick = (name: string) => session.dispatch({ kind: "pin_user", user: { type: "user", id: name, display_name: name } });
+  const first = pick("A");
+  const second = pick("B");
+  pending[1]!.finish();
+  await second;
+  pending[0]!.finish();
+  await first;
+  expect(session.snapshot().preview?.effective_grants).toEqual(["B"]);
+  const retry = session.dispatch({ kind: "refresh_preview" });
+  expect(session.snapshot().preview).toBeNull();
+  const next = pick("C");
+  pending[2]!.fail();
+  await retry;
+  expect(session.snapshot()).toMatchObject({ previewBusy: true, lastNotification: null });
+  await session.dispatch({ kind: "pin_profiles" });
+  expect(session.snapshot().previewBusy).toBe(false);
+  pending[3]!.finish();
+  await next;
+  expect(session.snapshot()).toMatchObject({ preview: null, previewBusy: false, pin: { kind: "profiles" } });
+  session.dispose();
+});
+
+it("reconciles a pinned user's label and account on summary reload", async () => {
+  const initial = makeSummary();
+  const user = { type: "user" as const, id: "user_1", display_name: "Lee", account: "ec001" };
+  const port = memoryAccessPort(initial);
+  const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: false, port, schedule: manualLiveSchedule() });
+  await session.dispatch({ kind: "reload" });
+  await session.dispatch({ kind: "pin_user", user });
+  const fresh = { type: "user" as const, id: user.id, display_name: "Lee Smith" };
+  port.setSummary({ ...initial, grants: [{ ...initial.grants[0]!, subject: fresh }] });
+  await session.dispatch({ kind: "reload" });
+  const pin = session.snapshot().pin;
+  expect(pin.kind === "user" && pin.user).toEqual(fresh);
+  session.dispose();
 });

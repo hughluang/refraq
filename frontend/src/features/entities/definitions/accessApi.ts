@@ -215,6 +215,7 @@ export type DataQueryBody = DataSchemaBody & {
   offset?: number;
   include_total?: boolean;
   resolve_references?: boolean;
+  include_clear_user_fields?: boolean;
 };
 
 export function loadDataSchema(tableName: string, body: DataSchemaBody) {
@@ -232,6 +233,7 @@ export function queryDataRows(tableName: string, body: DataQueryBody) {
     limit: number;
     offset: number;
     references?: DataReferenceMap;
+    clear_user_fields?: string[];
   }>(entityDataPath(tableName, "query"), {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -246,9 +248,9 @@ export type DataRowLocator =
 
 export function getDataRow(
   tableName: string,
-  body: DataSchemaBody & DataRowLocator & { resolve_references?: boolean },
+  body: DataSchemaBody & DataRowLocator & { resolve_references?: boolean; include_clear_user_fields?: boolean },
 ) {
-  return apiClient<{ row: Record<string, unknown>; references?: DataReferenceMap }>(
+  return apiClient<{ row: Record<string, unknown>; references?: DataReferenceMap; clear_user_fields?: string[] }>(
     entityDataPath(tableName, "get"),
     {
       method: "POST",

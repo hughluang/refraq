@@ -32,6 +32,7 @@ class MembershipSubjectOut(BaseModel):
     id: str
     display_name: str | None
     missing: bool
+    account: str | None = None
 
 
 class MembershipOut(BaseModel):

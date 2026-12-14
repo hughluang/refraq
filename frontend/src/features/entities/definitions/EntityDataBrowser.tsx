@@ -14,6 +14,7 @@ import {
 import { useGetIdentity, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { useDirectoryViewer } from "@/features/identity/users/useUserLabels";
 import { RepeatIcon } from "@/components/icons";
 import { FillColumn } from "@/components/layout/FillColumn";
 import { Callout } from "@/components/feedback/Callout";
@@ -322,6 +323,7 @@ function ScopedData({
     items: Record<string, unknown>[];
     total: number;
     references?: DataReferenceMap;
+    clearUserFields?: string[];
     request: string;
   } | null>(null);
   const [busy, setBusy] = useState(ready);
@@ -333,16 +335,18 @@ function ScopedData({
     [schema, options, fields],
   );
   const body = request?.body;
+  const viewer = useDirectoryViewer();
   const requestKey = stringifyEntityDataJson([
+    viewer,
     body,
     schema?.head?.version_id,
     schema?.access?.policy_revision,
   ]);
   const rejectedRequest = rejected === requestKey;
   useEffect(() => setRejected(null), [search, fields]);
-  const rows = result?.request === requestKey ? result.items : [];
-  const total = result?.request === requestKey ? result.total : 0;
-  const references = result?.request === requestKey ? result.references : undefined;
+  const page = result?.request === requestKey ? result : null;
+  const rows = page?.items ?? [];
+  const total = page?.total ?? 0;
 
   const fail = useCallback(
     (err: unknown) => {
@@ -385,7 +389,10 @@ function ScopedData({
     let current = true;
     setBusy(true);
     setFailure(false);
-    void queryDataRows(tableName, { ...body, ...narrow, resolve_references: true })
+    void queryDataRows(tableName, {
+      ...body, ...narrow, resolve_references: true,
+      ...(viewer ? { include_clear_user_fields: true } : {}),
+    })
       .then((page) => {
         if (!current) return;
         if (page.total == null) {
@@ -403,6 +410,7 @@ function ScopedData({
           items: page.items,
           total: pageTotal,
           references: page.references,
+          clearUserFields: page.clear_user_fields,
           request: requestKey,
         });
         setBusy(false);
@@ -435,6 +443,7 @@ function ScopedData({
     narrow,
     options,
     requestKey,
+    viewer,
     rejectedRequest,
     refresh,
     fail,
@@ -514,7 +523,8 @@ function ScopedData({
             ])}
             schema={schema}
             rows={rows}
-            references={references}
+            references={page?.references}
+            clearUserFields={page?.clearUserFields}
             tableName={tableName}
             narrow={narrow}
             visibleFields={fields}

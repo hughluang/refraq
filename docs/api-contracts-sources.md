@@ -435,6 +435,8 @@ Create body:
 
 List and write responses use `{ "items": [ Membership ] }` or `{ "membership": Membership }`. A membership is `{ "id", "subject", "target", "level", "created_at", "updated_at" }`. `subject` is `{ "type", "id", "display_name", "missing" }`. A subject that no longer exists has `missing: true` and `display_name: null`, and grants nothing. `target` is the Source id or `*`.
 
+For both targets, list, create and change responses also include `subject.account` for an existing User only when the caller has effective `users:read`. The Console uses the current name and appends a distinct authorized account in parentheses. Membership matching and audit details continue to use subject ids.
+
 A `steward` or `viewer` who lacks `sources:access_manage` and lists a Source's memberships receives `403` `AUTH_FORBIDDEN`. No level, when the caller lacks `sources:access_manage`, and an unknown Source, are `404` `SOURCE_NOT_FOUND`. `sources:access_manage` can list and write a Source that exists and on which the caller has no level. A membership id that is missing, or that belongs to the other collection, is `404` `SOURCE_MEMBERSHIP_NOT_FOUND`.
 
 | Code | Status | When |

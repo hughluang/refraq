@@ -71,12 +71,14 @@ def client() -> TestClient:
         yield test_client
 
 
-def _entity(*, published: bool = True) -> str:
+def _entity(*, published: bool = True, with_owner: bool = False) -> str:
     now = datetime.now(timezone.utc)
     attrs = [
         AttributeRecord(name="sku", type="string", max_length=32, unique=True),
         AttributeRecord(name="note", type="text"),
     ]
+    if with_owner:
+        attrs.append(AttributeRecord(name="owner", type="user"))
     entity = BusinessEntityRecord(
         id=new_entity_id(),
         table_name="material",
@@ -456,3 +458,34 @@ def test_access_log_retention_deletes_old_rows() -> None:
     )
     assert purge_expired_access_logs() == 1
     assert get_access_store().logs_for_entity("ent_1") == []
+
+
+def test_clear_user_fields_are_opt_in_and_follow_projection(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    entity_id = _entity(with_owner=True)
+    prepare_legacy_entity(entity_id)
+    _login(client, "reader")
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = (17, "S", "Note", "user_aB")
+    conn.execute.return_value.all.return_value = []
+    conn.execute.return_value.scalar_one.return_value = 0
+    monkeypatch.setattr("backend.entity.data.sql.entity_read_connection", lambda *a, **kw: nullcontext(conn))
+    base = "/data/v1/entities/material/"
+    flag = {"include_clear_user_fields": True}
+    before = client.post(base + "get", json={"row_id": 17})
+    assert before.status_code == 200, before.text
+    assert "clear_user_fields" not in before.json()
+    detail = client.post(base + "get", json={**flag, "row_id": 17})
+    assert detail.status_code == 200, detail.text
+    assert detail.json() == {**before.json(), "clear_user_fields": ["owner"]}
+    assert detail.json()["row"]["owner"] == "user_aB"
+    for paging in ({}, {"after_row_id": None}):
+        page = client.post(base + "query", json={**flag, **paging})
+        assert page.json()["clear_user_fields"] == ["owner"]
+        partial = client.post(base + "query", json={**flag, **paging, "fields": ["sku"]})
+        assert partial.json()["clear_user_fields"] == []
+    assert client.post(base + "query", json={"include_clear_user_fields": 1}).status_code == 422

@@ -2,6 +2,7 @@
 
 import { MantineProvider } from "@mantine/core";
 import { notifications, notificationsStore } from "@mantine/notifications";
+import { useSessionStore, type CurrentUser } from "@/providers/session-store";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -232,6 +233,7 @@ describe("SourceRecord", () => {
 
   afterEach(() => {
     cleanup();
+    useSessionStore.setState({ user: null });
     resetNotifications();
   });
 
@@ -629,6 +631,29 @@ describe("SourceRecord", () => {
     });
   });
 
+  it("disambiguates members in the list and level dialog", async () => {
+    permissions.data = ["sources:access_manage", "sources:read", "users:read"];
+    listSourceMemberships.mockResolvedValue({
+      items: ["ada", "E002"].map(account => ({
+        id: account, level: "viewer", target: "src_1",
+        subject: { type: "user", id: "usr_" + account, display_name: "Ada", account, missing: false },
+      })),
+    });
+    await renderRecord({ mode: "show", sourceId: "src_1" });
+    fireEvent.click(await screen.findByRole("tab", { name: copy["sources.tabs.members"] }));
+    const name = await screen.findByText("Ada (E002)");
+    expect(screen.getByText("Ada (ada)")).toBeTruthy();
+    fireEvent.click(within(name.closest("tr")!).getByRole("button", { name: copy["sources.membership.change"] }));
+    expect(within(await screen.findByRole("dialog")).getByText("Ada (E002)")).toBeTruthy();
+    listSourceMemberships.mockResolvedValue({ items: [{
+      id: "E002", level: "viewer", target: "src_1",
+      subject: { type: "user", id: "usr_E002", display_name: "Ada", missing: false },
+    }] });
+    act(() => useSessionStore.setState({ user: { id: "new", permissions: ["sources:read"] } as CurrentUser }));
+    expect(await screen.findByText("Ada")).toBeTruthy();
+    expect(screen.queryAllByText("Ada (E002)")).toHaveLength(0);
+  });
+
   it("changes and deletes a membership through the source routes", async () => {
     permissions.data = ["sources:access_manage", "sources:read"];
     listSourceMemberships.mockResolvedValue({
@@ -705,7 +730,7 @@ describe("SourceRecord", () => {
     await renderRecord({ mode: "edit", sourceId: "src_1" });
 
     fireEvent.click(await screen.findByRole("tab", { name: copy["sources.tabs.members"] }));
-    expect(await screen.findByText(copy["sources.membership.subjectMissing"])).toBeTruthy();
+    expect(await screen.findByText(copy["recordPicker.missing"] + " (grp_gone)")).toBeTruthy();
     expect(screen.queryByRole("button", { name: copy["sources.membership.change"] })).toBeNull();
     expect(screen.getByRole("button", { name: copy["sources.membership.remove"] })).toBeTruthy();
   });

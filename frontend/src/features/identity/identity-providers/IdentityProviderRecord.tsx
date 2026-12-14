@@ -7,7 +7,6 @@ import {
   Code,
   Group,
   Paper,
-  Select,
   SimpleGrid,
   Stack,
   Table,
@@ -32,7 +31,10 @@ import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { FormSection } from "@/components/form/FormSection";
 import { PasswordInput } from "@/components/form/PasswordInput";
 import { SegmentedField } from "@/components/form/SegmentedField";
-import { SelectField } from "@/components/form/SelectField";
+import { RecordPicker } from "@/components/form/RecordPicker";
+import {
+  RECORD_PICKER_LIMIT, resolveEach, roleRecordAdapter, type PagedRecordPickerAdapter,
+} from "@/components/form/recordPickerAdapters";
 import { SwitchField } from "@/components/form/SwitchField";
 import { TagsField } from "@/components/form/TagsField";
 import { TextField } from "@/components/form/TextField";
@@ -206,54 +208,47 @@ export function IdentityProviderRecord(props: Props) {
   );
 }
 
-function useReferenceCatalogs() {
-  const t = useTranslate();
-  const [roles, setRoles] = useState<RoleRow[]>([]);
-  const [groups, setGroups] = useState<UserGroup[]>([]);
+const defaultRoles: PagedRecordPickerAdapter = {
+  async searchPage(q, offset, signal) {
+    const page = await listRoles({ q, offset, limit: RECORD_PICKER_LIMIT, signal });
+    const items = page.items.filter(role => !isRoleForbiddenForDefault(role))
+      .map(({ id, key, name }) => ({ id, key, name }));
+    const end = offset + page.items.length;
+    return { items, nextOffset: page.items.length && end < page.total ? end : null };
+  },
+  resolve: roleRecordAdapter().resolve,
+};
 
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    Promise.all([
-      listRoles({ limit: 200, offset: 0, signal: controller.signal }),
-      listUserGroups({ limit: 200, offset: 0, signal: controller.signal }),
-    ])
-      .then(([rolesRes, groupsRes]) => {
-        if (!active) return;
-        setRoles(rolesRes.items);
-        setGroups(groupsRes.items);
-      })
-      .catch((err) => {
-        if (!active) return;
-        presentProblemNotification(t, err);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [t]);
-
-  const safeRoleOptions = useMemo(
-    () =>
-      roles
-        .filter((r) => !isRoleForbiddenForDefault(r))
-        .map((r) => ({ value: r.id, label: `${r.name} (${r.key})` })),
-    [roles],
-  );
-
-  const userGroupOptions = useMemo(
-    () => groups.map((g) => ({ value: g.key, label: `${g.name} (${g.key})` })),
-    [groups],
-  );
-
-  return { safeRoleOptions, userGroupOptions };
+function groupByKey(group: UserGroup) {
+  return { id: group.key, key: group.key, name: group.name };
 }
+
+const mappedGroups: PagedRecordPickerAdapter = {
+  async searchPage(q, offset, signal) {
+    const page = await listUserGroups({ q, offset, limit: RECORD_PICKER_LIMIT, signal });
+    const end = offset + page.items.length;
+    return { items: page.items.map(groupByKey), nextOffset: page.items.length && end < page.total ? end : null };
+  },
+  resolve(keys, signal) {
+    return resolveEach(keys, async key => {
+      let offset = 0;
+      while (true) {
+        signal.throwIfAborted();
+        const page = await listUserGroups({ q: key, offset, limit: RECORD_PICKER_LIMIT, signal });
+        const match = page.items.find(group => group.key === key);
+        if (match) return groupByKey(match);
+        offset += page.items.length;
+        if (offset >= page.total) return { id: key, error: "missing" };
+        if (!page.items.length) return { id: key, error: "unavailable", retry: true };
+      }
+    });
+  },
+};
 
 function IdentityProviderCreate() {
   const t = useTranslate();
   const { open } = useNotification();
   const nav = useConsoleNavigation();
-  const { safeRoleOptions, userGroupOptions } = useReferenceCatalogs();
 
   const form = useConsoleForm<FormValues>({
     initialValues: {
@@ -353,8 +348,6 @@ function IdentityProviderCreate() {
           editable
           isCreate
           provider={null}
-          safeRoleOptions={safeRoleOptions}
-          userGroupOptions={userGroupOptions}
         />
       </form>
     </PageChrome>
@@ -371,7 +364,6 @@ function IdentityProviderExisting({
   const t = useTranslate();
   const { open } = useNotification();
   const nav = useConsoleNavigation();
-  const { safeRoleOptions, userGroupOptions } = useReferenceCatalogs();
   const { data: canEdit } = useCan({
     resource: ModuleId.identityProviders,
     action: ModuleAction.edit,
@@ -773,8 +765,6 @@ function IdentityProviderExisting({
                 editable={editable}
                 isCreate={false}
                 provider={provider}
-                safeRoleOptions={safeRoleOptions}
-                userGroupOptions={userGroupOptions}
               />
             </form>
           </div>
@@ -833,15 +823,11 @@ function IdentityProviderConfigFields({
   editable,
   isCreate,
   provider,
-  safeRoleOptions,
-  userGroupOptions,
 }: {
   form: ReturnType<typeof useConsoleForm<FormValues>>;
   editable: boolean;
   isCreate: boolean;
   provider: IdentityProvider | null;
-  safeRoleOptions: { value: string; label: string }[];
-  userGroupOptions: { value: string; label: string }[];
 }) {
   const t = useTranslate();
   const showInstant = useShowInstant();
@@ -1121,14 +1107,13 @@ function IdentityProviderConfigFields({
             />
           ) : null}
 
-          <SelectField
+          <RecordPicker
+            adapter={defaultRoles}
             editable={editable}
             required={editable && form.values.admission_mode !== "manual"}
             clearable={form.values.admission_mode === "manual"}
-            searchable
             label={t("identityProviders.fields.defaultRole")}
             helper={t("identityProviders.fields.defaultRoleHint")}
-            data={safeRoleOptions}
             {...form.getInputProps("default_role_id")}
           />
 
@@ -1186,9 +1171,10 @@ function IdentityProviderConfigFields({
                           form.setFieldValue("group_mappings", next);
                         }}
                       />
-                      <Select
+                      <RecordPicker
+                        editable
+                        adapter={mappedGroups}
                         style={{ flex: "1 1 12rem" }}
-                        searchable
                         label={
                           index === 0
                             ? t("identityProviders.platformGroup")
@@ -1197,13 +1183,12 @@ function IdentityProviderConfigFields({
                         placeholder={t(
                           "identityProviders.selectPlatformGroup",
                         )}
-                        data={userGroupOptions}
                         value={row.platformGroupKey || null}
                         onChange={(val) => {
                           const next = [...form.values.group_mappings];
                           next[index] = {
                             ...next[index],
-                            platformGroupKey: val ?? "",
+                            platformGroupKey: val,
                           };
                           form.setFieldValue("group_mappings", next);
                         }}
@@ -1231,7 +1216,7 @@ function IdentityProviderConfigFields({
                       <Text size="sm" c="dimmed">
                         →
                       </Text>
-                      <Badge variant="light">{row.platformGroupKey}</Badge>
+                      <RecordPicker editable={false} bare adapter={mappedGroups} value={row.platformGroupKey} />
                     </Group>
                   ),
                 )}

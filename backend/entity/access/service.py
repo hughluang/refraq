@@ -12,12 +12,15 @@ from sqlalchemy import text
 
 from backend.admin.audit import persist_audit_event
 from backend.admin.errors import AuthForbidden
+from backend.admin.principal import Principal
 from backend.admin.role_store import get_role_store
 from backend.admin.subjects import (
     effective_subject_values,
     existing_group_ids,
     existing_user_ids,
     group_labels,
+    project_subjects,
+    SubjectLabel,
     subject_attributes,
     user_labels,
 )
@@ -118,8 +121,11 @@ __all__ = [
 _KEY = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
 
-def summary(entity_id: str) -> dict[str, Any]:
+def summary(entity_id: str, *, viewer: Principal | None = None) -> dict[str, Any]:
     head, _policy_obj, compiled, revision = _decisions(entity_id)
+    grants = _ordered_grants(entity_id)
+    restrictions = _ordered_restrictions(entity_id)
+    labels = _subject_labels(viewer, *grants, *restrictions)
     return {
         "entity_id": entity_id,
         "head_version_id": None if head.physical is None else head.version_id,
@@ -127,9 +133,9 @@ def summary(entity_id: str) -> dict[str, Any]:
         "views": _views(entity_id, head, compiled, revision),
         "ladders": _ladder_outs(head),
         "profiles": [_profile_out(head, compiled, item) for item in _ordered_profiles(entity_id)],
-        "grants": [_grant_out(head, compiled, item) for item in _ordered_grants(entity_id)],
+        "grants": [_grant_out(labels, compiled, item) for item in grants],
         "restrictions": [
-            _restriction_out(head, compiled, item) for item in _ordered_restrictions(entity_id)
+            _restriction_out(labels, compiled, item) for item in restrictions
         ],
     }
 
@@ -361,12 +367,15 @@ def delete_profile(
     )
 
 
-def list_grants(entity_id: str, *, limit: int, offset: int) -> dict[str, Any]:
-    head, compiled, _revision = _rule_checks(entity_id)
+def list_grants(
+    entity_id: str, *, limit: int, offset: int, viewer: Principal
+) -> dict[str, Any]:
+    _, compiled, _ = _rule_checks(entity_id)
     ordered = _ordered_grants(entity_id)
     page = ordered[offset : offset + limit]
+    labels = _subject_labels(viewer, *page)
     return {
-        "items": [_grant_out(head, compiled, item) for item in page],
+        "items": [_grant_out(labels, compiled, item) for item in page],
         "total": len(ordered),
         "limit": limit,
         "offset": offset,
@@ -376,6 +385,7 @@ def list_grants(entity_id: str, *, limit: int, offset: int) -> dict[str, Any]:
 def create_grant(
     entity_id: str,
     *,
+    viewer: Principal | None = None,
     subject: dict[str, str],
     profile_id: str,
     row_rule: dict[str, Any] | None,
@@ -417,19 +427,26 @@ def create_grant(
         resource_type="entity_access_grant",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _rule_checks(entity_id)
-    return {"grant": _grant_out(fresh, compiled, record), "policy_revision": revision}
+    _, compiled, _ = _rule_checks(entity_id)
+    return {
+        "grant": _grant_out(_subject_labels(viewer, record), compiled, record),
+        "policy_revision": revision,
+    }
 
 
-def get_grant(entity_id: str, grant_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _rule_checks(entity_id)
-    return {"grant": _grant_out(head, compiled, _owned_grant(entity_id, grant_id))}
+def get_grant(
+    entity_id: str, grant_id: str, *, viewer: Principal
+) -> dict[str, Any]:
+    _, compiled, _ = _rule_checks(entity_id)
+    record = _owned_grant(entity_id, grant_id)
+    return {"grant": _grant_out(_subject_labels(viewer, record), compiled, record)}
 
 
 def update_grant(
     entity_id: str,
     grant_id: str,
     *,
+    viewer: Principal | None = None,
     fields: set[str],
     profile_id: str | None,
     row_rule: dict[str, Any] | None,
@@ -471,8 +488,11 @@ def update_grant(
         resource_type="entity_access_grant",
         resource_id=grant_id,
     )
-    fresh, compiled, _revision = _rule_checks(entity_id)
-    return {"grant": _grant_out(fresh, compiled, current), "policy_revision": revision}
+    _, compiled, _ = _rule_checks(entity_id)
+    return {
+        "grant": _grant_out(_subject_labels(viewer, current), compiled, current),
+        "policy_revision": revision,
+    }
 
 
 def delete_grant(
@@ -503,19 +523,17 @@ def delete_grant(
     )
 
 
-def list_restrictions(entity_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _rule_checks(entity_id)
-    return {
-        "restrictions": [
-            _restriction_out(head, compiled, item)
-            for item in _ordered_restrictions(entity_id)
-        ]
-    }
+def list_restrictions(entity_id: str, *, viewer: Principal) -> dict[str, Any]:
+    _, compiled, _ = _rule_checks(entity_id)
+    records = _ordered_restrictions(entity_id)
+    labels = _subject_labels(viewer, *records)
+    return {"restrictions": [_restriction_out(labels, compiled, item) for item in records]}
 
 
 def create_restriction(
     entity_id: str,
     *,
+    viewer: Principal | None = None,
     applies_to: dict[str, Any],
     row_rule: dict[str, Any] | None,
     deny_columns: list[str],
@@ -553,26 +571,26 @@ def create_restriction(
         resource_type="entity_access_restriction",
         resource_id=record.id,
     )
-    fresh, compiled, _revision = _rule_checks(entity_id)
+    _, compiled, _ = _rule_checks(entity_id)
     return {
-        "restriction": _restriction_out(fresh, compiled, record),
+        "restriction": _restriction_out(_subject_labels(viewer, record), compiled, record),
         "policy_revision": revision,
     }
 
 
-def get_restriction(entity_id: str, restriction_id: str) -> dict[str, Any]:
-    head, compiled, _revision = _rule_checks(entity_id)
-    return {
-        "restriction": _restriction_out(
-            head, compiled, _owned_restriction(entity_id, restriction_id)
-        )
-    }
+def get_restriction(
+    entity_id: str, restriction_id: str, *, viewer: Principal
+) -> dict[str, Any]:
+    _, compiled, _ = _rule_checks(entity_id)
+    record = _owned_restriction(entity_id, restriction_id)
+    return {"restriction": _restriction_out(_subject_labels(viewer, record), compiled, record)}
 
 
 def update_restriction(
     entity_id: str,
     restriction_id: str,
     *,
+    viewer: Principal | None = None,
     fields: set[str],
     applies_to: dict[str, Any] | None,
     row_rule: dict[str, Any] | None,
@@ -612,9 +630,9 @@ def update_restriction(
         resource_type="entity_access_restriction",
         resource_id=restriction_id,
     )
-    fresh, compiled, _revision = _rule_checks(entity_id)
+    _, compiled, _ = _rule_checks(entity_id)
     return {
-        "restriction": _restriction_out(fresh, compiled, current),
+        "restriction": _restriction_out(_subject_labels(viewer, current), compiled, current),
         "policy_revision": revision,
     }
 
@@ -954,7 +972,26 @@ def _profile_out(head: _Head, compiled: CompiledPolicy, record: ProfileRecord) -
     }
 
 
-def _grant_out(head: _Head, compiled: CompiledPolicy, record: GrantRecord) -> dict[str, Any]:
+_SubjectLabels = dict[tuple[str, str], SubjectLabel]
+
+
+def _subject_labels(
+    viewer: Principal | None, *records: GrantRecord | RestrictionRecord
+) -> _SubjectLabels:
+    refs = []
+    for record in records:
+        if isinstance(record, GrantRecord):
+            refs.append((record.subject_type, record.subject_id))
+        else:
+            refs.extend(
+                (ref["type"], ref["id"]) for ref in record.applies_to.get("subjects", [])
+            )
+    return project_subjects(refs, viewer=viewer)
+
+
+def _grant_out(
+    labels: _SubjectLabels, compiled: CompiledPolicy, record: GrantRecord
+) -> dict[str, Any]:
     reasons = list(compiled.broken_grants.get(record.id, ()))
     warnings = [
         {
@@ -967,7 +1004,7 @@ def _grant_out(head: _Head, compiled: CompiledPolicy, record: GrantRecord) -> di
     return {
         "id": record.id,
         "entity_id": record.entity_id,
-        "subject": _subject_out(record.subject_type, record.subject_id),
+        "subject": labels[record.subject_type, record.subject_id],
         "profile_id": record.profile_id,
         "row_rule": record.row_rule,
         "actions": list(record.actions),
@@ -983,14 +1020,18 @@ def _grant_out(head: _Head, compiled: CompiledPolicy, record: GrantRecord) -> di
 
 
 def _restriction_out(
-    head: _Head, compiled: CompiledPolicy, record: RestrictionRecord
+    labels: _SubjectLabels, compiled: CompiledPolicy, record: RestrictionRecord
 ) -> dict[str, Any]:
-    del head
     reasons = list(compiled.broken_restrictions.get(record.id, ()))
     return {
         "id": record.id,
         "entity_id": record.entity_id,
-        "applies_to": record.applies_to,
+        "applies_to": {
+            "mode": record.applies_to["mode"],
+            "subjects": [
+                labels[ref["type"], ref["id"]] for ref in record.applies_to.get("subjects", [])
+            ],
+        },
         "row_rule": record.row_rule,
         "deny_columns": list(record.deny_columns),
         "ceilings": list(record.ceilings),
@@ -1000,27 +1041,6 @@ def _restriction_out(
         "created_at": format_instant(record.created_at),
         "updated_at": format_instant(record.updated_at),
     }
-
-
-def _subject_out(kind: str, subject_id: str) -> dict[str, Any]:
-    display = None
-    missing = True
-    if kind == "user":
-        label = user_labels([subject_id]).get(subject_id)
-        if label is not None:
-            display = label.display_name
-            missing = False
-    elif kind == "role":
-        role = get_role_store().get_by_id(subject_id)
-        if role is not None:
-            display = role.name
-            missing = False
-    else:
-        name = group_labels([subject_id]).get(subject_id)
-        if name is not None:
-            display = name
-            missing = False
-    return {"type": kind, "id": subject_id, "display_name": display, "missing": missing}
 
 
 def _schema(

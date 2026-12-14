@@ -14,6 +14,7 @@ import {
 import { useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { subjectLabel } from "@/features/identity/subjectLabel";
 import {
   AlertIcon,
   BanIcon,
@@ -284,7 +285,7 @@ export function SignalTopology({
               const isPinnedUser =
                 pin.kind === "user" &&
                 grant.subject.type === "user" &&
-                pin.userId === grant.subject.id;
+                pin.user.id === grant.subject.id;
 
               return (
                 <div
@@ -303,7 +304,7 @@ export function SignalTopology({
                     <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
                       {subjectIcon(grant.subject.type)}
                       <Text size="sm" fw={600} truncate>
-                        {grant.subject.display_name || grant.subject.id}
+                        {subjectLabel(t, grant.subject)}
                       </Text>
                       {grant.locked ? (
                         <Tooltip label={t("entities.access.workbench.lockedGrant")}>
@@ -323,8 +324,7 @@ export function SignalTopology({
                             onClick={() =>
                               void dispatch({
                                 kind: "pin_user",
-                                userId: grant.subject.id,
-                                displayName: grant.subject.display_name || grant.subject.id,
+                                user: grant.subject,
                               })
                             }
                           >

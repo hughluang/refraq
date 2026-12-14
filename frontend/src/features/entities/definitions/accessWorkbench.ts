@@ -34,7 +34,6 @@ import type {
   PreviewAccessResponse,
   PreviewIdentity,
 } from "@/features/entities/definitions/accessTypes";
-import { ApiError } from "@/lib/api";
 
 export const RULE_LEAF_MAX = 20;
 export const RULE_DEPTH_MAX = 8;
@@ -65,8 +64,7 @@ export type SpecimenPin =
   | { kind: "profiles" }
   | {
       kind: "user";
-      userId: string;
-      displayName: string;
+      user: AccessSubject;
       narrow: NarrowSelection;
       includeRows: boolean;
     };
@@ -201,7 +199,7 @@ export type WorkbenchIntent =
   | { kind: "select"; selection: WorkbenchSelection }
   | { kind: "hover"; hover: HoverTarget }
   | { kind: "pin_profiles" }
-  | { kind: "pin_user"; userId: string; displayName: string; narrow?: NarrowSelection; includeRows?: boolean }
+  | { kind: "pin_user"; user: AccessSubject; includeRows?: boolean }
   | { kind: "set_narrow"; narrow: NarrowSelection }
   | { kind: "set_include_rows"; includeRows: boolean }
   | { kind: "refresh_preview" }
@@ -226,22 +224,19 @@ export const httpAccessPort: AccessPort = {
   preview: previewAccess,
 };
 
-export function domLiveSchedule(intervalMs = 2000): LiveSchedulePort {
-  return {
-    intervalMs,
-    hidden: () => typeof document !== "undefined" && document.visibilityState === "hidden",
-    subscribeVisibility: (onVisible) => {
-      if (typeof document === "undefined") return () => {};
-      const handler = () => {
-        if (document.visibilityState === "visible") onVisible();
-      };
-      document.addEventListener("visibilitychange", handler);
-      return () => document.removeEventListener("visibilitychange", handler);
-    },
-    setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
-    clearTimeout: (id) => globalThis.clearTimeout(id),
-  };
-}
+export const domLiveSchedule: LiveSchedulePort = {
+  intervalMs: 2000,
+  hidden: () => document.visibilityState === "hidden",
+  subscribeVisibility: (onVisible) => {
+    const handler = () => {
+      if (document.visibilityState === "visible") onVisible();
+    };
+    document.addEventListener("visibilitychange", handler);
+    return () => document.removeEventListener("visibilitychange", handler);
+  },
+  setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
+  clearTimeout: (id) => globalThis.clearTimeout(id),
+};
 
 export type AccessWorkbenchSession = {
   snapshot(): AccessWorkbenchSnapshot;
@@ -250,17 +245,19 @@ export type AccessWorkbenchSession = {
   dispose(): void;
 };
 
-export function openAccessWorkbench(deps: {
+export type AccessWorkbenchOptions = {
   entityId: string;
   canPreviewRows: boolean;
-  port?: AccessPort;
-  schedule?: LiveSchedulePort;
-}): AccessWorkbenchSession {
-  const port = deps.port ?? httpAccessPort;
-  const schedule = deps.schedule ?? domLiveSchedule();
+  port: AccessPort;
+  schedule: LiveSchedulePort;
+};
+
+export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkbenchSession {
+  const { port, schedule } = deps;
   const listeners = new Set<() => void>();
   let disposed = false;
   let generation = 0;
+  let previewSequence = 0;
   let notifySeq = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubVisibility: (() => void) | null = null;
@@ -316,20 +313,34 @@ export function openAccessWorkbench(deps: {
     }, schedule.intervalMs);
   }
 
+  function refreshedPin(summary: AccessSummary): SpecimenPin {
+    const pin = state.pin;
+    if (pin.kind !== "user") return pin;
+    const matches = (subject: AccessSubject) => subject.type === "user" && subject.id === pin.user.id;
+    const user = summary.grants.find(grant => matches(grant.subject))?.subject
+      ?? summary.restrictions.flatMap(rule => rule.applies_to.subjects).find(matches);
+    return user ? { ...pin, user } : pin;
+  }
+
+  function acceptSummary(summary: AccessSummary) {
+    state = {
+      ...state,
+      phase: "ready",
+      summary,
+      pin: refreshedPin(summary),
+      freshness: "current",
+    };
+    emit();
+    schedulePoll(summary);
+  }
+
   async function pollOnce() {
     if (disposed) return;
     const gen = generation;
     try {
       const next = await port.loadSummary(deps.entityId);
       if (disposed || gen !== generation) return;
-      state = {
-        ...state,
-        phase: "ready",
-        summary: next,
-        freshness: "current",
-      };
-      emit();
-      schedulePoll(next);
+      acceptSummary(next);
     } catch {
       if (disposed || gen !== generation) return;
       state = { ...state, freshness: "stale" };
@@ -340,7 +351,12 @@ export function openAccessWorkbench(deps: {
 
   async function loadSummaryNow(): Promise<boolean> {
     const gen = ++generation;
+    const sequence = ++previewSequence;
     clearPoll();
+    if (state.pin.kind === "user") {
+      state = { ...state, preview: null, previewBusy: true, hover: null };
+      emit();
+    }
     if (state.summary == null) {
       state = { ...state, phase: "loading" };
       emit();
@@ -348,20 +364,18 @@ export function openAccessWorkbench(deps: {
     try {
       const next = await port.loadSummary(deps.entityId);
       if (disposed || gen !== generation) return false;
-      state = {
-        ...state,
-        phase: "ready",
-        summary: next,
-        freshness: "current",
-      };
-      emit();
-      schedulePoll(next);
+      acceptSummary(next);
+      if (state.pin.kind === "user" && sequence === previewSequence) {
+        void runPreview(state.pin);
+      }
       return true;
     } catch (err) {
       if (disposed || gen !== generation) return false;
       state = {
         ...state,
+        previewBusy: sequence === previewSequence ? false : state.previewBusy,
         phase: state.summary == null ? "unloaded" : "ready",
+        freshness: "stale",
         lastNotification: {
           id: ++notifySeq,
           type: "error",
@@ -375,8 +389,8 @@ export function openAccessWorkbench(deps: {
   }
 
   async function runPreview(pin: Extract<SpecimenPin, { kind: "user" }>): Promise<boolean> {
-    const gen = generation;
-    state = { ...state, previewBusy: true };
+    const sequence = ++previewSequence;
+    state = { ...state, pin, preview: null, previewBusy: true, hover: null };
     emit();
     try {
       const narrow =
@@ -386,16 +400,16 @@ export function openAccessWorkbench(deps: {
             ? { type: "user" as const }
             : { type: pin.narrow.kind, id: pin.narrow.id };
       const res = await port.preview(deps.entityId, {
-        subject: { type: "user", id: pin.userId },
+        subject: { type: "user", id: pin.user.id },
         narrow,
-        include_rows: pin.includeRows && deps.canPreviewRows,
+        include_rows: pin.includeRows,
       });
-      if (disposed || gen !== generation) return false;
+      if (disposed || sequence !== previewSequence) return false;
       state = { ...state, preview: res, previewBusy: false };
       emit();
       return true;
     } catch (err) {
-      if (disposed || gen !== generation) return false;
+      if (disposed || sequence !== previewSequence) return false;
       state = {
         ...state,
         preview: null,
@@ -425,8 +439,11 @@ export function openAccessWorkbench(deps: {
       if (disposed) return false;
       const loaded = await loadSummaryNow();
       if (disposed) return false;
-      if (loaded && state.pin.kind === "user") {
-        void runPreview(state.pin);
+      if (!loaded) {
+        // The write succeeded. Keep the reload error and retry only the read.
+        state = { ...state, busyId: null };
+        emit();
+        return true;
       }
       state = {
         ...state,
@@ -484,33 +501,27 @@ export function openAccessWorkbench(deps: {
           emit();
           return true;
         case "pin_profiles":
-          state = { ...state, pin: { kind: "profiles" }, preview: null, hover: null };
+          ++previewSequence;
+          state = { ...state, pin: { kind: "profiles" }, preview: null, previewBusy: false, hover: null };
           emit();
           return true;
         case "pin_user": {
           const pin: Extract<SpecimenPin, { kind: "user" }> = {
             kind: "user",
-            userId: intent.userId,
-            displayName: intent.displayName,
-            narrow: intent.narrow ?? { kind: "none" },
+            user: intent.user,
+            narrow: { kind: "none" },
             includeRows: Boolean(intent.includeRows && deps.canPreviewRows),
           };
-          state = { ...state, pin, hover: null };
-          emit();
           return runPreview(pin);
         }
         case "set_narrow": {
           if (state.pin.kind !== "user") return false;
           const pin = { ...state.pin, narrow: intent.narrow };
-          state = { ...state, pin };
-          emit();
           return runPreview(pin);
         }
         case "set_include_rows": {
           if (state.pin.kind !== "user") return false;
           const pin = { ...state.pin, includeRows: intent.includeRows && deps.canPreviewRows };
-          state = { ...state, pin };
-          emit();
           return runPreview(pin);
         }
         case "refresh_preview":
@@ -836,331 +847,6 @@ export function summarizeRuleCompact(
   return node.children
     .map((child) => summarizeRuleCompact(child, t, attributeName, attributeType))
     .join(joiner);
-}
-
-/** In-memory AccessPort adapter for fast, deterministic tests without vi.mock. */
-export type MemoryAccessPort = AccessPort & {
-  commands: { op: string; payload: unknown }[];
-  setSummary(next: AccessSummary): void;
-  setPreview(next: PreviewAccessResponse): void;
-  failNext(method: keyof AccessPort, error: unknown): void;
-  completeViews(): void;
-};
-
-export function memoryAccessPort(
-  initialSummary: AccessSummary,
-  initialPreview?: PreviewAccessResponse,
-): MemoryAccessPort {
-  let currentSummary: AccessSummary = structuredClone(initialSummary);
-  let currentPreview: PreviewAccessResponse = initialPreview ?? {
-    policy_revision: initialSummary.policy_revision,
-    identities: [{ type: "user", id: null, display_name: "User" }],
-    effective_grants: [],
-    schema: {
-      entity: { table_name: "entity", writable: false, name: "Entity" },
-      attributes: [],
-      withheld_field: null,
-      business_key: null,
-    },
-    rows: null,
-  };
-  const failures = new Map<keyof AccessPort, unknown>();
-  const commands: { op: string; payload: unknown }[] = [];
-  let seq = 0;
-
-  function checkFail(method: keyof AccessPort) {
-    if (failures.has(method)) {
-      const err = failures.get(method);
-      failures.delete(method);
-      throw err;
-    }
-  }
-
-  function bumpRevision() {
-    currentSummary = {
-      ...currentSummary,
-      policy_revision: currentSummary.policy_revision + 1,
-    };
-  }
-
-  return {
-    commands,
-    setSummary(next) {
-      currentSummary = structuredClone(next);
-    },
-    setPreview(next) {
-      currentPreview = structuredClone(next);
-    },
-    failNext(method, error) {
-      failures.set(method, error);
-    },
-    completeViews() {
-      currentSummary = {
-        ...currentSummary,
-        views: {
-          ...currentSummary.views,
-          state: "ready",
-          revision: currentSummary.policy_revision,
-        },
-      };
-    },
-    async loadSummary() {
-      checkFail("loadSummary");
-      return structuredClone(currentSummary);
-    },
-    async putLadder(_entityId, attributeId, levels) {
-      checkFail("putLadder");
-      commands.push({ op: "putLadder", payload: { attributeId, levels } });
-      currentSummary = {
-        ...currentSummary,
-        ladders: currentSummary.ladders.map((l) =>
-          l.attribute_id === attributeId ? { ...l, levels: structuredClone(levels) } : l,
-        ),
-      };
-      bumpRevision();
-      return { policy_revision: currentSummary.policy_revision };
-    },
-    async createProfile(_entityId, body) {
-      checkFail("createProfile");
-      commands.push({ op: "createProfile", payload: body });
-      const created: AccessProfile = {
-        id: `eap_mem_${++seq}`,
-        entity_id: currentSummary.entity_id,
-        key: body.key,
-        name: body.name,
-        description: body.description ?? null,
-        columns: body.columns.map((c) => ({ ...c })),
-        broken: false,
-        broken_reasons: [],
-      };
-      currentSummary = { ...currentSummary, profiles: [...currentSummary.profiles, created] };
-      bumpRevision();
-      return { profile: structuredClone(created), policy_revision: currentSummary.policy_revision };
-    },
-    async patchProfile(_entityId, profileId, body) {
-      checkFail("patchProfile");
-      commands.push({ op: "patchProfile", payload: { profileId, body } });
-      let updated: AccessProfile | undefined;
-      currentSummary = {
-        ...currentSummary,
-        profiles: currentSummary.profiles.map((p) => {
-          if (p.id !== profileId) return p;
-          updated = {
-            ...p,
-            name: body.name ?? p.name,
-            description: body.description !== undefined ? body.description : p.description,
-            columns: body.columns ? body.columns.map((c) => ({ ...c })) : p.columns,
-          };
-          return updated;
-        }),
-      };
-      if (!updated) throw new ApiError(404, "ENTITY_ACCESS_PROFILE_NOT_FOUND", "missing");
-      bumpRevision();
-      return { profile: structuredClone(updated), policy_revision: currentSummary.policy_revision };
-    },
-    async copyProfile(_entityId, body) {
-      checkFail("copyProfile");
-      commands.push({ op: "copyProfile", payload: body });
-      const created: AccessProfile = {
-        id: `eap_mem_${++seq}`,
-        entity_id: currentSummary.entity_id,
-        key: body.key,
-        name: body.name,
-        description: null,
-        columns: [],
-        broken: false,
-        broken_reasons: [],
-      };
-      currentSummary = { ...currentSummary, profiles: [...currentSummary.profiles, created] };
-      bumpRevision();
-      return {
-        profile: structuredClone(created),
-        dropped_columns: [],
-        policy_revision: currentSummary.policy_revision,
-      };
-    },
-    async deleteProfile(_entityId, profileId) {
-      checkFail("deleteProfile");
-      commands.push({ op: "deleteProfile", payload: { profileId } });
-      currentSummary = {
-        ...currentSummary,
-        profiles: currentSummary.profiles.filter((p) => p.id !== profileId),
-      };
-      bumpRevision();
-    },
-    async createGrant(_entityId, body) {
-      checkFail("createGrant");
-      commands.push({ op: "createGrant", payload: body });
-      const created: AccessGrant = {
-        id: `eag_mem_${++seq}`,
-        subject: {
-          type: body.subject.type as AccessSubject["type"],
-          id: body.subject.id,
-          display_name: body.subject.id,
-          missing: false,
-        },
-        profile_id: body.profile_id,
-        row_rule: body.row_rule,
-        actions: [...body.actions],
-        status: body.status ?? "active",
-        locked: false,
-        valid_until: body.valid_until ?? null,
-        broken: false,
-      };
-      currentSummary = { ...currentSummary, grants: [created, ...currentSummary.grants] };
-      bumpRevision();
-      return { grant: structuredClone(created), policy_revision: currentSummary.policy_revision };
-    },
-    async patchGrant(_entityId, grantId, body) {
-      checkFail("patchGrant");
-      commands.push({ op: "patchGrant", payload: { grantId, body } });
-      let updated: AccessGrant | undefined;
-      currentSummary = {
-        ...currentSummary,
-        grants: currentSummary.grants.map((g) => {
-          if (g.id !== grantId) return g;
-          updated = {
-            ...g,
-            profile_id: body.profile_id ?? g.profile_id,
-            row_rule: body.row_rule !== undefined ? body.row_rule : g.row_rule,
-            actions: body.actions ? [...body.actions] : g.actions,
-            status: body.status ?? g.status,
-            valid_until: body.valid_until !== undefined ? body.valid_until : g.valid_until,
-          };
-          return updated;
-        }),
-      };
-      if (!updated) throw new ApiError(404, "ENTITY_ACCESS_GRANT_NOT_FOUND", "missing");
-      bumpRevision();
-      return { grant: structuredClone(updated), policy_revision: currentSummary.policy_revision };
-    },
-    async deleteGrant(_entityId, grantId) {
-      checkFail("deleteGrant");
-      commands.push({ op: "deleteGrant", payload: { grantId } });
-      currentSummary = {
-        ...currentSummary,
-        grants: currentSummary.grants.filter((g) => g.id !== grantId),
-      };
-      bumpRevision();
-    },
-    async createRestriction(_entityId, body) {
-      checkFail("createRestriction");
-      commands.push({ op: "createRestriction", payload: body });
-      const created: AccessRestriction = {
-        id: `ear_mem_${++seq}`,
-        applies_to: {
-          mode: body.applies_to.mode,
-          subjects: (body.applies_to.subjects ?? []).map((s) => ({
-            type: s.type as AccessSubject["type"],
-            id: s.id,
-            display_name: s.id,
-          })),
-        },
-        row_rule: body.row_rule,
-        deny_columns: [...body.deny_columns],
-        ceilings: body.ceilings.map((c) => ({ ...c })),
-        actions: [...body.actions],
-      };
-      currentSummary = {
-        ...currentSummary,
-        restrictions: [created, ...currentSummary.restrictions],
-      };
-      bumpRevision();
-      return { restriction: structuredClone(created), policy_revision: currentSummary.policy_revision };
-    },
-    async patchRestriction(_entityId, restrictionId, body) {
-      checkFail("patchRestriction");
-      commands.push({ op: "patchRestriction", payload: { restrictionId, body } });
-      let updated: AccessRestriction | undefined;
-      currentSummary = {
-        ...currentSummary,
-        restrictions: currentSummary.restrictions.map((r) => {
-          if (r.id !== restrictionId) return r;
-          updated = {
-            ...r,
-            applies_to: body.applies_to
-              ? {
-                  mode: body.applies_to.mode,
-                  subjects: (body.applies_to.subjects ?? []).map((s) => ({
-                    type: s.type as AccessSubject["type"],
-                    id: s.id,
-                    display_name: s.id,
-                  })),
-                }
-              : r.applies_to,
-            row_rule: body.row_rule !== undefined ? body.row_rule : r.row_rule,
-            deny_columns: body.deny_columns ? [...body.deny_columns] : r.deny_columns,
-            ceilings: body.ceilings ? body.ceilings.map((c) => ({ ...c })) : r.ceilings,
-            actions: body.actions ? [...body.actions] : r.actions,
-          };
-          return updated;
-        }),
-      };
-      if (!updated) throw new ApiError(404, "ENTITY_ACCESS_RESTRICTION_NOT_FOUND", "missing");
-      bumpRevision();
-      return { restriction: structuredClone(updated), policy_revision: currentSummary.policy_revision };
-    },
-    async deleteRestriction(_entityId, restrictionId) {
-      checkFail("deleteRestriction");
-      commands.push({ op: "deleteRestriction", payload: { restrictionId } });
-      currentSummary = {
-        ...currentSummary,
-        restrictions: currentSummary.restrictions.filter((r) => r.id !== restrictionId),
-      };
-      bumpRevision();
-    },
-    async preview(_entityId, body) {
-      checkFail("preview");
-      commands.push({ op: "preview", payload: body });
-      return structuredClone(currentPreview);
-    },
-  };
-}
-
-export type ManualLiveSchedule = LiveSchedulePort & {
-  tick(): Promise<void>;
-  setHidden(next: boolean): void;
-  pendingCount(): number;
-};
-
-export function manualLiveSchedule(intervalMs = 2000): ManualLiveSchedule {
-  let isHidden = false;
-  let timerSeq = 0;
-  const timers = new Map<number, () => void>();
-  const visListeners = new Set<() => void>();
-
-  return {
-    intervalMs,
-    hidden: () => isHidden,
-    subscribeVisibility: (onVisible) => {
-      visListeners.add(onVisible);
-      return () => visListeners.delete(onVisible);
-    },
-    setTimeout: (cb) => {
-      const id = ++timerSeq;
-      timers.set(id, cb);
-      return id as unknown as ReturnType<typeof setTimeout>;
-    },
-    clearTimeout: (id) => {
-      timers.delete(id as unknown as number);
-    },
-    setHidden(next) {
-      isHidden = next;
-      if (!next) {
-        for (const fn of [...visListeners]) fn();
-      }
-    },
-    pendingCount: () => timers.size,
-    async tick() {
-      const batch = [...timers.entries()];
-      timers.clear();
-      for (const [, cb] of batch) {
-        cb();
-      }
-      await Promise.resolve();
-      await Promise.resolve();
-    },
-  };
 }
 
 export {

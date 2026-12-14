@@ -53,6 +53,8 @@ Every successful write in §4 writes one **Management Audit Event** naming the E
 
 `type` is `user`, `role`, or `group`. Writers send `type` and `id` only. `display_name` and `missing` are read-only; `missing` is true when the subject no longer exists. `type: "user"` names a User id, `type: "role"` a Role id, and `type: "group"` a User Group id. An unknown id on write is `422 ENTITY_ACCESS_INVALID`.
 
+The summary, list, detail and write responses use the same Subject shape for a grant's `subject` and each restriction's `applies_to.subjects` entry. The server resolves current names on each read. A missing subject keeps its original id and has `display_name: null`. For an existing User, the response also includes the read-only `account` field only when the caller has effective `users:read`. The Console displays the name and a distinct authorized account as `Name (account)`. Mode `all` returns an empty subject list.
+
 ### 3.2 Presentation Ladder
 
 ```json

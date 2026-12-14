@@ -1,3 +1,4 @@
+import { userAttributeLabel } from "@/features/identity/subjectLabel";
 import { describe, expect, it } from "vitest";
 
 import { EMPTY_ATTRIBUTE } from "@/features/entities/definitions/constants";
@@ -8,7 +9,6 @@ import {
   draftsFromVersion,
   isLegalTableName,
   referenceSummaryLabel,
-  userAttributeLabel,
 } from "@/features/entities/definitions/entityPresentation";
 import type { AttributeDraft, EntityVersion } from "@/features/entities/definitions/types";
 
@@ -256,15 +256,15 @@ describe("userAttributeLabel", () => {
   it("shows the display name and account, and keeps a missing User as the id", () => {
     expect(
       userAttributeLabel({
-        userId: "user_1",
+        id: "user_1",
         account: "ada",
-        displayName: "Ada Lovelace",
+        display_name: "Ada Lovelace",
       }),
     ).toBe("Ada Lovelace (ada)");
     expect(
-      userAttributeLabel({ userId: "user_1", account: "ada", displayName: "ada" }),
+      userAttributeLabel({ id: "user_1", account: "ada", display_name: "ada" }),
     ).toBe("ada");
-    expect(userAttributeLabel({ userId: "user_gone" })).toBe("user_gone");
+    expect(userAttributeLabel({ id: "user_gone" })).toBe("user_gone");
   });
 });
 

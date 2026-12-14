@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/lib/api";
 import type { IdentityProvider } from "@/features/identity/identity-providers/types";
 
 const getIdentityProvider = vi.hoisted(() => vi.fn());
@@ -17,6 +18,7 @@ const listScimTokens = vi.hoisted(() => vi.fn());
 const createScimToken = vi.hoisted(() => vi.fn());
 const revokeScimToken = vi.hoisted(() => vi.fn());
 const listOAuthClients = vi.hoisted(() => vi.fn());
+const getRole = vi.hoisted(() => vi.fn());
 const listRoles = vi.hoisted(() => vi.fn());
 const listUserGroups = vi.hoisted(() => vi.fn());
 const copyText = vi.hoisted(() => vi.fn());
@@ -53,7 +55,7 @@ vi.mock("@/features/identity/oauth-clients/api", () => ({
 }));
 
 vi.mock("@/features/identity/roles/api", () => ({
-  listRoles,
+  listRoles, getRole,
 }));
 
 vi.mock("@/features/identity/subjects/api", () => ({
@@ -180,6 +182,51 @@ describe("IdentityProviderRecord", () => {
     if (guard.leavePromptOpen()) guard.settleLeavePrompt(false);
     guard.releaseLeaveGuardSuppression();
     vi.restoreAllMocks();
+  });
+
+  it.each(["forbidden", "missing"] as const)(
+    "shows the saved role outside search results when its mapped group is %s",
+    async (outcome) => {
+      getIdentityProvider.mockResolvedValue({ provider: {
+        ...PROVIDER, default_role_id: "role_205",
+        group_mappings: [{ external_group: "engineers", group_key: "team_ops" }],
+      } });
+      getRole.mockResolvedValue({ role: { id: "role_205", name: "Team Lead", key: "lead", permissions: [] } });
+      if (outcome === "forbidden") {
+        listUserGroups.mockRejectedValue(new ApiError(403, "AUTH_FORBIDDEN", "Access denied"));
+      }
+      const { IdentityProviderRecord } = await import("@/features/identity/identity-providers/IdentityProviderRecord");
+      render(shell(createElement(IdentityProviderRecord, { mode: "show", providerId: PROVIDER.id })));
+      expect(await screen.findByText("Team Lead")).toBeTruthy();
+      expect(await screen.findByText(`recordPicker.${outcome} (team_ops)`)).toBeTruthy();
+      expect(screen.getByText("engineers")).toBeTruthy();
+    },
+  );
+
+  it("pages default role candidates independently and saves mappings by the exact group key", async () => {
+    const provider = { ...PROVIDER, group_mappings: [{ external_group: "West", group_key: "ops" }] };
+    getIdentityProvider.mockResolvedValue({ provider });
+    patchIdentityProvider.mockResolvedValue({ provider });
+    listUserGroups.mockImplementation(async ({ offset }) => ({
+      items: [offset ? { id: "grp_2", name: "Operations", key: "ops" }
+        : { id: "grp_1", name: "DevOps", key: "devops" }], total: 2,
+    }));
+    listRoles.mockImplementation(async ({ offset }) => ({
+      items: [offset ? { id: "r2", name: "Analyst", key: "analyst", permissions: [] }
+        : { id: "r1", name: "Root", key: "super_admin", permissions: [] }], total: 2,
+    }));
+    const { IdentityProviderRecord } = await import("@/features/identity/identity-providers/IdentityProviderRecord");
+    render(shell(createElement(IdentityProviderRecord, { mode: "edit", providerId: PROVIDER.id })));
+    expect(await screen.findByText("Operations")).toBeTruthy();
+    const role = screen.getByText("identityProviders.fields.defaultRole").closest(".field-chrome")!;
+    fireEvent.click(role.querySelector("button")!);
+    fireEvent.click(await screen.findByText("recordPicker.more"));
+    expect(screen.queryByText("Root")).toBeNull();
+    fireEvent.click(await screen.findByText("Analyst"));
+    fireEvent.submit(document.querySelector("form")!);
+    await waitFor(() => expect(patchIdentityProvider).toHaveBeenCalledWith(
+      PROVIDER.id, expect.objectContaining({ default_role_id: "r2", group_mappings: provider.group_mappings }),
+    ));
   });
 
   it("renders issuer as immutable display text on edit and stays on edit after save", async () => {

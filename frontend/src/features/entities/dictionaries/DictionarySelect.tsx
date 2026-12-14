@@ -5,11 +5,7 @@ import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
 import { RecordPicker } from "@/components/form/RecordPicker";
-import {
-  cachedDictionary,
-  dictionaryRecordAdapter,
-  rememberDictionary,
-} from "@/components/form/recordPickerAdapters";
+import { dictionaryRecordAdapter } from "@/components/form/recordPickerAdapters";
 import { getDictionary } from "@/features/entities/dictionaries/api";
 import { CreateDictionaryModal } from "@/features/entities/dictionaries/CreateDictionaryModal";
 import { DictionaryStatusBadge } from "@/features/entities/dictionaries/DictionaryStatusBadge";
@@ -49,7 +45,7 @@ export function DictionarySelect({
   const [previewFailed, setPreviewFailed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const loadFailedMessage = t("common.error.loadFailed");
-  const selectedLabel = displayName.trim() || name.trim() || value;
+  const selectedLabel = displayName.trim() || name.trim();
 
   useEffect(() => {
     if (!value) {
@@ -79,6 +75,16 @@ export function DictionarySelect({
   const active = (preview ?? []).filter((entry) => entry.active);
   const inactive = (preview ?? []).filter((entry) => !entry.active);
 
+  function selectAvailable(id: string, name: string, displayName: string) {
+    onChange({
+      dictionary_id: id,
+      dictionary_name: name,
+      dictionary_display_name: displayName,
+      dictionary_deprecated: false,
+      behind: false,
+    });
+  }
+
   return (
     <Stack gap="xs">
       <RecordPicker
@@ -90,30 +96,11 @@ export function DictionarySelect({
         value={value || null}
         error={error}
         known={
-          value
-            ? [{ id: value, name: selectedLabel, key: name.trim() || value }]
+          value && selectedLabel
+            ? [{ id: value, name: selectedLabel, key: name.trim() }]
             : undefined
         }
-        onChange={(next) => {
-          if (!next) {
-            onChange({
-              dictionary_id: "",
-              dictionary_name: "",
-              dictionary_display_name: "",
-              dictionary_deprecated: false,
-              behind: false,
-            });
-            return;
-          }
-          const picked = cachedDictionary(next);
-          onChange({
-            dictionary_id: next,
-            dictionary_name: picked?.name ?? "",
-            dictionary_display_name: picked?.display_name ?? "",
-            dictionary_deprecated: picked?.deprecated_at != null,
-            behind: false,
-          });
-        }}
+        onChange={(next, option) => selectAvailable(next, option.key, option.name)}
       />
       <Group gap="sm">
         {editable ? (
@@ -172,16 +159,7 @@ export function DictionarySelect({
       <CreateDictionaryModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
-        onCreated={(created) => {
-          rememberDictionary(created);
-          onChange({
-            dictionary_id: created.id,
-            dictionary_name: created.name,
-            dictionary_display_name: created.display_name,
-            dictionary_deprecated: false,
-            behind: false,
-          });
-        }}
+        onCreated={(created) => selectAvailable(created.id, created.name, created.display_name)}
       />
     </Stack>
   );

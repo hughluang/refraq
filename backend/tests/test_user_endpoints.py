@@ -520,3 +520,20 @@ def test_role_change_applies_on_next_request_and_keeps_session(
     assert session_store.get(op_sid) == op.id
     listed = client.get("/users", cookies={"refraq_sid": op_sid})
     assert listed.status_code == 200
+
+
+def test_batch_labels_require_directory_access_and_return_only_distinct_known_users(client: TestClient) -> None:
+    _login_as(client, "root", "s3cret")
+    by_account = {u["account"]: u["id"] for u in client.get("/users").json()["items"]}
+    root, op = by_account["root"], by_account["op"]
+    body = {"ids": [op, "unknown", op, root]}
+    response = client.post("/users/labels", json=body)
+    assert response.status_code == 200
+    assert response.json() == {"items": [
+        {"id": op, "account": "op", "display_name": "Operator"},
+        {"id": root, "account": "root", "display_name": "Root"},
+    ]}
+    for ids in ([], [""], ["u"] * 201):
+        assert client.post("/users/labels", json={"ids": ids}).status_code == 422
+    _login_as(client, "op", "op-pass")
+    assert client.post("/users/labels", json=body).status_code == 403

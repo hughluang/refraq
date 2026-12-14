@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import NotRequired, TypedDict
 
+from backend.admin.principal import Principal
+from backend.admin.role_store import get_role_store
 from backend.admin.subjects.records import SubjectAttributeRecord, SubjectValue, UserLabel
 from backend.admin.subjects.service import effective_values_of, user_groups_of
 from backend.admin.subjects.store import get_subject_store
@@ -15,6 +18,8 @@ __all__ = [
     "existing_group_ids",
     "existing_user_ids",
     "group_labels",
+    "project_subjects",
+    "SubjectLabel",
     "subject_attributes",
     "user_group_ids",
     "user_labels",
@@ -66,3 +71,37 @@ def user_labels(user_ids: Iterable[str]) -> dict[str, UserLabel]:
         user_id: UserLabel(account=user.account, display_name=user.display_name)
         for user_id, user in users.items()
     }
+
+
+class SubjectLabel(TypedDict):
+    type: str
+    id: str
+    display_name: str | None
+    missing: bool
+    account: NotRequired[str]
+
+
+def project_subjects(
+    refs: Iterable[tuple[str, str]], *, viewer: Principal | None
+) -> dict[tuple[str, str], SubjectLabel]:
+    """Project management subjects once for this response, after resource authorization."""
+    keys = set(refs)
+    users = user_labels(key for kind, key in keys if kind == "user")
+    groups = group_labels(key for kind, key in keys if kind == "group")
+    roles = get_role_store().get_by_ids(key for kind, key in keys if kind == "role")
+    include_accounts = viewer is not None and viewer.has("users:read")
+    result: dict[tuple[str, str], SubjectLabel] = {}
+    for kind, key in keys:
+        user = users.get(key) if kind == "user" else None
+        name = None
+        if user is not None:
+            name = user.display_name
+        elif kind == "group":
+            name = groups.get(key)
+        elif kind == "role" and key in roles:
+            name = roles[key].name
+        label = SubjectLabel(type=kind, id=key, display_name=name, missing=name is None)
+        if user is not None and include_accounts:
+            label["account"] = user.account
+        result[kind, key] = label
+    return result

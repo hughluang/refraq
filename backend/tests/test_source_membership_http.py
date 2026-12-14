@@ -8,6 +8,8 @@ from dataclasses import dataclass
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.admin.deps import get_current_principal
+from backend.admin.principal import Principal, ResourceSurface
 from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import seed_roles
 from backend.admin.security import hash_password
@@ -652,3 +654,37 @@ def test_access_manage_cannot_read_catalog_query_or_decrypted_access(
     secret = client.get(f"/sources/{source_id}/access")
     assert secret.status_code == 403
     assert secret.json()["code"] == "AUTH_FORBIDDEN"
+
+
+def test_membership_list_uses_effective_management_permission(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source("team", "Team")
+    viewer = Principal(
+        user=world.manager,
+        surface=ResourceSurface.API,
+        credential_kind="oauth_delegated",
+        actor_token_id=None,
+        effective_permissions=frozenset(),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_principal, lambda: viewer)
+    response = world.client.get(f"/sources/{source}/memberships")
+    assert response.status_code == 404
+    assert response.json()["code"] == "SOURCE_NOT_FOUND"
+
+
+def test_account_is_disclosed_only_to_directory_readers(world: World) -> None:
+    client = world.client
+    source = _source("team", "Team")
+    for url in (f"/sources/{source}/memberships", "/source-memberships"):
+        _login(client, "admin")
+        created = client.post(url, json=_subject(world.ada.id, "viewer")).json()["membership"]
+        expected = {"type": "user", "id": world.ada.id, "display_name": "Ada",
+                    "account": "ada", "missing": False}
+        assert created["subject"] == expected
+        changed = client.patch(url + "/" + created["id"], json={"level": "steward"})
+        assert changed.json()["membership"]["subject"] == expected
+        assert client.get(url).json()["items"][0]["subject"] == expected
+        _login(client, "manager")
+        expected.pop("account")
+        assert client.get(url).json()["items"][0]["subject"] == expected

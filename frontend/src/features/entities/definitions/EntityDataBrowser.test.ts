@@ -2,10 +2,11 @@
 
 import { MantineProvider } from "@mantine/core";
 import { notifications, notificationsStore } from "@mantine/notifications";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useSessionStore, type CurrentUser } from "@/providers/session-store";
 import { ConsoleNotifications } from "@/providers/notification-provider";
 
 import { listAccountGroups } from "@/features/account/api";
@@ -143,6 +144,65 @@ describe("EntityDataBrowser", () => {
     cleanup();
     resetNotifications();
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
+    useSessionStore.setState({ user: null });
+  });
+
+  it("only asks the directory for proven clear cells and drops names when permission changes", async () => {
+    const viewer = { id: "viewer", permissions: ["users:read"] };
+    useSessionStore.setState({ user: viewer as CurrentUser });
+    const requests: string[][] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)).ids);
+      return Response.json({ items: [{ id: "user_A", display_name: "Lee", account: "ec002" }] });
+    });
+    vi.mocked(loadDataSchema).mockResolvedValue({
+      ...schema, withheld_field: "__withheld",
+      attributes: [{ name: "owner", type: "user" }, { name: "masked", type: "user" }],
+    });
+    vi.mocked(queryDataRows).mockResolvedValue({
+      items: [
+        { row_id: 1, owner: "user_A", masked: "user_A" },
+        { row_id: 2, owner: "user_hidden", __withheld: ["owner"], masked: "hash" },
+        { row_id: 3, owner: null, masked: "REDACTED" },
+      ],
+      clear_user_fields: ["owner"], total: 3, limit: 50, offset: 0,
+    });
+    renderBrowser();
+    expect(await screen.findByText("Lee (ec002)")).toBeTruthy();
+    expect(screen.getByText("user_A")).toBeTruthy();
+    expect(screen.getByText("entities.access.cell.withheld")).toBeTruthy();
+    expect(queryDataRows).toHaveBeenCalledWith("material", expect.objectContaining({ include_clear_user_fields: true }));
+    expect(requests).toEqual([["user_A"]]);
+    act(() => useSessionStore.setState({ user: null }));
+    await waitFor(() => expect(screen.getAllByText("user_A")).toHaveLength(2));
+    expect(screen.queryByText("Lee (ec002)")).toBeNull();
+    expect(requests).toEqual([["user_A"]]);
+  });
+
+  it("keeps user ids on a directory failure and retries without reloading rows", async () => {
+    useSessionStore.setState({ user: { id: "viewer", permissions: ["users:read"] } as CurrentUser });
+    vi.mocked(loadDataSchema).mockResolvedValue({
+      ...schema, attributes: [{ name: "owner", type: "user" }],
+    });
+    vi.mocked(queryDataRows).mockResolvedValue({
+      items: [{ row_id: 1, owner: "usr_A" }, { row_id: 2, owner: "usr_missing" }],
+      clear_user_fields: ["owner"], total: 2, limit: 50, offset: 0,
+    });
+    const fetchLabels = vi.fn()
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({
+        items: [{ id: "usr_A", display_name: "Lee", account: "ec002" }],
+      }));
+    vi.stubGlobal("fetch", fetchLabels);
+    renderBrowser();
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(screen.getByText("usr_A")).toBeTruthy();
+    fireEvent.click(retry);
+    expect(await screen.findByText("Lee (ec002)")).toBeTruthy();
+    expect(screen.getByText("usr_missing")).toBeTruthy();
+    expect(fetchLabels).toHaveBeenCalledTimes(2);
+    expect(queryDataRows).toHaveBeenCalledTimes(1);
   });
 
   it("explains hidden physical columns in an info callout", async () => {

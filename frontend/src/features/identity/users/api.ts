@@ -27,3 +27,34 @@ export function listUsers(
     signal: query.signal,
   });
 }
+
+export type UserLabel = Pick<UserRow, "id" | "display_name" | "account">;
+
+/** Resolve the current selection in bounded batches. Preserve successes on partial failure. */
+export async function loadUserLabels(ids: readonly string[], signal: AbortSignal) {
+  const distinct = [...new Set(ids.filter(Boolean))];
+  const found = new Map<string, UserLabel>();
+  const errors = new Map<string, unknown>();
+  let offset = 0;
+  async function worker() {
+    while (offset < distinct.length) {
+      if (signal.aborted) return;
+      const batch = distinct.slice(offset, offset + 200);
+      offset += batch.length;
+      try {
+        const result = await apiClient<{ items: UserLabel[] }>("/users/labels", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ids: batch }),
+          signal,
+        });
+        for (const user of result.items) found.set(user.id, user);
+      } catch (error) {
+        if (signal.aborted) return;
+        for (const id of batch) errors.set(id, error);
+      }
+    }
+  }
+  await Promise.all([worker(), worker()]);
+  return { found, errors };
+}

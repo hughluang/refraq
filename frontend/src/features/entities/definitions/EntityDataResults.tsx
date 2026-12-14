@@ -6,6 +6,8 @@ import {
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { useUserCells } from "./useUserCells";
+import { useDirectoryViewer } from "@/features/identity/users/useUserLabels";
 import { ListTable, type ListTableList } from "@/components/display/ListTable";
 import { ArrowRightIcon, AdjustmentsIcon, SearchIcon, SortAscIcon, SortDescIcon, SortIcon } from "@/components/icons";
 import {
@@ -115,6 +117,7 @@ type ResultsProps = {
   schema: DataSchema | null;
   rows: Row[];
   references?: DataReferenceMap;
+  clearUserFields?: string[];
   list: ListTableList;
   tableName: string;
   narrow: DataSchemaBody;
@@ -130,7 +133,7 @@ type ResultsProps = {
 };
 
 export function EntityDataResults({
-  schema, rows, references, list, tableName, narrow, visibleFields, sort,
+  schema, rows, references, clearUserFields, list, tableName, narrow, visibleFields, sort,
   initialRowId, onOpenRow, onSort, onPageSize, onDetailError, noMatchMessage, noMatchAction,
 }: ResultsProps) {
   const t = useTranslate();
@@ -141,12 +144,14 @@ export function EntityDataResults({
   const pageSizeId = useId();
   const selected = visibleFields && new Set(visibleFields);
   const fields = (schema?.attributes ?? []).filter(({ name }) => !selected || selected.has(name));
+  const userLabel = useUserCells(rows, fields, clearUserFields);
   const primary = fields.find((attr) => attr.name === schema?.business_key) ?? ROW_ID;
   const columns = [primary, ...fields.filter((attr) => attr.name !== primary.name)];
   const currentSort = sort ?? { field: "row_id", direction: "asc" };
   const limit = schema?.limits?.page_limit_max ?? 50;
   const sizes = [...new Set([25, 50, 100, 200, list.pageSize])].filter((n) => n <= limit).sort((a, b) => a - b);
-  const scopeKey = JSON.stringify([tableName, narrow.narrow?.type, narrow.narrow?.id, schema?.access?.policy_revision]);
+  const viewer = useDirectoryViewer();
+  const scopeKey = JSON.stringify([viewer, tableName, narrow.narrow?.type, narrow.narrow?.id, schema?.access?.policy_revision]);
 
   useEffect(() => {
     schemaCacheRef.current.clear();
@@ -354,7 +359,7 @@ export function EntityDataResults({
                     </span>
                   ) : (
                     <span className={styles.cell} data-muted={value.muted || undefined}
-                      data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{value.text}</span>
+                      data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{userLabel(row, attribute) ?? value.text}</span>
                   )}
                 </Table.Td>;
               })}
@@ -365,6 +370,7 @@ export function EntityDataResults({
       {schema && perspective != null && (
         <RecordPerspectiveDrawer
           key={`${scopeKey}:${perspective.nonce}`}
+          includeClearUserFields={viewer !== null}
           initialSeed={perspective.seed}
           rootTableName={tableName}
           rootNarrow={narrow}

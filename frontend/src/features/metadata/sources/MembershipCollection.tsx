@@ -4,6 +4,8 @@ import { Button, Stack, Table } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { subjectLabel } from "@/features/identity/subjectLabel";
+import { useViewerScope } from "@/features/identity/useViewerScope";
 import { RowActions } from "@/components/display/RowActions";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
@@ -23,7 +25,6 @@ import {
   isMembershipSubjectKind,
   membershipKindLabel,
   membershipLevelLabel,
-  membershipSubjectLabel,
   type MembershipSubjectKind,
   type MembershipWrite,
   type SourceAccessLevel,
@@ -49,7 +50,12 @@ type Props = {
   editable: boolean;
 };
 
-export function MembershipCollection({ client, editable }: Props) {
+export function MembershipCollection(props: Props) {
+  const scope = useViewerScope();
+  return <MembershipList key={scope} {...props} />;
+}
+
+function MembershipList({ client, editable }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
   const [items, setItems] = useState<SourceMembership[]>([]);
@@ -180,13 +186,13 @@ export function MembershipCollection({ client, editable }: Props) {
         <Table.Tbody>
           {items.map((row) => (
             <Table.Tr key={row.id}>
-              <Table.Td>{membershipSubjectLabel(t, row.subject)}</Table.Td>
+              <Table.Td>{subjectLabel(t, row.subject)}</Table.Td>
               <Table.Td>{membershipKindLabel(t, row.subject.type)}</Table.Td>
               <Table.Td>{membershipLevelLabel(t, row.level)}</Table.Td>
               {editable ? (
                 <Table.Td>
                   <RowActions
-                    recordName={membershipSubjectLabel(t, row.subject)}
+                    recordName={subjectLabel(t, row.subject)}
                     verbs={[
                       {
                         key: "change",
@@ -201,7 +207,7 @@ export function MembershipCollection({ client, editable }: Props) {
                         color: "red",
                         action: {
                           safety: "confirm",
-                          recordName: membershipSubjectLabel(t, row.subject),
+                          recordName: subjectLabel(t, row.subject),
                           title: t("sources.membership.removeTitle"),
                           consequence: t("sources.membership.removeBody"),
                           confirmLabel: t("sources.membership.remove"),
@@ -247,7 +253,7 @@ export function MembershipCollection({ client, editable }: Props) {
             <TextField
               label={t("sources.membership.subject")}
               editable={false}
-              value={editing ? membershipSubjectLabel(t, editing.subject) : ""}
+              value={editing ? subjectLabel(t, editing.subject) : ""}
               onChange={() => {}}
             />
           ) : (
@@ -258,7 +264,7 @@ export function MembershipCollection({ client, editable }: Props) {
               adapter={adapters[form.values.subjectType]}
               value={form.values.subjectId}
               error={form.errors.subjectId}
-              onChange={(value) => form.setFieldValue("subjectId", value ?? "")}
+              onChange={(value) => form.setFieldValue("subjectId", value)}
             />
           )}
           <SelectField

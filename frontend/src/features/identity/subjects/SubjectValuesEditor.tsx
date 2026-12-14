@@ -101,10 +101,14 @@ export function SubjectValuesEditor({
   );
 }
 
-export function formatSubjectValues(values: SubjectValues): string {
-  const keys = Object.keys(values).sort();
-  if (keys.length === 0) return "";
-  return keys
-    .map((key) => `${key}: ${(values[key] ?? []).map(String).join(", ")}`)
+export function formatSubjectValues(
+  values: SubjectValues, userKeys: ReadonlySet<string>, labels?: ReadonlyMap<string, string>,
+): string {
+  return Object.keys(values).sort()
+    .map(key => {
+      const texts = values[key].map(String);
+      const display = userKeys.has(key) ? texts.map(id => labels?.get(id) ?? id) : texts;
+      return `${key}: ${display.join(", ")}`;
+    })
     .join("\n");
 }

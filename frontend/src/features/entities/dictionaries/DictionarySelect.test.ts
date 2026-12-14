@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { MantineProvider } from "@mantine/core";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -58,7 +58,7 @@ function dictionary(entries: Dictionary["entries"]): { dictionary: Dictionary } 
   };
 }
 
-function renderSelect() {
+function renderSelect(onChange = vi.fn()) {
   return render(
     createElement(
       MantineProvider,
@@ -70,7 +70,7 @@ function renderSelect() {
         displayName: "Order status",
         deprecated: false,
         behind: false,
-        onChange: () => {},
+        onChange,
       }),
     ),
   );
@@ -90,6 +90,25 @@ describe("DictionarySelect", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("uses the current available option when selecting a renamed dictionary", async () => {
+    const onChange = vi.fn();
+    vi.mocked(listDictionaries).mockResolvedValue({
+      items: [{ ...dictionary([]).dictionary, display_name: "Updated status" }],
+      total: 1, limit: 20, offset: 0,
+    });
+    renderSelect(onChange);
+    fireEvent.click(screen.getByRole("button", { name: "entities.fields.dictionary" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Updated status/ }));
+    expect(listDictionaries).toHaveBeenCalledWith(expect.objectContaining({ status: ["available"] }));
+    expect(onChange).toHaveBeenCalledWith({
+      dictionary_id: "cl_status",
+      dictionary_name: "order_status",
+      dictionary_display_name: "Updated status",
+      dictionary_deprecated: false,
+      behind: false,
+    });
   });
 
   it("shows a load failure instead of an empty preview", async () => {
