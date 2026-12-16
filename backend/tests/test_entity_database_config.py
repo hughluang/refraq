@@ -97,8 +97,12 @@ def test_reader_role_must_not_bypass_rls() -> None:
 
 
 class _Schemas:
-    def __init__(self, names: tuple[str, ...]) -> None:
+    def __init__(self, names: tuple[str, ...], *, mapped: bool = True) -> None:
         self._names = names
+        self._mapped = mapped
+
+    def scalar_one(self) -> bool:
+        return self._mapped
 
     def execute(self, _sql: object) -> "_Schemas":
         return self
@@ -109,6 +113,11 @@ class _Schemas:
 
 def test_entity_schemas_pass_when_all_four_are_present() -> None:
     require_entity_schemas(_Schemas(ENTITY_SCHEMAS))
+
+
+def test_inline_only_change_log_needs_bootstrap_before_startup() -> None:
+    with pytest.raises(ValueError, match="commit_order.*backend.entity.bootstrap"):
+        require_entity_schemas(_Schemas(ENTITY_SCHEMAS, mapped=False))
 
 
 def test_missing_channel_dataset_names_the_bootstrap_command() -> None:

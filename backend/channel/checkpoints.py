@@ -12,6 +12,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Sequence
 
 from sqlalchemy import delete, func, select, text
@@ -21,10 +22,14 @@ from backend.channel.run_store import get_run_store
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import utc_now
-from backend.entity.changes import capture_bound, commit_seq_ready, legacy_commit_position
+from backend.entity.changes import (
+    ChangePosition,
+    capture_bound,
+    commit_seq_ready,
+    legacy_commit_position,
+)
 
 __all__ = [
-    "CheckpointPosition",
     "CommittedCursor",
     "LocalCheckpoints",
     "RunCheckpoints",
@@ -32,14 +37,6 @@ __all__ = [
     "get_checkpoint_store",
     "reset_checkpoint_store",
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class CheckpointPosition:
-    """One cursor. ``xact`` stores ``commit_seq``; ``seq`` is the log sequence."""
-
-    xact: int
-    seq: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,32 +48,24 @@ class CommittedCursor:
     sequence: int
 
 
-def _later(left: CheckpointPosition, right: CheckpointPosition) -> CheckpointPosition:
-    return left if (left.xact, left.seq) >= (right.xact, right.seq) else right
-
-
-def _ahead(left: CheckpointPosition, right: CheckpointPosition) -> bool:
-    return (left.xact, left.seq) > (right.xact, right.seq)
-
-
 @dataclass(frozen=True, slots=True)
 class StoredCheckpoint:
     channel_id: str
     node_id: str
     stream: str
-    position: CheckpointPosition
+    position: ChangePosition
     updated_at: datetime
 
 
 class MemoryCheckpointStore:
     def __init__(self) -> None:
-        self._rows: dict[tuple[str, str, str], CheckpointPosition] = {}
+        self._rows: dict[tuple[str, str, str], ChangePosition] = {}
         self._updated: dict[tuple[str, str, str], datetime] = {}
         self._lock = threading.Lock()
 
     def read(
         self, channel_id: str, node_id: str, stream: str
-    ) -> CheckpointPosition | None:
+    ) -> ChangePosition | None:
         with self._lock:
             return self._rows.get((channel_id, node_id, stream))
 
@@ -85,12 +74,12 @@ class MemoryCheckpointStore:
         channel_id: str,
         node_id: str,
         stream: str,
-        position: CheckpointPosition,
+        position: ChangePosition,
     ) -> None:
         key = (channel_id, node_id, stream)
         with self._lock:
             current = self._rows.get(key)
-            if current is None or _ahead(position, current):
+            if current is None or position > current:
                 self._rows[key] = position
                 self._updated[key] = utc_now()
 
@@ -135,7 +124,7 @@ class MemoryCheckpointStore:
 class SqlCheckpointStore:
     def read(
         self, channel_id: str, node_id: str, stream: str
-    ) -> CheckpointPosition | None:
+    ) -> ChangePosition | None:
         adopt_commit_order()
         with session_scope() as session:
             row = session.scalar(
@@ -147,8 +136,8 @@ class SqlCheckpointStore:
             )
             if row is None:
                 return None
-            return CheckpointPosition(
-                xact=int(row.position_xact), seq=int(row.position_seq)
+            return ChangePosition(
+                commit_seq=int(row.position_xact), seq=int(row.position_seq)
             )
 
     def advance(
@@ -156,7 +145,7 @@ class SqlCheckpointStore:
         channel_id: str,
         node_id: str,
         stream: str,
-        position: CheckpointPosition,
+        position: ChangePosition,
     ) -> None:
         adopt_commit_order()
         with session_scope() as session:
@@ -166,7 +155,7 @@ class SqlCheckpointStore:
                     "channel_id": channel_id,
                     "node_id": node_id,
                     "stream": stream,
-                    "position_xact": position.xact,
+                    "position_xact": position.commit_seq,
                     "position_seq": position.seq,
                     "updated_at": utc_now(),
                 },
@@ -196,8 +185,8 @@ class SqlCheckpointStore:
                     channel_id=row.channel_id,
                     node_id=row.node_id,
                     stream=row.stream,
-                    position=CheckpointPosition(
-                        xact=int(row.position_xact), seq=int(row.position_seq)
+                    position=ChangePosition(
+                        commit_seq=int(row.position_xact), seq=int(row.position_seq)
                     ),
                     updated_at=row.updated_at,
                 )
@@ -240,22 +229,22 @@ class LocalCheckpoints:
     def __init__(
         self,
         *,
-        durable: dict[tuple[str, str], CheckpointPosition] | None = None,
+        durable: dict[tuple[str, str], ChangePosition] | None = None,
         bound: int = 2**62,
         stop_at_node_id: str | None = None,
     ) -> None:
         self.durable_positions = dict(durable or {})
         self.bound_value = bound
         self.stop_at_node_id = stop_at_node_id
-        self.proposals: dict[tuple[str, str], CheckpointPosition] = {}
+        self.proposals: dict[tuple[str, str], ChangePosition] = {}
 
-    def durable(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def durable(self, node_id: str, stream: str) -> ChangePosition | None:
         return self.durable_positions.get((node_id, stream))
 
-    def proposed(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def proposed(self, node_id: str, stream: str) -> ChangePosition | None:
         return self.proposals.get((node_id, stream))
 
-    def stored(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def stored(self, node_id: str, stream: str) -> ChangePosition | None:
         return _max_position(
             self.durable(node_id, stream), self.proposed(node_id, stream)
         )
@@ -264,10 +253,10 @@ class LocalCheckpoints:
         del node_id, stream
         return self.bound_value
 
-    def propose(self, node_id: str, stream: str, position: CheckpointPosition) -> None:
+    def propose(self, node_id: str, stream: str, position: ChangePosition) -> None:
         key = (node_id, stream)
         current = self.proposals.get(key)
-        if current is not None and not _ahead(position, current):
+        if current is not None and position <= current:
             return
         self.proposals[key] = position
 
@@ -282,7 +271,7 @@ class LocalCheckpoints:
             if selected is not None and node_id not in selected:
                 continue
             current = self.durable_positions.get((node_id, stream))
-            if current is None or _ahead(position, current):
+            if current is None or position > current:
                 self.durable_positions[(node_id, stream)] = position
                 committed.append(
                     CommittedCursor(
@@ -299,19 +288,19 @@ class RunCheckpoints:
         self._channel_id = channel_id
         self._run = run
         self._bounds: dict[tuple[str, str], int] = {}
-        self._committed: dict[tuple[str, str], CheckpointPosition] = {}
+        self._committed: dict[tuple[str, str], ChangePosition] = {}
         adopt_commit_order()
         blob = _proposal_blob(run)
         run.checkpoint_proposals = blob
         self.proposals = _load_proposals(blob)
 
-    def durable(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def durable(self, node_id: str, stream: str) -> ChangePosition | None:
         return get_checkpoint_store().read(self._channel_id, node_id, stream)
 
-    def proposed(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def proposed(self, node_id: str, stream: str) -> ChangePosition | None:
         return self.proposals.get((node_id, stream))
 
-    def stored(self, node_id: str, stream: str) -> CheckpointPosition | None:
+    def stored(self, node_id: str, stream: str) -> ChangePosition | None:
         return _max_position(
             self.durable(node_id, stream), self.proposed(node_id, stream)
         )
@@ -322,10 +311,10 @@ class RunCheckpoints:
             self._bounds[key] = capture_bound(stream)
         return self._bounds[key]
 
-    def propose(self, node_id: str, stream: str, position: CheckpointPosition) -> None:
+    def propose(self, node_id: str, stream: str, position: ChangePosition) -> None:
         key = (node_id, stream)
         current = self.proposals.get(key)
-        if current is not None and not _ahead(position, current):
+        if current is not None and position <= current:
             return
         self.proposals[key] = position
         blob = _dump_proposals(self.proposals)
@@ -344,7 +333,7 @@ class RunCheckpoints:
             if selected is not None and node_id not in selected:
                 continue
             prev = self._committed.get((node_id, stream))
-            if prev is not None and not _ahead(position, prev):
+            if prev is not None and position <= prev:
                 continue
             store.advance(self._channel_id, node_id, stream, position)
             self._committed[(node_id, stream)] = position
@@ -374,13 +363,13 @@ def advance_from_run(run: Any) -> None:
 
 
 def _max_position(
-    left: CheckpointPosition | None, right: CheckpointPosition | None
-) -> CheckpointPosition | None:
+    left: ChangePosition | None, right: ChangePosition | None
+) -> ChangePosition | None:
     if left is None:
         return right
     if right is None:
         return left
-    return _later(left, right)
+    return max(left, right)
 
 
 def _proposal_blob(run: Any) -> Any:
@@ -435,23 +424,15 @@ def _adopt_once() -> bool:
                 "FROM channel_checkpoints"
             )
         ).all()
-        mapped: list[tuple[Any, CheckpointPosition]] = []
-        if rows:
-            if not commit_seq_ready():
-                return False
-
-            for row in rows:
-                mapped.append(
-                    (
-                        row,
-                        legacy_commit_position(
-                            str(row.stream),
-                            int(row.position_xact),
-                            int(row.position_seq),
-                        ),
-                    )
-                )
-        for row, position in mapped:
+        if rows and not commit_seq_ready():
+            raise RuntimeError(
+                "Cannot migrate checkpoints before Change Log commit order is ready. "
+                "Run python -m backend.entity.bootstrap"
+            )
+        for row in rows:
+            position = legacy_commit_position(
+                str(row.stream), int(row.position_xact), int(row.position_seq)
+            )
             session.execute(
                 text(
                     "UPDATE channel_checkpoints "
@@ -460,7 +441,7 @@ def _adopt_once() -> bool:
                     "AND stream = :stream"
                 ),
                 {
-                    "commit_seq": position.xact,
+                    "commit_seq": position.commit_seq,
                     "seq": position.seq,
                     "channel_id": row.channel_id,
                     "node_id": row.node_id,
@@ -480,24 +461,24 @@ def _adopt_once() -> bool:
     return True
 
 
-def _load_proposals(blob: Any) -> dict[tuple[str, str], CheckpointPosition]:
+def _load_proposals(blob: Any) -> dict[tuple[str, str], ChangePosition]:
     """Read proposals written by ``_dump_proposals``. ``None`` is an empty set."""
     if blob is None:
         return {}
-    loaded: dict[tuple[str, str], CheckpointPosition] = {}
+    loaded: dict[tuple[str, str], ChangePosition] = {}
     for node_id, streams in blob.items():
         for stream, raw in streams.items():
-            position = CheckpointPosition(xact=int(raw["xact"]), seq=int(raw["seq"]))
+            position = ChangePosition(commit_seq=int(raw["xact"]), seq=int(raw["seq"]))
             loaded[(str(node_id), str(stream))] = position
     return loaded
 
 
 def _dump_proposals(
-    proposals: dict[tuple[str, str], CheckpointPosition],
+    proposals: dict[tuple[str, str], ChangePosition],
 ) -> dict[str, dict[str, dict[str, Any]]]:
     blob: dict[str, dict[str, dict[str, Any]]] = {}
     for (node_id, stream), position in proposals.items():
-        raw = {"xact": position.xact, "seq": position.seq}
+        raw = {"xact": position.commit_seq, "seq": position.seq}
         blob.setdefault(node_id, {})[stream] = raw
     return blob
 

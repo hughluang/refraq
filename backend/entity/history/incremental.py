@@ -23,8 +23,9 @@ from backend.entity.access.dsl import validate_rule
 from backend.entity.access.facts import AttrFact, Person
 from backend.entity.access.masks import CLEAR
 from backend.entity.attribute_type import resolve
-from backend.entity.change_log import CHANGE_LOG_SCHEMA, ENTRY_TABLE, ChangeLogTable
-from backend.entity.ddl import ident, qualified_table
+from backend.entity.change_log import ChangeLogTable
+from backend.entity.change_order import ChangePosition, candidate_page
+from backend.entity.ddl import ident
 from backend.entity.errors import EntityNotServing
 from backend.entity.history.project import (
     HistorySide,
@@ -185,8 +186,7 @@ class IncrementalEvent:
 @dataclass(frozen=True, slots=True)
 class PageScanSummary:
     scanned_count: int
-    last_commit_seq: int | None
-    last_seq: int | None
+    progress: ChangePosition | None
     has_more: bool
 
 
@@ -351,7 +351,7 @@ def execute_nosides_dataset_page(
     plan: IncrementalPlan,
     *,
     entity_id: str,
-    after_commit: int | None,
+    after: ChangePosition | None,
     bound_commit: int,
     page_limit: int,
     sources: Collection[str] | None = None,
@@ -364,7 +364,7 @@ def execute_nosides_dataset_page(
         plan,
         params,
         entity_id=validated_entity,
-        after_commit=after_commit,
+        after=after,
         bound_commit=bound_commit,
         page_limit=page_limit,
         sources=sources,
@@ -455,7 +455,7 @@ def execute_net_nosides_page(
     *,
     entity_id: str,
     net_stage_relation: str,
-    after_commit: int | None,
+    after: ChangePosition | None,
     bound_commit: int,
     page_limit: int,
     base_ord: int,
@@ -469,7 +469,7 @@ def execute_net_nosides_page(
         plan,
         params,
         entity_id=validated_entity,
-        after_commit=after_commit,
+        after=after,
         bound_commit=bound_commit,
         page_limit=page_limit,
         sources=sources,
@@ -638,7 +638,7 @@ def execute_with_sides_page(
     plan: IncrementalPlan,
     *,
     entity_id: str,
-    after_commit: int | None,
+    after: ChangePosition | None,
     bound_commit: int,
     page_limit: int,
     sources: Collection[str] | None = None,
@@ -650,7 +650,7 @@ def execute_with_sides_page(
         plan,
         params,
         entity_id=validated_entity,
-        after_commit=after_commit,
+        after=after,
         bound_commit=bound_commit,
         page_limit=page_limit,
         sources=sources,
@@ -1106,29 +1106,18 @@ def _common_ctes(
     params: dict[str, Any],
     *,
     entity_id: str,
-    after_commit: int | None,
+    after: ChangePosition | None,
     bound_commit: int,
     page_limit: int,
     sources: Collection[str] | None,
 ) -> str:
-    if page_limit < 1:
-        raise ValueError("page_limit must be at least 1")
-    entry_table = qualified_table(CHANGE_LOG_SCHEMA, ENTRY_TABLE)
-    clauses = [
-        "e.entity_id = :entity_id",
-        "e.commit_seq IS NOT NULL",
-        "e.commit_seq <= :bound_commit",
-    ]
-    params["entity_id"] = entity_id
-    params["bound_commit"] = int(bound_commit)
-    params["fetch_limit"] = int(page_limit) + 1
-    params["page_limit"] = int(page_limit)
+    candidates = candidate_page(
+        params, entity_id=entity_id, after=after,
+        bound_commit=bound_commit, page_limit=page_limit,
+    )
     params["known_tables"] = list(plan.known_tables)
     params["unserving_tables"] = list(plan.unserving_tables)
     params["compat_tables"] = list(plan.compat_tables)
-    if after_commit is not None:
-        clauses.append("e.commit_seq > :after_commit")
-        params["after_commit"] = int(after_commit)
 
     source_filter = ""
     if sources is not None:
@@ -1154,23 +1143,7 @@ def _common_ctes(
         typed_cols.append(f"{expr} AS {ident(fact.name)}")
 
     return (
-        "WITH fetched AS (\n"
-        "  SELECT\n"
-        "    row_number() OVER (ORDER BY e.commit_seq) AS rn,\n"
-        "    e.entity_id,\n"
-        "    e.physical_table,\n"
-        "    e.operation,\n"
-        "    e.seq,\n"
-        "    e.occurred_at,\n"
-        "    e.source,\n"
-        "    e.subject,\n"
-        "    e.image,\n"
-        "    e.commit_seq\n"
-        f"  FROM {entry_table} AS e\n"
-        f"  WHERE {' AND '.join(clauses)}\n"
-        "  ORDER BY e.commit_seq\n"
-        "  LIMIT :fetch_limit\n"
-        "),\n"
+        candidates +
         "summary AS (\n"
         "  SELECT\n"
         "    count(*)::int AS __sum_fetched,\n"
@@ -1431,12 +1404,12 @@ def _parse_summary(row: Mapping[str, Any], *, page_limit: int) -> PageScanSummar
     fetched = int(row["__sum_fetched"])
     has_more = fetched > page_limit
     scanned = min(fetched, page_limit)
-    last_cseq = row["__sum_cseq"]
-    last_seq = row["__sum_seq"]
     return PageScanSummary(
         scanned_count=scanned,
-        last_commit_seq=None if last_cseq is None else int(last_cseq),
-        last_seq=None if last_seq is None else int(last_seq),
+        progress=(
+            ChangePosition(commit_seq=int(row["__sum_cseq"]), seq=int(row["__sum_seq"]))
+            if scanned else None
+        ),
         has_more=has_more,
     )
 

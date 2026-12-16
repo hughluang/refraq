@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from backend.channel.checkpoints import CheckpointPosition
 from backend.entity.changes import (
     ChangeLogOff,
     ChangePosition,
@@ -25,7 +24,6 @@ from backend.entity.history.service import (
     IncrementalChunkStream,
     IncrementalGroupingUnsafe,
     IncrementalPage,
-    IncrementalPosition,
     iter_incremental_dataset_chunks,
     read_incremental,
 )
@@ -97,13 +95,10 @@ def open_change_range(
             raise ChangeRangeError("CHANNEL_CHANGE_LOG_OFF", _OFF)
         if not ignore_checkpoints:
             durable = session.durable(node_id, entity_id)
-            mark = purge_mark(entity_id)
-            if (
-                durable is not None
-                and mark is not None
-                and (durable.xact, durable.seq) < (mark.xact, mark.seq)
-            ):
-                raise ChangeRangeError("CHANNEL_CHECKPOINT_INVALID", _INVALID)
+            if durable is not None:
+                mark = purge_mark(entity_id)
+                if mark is not None and durable < mark:
+                    raise ChangeRangeError("CHANNEL_CHECKPOINT_INVALID", _INVALID)
         after = (
             session.proposed(node_id, entity_id)
             if ignore_checkpoints
@@ -113,7 +108,7 @@ def open_change_range(
         return ChangeRange(
             node_id=node_id,
             entity_id=entity_id,
-            after=_change_position(after),
+            after=after,
             bound=bound,
         )
 
@@ -122,24 +117,13 @@ def read_change_range(
     opened: ChangeRange,
     *,
     limit: int,
-    after: IncrementalPosition | None = None,
     sources: Collection[str] | None = None,
 ) -> IncrementalPage:
-    """Projected page through ``read_incremental``. Does not propose.
-
-    The operation loads the platform System Identity. This function does not
-    take a user. ``after`` none resumes at the opened start, including the
-    beginning of the stream. A later page passes the previous page's progress.
-    """
-    cursor = after
-    if cursor is None and opened.after is not None:
-        cursor = IncrementalPosition(
-            commit_seq=opened.after.xact, seq=opened.after.seq
-        )
+    """Read one page as System Identity from the opened start without proposing."""
     with _range_errors():
         return read_incremental(
             opened.entity_id,
-            after=cursor,
+            after=opened.after,
             bound=opened.bound,
             limit=limit,
             sources=sources,
@@ -161,17 +145,10 @@ def iter_change_range_chunks(
     The purge-mark check runs after the scan is consumed. ``progress`` on the
     returned stream is set when ``chunks`` is exhausted.
     """
-    cursor = (
-        None
-        if opened.after is None
-        else IncrementalPosition(
-            commit_seq=opened.after.xact, seq=opened.after.seq
-        )
-    )
     mark_before = purge_mark(opened.entity_id)
     inner = iter_incremental_dataset_chunks(
         opened.entity_id,
-        after=cursor,
+        after=opened.after,
         bound=opened.bound,
         limit=limit,
         columns=columns,
@@ -202,7 +179,7 @@ def iter_change_range_chunks(
 def propose_change_range(
     session: CheckpointView,
     opened: ChangeRange,
-    progress: IncrementalPosition | None,
+    progress: ChangePosition | None,
 ) -> None:
     """Propose the operation's evaluated position. An empty scan proposes nothing.
 
@@ -211,11 +188,7 @@ def propose_change_range(
     """
     if progress is None:
         return
-    session.propose(
-        opened.node_id,
-        opened.entity_id,
-        CheckpointPosition(xact=progress.commit_seq, seq=progress.seq),
-    )
+    session.propose(opened.node_id, opened.entity_id, progress)
 
 
 def _purge_moved_past_start(
@@ -226,14 +199,6 @@ def _purge_moved_past_start(
     """A purge that commits during the load and passes the start position."""
     if after is None:
         return False
-    if before is not None and (after.xact, after.seq) <= (before.xact, before.seq):
+    if before is not None and after <= before:
         return False
-    if start is None:
-        return True
-    return (start.xact, start.seq) < (after.xact, after.seq)
-
-
-def _change_position(position: CheckpointPosition | None) -> ChangePosition | None:
-    if position is None:
-        return None
-    return ChangePosition(xact=position.xact, seq=position.seq)
+    return start is None or start < after

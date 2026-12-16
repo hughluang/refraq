@@ -11,9 +11,12 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
-from backend.admin.system_parameters import is_registry_frozen, register_parameters
+from backend.admin.system_parameters import (
+    is_registry_frozen,
+    register_parameters,
+    reset_parameter_registry,
+)
 from backend.admin.user_store import SYSTEM_USER_ID, UserRecord
-from backend.channel.checkpoints import CheckpointPosition
 from backend.channel.nodes.read.changes import NODE_TYPE
 from backend.core.config import reset_settings_cache
 from backend.core.time import utc_now
@@ -25,6 +28,7 @@ from backend.entity.access.records import (
 )
 from backend.entity.access.seed import ensure_system_grant
 from backend.entity.access.store import get_access_store
+from backend.entity.access.views import rebuild_entity_views
 from backend.entity.ids import (
     new_access_grant_id,
     new_access_profile_id,
@@ -41,13 +45,17 @@ from backend.entity.change_log import (
     delete_entries_before,
     ensure_shared_relations,
     install_triggers,
-    map_legacy_cursor,
     read_change_log,
-    read_entries_after,
-    read_purge_mark,
     write_effective,
 )
-from backend.entity.changes import capture_bound, purge_mark, recording_enabled
+from backend.entity.change_order import map_legacy_cursor, read_purge_mark
+from backend.entity.changes import (
+    ChangePosition,
+    capture_bound,
+    inspect_change_logs,
+    purge_mark,
+    recording_enabled,
+)
 from backend.entity.history.service import read_incremental
 from backend.entity.service import live_change_log
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
@@ -58,6 +66,7 @@ from backend.entity.records import (
     AttributeRecord,
     BusinessEntityRecord,
     EntityVersionRecord,
+    attribute_to_stored,
 )
 from backend.entity.store import get_entity_store
 from backend.entity.table_name import compose_physical_table_name
@@ -131,13 +140,16 @@ def change_log_database():
         os.environ["ENTITY_DATABASE_URL"] = urls.owner_url
         reset_settings_cache()
         reset_entity_engine()
-        if not is_registry_frozen():
+        registered_here = not is_registry_frozen()
+        if registered_here:
             register_parameters(
                 ENTITY_PARAMETER_SPECS, group_order=("entity_access", "entity")
             )
         try:
             yield urls
         finally:
+            if registered_here:
+                reset_parameter_registry()
             reset_entity_engine()
             if previous is None:
                 os.environ.pop("ENTITY_DATABASE_URL", None)
@@ -203,7 +215,7 @@ def _arm(
             entity_id=entity_id,
             version=1,
             attributes=attrs,
-            materialized_attributes=[],
+            materialized_attributes=[attribute_to_stored(item) for item in attrs],
             publish_status=PUBLISHED,
             latest_reconcile_job_id=None,
             created_at=now,
@@ -211,6 +223,7 @@ def _arm(
         ),
     )
     ensure_system_grant(entity_id, attrs)
+    rebuild_entity_views(entity_id)
     with engine.begin() as conn:
         ensure_shared_relations(conn)
         write_effective(
@@ -235,33 +248,6 @@ def _table(table: str) -> ChangeLogTable:
     )
 
 
-def _positions(conn: Connection, entity_id: str) -> list[tuple[int, int, str]]:
-    rows = conn.execute(
-        text(
-            "SELECT commit_seq, seq, operation "
-            "FROM entity_change_log.entry "
-            "WHERE entity_id = :entity_id AND commit_seq IS NOT NULL "
-            "ORDER BY commit_seq"
-        ),
-        {"entity_id": entity_id},
-    )
-    return [
-        (int(commit_seq), int(seq), str(operation))
-        for commit_seq, seq, operation in rows
-    ]
-
-
-def _read(conn: Connection, entity_id: str, table: str, bound: int):
-    return read_entries_after(
-        conn,
-        entity_id,
-        [_table(table)],
-        after_commit=None,
-        bound_commit=bound,
-        limit=100,
-    )
-
-
 def test_an_open_transaction_does_not_hide_later_committed_rows(
     change_log_database,
 ) -> None:
@@ -274,20 +260,19 @@ def test_an_open_transaction_does_not_hide_later_committed_rows(
         with engine.begin() as conn:
             _insert(conn, table, "later")
         bound = capture_bound(entity_id)
-        with engine.begin() as conn:
-            page, has_more = _read(conn, entity_id, table, bound)
-        assert [entry.after["sku"] for entry, _commit in page] == ["later"]
-        assert has_more is False
+        page = read_incremental(entity_id, after=None, bound=bound, limit=100)
+        assert [entry.after.values["sku"] for entry in page.events] == ["later"]
+        assert page.has_more is False
         held_tx.commit()
     finally:
         held.close()
-    bound = capture_bound(entity_id)
-    with engine.begin() as conn:
-        page, _has_more = _read(conn, entity_id, table, bound)
-    keys = [entry.after["sku"] for entry, _commit in page]
-    assert keys == ["later", "early"]
-    positions = [(commit, entry.sequence) for entry, commit in page]
-    assert positions == sorted(positions)
+    frozen = read_incremental(entity_id, after=page.progress, bound=bound, limit=100)
+    assert frozen.events == []
+    resumed = read_incremental(
+        entity_id, after=page.progress, bound=capture_bound(entity_id), limit=100
+    )
+    assert [entry.after.values["sku"] for entry in resumed.events] == ["early"]
+    assert resumed.progress == ChangePosition(commit_seq=2, seq=1)
 
 
 def test_an_open_write_does_not_block_the_checkpoint_read(
@@ -339,19 +324,18 @@ def test_a_rolled_back_sequence_does_not_block_the_next_read(
         held.close()
     with engine.begin() as conn:
         _insert(conn, table, "kept")
-    bound = capture_bound(entity_id)
-    with engine.begin() as conn:
-        page, _has_more = _read(conn, entity_id, table, bound)
-    assert [entry.after["sku"] for entry, commit in page] == ["kept"]
-    assert page[0][1] == 1
+    page = read_incremental(
+        entity_id, after=None, bound=capture_bound(entity_id), limit=100
+    )
+    assert [entry.after.values["sku"] for entry in page.events] == ["kept"]
+    assert page.progress == ChangePosition(commit_seq=1, seq=2)
     with engine.begin() as conn:
         _insert(conn, table, "after")
-    bound = capture_bound(entity_id)
-    with engine.begin() as conn:
-        page, _has_more = _read(conn, entity_id, table, bound)
-    commits = [commit for _entry, commit in page]
-    assert [entry.after["sku"] for entry, _commit in page] == ["kept", "after"]
-    assert commits[1] == commits[0] + 1
+    page = read_incremental(
+        entity_id, after=None, bound=capture_bound(entity_id), limit=100
+    )
+    assert [entry.after.values["sku"] for entry in page.events] == ["kept", "after"]
+    assert [entry.commit_seq for entry in page.events] == [1, 2]
 
 
 def test_an_open_xid_does_not_hide_a_committed_row(change_log_database) -> None:
@@ -378,17 +362,205 @@ def test_commit_sequences_are_per_entity(change_log_database) -> None:
     right_id, right = _arm(engine)
     with engine.begin() as conn:
         _insert(conn, left, "left")
-    with engine.begin() as conn:
         _insert(conn, right, "right")
     assert capture_bound(left_id) == 1
     assert capture_bound(right_id) == 1
+    with engine.begin() as conn:
+        _insert(conn, right, "right-again")
+    assert capture_bound(left_id) == 1
+    assert capture_bound(right_id) == 2
+
+
+def test_bulk_commit_appends_once_without_updating_entries(change_log_database) -> None:
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                f"INSERT INTO {_relation(table)} (sku) "
+                "SELECT i::text FROM generate_series(1, 10000) AS i"
+            )
+        )
+        # Run the deferred trigger while transaction-local stats are still visible.
+        conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+        stats = conn.execute(
+            text(
+                "SELECT n_tup_ins, n_tup_upd FROM pg_stat_xact_user_tables "
+                "WHERE relid = 'entity_change_log.entry'::regclass"
+            )
+        ).one()
+        assert tuple(stats) == (10_000, 0)
+        commits = conn.execute(
+            text(
+                "SELECT commit_seq FROM entity_change_log.commit_order "
+                "WHERE entity_id = :entity_id"
+            ),
+            {"entity_id": entity_id},
+        ).scalars().all()
+        assert commits == [1]
+    page = read_incremental(
+        entity_id, after=ChangePosition(1, 9_999), bound=capture_bound(entity_id), limit=1
+    )
+    assert page.progress == ChangePosition(1, 10_000)
+    assert page.has_more is False
+
+
+def test_immediate_constraints_reuse_one_position_for_the_transaction(
+    change_log_database,
+) -> None:
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    with engine.begin() as conn:
+        _insert(conn, table, "first")
+        conn.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+        _insert(conn, table, "second")
+        assert capture_bound(entity_id) == 0
+    first, last = ChangePosition(1, 1), ChangePosition(1, 2)
+    cursors = {(entity_id, first), (entity_id, last)}
+    state = inspect_change_logs([entity_id], cursors=cursors)[entity_id]
+    assert state.capture_bound == 1
+    assert state.remaining_commits(first) == 1
+    assert state.remaining_commits(last) == 0
+    page = read_incremental(entity_id, after=first, bound=1, limit=1)
+    assert page.progress == last
+    assert [event.after.values["sku"] for event in page.events] == ["second"]
+    with engine.begin() as conn:
+        _insert(conn, table, "third")
+    state = inspect_change_logs([entity_id], cursors=cursors)[entity_id]
+    assert state.capture_bound == 2
+    assert state.remaining_commits(first) == 2
+    assert state.remaining_commits(last) == 1
+
+
+def test_first_bootstrap_numbers_legacy_entries_once_per_entity(change_log_database) -> None:
+    # Closing this connection rolls back the simulated pre-commit-sequence layout.
+    with get_entity_engine().connect() as conn:
+        conn.exec_driver_sql(
+            "DROP TRIGGER change_log_note_commit ON entity_change_log.entry"
+        )
+        conn.exec_driver_sql("ALTER TABLE entity_change_log.entry DROP COLUMN commit_seq")
+        conn.exec_driver_sql(
+            "INSERT INTO entity_change_log.entry "
+            "(entity_id, physical_table, operation, seq, occurred_at, image, xact) "
+            "SELECT entity_id, 'p', 'insert', seq, now(), '{}'::jsonb, xid::xid8 "
+            "FROM (VALUES ('old_a', 1, '12'), ('old_a', 3, '11'), "
+            "             ('old_a', 2, '11'), ('old_b', 7, '12')) AS v(entity_id, seq, xid)"
+        )
+        ensure_shared_relations(conn)
+        positions = text(
+            "SELECT entity_id, seq, commit_seq, ctid::text FROM entity_change_log.entry "
+            "WHERE entity_id IN ('old_a', 'old_b') ORDER BY entity_id, commit_seq"
+        )
+        numbered = conn.execute(positions).all()
+        assert [row[:3] for row in numbered] == [
+            ("old_a", 2, 1), ("old_a", 3, 2), ("old_a", 1, 3), ("old_b", 7, 1)
+        ]
+        ensure_shared_relations(conn)
+        assert conn.execute(positions).all() == numbered
+
+
+def test_legacy_checkpoint_resumes_across_upgrade_without_rewriting_entries(
+    change_log_database,
+) -> None:
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    params = {"entity_id": entity_id}
+    versions = text(
+        "SELECT seq, commit_seq, xmin::text FROM entity_change_log.entry "
+        "WHERE entity_id = :entity_id ORDER BY seq"
+    )
+    with engine.begin() as conn:
+        _insert(conn, table, "legacy-1")
+        _insert(conn, table, "legacy-2")
+    with engine.begin() as conn:
+        # Recreate the old layout: two inline positions for one transaction.
+        conn.execute(
+            text(
+                "DELETE FROM entity_change_log.commit_order "
+                "WHERE entity_id = :entity_id"
+            ),
+            params,
+        )
+        conn.execute(
+            text(
+                "UPDATE entity_change_log.entry SET commit_seq = seq "
+                "WHERE entity_id = :entity_id"
+            ),
+            params,
+        )
+        conn.execute(
+            text(
+                "UPDATE entity_change_log.commit_counter SET last_seq = 2 "
+                "WHERE entity_id = :entity_id"
+            ),
+            params,
+        )
+        legacy = conn.execute(versions, params).all()
+    with engine.begin() as conn:
+        ensure_shared_relations(conn)
+    assert capture_bound(entity_id) == 2
+    with engine.begin() as conn:
+        _insert(conn, table, "mapped-1")
+        _insert(conn, table, "mapped-2")
+    with engine.begin() as conn:
+        before = conn.execute(versions, params).all()
+        assert before[:2] == legacy
+        assert [row.commit_seq for row in before] == [1, 2, None, None]
+        ensure_shared_relations(conn)
+        assert conn.execute(versions, params).all() == before
+    bound = capture_bound(entity_id)
+    assert bound == 3
+    page = read_incremental(entity_id, after=ChangePosition(1, 1), bound=bound, limit=2)
+    assert [(e.commit_seq, e.sequence) for e in page.events] == [(2, 2), (3, 3)]
+    assert page.has_more is True
+    tail = read_incremental(entity_id, after=page.progress, bound=bound, limit=2)
+    assert [(e.commit_seq, e.sequence) for e in tail.events] == [(3, 4)]
+    assert tail.has_more is False
+    with engine.begin() as conn:
+        delete_entries(conn, entity_id)
+        assert read_purge_mark(conn, entity_id) == (3, 4)
+
+
+def test_partial_retention_preserves_the_commit_until_its_last_entry_is_deleted(
+    change_log_database,
+) -> None:
+    engine = get_entity_engine()
+    entity_id, table = _arm(engine)
+    with engine.begin() as conn:
+        _insert(conn, table, "expired")
+        _insert(conn, table, "retained")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE entity_change_log.entry "
+                "SET occurred_at = transaction_timestamp() - interval '2 days' "
+                "WHERE entity_id = :entity_id AND seq = 1"
+            ),
+            {"entity_id": entity_id},
+        )
+        delete_entries_before(conn, entity_id, utc_now() - timedelta(days=1))
+        assert read_purge_mark(conn, entity_id) == (1, 1)
+    page = read_incremental(
+        entity_id, after=ChangePosition(1, 1), bound=capture_bound(entity_id), limit=1
+    )
+    assert page.progress == ChangePosition(1, 2)
+    assert [event.after.values["sku"] for event in page.events] == ["retained"]
+    with engine.begin() as conn:
+        delete_entries(conn, entity_id)
+        assert read_purge_mark(conn, entity_id) == (1, 2)
+        assert conn.execute(
+            text("SELECT 1 FROM entity_change_log.commit_order WHERE entity_id = :entity_id"),
+            {"entity_id": entity_id},
+        ).first() is None
+    assert capture_bound(entity_id) == 0
+    with engine.begin() as conn:
+        _insert(conn, table, "new")
+    assert capture_bound(entity_id) == 2
 
 
 def test_inspect_change_logs_matches_capture_bound_across_empty_and_purged_entities(
     change_log_database,
 ) -> None:
-    from backend.entity.changes import inspect_change_logs
-
     engine = get_entity_engine()
     empty_id, _empty = _arm(engine)
     active_id, active = _arm(engine)
@@ -401,28 +573,16 @@ def test_inspect_change_logs_matches_capture_bound_across_empty_and_purged_entit
     with engine.begin() as conn:
         _insert(conn, purged, "p1")
     with engine.begin() as conn:
+        cutoff = conn.execute(text("SELECT transaction_timestamp()")).scalar_one()
         _insert(conn, purged, "p2")
     with engine.begin() as conn:
-        rows = conn.execute(
-            text(
-                "SELECT commit_seq FROM entity_change_log.entry "
-                "WHERE entity_id = :entity_id ORDER BY commit_seq"
-            ),
-            {"entity_id": purged_id},
-        ).all()
-        first_commit = int(rows[0][0])
-        conn.execute(
-            text(
-                "DELETE FROM entity_change_log.entry "
-                "WHERE entity_id = :entity_id AND commit_seq = :commit_seq"
-            ),
-            {"entity_id": purged_id, "commit_seq": first_commit},
-        )
+        delete_entries_before(conn, purged_id, cutoff)
 
     inspected = inspect_change_logs([empty_id, active_id, purged_id])
     assert inspected[empty_id].capture_bound == capture_bound(empty_id) == 0
     assert inspected[active_id].capture_bound == capture_bound(active_id) == 2
     assert inspected[purged_id].capture_bound == capture_bound(purged_id) == 2
+    assert inspected[purged_id].purge_mark == ChangePosition(commit_seq=1, seq=1)
 
 
 def test_a_legacy_cursor_maps_onto_the_commit_sequence(change_log_database) -> None:
@@ -435,19 +595,19 @@ def test_a_legacy_cursor_maps_onto_the_commit_sequence(change_log_database) -> N
     with engine.begin() as conn:
         rows = conn.execute(
             text(
-                "SELECT xact::text::bigint, seq, commit_seq "
+                "SELECT xact::text::bigint, seq "
                 "FROM entity_change_log.entry "
-                "WHERE entity_id = :entity_id ORDER BY commit_seq"
+                "WHERE entity_id = :entity_id ORDER BY seq"
             ),
             {"entity_id": entity_id},
         ).all()
         kept = map_legacy_cursor(conn, entity_id, int(rows[1][0]), int(rows[1][1]))
-        assert kept == (int(rows[1][2]), int(rows[1][1]))
+        assert kept == (2, 2)
         delete_entries(conn, entity_id)
         behind = map_legacy_cursor(conn, entity_id, int(rows[0][0]), int(rows[0][1]))
         same = map_legacy_cursor(conn, entity_id, int(rows[1][0]), int(rows[1][1]))
         mark = read_purge_mark(conn, entity_id)
-    assert mark == (int(rows[1][2]), int(rows[1][1]))
+    assert mark == (2, 2)
     assert same == mark
     assert behind < mark
 
@@ -460,15 +620,12 @@ def test_purge_mark_records_the_greatest_deleted_position(change_log_database) -
     with engine.begin() as conn:
         _insert(conn, table, "new")
     with engine.begin() as conn:
-        positions = _positions(conn, entity_id)
-    assert len(positions) == 2
-    with engine.begin() as conn:
         delete_entries_before(conn, entity_id, utc_now() - timedelta(days=1))
         assert read_purge_mark(conn, entity_id) is None
         delete_entries(conn, entity_id)
-        assert read_purge_mark(conn, entity_id) == (positions[-1][0], positions[-1][1])
+        assert read_purge_mark(conn, entity_id) == (2, 2)
         delete_entries_before(conn, entity_id, utc_now() + timedelta(days=1))
-        assert read_purge_mark(conn, entity_id) == (positions[-1][0], positions[-1][1])
+        assert read_purge_mark(conn, entity_id) == (2, 2)
 
 
 def _node(entity_id: str, **config: object) -> dict[str, object]:
@@ -562,10 +719,15 @@ def test_source_filter_hides_rows_without_leaving_them_behind(
         )
         _insert(conn, table, "channel-row")
     hooks = _hooks(capture_bound(entity_id))
-    result = NODE_TYPE.execute(
-        _node(entity_id, sources=["channel_run"]),
-        hooks,
+    node = _node(entity_id, sources=["channel_run"], limit=1)
+    filtered = NODE_TYPE.execute(node, hooks)
+    assert filtered.status == "succeeded"
+    assert filtered.output["entries"] == []
+    assert filtered.output["has_more"] is True
+    assert hooks.checkpoints.proposed("nd_read", entity_id) == ChangePosition(
+        commit_seq=1, seq=1
     )
+    result = NODE_TYPE.execute(node, hooks)
     assert result.status == "succeeded"
     assert [
         item["after"]["values"]["sku"] for item in result.output["entries"]
@@ -588,11 +750,10 @@ def test_recording_off_and_an_invalid_cursor(change_log_database) -> None:
         _insert(conn, table, "kept")
         _insert(conn, table, "dropped")
     with engine.begin() as conn:
-        positions = _positions(conn, entity_id)
         delete_entries_before(conn, entity_id, utc_now() + timedelta(days=1))
     hooks = _hooks(capture_bound(entity_id))
-    hooks.checkpoints.durable_positions[("nd_read", entity_id)] = CheckpointPosition(
-        xact=positions[0][0], seq=positions[0][1]
+    hooks.checkpoints.durable_positions[("nd_read", entity_id)] = ChangePosition(
+        commit_seq=1, seq=1
     )
     invalid = NODE_TYPE.execute(_node(entity_id), hooks)
     assert invalid.status == "failed"
@@ -627,6 +788,7 @@ def _restrict(
         )
     )
     store.set_revision(entity_id, store.revision(entity_id) + 1)
+    rebuild_entity_views(entity_id)
 
 
 def _mask_ladder(entity_id: str) -> None:
@@ -690,6 +852,7 @@ def _mask_grant(entity_id: str, row_rule: dict[str, object] | None) -> None:
         )
     )
     store.set_revision(entity_id, store.revision(entity_id) + 1)
+    rebuild_entity_views(entity_id)
 
 
 def _publish_successor(entity_id: str, attributes: list[AttributeRecord]) -> None:
@@ -705,7 +868,7 @@ def _publish_successor(entity_id: str, attributes: list[AttributeRecord]) -> Non
             entity_id=entity_id,
             version=2,
             attributes=attributes,
-            materialized_attributes=[],
+            materialized_attributes=[attribute_to_stored(item) for item in attributes],
             publish_status=PUBLISHED,
             latest_reconcile_job_id=None,
             created_at=now,
@@ -713,6 +876,7 @@ def _publish_successor(entity_id: str, attributes: list[AttributeRecord]) -> Non
         )
     )
     ensure_system_grant(entity_id, attributes)
+    rebuild_entity_views(entity_id)
 
 
 def test_an_unreadable_event_advances_without_becoming_output(

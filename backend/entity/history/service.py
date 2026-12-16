@@ -30,6 +30,7 @@ from backend.entity.change_log import (
     read_change_log,
     read_effective,
 )
+from backend.entity.change_order import ChangePosition
 from backend.entity.changes import ChangeLogOff
 from backend.entity.data.sql import set_write_timeouts
 from backend.entity.entity_db import get_entity_engine
@@ -73,7 +74,6 @@ __all__ = [
     "IncrementalEvent",
     "IncrementalGroupingUnsafe",
     "IncrementalPage",
-    "IncrementalPosition",
     "IncrementalChunkStream",
     "clear_cell",
     "iter_incremental_dataset_chunks",
@@ -117,14 +117,6 @@ class HistoryPage:
 
 
 @dataclass(frozen=True, slots=True)
-class IncrementalPosition:
-    """Last stored event fully evaluated. ``commit_seq`` is the resume bound."""
-
-    commit_seq: int
-    seq: int
-
-
-@dataclass(frozen=True, slots=True)
 class IncrementalPage:
     """Eligible events, the scan position, and whether stored candidates remain.
 
@@ -133,7 +125,7 @@ class IncrementalPage:
     """
 
     events: list[IncrementalEvent]
-    progress: IncrementalPosition | None
+    progress: ChangePosition | None
     has_more: bool
 
 
@@ -215,7 +207,7 @@ def read_history(
 def read_incremental(
     entity_id: str,
     *,
-    after: IncrementalPosition | None,
+    after: ChangePosition | None,
     bound: int,
     limit: int,
     sources: Collection[str] | None = None,
@@ -241,10 +233,9 @@ def read_incremental(
         versions=index,
     )
     events: list[IncrementalEvent] = []
-    progress: IncrementalPosition | None = None
+    progress: ChangePosition | None = None
     has_more = False
     scanned = 0
-    cursor_commit = None if after is None else after.commit_seq
     with get_entity_engine().begin() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
         effective = read_effective(conn, entity_id)
@@ -256,25 +247,18 @@ def read_incremental(
                 conn,
                 plan,
                 entity_id=entity_id,
-                after_commit=cursor_commit,
+                after=progress or after,
                 bound_commit=bound,
                 page_limit=batch_limit,
                 sources=sources,
             )
-            if summary.scanned_count == 0:
-                has_more = False
-                break
-            assert summary.last_commit_seq is not None
-            assert summary.last_seq is not None
-            events.extend(raw_events)
-            progress = IncrementalPosition(
-                commit_seq=summary.last_commit_seq,
-                seq=summary.last_seq,
-            )
-            cursor_commit = summary.last_commit_seq
-            scanned += summary.scanned_count
             has_more = summary.has_more
-            if not summary.has_more:
+            if summary.progress is None:
+                break
+            events.extend(raw_events)
+            progress = summary.progress
+            scanned += summary.scanned_count
+            if not has_more:
                 break
     return IncrementalPage(events=events, progress=progress, has_more=has_more)
 
@@ -284,7 +268,7 @@ class IncrementalChunkStream:
     """Row chunks from one incremental scan, filled when ``chunks`` is exhausted."""
 
     chunks: Iterator[list[tuple[Any, ...]]]
-    progress: IncrementalPosition | None = None
+    progress: ChangePosition | None = None
     has_more: bool = False
     row_count: int = 0
 
@@ -292,7 +276,7 @@ class IncrementalChunkStream:
 def iter_incremental_dataset_chunks(
     entity_id: str,
     *,
-    after: IncrementalPosition | None,
+    after: ChangePosition | None,
     bound: int,
     limit: int,
     columns: Sequence[str] | None = None,
@@ -317,9 +301,8 @@ def iter_incremental_dataset_chunks(
     def _generate() -> Iterator[list[tuple[Any, ...]]]:
         row_count = 0
         scanned = 0
-        progress: IncrementalPosition | None = None
+        progress: ChangePosition | None = None
         has_more = False
-        cursor_commit = None if after is None else after.commit_seq
         user = ensure_system_user(get_user_store())
         cache = _PagePlanCache(entity_id=entity_id, columns=selected, shape=shape)
         conn = get_entity_engine().connect()
@@ -331,6 +314,7 @@ def iter_incremental_dataset_chunks(
                     _create_net_temp(conn, quoted)
                 stage = quoted
             while scanned < limit:
+                cursor = progress or after
                 if scanned > 0 and before_page is not None:
                     before_page()
                 plan = cache.resolve(user)
@@ -355,7 +339,7 @@ def iter_incremental_dataset_chunks(
                                 plan,
                                 entity_id=entity_id,
                                 net_stage_relation=stage,
-                                after_commit=cursor_commit,
+                                after=cursor,
                                 bound_commit=bound,
                                 page_limit=batch_limit,
                                 base_ord=scanned,
@@ -366,7 +350,7 @@ def iter_incremental_dataset_chunks(
                                 conn,
                                 plan,
                                 entity_id=entity_id,
-                                after_commit=cursor_commit,
+                                after=cursor,
                                 bound_commit=bound,
                                 page_limit=batch_limit,
                                 sources=sources,
@@ -379,7 +363,7 @@ def iter_incremental_dataset_chunks(
                             conn,
                             plan,
                             entity_id=entity_id,
-                            after_commit=cursor_commit,
+                            after=cursor,
                             bound_commit=bound,
                             page_limit=batch_limit,
                             sources=sources,
@@ -389,28 +373,21 @@ def iter_incremental_dataset_chunks(
                             conn,
                             plan,
                             entity_id=entity_id,
-                            after_commit=cursor_commit,
+                            after=cursor,
                             bound_commit=bound,
                             page_limit=batch_limit,
                             sources=sources,
                         )
                         page_rows = format_dataset_rows(raw_events, selected)
-                if summary.scanned_count == 0:
-                    has_more = False
-                    break
-                assert summary.last_commit_seq is not None
-                assert summary.last_seq is not None
-                progress = IncrementalPosition(
-                    commit_seq=summary.last_commit_seq,
-                    seq=summary.last_seq,
-                )
-                cursor_commit = summary.last_commit_seq
-                scanned += summary.scanned_count
                 has_more = summary.has_more
+                if summary.progress is None:
+                    break
+                progress = summary.progress
+                scanned += summary.scanned_count
                 if shape != "net" and page_rows:
                     row_count += len(page_rows)
                     yield page_rows
-                if not summary.has_more:
+                if not has_more:
                     break
             if shape == "net":
                 with conn.begin():

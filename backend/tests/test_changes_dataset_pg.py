@@ -12,7 +12,6 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
 from backend.admin.user_store import get_user_store
-from backend.channel.checkpoints import CheckpointPosition
 from backend.channel.nodes.read.changes import NODE_TYPE as READ_CHANGES
 from backend.channel.nodes.volume.changes_dataset import NODE_TYPE
 from backend.core.config import reset_settings_cache
@@ -25,6 +24,7 @@ from backend.entity.access.records import (
 )
 from backend.entity.access.seed import ensure_creator_grant, ensure_system_grant
 from backend.entity.access.store import get_access_store
+from backend.entity.access.views import rebuild_entity_views
 from backend.entity.ids import (
     new_access_grant_id,
     new_access_profile_id,
@@ -40,7 +40,7 @@ from backend.entity.change_log import (
     install_triggers,
     write_effective,
 )
-from backend.entity.changes import capture_bound
+from backend.entity.changes import ChangePosition, capture_bound
 from backend.entity.history.service import read_incremental
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
 from backend.entity.entity_db import get_entity_engine, reset_entity_engine
@@ -50,6 +50,7 @@ from backend.entity.records import (
     AttributeRecord,
     BusinessEntityRecord,
     EntityVersionRecord,
+    attribute_to_stored,
 )
 from backend.entity.store import get_entity_store
 from backend.entity.table_name import compose_physical_table_name
@@ -178,6 +179,7 @@ def fresh_datasets(changes_database):
     from backend.channel.dataset_registry import reset_dataset_store
     from backend.worker.parameters import assemble_system_parameters
 
+    reset_parameter_registry()
     assemble_system_parameters()
     reset_dataset_store()
     yield
@@ -243,7 +245,7 @@ def _arm(
             entity_id=entity_id,
             version=1,
             attributes=attrs,
-            materialized_attributes=[],
+            materialized_attributes=[attribute_to_stored(item) for item in attrs],
             publish_status=PUBLISHED,
             latest_reconcile_job_id=None,
             created_at=now,
@@ -264,6 +266,7 @@ def _arm(
         install_triggers(conn, entity_id, [table])
     if grant_system:
         ensure_system_grant(entity_id, attrs)
+        rebuild_entity_views(entity_id)
     return entity_id, table
 
 
@@ -302,19 +305,6 @@ def _set_source(conn: Connection, source: str, subject: str) -> None:
         text("SELECT set_config(:name, :value, true)"),
         {"name": SUBJECT_GUC, "value": subject},
     )
-
-
-def _positions(conn: Connection, entity_id: str) -> list[tuple[int, int]]:
-    rows = conn.execute(
-        text(
-            "SELECT commit_seq, seq "
-            "FROM entity_change_log.entry "
-            "WHERE entity_id = :entity_id AND commit_seq IS NOT NULL "
-            "ORDER BY commit_seq"
-        ),
-        {"entity_id": entity_id},
-    )
-    return [(int(commit_seq), int(seq)) for commit_seq, seq in rows]
 
 
 def _occurred_at(conn: Connection, entity_id: str) -> list[datetime]:
@@ -523,8 +513,8 @@ def test_source_filter_omits_hidden_entries_and_the_proposal_passes_them(
     assert [row["business_key"] for row in rows] == ["kept"]
     hidden = oracle.events[-1]
     assert hidden.after.values["sku"] == "hidden"
-    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == CheckpointPosition(
-        xact=hidden.commit_seq, seq=hidden.sequence
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == ChangePosition(
+        commit_seq=hidden.commit_seq, seq=hidden.sequence
     )
     again = NODE_TYPE.execute(_node(entity_id, sources=["user"]), hooks)
     assert again.status == "succeeded", again.error_message
@@ -554,8 +544,8 @@ def test_limit_counts_hidden_entries_and_the_next_execution_continues(
     ] == ["first"]
     cut = oracle.events[1]
     assert cut.after.values["sku"] == "hidden"
-    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == CheckpointPosition(
-        xact=cut.commit_seq, seq=cut.sequence
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == ChangePosition(
+        commit_seq=cut.commit_seq, seq=cut.sequence
     )
     second = NODE_TYPE.execute(_node(entity_id, sources=["user"], limit=2), hooks)
     assert second.status == "succeeded", second.error_message
@@ -563,8 +553,8 @@ def test_limit_counts_hidden_entries_and_the_next_execution_continues(
         row["business_key"] for row in _rows(second.output["dataset"]["dataset_id"])
     ] == ["third"]
     tail = oracle.events[2]
-    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == CheckpointPosition(
-        xact=tail.commit_seq, seq=tail.sequence
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == ChangePosition(
+        commit_seq=tail.commit_seq, seq=tail.sequence
     )
 
 
@@ -612,11 +602,10 @@ def test_recording_off_invalid_cursor_and_ignore_checkpoints(fresh_datasets) -> 
         _insert(conn, table, "kept")
         _insert(conn, table, "dropped")
     with engine.begin() as conn:
-        positions = _positions(conn, entity_id)
         delete_entries_before(conn, entity_id, utc_now() + timedelta(days=1))
     hooks = _hooks(capture_bound(entity_id), run_id="run_invalid")
-    hooks.checkpoints.durable_positions[(_NODE_ID, entity_id)] = CheckpointPosition(
-        xact=positions[0][0], seq=positions[0][1]
+    hooks.checkpoints.durable_positions[(_NODE_ID, entity_id)] = ChangePosition(
+        commit_seq=1, seq=1
     )
     before = set(_relations())
     invalid = NODE_TYPE.execute(_node(entity_id), hooks)
@@ -909,25 +898,6 @@ def test_a_range_past_one_page_is_scanned_in_pages_of_10000(fresh_datasets) -> N
     assert position.seq == last[0]["sequence"]
 
 
-def _serve_head(entity_id: str) -> None:
-    """Mark the published version's table present so view generation binds shapes."""
-    from dataclasses import replace
-
-    from backend.entity.records import attribute_to_stored
-    from backend.entity.store import get_entity_store
-
-    version = get_entity_store().current_version(entity_id)
-    assert version is not None
-    get_entity_store().save_version(
-        replace(
-            version,
-            materialized_attributes=[
-                attribute_to_stored(item) for item in version.attributes
-            ],
-        )
-    )
-
-
 def _restrict_system(
     entity_id: str,
     *,
@@ -955,6 +925,7 @@ def _restrict_system(
         )
     )
     store.set_revision(entity_id, store.revision(entity_id) + 1)
+    rebuild_entity_views(entity_id)
 
 
 def test_a_system_restriction_omits_the_event_and_still_advances(
@@ -974,7 +945,6 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
         status="active",
     )
     ensure_creator_grant(entity_id, outsider.id, [_SKU, _QTY])
-    _serve_head(entity_id)
     _restrict_system(entity_id, row_rule={"eq": {"attr": "att_qty", "value": 9}})
     from backend.admin.subjects import user_group_ids
     from backend.admin.user_store import SYSTEM_USER_ID
@@ -982,9 +952,7 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
     from backend.entity.access.facts import Person
     from backend.entity.access.plan import load_head, load_policy
     from backend.entity.access.readiness import view_ready
-    from backend.entity.access.views import rebuild_entity_views
 
-    rebuild_entity_views(entity_id)
     head = load_head(entity_id)
     revision = get_access_store().revision(entity_id)
     user = get_user_store().get_by_id(SYSTEM_USER_ID)
@@ -1002,24 +970,22 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
     with engine.begin() as conn:
         _insert(conn, table, "hidden", qty=1)
         _insert(conn, table, "shown", qty=9)
-    with engine.begin() as conn:
-        positions = _positions(conn, entity_id)
     hooks = _hooks(capture_bound(entity_id))
     hooks.user = outsider
     hidden = NODE_TYPE.execute(_node(entity_id, limit=1), hooks)
     assert hidden.status == "succeeded", hidden.error_message
     assert hidden.output["count"] == 0
     assert _rows(hidden.output["dataset"]["dataset_id"]) == []
-    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == CheckpointPosition(
-        xact=positions[0][0], seq=positions[0][1]
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == ChangePosition(
+        commit_seq=1, seq=1
     )
     shown = NODE_TYPE.execute(_node(entity_id, limit=1), hooks)
     assert shown.status == "succeeded", shown.error_message
     rows = _rows(shown.output["dataset"]["dataset_id"])
     assert [row["business_key"] for row in rows] == ["shown"]
     assert rows[0]["row_id"] != rows[0]["business_key"]
-    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == CheckpointPosition(
-        xact=positions[1][0], seq=positions[1][1]
+    assert hooks.checkpoints.proposed(_NODE_ID, entity_id) == ChangePosition(
+        commit_seq=1, seq=2
     )
 
 
@@ -1027,7 +993,6 @@ def test_a_string_subject_membership_builds_the_view(fresh_datasets) -> None:
     from backend.admin.subjects.service import create_definition
     from backend.admin.user_store import SYSTEM_USER_ID
     from backend.entity.access.service import create_restriction
-    from backend.entity.access.views import rebuild_entity_views
     from backend.entity.table_port import (
         PostgresEntityTablePort,
         bind_entity_table_port,
@@ -1036,7 +1001,6 @@ def test_a_string_subject_membership_builds_the_view(fresh_datasets) -> None:
 
     engine = get_entity_engine()
     entity_id, _table = _arm(engine)
-    _serve_head(entity_id)
     key = f"lane_{entity_id[-8:]}"
     create_definition(
         key=key,
@@ -1176,6 +1140,7 @@ def test_a_masked_business_key_is_an_empty_cell(fresh_datasets) -> None:
         )
     )
     store.set_revision(entity_id, store.revision(entity_id) + 1)
+    rebuild_entity_views(entity_id)
     with engine.begin() as conn:
         row_id = _insert(conn, table, "abcdef", qty=1)
     result = NODE_TYPE.execute(_node(entity_id), _hooks(capture_bound(entity_id)))
@@ -1282,6 +1247,7 @@ def test_projected_columns_skip_sides_in_sql_and_preserve_row_rules_and_has_more
         actor_user_id=None,
         actor_token_id=None,
     )
+    rebuild_entity_views(entity_id)
     with engine.begin() as conn:
         _insert(conn, table, "KEEP1", qty=1)
         _insert(conn, table, "HIDE1", qty=9)
@@ -1442,6 +1408,7 @@ def test_projected_columns_with_sides_and_hash_mask_uses_exposure_owner_and_mask
         )
     )
     access.set_revision(entity_id, access.revision(entity_id) + 1)
+    rebuild_entity_views(entity_id)
     with engine.begin() as conn:
         conn.execute(
             text(f"INSERT INTO {_relation(table)} (sku, note) VALUES (:sku, :note)"),
@@ -1527,7 +1494,7 @@ def test_incremental_sql_plans_have_no_nested_loop_self_joins(fresh_datasets) ->
             plan,
             params,
             entity_id=entity_id,
-            after_commit=None,
+            after=None,
             bound_commit=bound,
             page_limit=100,
             sources=None,

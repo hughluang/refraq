@@ -17,6 +17,7 @@ from backend.admin.security import hash_password  # noqa: E402
 from backend.admin.user_store import get_user_store  # noqa: E402
 from backend.channel.channel_run import set_dispatcher  # noqa: E402
 from backend.channel.tasks import run_job  # noqa: E402
+from backend.entity.changes import ChangePosition  # noqa: E402
 from backend.jobs.store import get_job_store  # noqa: E402
 from backend.main import app  # noqa: E402
 
@@ -380,7 +381,7 @@ def _changes_graph(**settings: object) -> dict:
 
 def _stub_change_log(monkeypatch: pytest.MonkeyPatch) -> None:
     from backend.entity.heads import EntityHeadShape
-    from backend.entity.history.service import IncrementalPage, IncrementalPosition
+    from backend.entity.history.service import IncrementalPage
 
     monkeypatch.setattr(
         "backend.channel.references.get_entity_head",
@@ -411,7 +412,7 @@ def _stub_change_log(monkeypatch: pytest.MonkeyPatch) -> None:
         del entity_id, after, bound, limit, sources
         return IncrementalPage(
             events=[],
-            progress=IncrementalPosition(commit_seq=7, seq=3),
+            progress=ChangePosition(commit_seq=7, seq=3),
             has_more=False,
         )
 
@@ -438,7 +439,7 @@ def _failed_published_run(client: TestClient, channel_id: str) -> str:
 def test_a_succeeded_rerun_advances_its_checkpoint_before_it_is_deleted(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from backend.channel.checkpoints import CheckpointPosition, get_checkpoint_store
+    from backend.channel.checkpoints import get_checkpoint_store
 
     _stub_change_log(monkeypatch)
     channel_id, revision = _create(client, "Changes")
@@ -463,7 +464,7 @@ def test_a_succeeded_rerun_advances_its_checkpoint_before_it_is_deleted(
     rerun_id = rerun.json()["run"]["job_id"]
     assert get_checkpoint_store().read(
         channel_id, "nd_read", "ent_orders"
-    ) == CheckpointPosition(xact=7, seq=3)
+    ) == ChangePosition(commit_seq=7, seq=3)
     assert client.get(f"/channels/{channel_id}/runs/{rerun_id}").status_code == 404
     assert client.get(f"/jobs/{rerun_id}").status_code == 404
     assert client.get(f"/channels/{channel_id}/runs/{origin_id}").status_code == 200

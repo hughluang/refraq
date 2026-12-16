@@ -142,6 +142,13 @@ def require_entity_schemas(conn: Connection) -> None:
     present = {str(row[0]) for row in conn.execute(_SCHEMA_PRESENCE_SQL)}
     missing = [name for name in ENTITY_SCHEMAS if name not in present]
     if not missing:
+        if not conn.execute(
+            text("SELECT to_regclass('entity_change_log.commit_order') IS NOT NULL")
+        ).scalar_one():
+            raise ValueError(
+                "ENTITY_DATABASE_URL is missing entity_change_log.commit_order. "
+                f"Run {_BOOTSTRAP_COMMAND} before starting the new version"
+            )
         return
     listed = ", ".join(missing)
     noun = "schema" if len(missing) == 1 else "schemas"

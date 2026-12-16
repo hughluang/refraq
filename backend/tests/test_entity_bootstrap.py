@@ -21,7 +21,7 @@ from backend.entity.bootstrap import (
     schema_statements,
     secure_existing_table_statements,
 )
-from backend.entity.change_log import _ensure_commit_order
+from backend.entity.change_order import ensure_commit_order
 from backend.entity.ddl import (
     ACL_OWNER_ROLE,
     ENTITY_OWNER_ROLE,
@@ -68,11 +68,14 @@ def test_commit_order_bootstrap_reconciles_only_missing_structures(
         commit_seq_exists=commit_seq_exists,
         counter_exists=counter_exists,
     )
-    _ensure_commit_order(cast(Connection, connection))
+    ensure_commit_order(cast(Connection, connection))
     assert any(statement.startswith("LOCK TABLE") for statement in connection.statements) == (
         backfill or counter_seed
     )
-    assert any(statement.startswith("WITH floors AS") for statement in connection.statements) == backfill
+    assert any(
+        'UPDATE "entity_change_log"."entry" AS e SET commit_seq' in statement
+        for statement in connection.statements
+    ) == backfill
     assert any(
         statement.startswith('INSERT INTO "entity_change_log"."commit_counter"')
         for statement in connection.statements

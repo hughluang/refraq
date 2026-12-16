@@ -27,10 +27,10 @@ from backend.channel.runner import run_channel_job  # noqa: E402
 from backend.channel.store import get_channel_store  # noqa: E402
 from backend.channel.variables import get_variable_store  # noqa: E402
 from backend.core.time import utc_now  # noqa: E402
+from backend.entity.changes import ChangePosition  # noqa: E402
 from backend.entity.history.service import (  # noqa: E402
     HistorySide,
     IncrementalEvent,
-    IncrementalPosition,
 )
 from backend.main import app  # noqa: E402
 
@@ -1153,7 +1153,7 @@ def test_templated_entity_id_change_reader_in_parameterized_notification_subchan
             self.events = events
             self.has_more = False
             self.progress = (
-                IncrementalPosition(
+                ChangePosition(
                     commit_seq=events[-1].commit_seq, seq=events[-1].sequence
                 )
                 if events
@@ -1171,7 +1171,8 @@ def test_templated_entity_id_change_reader_in_parameterized_notification_subchan
         after_seq = stored.seq if stored is not None else None
         return _Opened(entity_id, node_id, after_seq)
 
-    def _fake_read(opened: _Opened, *, limit: int):
+    def _fake_read(opened: _Opened, *, limit: int, sources=None):
+        assert sources is None
         del limit
         items = [
             ev

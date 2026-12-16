@@ -22,7 +22,6 @@ from backend.entity.change_log import (
     ensure_shared_relations,
     list_entries,
     read_change_log,
-    read_entries_after,
 )
 from backend.entity.entity_db import get_entity_engine, reset_entity_engine
 from backend.entity.ids import new_entity_id
@@ -425,96 +424,4 @@ def test_list_entries_decodes_the_page_in_one_statement(change_log_database) -> 
     assert inserted.source == SOURCE_USER
     assert inserted.subject == "alice"
     assert inserted.occurred_at == _INSERT_AT
-    assert executions == 2
-
-
-def _bound(conn: Connection, entity_id: str) -> int:
-    value = conn.execute(
-        text(
-            "SELECT COALESCE(MAX(commit_seq), 0) "
-            "FROM entity_change_log.entry WHERE entity_id = :entity_id"
-        ),
-        {"entity_id": entity_id},
-    ).scalar_one()
-    return int(value)
-
-
-def test_read_entries_after_decodes_a_mixed_page_in_one_statement(
-    change_log_database,
-) -> None:
-    del change_log_database
-    engine = get_entity_engine()
-    entity_id = new_entity_id()
-    sku = _table("sku__v1__decode0000000004", _SKU_ATTRIBUTES)
-    code = _table("code__v1__decode0000000004", _CODE_ATTRIBUTES)
-    with engine.begin() as conn:
-        ensure_shared_relations(conn)
-        _insert_entry(
-            conn,
-            entity_id,
-            sequence=1,
-            physical=sku.physical_table,
-            operation="insert",
-            image={"after": _SKU_STORED},
-            occurred_at=_INSERT_AT,
-        )
-        _insert_entry(
-            conn,
-            entity_id,
-            sequence=2,
-            physical=code.physical_table,
-            operation="insert",
-            image={"after": _CODE_STORED},
-            occurred_at=_UPDATE_AT,
-        )
-        _insert_entry(
-            conn,
-            entity_id,
-            sequence=3,
-            physical=sku.physical_table,
-            operation="delete",
-            image={"before": _SKU_STORED},
-            occurred_at=_DELETE_AT,
-        )
-    with engine.begin() as conn:
-        bound = _bound(conn, entity_id)
-        result, executions = _execution_count(
-            conn,
-            lambda: read_entries_after(
-                conn,
-                entity_id,
-                [sku, code],
-                after_commit=None,
-                bound_commit=bound,
-                limit=2,
-            ),
-        )
-    page, has_more = result
-    assert has_more is True
-    assert [entry.sequence for entry, _xact in page] == [1, 2]
-    first, second = page
-    assert first[0].physical_table == sku.physical_table
-    assert first[0].before is None
-    assert first[0].after == _SKU_ROW
-    assert first[0].after["flag"] is False
-    assert first[0].after["amount"] == "12.50"
-    assert second[0].physical_table == code.physical_table
-    assert second[0].before is None
-    assert second[0].after == _CODE_ROW
-    assert first[1] < second[1]
-    assert isinstance(first[1], int)
-    with engine.begin() as conn:
-        rest, rest_more = read_entries_after(
-            conn,
-            entity_id,
-            [sku, code],
-            after_commit=second[1],
-            bound_commit=bound,
-            limit=2,
-        )
-    assert rest_more is False
-    assert [entry.sequence for entry, _xact in rest] == [3]
-    assert rest[0][0].operation == "delete"
-    assert rest[0][0].before == _SKU_ROW
-    assert rest[0][0].after is None
     assert executions == 2

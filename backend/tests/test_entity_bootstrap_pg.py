@@ -195,7 +195,7 @@ def test_bootstrap_is_idempotent_and_reader_cannot_bypass_rls(
         backfills = [
             statement
             for statement in statements
-            if statement.lstrip().startswith("WITH floors AS")
+            if 'UPDATE "entity_change_log"."entry" AS e SET commit_seq' in statement
             or (
                 statement.lstrip().startswith(
                     "INSERT INTO \"entity_change_log\".\"commit_counter\""

@@ -5,29 +5,23 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from backend.channel.change_range import (
-    ChangeRange,
     ChangeRangeError,
     open_change_range,
+    propose_change_range,
     read_change_range,
 )
-from backend.channel.checkpoints import CheckpointPosition
 from backend.channel.node_support import resolve_execution_entity_id
 from backend.channel.nodes.spec import (
     ERROR_OUTPUT,
     MAIN_INPUT,
     MAIN_OUTPUT,
-    CheckpointView,
     EngineHooks,
     NodeResult,
     NodeType,
     OutputView,
     object_schema,
 )
-from backend.entity.history.service import (
-    HistorySide,
-    IncrementalEvent,
-    IncrementalPosition,
-)
+from backend.entity.history.service import HistorySide, IncrementalEvent
 
 __all__ = ["NODE_TYPE"]
 
@@ -103,7 +97,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             error_code="CHANNEL_NODE_FAILED",
             error_message=str(exc),
         )
-    _propose(session, opened, page.progress)
+    propose_change_range(session, opened, page.progress)
     return NodeResult(
         status="succeeded",
         output={
@@ -119,21 +113,6 @@ def _sources(raw: Any) -> set[str] | None:
     if not isinstance(raw, list) or not raw:
         return None
     return {str(item) for item in raw}
-
-
-def _propose(
-    session: CheckpointView,
-    opened: ChangeRange,
-    progress: IncrementalPosition | None,
-) -> None:
-    """Propose the operation's evaluated position. An empty scan proposes nothing."""
-    if progress is None:
-        return
-    session.propose(
-        opened.node_id,
-        opened.entity_id,
-        CheckpointPosition(xact=progress.commit_seq, seq=progress.seq),
-    )
 
 
 def _kept(entry: IncrementalEvent, sources: set[str] | None) -> bool:

@@ -15,15 +15,15 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection
 
-from backend.channel.checkpoints import CheckpointPosition, RunCheckpoints, get_checkpoint_store
+from backend.channel.checkpoints import RunCheckpoints, get_checkpoint_store
 from backend.channel.engine import execute
 from backend.channel.nodes import list_node_types
 from backend.channel.recovery import settle_success
 from backend.channel.run_store import ChannelRunRecord, get_run_store
 from backend.core.time import utc_now
 from backend.entity.access.seed import ensure_system_grant
-from backend.entity.changes import capture_bound
-from backend.entity.history.service import IncrementalPosition, read_incremental
+from backend.entity.changes import ChangePosition, capture_bound
+from backend.entity.history.service import read_incremental
 from backend.entity.ddl import ENTITY_DATA_SCHEMA, qualified_table
 from backend.jobs.store import get_job_store
 from backend.tests.channel_hooks_fake import FakeHooks
@@ -347,7 +347,7 @@ def _channel_job_ids() -> list[str]:
     return [row.id for row in rows]
 
 
-def _cursor(source_id: str) -> CheckpointPosition | None:
+def _cursor(source_id: str) -> ChangePosition | None:
     return get_checkpoint_store().read(_CHANNEL_ID, _NODE_ID, source_id)
 
 
@@ -358,8 +358,8 @@ def _target_rows(targets: Any) -> list[tuple[str, int | None]]:
     return sorted((str(row["sku"]), row.get("qty")) for row in rows)
 
 
-def _position(entry: Any) -> CheckpointPosition:
-    return CheckpointPosition(xact=entry.commit_seq, seq=entry.sequence)
+def _position(entry: Any) -> ChangePosition:
+    return ChangePosition(commit_seq=entry.commit_seq, seq=entry.sequence)
 
 
 def _execute_run(targets: Any, *, limit: int, batch_size: int) -> Any:
@@ -414,10 +414,7 @@ def test_a_3n_backlog_drains_in_three_completed_runs_then_ten_later_updates(
             _update_qty(conn, harness.source_table, _sku(index), 100 + index)
     later = read_incremental(
         harness.source_id,
-        after=IncrementalPosition(
-            commit_seq=backlog.events[-1].commit_seq,
-            seq=backlog.events[-1].sequence,
-        ),
+        after=backlog.progress,
         bound=capture_bound(harness.source_id),
         limit=_LATER + 1,
     )

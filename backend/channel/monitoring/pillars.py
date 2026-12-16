@@ -12,7 +12,7 @@ from backend.channel.monitoring.stats_math import (
     separated,
 )
 from backend.channel.monitoring.types import PillarReading
-from backend.entity.changes import ChangeLogInspection
+from backend.entity.changes import ChangeLogInspection, ChangePosition
 from backend.worker.parameters import BEAT_SYNC_EVERY_SEC
 
 ROOT_EXCLUDED = frozenset({"subchannel", "error"})
@@ -230,70 +230,61 @@ def assess_checkpoint(
     *,
     active: bool,
     bindings: list[tuple[str, str]],
-    positions: dict[tuple[str, str], tuple[int, int, datetime]],
+    positions: dict[tuple[str, str], tuple[ChangePosition, datetime]],
     logs: dict[str, ChangeLogInspection] | None,
     last_success_at: datetime | None,
     cadence_seconds: int | None,
     p95_ms: int | None,
     now: datetime,
-) -> PillarReading:
+) -> tuple[PillarReading, int | None]:
     if not active:
-        return PillarReading("checkpoint", "unknown", "CHANNEL_INACTIVE")
+        return PillarReading("checkpoint", "unknown", "CHANNEL_INACTIVE"), None
     if not bindings:
-        return PillarReading("checkpoint", "unknown", "NO_CHECKPOINT_NODE")
+        return PillarReading("checkpoint", "unknown", "NO_CHECKPOINT_NODE"), None
     if logs is None:
-        return PillarReading("checkpoint", "unknown", "CHANGE_LOG_UNREACHABLE")
+        return PillarReading("checkpoint", "unknown", "CHANGE_LOG_UNREACHABLE"), None
     envelope = duration_scale_seconds(p95_ms, cadence_seconds)
-    rank = {"unhealthy": 0, "attention": 1, "healthy": 2, "unknown": 3}
-    first_node, first_entity = bindings[0]
-    worst = _one_checkpoint(
-        node_id=first_node,
-        entity_id=first_entity,
-        state=logs.get(first_entity),
-        stored=positions.get((first_node, first_entity)),
-        last_success_at=last_success_at,
-        envelope=envelope,
-        now=now,
-    )
-    for node_id, entity_id in bindings[1:]:
-        reading = _one_checkpoint(
+    rank = {"unhealthy": 0, "attention": 1, "healthy": 2}
+    readings = (
+        _one_checkpoint(
             node_id=node_id,
             entity_id=entity_id,
-            state=logs.get(entity_id),
+            state=logs[entity_id],
             stored=positions.get((node_id, entity_id)),
             last_success_at=last_success_at,
             envelope=envelope,
             now=now,
         )
-        if rank[reading.status] < rank[worst.status]:
-            worst = reading
-    return worst
+        for node_id, entity_id in bindings
+    )
+    return min(readings, key=lambda item: rank[item[0].status])
 
 
 def _one_checkpoint(
     *,
     node_id: str,
     entity_id: str,
-    state: ChangeLogInspection | None,
-    stored: tuple[int, int, datetime] | None,
+    state: ChangeLogInspection,
+    stored: tuple[ChangePosition, datetime] | None,
     last_success_at: datetime | None,
     envelope: float,
     now: datetime,
-) -> PillarReading:
-    detail = {"node_id": node_id, "entity_id": entity_id}
-    if state is None or not state.recording:
-        return PillarReading("checkpoint", "unhealthy", "CHANGE_LOG_OFF", detail=detail)
+) -> tuple[PillarReading, int | None]:
+    detail: dict[str, Any] = {"node_id": node_id, "entity_id": entity_id}
+    if not state.recording:
+        return PillarReading("checkpoint", "unhealthy", "CHANGE_LOG_OFF", detail=detail), None
     purge = state.purge_mark
-    pos_xact, pos_seq, updated = stored if stored is not None else (0, 0, None)
+    position, updated = stored if stored is not None else (None, None)
+    lag = state.remaining_commits(position)
     detail.update(
         {
-            "position_xact": pos_xact,
-            "position_seq": pos_seq,
+            "position_xact": position.commit_seq if position else 0,
+            "position_seq": position.seq if position else 0,
             "capture_bound": state.capture_bound,
-            "purge_xact": None if purge is None else purge.xact,
+            "purge_xact": None if purge is None else purge.commit_seq,
         }
     )
-    if purge is not None and (pos_xact, pos_seq) < (purge.xact, purge.seq):
+    if purge is not None and position is not None and position < purge:
         return PillarReading(
             "checkpoint",
             "unhealthy",
@@ -301,17 +292,12 @@ def _one_checkpoint(
             updated,
             None,
             detail,
-        )
-    if pos_xact >= state.capture_bound:
-        return PillarReading("checkpoint", "healthy", "OK", detail=detail)
-    stalled = False
-    if last_success_at is not None and updated is not None and last_success_at > updated:
-        stalled = True
-    if updated is not None and (now - updated).total_seconds() > envelope and envelope > 0:
-        stalled = True
-    if stored is None and state.capture_bound > 0:
-        stalled = True
-    if stalled:
+        ), lag
+    if lag and (
+        updated is None
+        or (last_success_at is not None and last_success_at > updated)
+        or (now - updated).total_seconds() > envelope
+    ):
         return PillarReading(
             "checkpoint",
             "attention",
@@ -319,8 +305,8 @@ def _one_checkpoint(
             updated,
             None,
             detail,
-        )
-    return PillarReading("checkpoint", "healthy", "OK", detail=detail)
+        ), lag
+    return PillarReading("checkpoint", "healthy", "OK", detail=detail), lag
 
 
 def assess_admission(

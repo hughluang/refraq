@@ -285,7 +285,7 @@ def _evaluate_channels(
     stats = get_stats_store()
     wide = stats.read_slices(channel_ids=ids, since=since_30, bucket="day")
     recent = stats.read_slices(channel_ids=ids, since=since_24, bucket="hour")
-    logs = _change_logs(graphs)
+    logs = _change_logs(graphs, points)
     by_fact: dict[str, list[RunFact]] = defaultdict(list)
     for fact in wide.facts:
         by_fact[fact.channel_id].append(fact)
@@ -505,16 +505,12 @@ def _checkpoint_reading(
     p95_ms: int | None,
 ) -> PillarReading:
     bindings = checkpoint_bindings(graph)
-    positions: dict[tuple[str, str], tuple[int, int, datetime]] = {}
-    for point in points:
-        if point.channel_id != row.record.id:
-            continue
-        positions[(point.node_id, point.stream)] = (
-            point.position.xact,
-            point.position.seq,
-            point.updated_at,
-        )
-    reading = assess_checkpoint(
+    positions = {
+        (point.node_id, point.stream): (point.position, point.updated_at)
+        for point in points
+        if point.channel_id == row.record.id
+    }
+    reading, row.unconsumed = assess_checkpoint(
         active=row.record.active,
         bindings=bindings,
         positions=positions,
@@ -524,10 +520,6 @@ def _checkpoint_reading(
         p95_ms=p95_ms,
         now=now,
     )
-    lag = reading.detail.get("capture_bound")
-    pos = reading.detail.get("position_xact")
-    if isinstance(lag, int) and isinstance(pos, int):
-        row.unconsumed = max(0, lag - pos)
     row.checkpoints = [reading.detail] if reading.detail else []
     return reading
 
@@ -661,16 +653,24 @@ def _open_jobs(
 
 def _change_logs(
     graphs: dict[str, dict[str, Any]],
+    points: list[StoredCheckpoint],
 ) -> dict[str, ChangeLogInspection] | None:
-    entity_ids = [
-        entity_id
-        for graph in graphs.values()
-        for _node, entity_id in checkpoint_bindings(graph)
-    ]
-    if not entity_ids:
+    bindings = {
+        (channel_id, node_id, entity_id)
+        for channel_id, graph in graphs.items()
+        for node_id, entity_id in checkpoint_bindings(graph)
+    }
+    if not bindings:
         return {}
+    cursors = {
+        (point.stream, point.position)
+        for point in points
+        if (point.channel_id, point.node_id, point.stream) in bindings
+    }
     try:
-        return inspect_change_logs(entity_ids)
+        return inspect_change_logs(
+            sorted({entity_id for _, _, entity_id in bindings}), cursors=cursors
+        )
     except Exception:
         logger.exception("change log inspection failed")
         return None

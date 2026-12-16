@@ -211,9 +211,11 @@ def test_sweep_task_drops_expired_entries_without_minting_a_job(
     del change_log_database
     from dataclasses import replace
 
+    from backend.admin.system_parameters import reset_parameter_registry
     from backend.jobs.store import get_job_store
     from backend.worker.api import ensure_system_schedules
     from backend.worker.app import celery_app
+    from backend.worker.parameters import assemble_system_parameters
     from backend.worker.schedules import get_schedule_store
     from backend.worker.tasks import purge_change_logs
 
@@ -228,6 +230,8 @@ def test_sweep_task_drops_expired_entries_without_minting_a_job(
     )
     set_clock(FixedClock(_NOW))
     try:
+        reset_parameter_registry()
+        assemble_system_parameters()
         ensure_system_schedules()
         seeded = get_schedule_store().get_by_key("entity_change_log_retention")
         assert seeded is not None
@@ -245,9 +249,10 @@ def test_sweep_task_drops_expired_entries_without_minting_a_job(
         purge_change_logs()
         again = get_schedule_store().get_by_key("entity_change_log_retention")
     finally:
+        reset_parameter_registry()
         reset_clock()
 
-    assert result == {"deleted": 2}
+    assert result == {"status": "processed", "result": {"deleted": 2}}
     assert [entry.occurred_at for entry in entries] == [_CUTOFF]
     assert effective == ChangeLogEffective(
         entity_id=entity_id,

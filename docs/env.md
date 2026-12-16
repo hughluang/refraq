@@ -113,7 +113,7 @@ Current `backend/.env.example` defines:
 - `ENTITY_DATABASE_URL=postgresql+psycopg://refraq_entity_owner:change-me@127.0.0.1:5432/refraq_entity` (entity owner connection; not a superuser)
 - `ENTITY_READER_DATABASE_URL=postgresql+psycopg://refraq_reader:change-me@127.0.0.1:5432/refraq_entity` (entity reader connection; persistent API and Entity MCP)
 - `ENTITY_SIGNER_DATABASE_URL=postgresql+psycopg://refraq_signer:change-me@127.0.0.1:5432/refraq_entity` (entity signer connection; Entity MCP and bootstrap; username `refraq_signer`)
-- `ENTITY_ADMIN_DATABASE_URL=postgresql+psycopg://refraq:refraq@127.0.0.1:5432/refraq_entity` (entity bootstrap only; never read by api, mcp, entity_mcp, worker, or beat)
+- `ENTITY_ADMIN_DATABASE_URL=postgresql+psycopg://refraq:refraq@127.0.0.1:5432/refraq_entity` (entity bootstrap and offline Change Log maintenance only)
 - `REDIS_URL=redis://127.0.0.1:6379/0`
 - `ADMIN_SESSION_SECRET=change-me`
 - `INITIAL_ADMIN_ACCOUNT=root`
@@ -160,7 +160,7 @@ The entity database is a separate database that the worker, persistent API, and 
 | `ENTITY_DATABASE_URL` | `refraq_entity_owner` (LOGIN, not superuser) | api, worker | Publish and drop DDL, Profile View regeneration, Entity Data API writes, Data Channel SQL when the node selects the entity database, and access-context signing for API and worker |
 | `ENTITY_READER_DATABASE_URL` | `refraq_reader` (LOGIN, `NOSUPERUSER NOBYPASSRLS NOINHERIT`, read-only by default) | api, entity_mcp | Entity Data API reads and Entity MCP reads, including Entity SQL, through Profile Views |
 | `ENTITY_SIGNER_DATABASE_URL` | `refraq_signer` (LOGIN, `NOSUPERUSER NOBYPASSRLS NOINHERIT`) | entity_mcp | Execute `acl.ensure_signing_key()` only. The function may insert a key. Direct reads of `acl.signing_keys` are denied. User SQL does not run as this role. Bootstrap reads the password from this URL; the username is `refraq_signer` |
-| `ENTITY_ADMIN_DATABASE_URL` | an administrative role able to create roles and extensions | `python -m backend.entity.bootstrap` only | Create roles, schemas `entity_data` / `entity_access` / `acl` / `channel_dataset`, `pgcrypto`, `acl` functions and key table; move existing tables into `entity_data`; enable and force row-level security |
+| `ENTITY_ADMIN_DATABASE_URL` | an administrative role able to create roles and extensions | Entity Bootstrap and offline Change Log maintenance (§12) | Create roles, schemas `entity_data` / `entity_access` / `acl` / `channel_dataset`, `pgcrypto`, `acl` functions and key table; move existing tables into `entity_data`; enable and force row-level security; maintain Change Log storage |
 
 The bootstrap is idempotent. It does not create `refraq_channel_reader`. When that role is present, the bootstrap revokes the privileges it holds in the entity database and drops the role. Runtime processes never read `ENTITY_ADMIN_DATABASE_URL`; do not put it in the api, mcp, entity_mcp, worker, or beat environment. Role passwords are site secrets in the live `.env`. Bootstrap takes the signer password from `ENTITY_SIGNER_DATABASE_URL`. Compose interpolates `ENTITY_SIGNER_PASSWORD` into that URL for role `refraq_signer`. A site env without that password cannot bootstrap the signer role.
 
@@ -177,7 +177,7 @@ Rollback of the entity database, before any Profile View depends on the new layo
 | `ENTITY_DATABASE_URL` | required (fail-fast when persistent); must not name the metadata database | n/a (no entity pool) | not opened; when set, the reader database must be that same database | required; must not name the metadata database |
 | `ENTITY_READER_DATABASE_URL` | required (fail-fast when persistent); same database as `ENTITY_DATABASE_URL` | n/a | required (fail-fast when persistent); must not name the metadata database; same database as `ENTITY_DATABASE_URL` when that variable is set; login must not be superuser or `BYPASSRLS` | n/a |
 | `ENTITY_SIGNER_DATABASE_URL` | n/a | n/a | required (fail-fast when persistent); same database as `ENTITY_READER_DATABASE_URL`; login must not be superuser or `BYPASSRLS` | n/a |
-| `ENTITY_ADMIN_DATABASE_URL` | n/a | n/a | n/a | n/a (bootstrap only) |
+| `ENTITY_ADMIN_DATABASE_URL` | n/a | n/a | n/a | n/a |
 | `REFRAQ_ENTITY_DB_POOL_SIZE` | 4 | n/a | 4 (reader pool; signer pool is fixed at 1) | 5 |
 | `REFRAQ_ENTITY_DB_MAX_OVERFLOW` | 0 | n/a | 0 (signer overflow is 0) | 5 |
 | `REFRAQ_ENTITY_DB_POOL_TIMEOUT_SEC` | 5 | n/a | 5 | 5 |
@@ -290,7 +290,7 @@ Session cookie `Secure` follows browser-facing HTTPS. The web `proxy.ts` hop for
 - `ENTITY_DATABASE_URL` (entity-database owner connection; unprefixed because it is a connection setting. Required on persistent API and on the worker; must name a database other than the metadata database and a role that is not a superuser. A persistent API or worker without it must fail fast. Metadata MCP, Entity MCP, and Beat do not open the owner pool. Entity MCP compares it, when set, to the reader database)
 - `ENTITY_READER_DATABASE_URL` (entity-database reader connection as `refraq_reader`; required on persistent API and on Entity MCP; fail-fast when missing, when the database is the metadata database, or when the role is a superuser or `BYPASSRLS`)
 - `ENTITY_SIGNER_DATABASE_URL` (entity-database signer connection as `refraq_signer`; required on Entity MCP; same database as the reader; fail-fast when missing or when the role is a superuser or `BYPASSRLS`. Bootstrap reads the signer password from this URL. The signer may execute only `acl.ensure_signing_key()`)
-- `ENTITY_ADMIN_DATABASE_URL` (administrative connection used only by `python -m backend.entity.bootstrap`; never set on runtime processes)
+- `ENTITY_ADMIN_DATABASE_URL` (Entity Bootstrap and offline Change Log maintenance only, never set on runtime processes)
 - `REDIS_URL` (required when `persistent`)
 - `ADMIN_SESSION_SECRET` (reserved for future signed-cookie usage; v1 sessions are server-managed)
 - `INITIAL_ADMIN_ACCOUNT`
@@ -422,4 +422,21 @@ Walkthrough against that realm (Management Console on `http://127.0.0.1:3000`):
 | `MIMALLOC_PURGE_DELAY` | `0` on Compose `api` and `worker` | PyArrow's default allocator caches freed pages. `0` returns idle pages to the OS so a container memory limit is not tripped by cached RSS. |
 
 Files are laid out under `<root>/YYYY-MM-DD/<root_job_id>/<dataset_id>.{parquet,arrows}`. Registry expiry deletes them. A file left behind after a crash is removed by the orphan sweep once it is older than the grace period and no loading or ready row references it.
+
+## 12. Offline Entity Change Log Maintenance
+
+Space recovery runs independently of Entity Bootstrap. After bootstrap, use an administrative shell with `ENTITY_ADMIN_DATABASE_URL` pointing to the entity database. The default command reads catalog statistics and prints a JSON report without scanning log entries.
+
+```sh
+python -m backend.entity.change_log_maintenance
+```
+
+Schedule a separate outage for the full rewrite. Stop all Change Log readers, writers and cleanup jobs, drain transactions, and verify a restorable backup. Check the server's free space for the table, indexes, temporary files and WAL. The report's `minimum_free_bytes` estimate covers another copy of the relation and index build workspace. Reserve additional capacity for WAL and concurrent storage use. The command takes the operator's confirmed space in bytes because the server's volumes can be remote.
+
+```sh
+python -m backend.entity.change_log_maintenance --execute \
+  --database refraq_entity --backup-confirmed --free-bytes "$VERIFIED_FREE_BYTES"
+```
+
+Execution checks the database name, index state, locks and long transactions. It replaces the full commit index with a partial index for legacy rows and runs `VACUUM (FULL, ANALYZE)` on `entity_change_log.entry`. The rewrite takes an exclusive lock. Keep clients offline through verification of row counts, commit bounds, purge marks and index validity. The final JSON report includes released bytes. Index replacement commits separately from the rewrite. On failure keep clients offline, check the database and backup, and resolve the cause before retrying.
 

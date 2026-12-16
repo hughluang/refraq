@@ -13,11 +13,12 @@ from dataclasses import dataclass
 
 from sqlalchemy import text
 
-from backend.entity.change_log import (
-    inspect_states,
+from backend.entity.change_log import CHANGE_LOG_SCHEMA, inspect_states, read_effective
+from backend.entity.change_order import (
+    ChangePosition,
+    capture_bounds,
     map_legacy_cursor,
-    max_commit_seq,
-    read_effective,
+    partial_positions,
     read_purge_mark,
 )
 from backend.entity.entity_db import get_entity_engine
@@ -42,38 +43,38 @@ class ChangeLogInspection:
     recording: bool
     purge_mark: ChangePosition | None
     capture_bound: int
+    partial: frozenset[ChangePosition] = frozenset()
+
+    def remaining_commits(self, position: ChangePosition | None) -> int:
+        """Include a partially consumed commit even when it is the latest."""
+        if position is None:
+            return self.capture_bound
+        return max(0, self.capture_bound - position.commit_seq) + int(
+            position in self.partial
+        )
 
 
 class ChangeLogOff(Exception):
     """The entity has no effective change-log row, or recording is off."""
 
 
-@dataclass(frozen=True, slots=True)
-class ChangePosition:
-    """One consumed position. ``xact`` stores the commit sequence; ``seq`` is the log sequence."""
-
-    xact: int
-    seq: int
-
-
 def capture_bound(entity_id: str) -> int:
     """Greatest committed sequence on this entity, or 0 when none is visible."""
     with get_entity_engine().begin() as conn:
-        return max_commit_seq(conn, entity_id)
+        return capture_bounds(conn, [entity_id])[entity_id]
 
 
 def commit_seq_ready() -> bool:
-    """True when the entity log has the commit-sequence column."""
-    from backend.entity.change_log import CHANGE_LOG_SCHEMA
-
+    """Legacy checkpoints can be adopted once both position sources exist."""
     with get_entity_engine().begin() as conn:
         found = conn.execute(
             text(
                 "SELECT 1 FROM information_schema.columns "
                 "WHERE table_schema = :schema AND table_name = 'entry' "
-                "AND column_name = 'commit_seq'"
+                "AND column_name = 'commit_seq' "
+                "AND to_regclass(:mapping) IS NOT NULL"
             ),
-            {"schema": CHANGE_LOG_SCHEMA},
+            {"schema": CHANGE_LOG_SCHEMA, "mapping": f"{CHANGE_LOG_SCHEMA}.commit_order"},
         ).first()
     return found is not None
 
@@ -82,7 +83,7 @@ def legacy_commit_position(entity_id: str, xact: int, seq: int) -> ChangePositio
     """Rewrite one stored transaction-id cursor into commit-sequence order."""
     with get_entity_engine().begin() as conn:
         found = map_legacy_cursor(conn, entity_id, xact, seq)
-    return ChangePosition(xact=found[0], seq=found[1])
+    return ChangePosition(*found)
 
 
 def recording_enabled(entity_id: str) -> bool:
@@ -98,27 +99,30 @@ def purge_mark(entity_id: str) -> ChangePosition | None:
         found = read_purge_mark(conn, entity_id)
     if found is None:
         return None
-    return ChangePosition(xact=found[0], seq=found[1])
+    return ChangePosition(*found)
 
 
 def inspect_change_logs(
     entity_ids: Collection[str],
+    *,
+    cursors: Collection[tuple[str, ChangePosition]] = (),
 ) -> dict[str, ChangeLogInspection]:
-    """Read recording, purge mark, and capture bound for many entities at once."""
+    """Inspect many logs and check the supplied cursors for unread siblings."""
     ids = [entity_id for entity_id in dict.fromkeys(entity_ids) if entity_id]
     if not ids:
         return {}
+    partial: dict[str, set[ChangePosition]] = {}
     with get_entity_engine().begin() as conn:
+        conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         raw = inspect_states(conn, ids)
+        for entity_id, position in partial_positions(conn, cursors):
+            partial.setdefault(entity_id, set()).add(position)
     return {
         entity_id: ChangeLogInspection(
             recording=recording,
-            purge_mark=(
-                None
-                if purge is None
-                else ChangePosition(xact=purge[0], seq=purge[1])
-            ),
+            purge_mark=None if purge is None else ChangePosition(*purge),
             capture_bound=bound,
+            partial=frozenset(partial.get(entity_id, ())),
         )
         for entity_id, (recording, purge, bound) in raw.items()
     }

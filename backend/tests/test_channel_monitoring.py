@@ -12,7 +12,7 @@ from backend.admin.role_store import get_role_store
 from backend.admin.roles import seed_roles
 from backend.admin.security import hash_password
 from backend.admin.user_store import UserRecord, get_user_store
-from backend.channel.checkpoints import CheckpointPosition, StoredCheckpoint, get_checkpoint_store
+from backend.channel.checkpoints import StoredCheckpoint, get_checkpoint_store
 from backend.channel.channel_run import schedule_key_for
 from backend.channel.monitoring import (
     assess_channel,
@@ -360,7 +360,13 @@ def test_self_heal_counts_as_retried_on_the_channel_row() -> None:
     assert detail["overall_status"] == "healthy"
 
 
-def test_an_idle_checkpoint_at_the_capture_bound_stays_healthy() -> None:
+@pytest.mark.parametrize(
+    ("bound", "partial", "remaining"),
+    [(4, False, 0), (4, True, 1), (6, True, 3), (6, False, 2)],
+)
+def test_checkpoint_lag_includes_the_unfinished_commit(
+    monkeypatch: pytest.MonkeyPatch, bound: int, partial: bool, remaining: int
+) -> None:
     _publish(
         "chn_cp",
         "Incremental",
@@ -381,34 +387,60 @@ def test_an_idle_checkpoint_at_the_capture_bound_stays_healthy() -> None:
                 channel_id="chn_cp",
                 node_id="n_read",
                 stream="ent_idle",
-                position=CheckpointPosition(xact=4, seq=1),
+                position=ChangePosition(commit_seq=4, seq=1),
                 updated_at=old,
             )
         ]
 
-    get_checkpoint_store().list_for_channels = _points  # type: ignore[method-assign]
+    monkeypatch.setattr(get_checkpoint_store(), "list_for_channels", _points)
 
-    def _logs(entity_ids: list[str]) -> dict[str, ChangeLogInspection]:
+    def _logs(entity_ids: list[str], *, cursors) -> dict[str, ChangeLogInspection]:
+        position = ChangePosition(commit_seq=4, seq=1)
         assert entity_ids == ["ent_idle"]
+        assert cursors == {("ent_idle", position)}
         return {
             "ent_idle": ChangeLogInspection(
-                recording=True, purge_mark=None, capture_bound=4
+                recording=True,
+                purge_mark=None,
+                capture_bound=bound,
+                partial=frozenset([position]) if partial else frozenset(),
             )
         }
 
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
-    try:
-        detail = assess_channel("chn_cp")
-    finally:
-        monkeypatch.undo()
+    detail = assess_channel("chn_cp")
     assert detail is not None
+    assert detail["unconsumed"] == remaining
     checkpoint = next(item for item in detail["pillars"] if item["pillar"] == "checkpoint")
-    assert checkpoint["status"] == "healthy"
-    assert checkpoint["reason_code"] == "OK"
+    assert checkpoint["status"] == ("attention" if remaining else "healthy")
+    assert checkpoint["reason_code"] == ("CHECKPOINT_STALLED" if remaining else "OK")
 
 
-def test_a_checkpoint_behind_purge_is_unhealthy(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_checkpoint_inspection_batches_distinct_positions(monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = [
+        {"id": "n_read", "type": "read.changes", "config": {"entity_id": "ent_shared"}},
+        {"id": "n_data", "type": "volume.changes_dataset", "config": {"entity_id": "ent_shared"}},
+    ]
+    _publish("chn_shared", "Shared", "trigger.manual", extra=nodes)
+    for node in nodes:
+        get_checkpoint_store().advance(
+            "chn_shared", node["id"], "ent_shared", ChangePosition(commit_seq=3, seq=1)
+        )
+    calls = []
+
+    def _logs(ids, *, cursors):
+        calls.append((ids, cursors))
+        return {"ent_shared": ChangeLogInspection(True, None, 3)}
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    assert assess_channel("chn_shared") is not None
+    assert calls == [(["ent_shared"], {("ent_shared", ChangePosition(3, 1))})]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_purge_invalidates_only_an_existing_earlier_checkpoint(
+    monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
     _publish(
         "chn_purge",
         "Purged",
@@ -421,15 +453,16 @@ def test_a_checkpoint_behind_purge_is_unhealthy(monkeypatch: pytest.MonkeyPatch)
             }
         ],
     )
-    get_checkpoint_store().advance(
-        "chn_purge", "n_read", "ent_purge", CheckpointPosition(xact=2, seq=0)
-    )
+    if stored:
+        get_checkpoint_store().advance(
+            "chn_purge", "n_read", "ent_purge", ChangePosition(commit_seq=9, seq=1)
+        )
 
-    def _logs(_ids: list[str]) -> dict[str, ChangeLogInspection]:
+    def _logs(_ids: list[str], *, cursors) -> dict[str, ChangeLogInspection]:
         return {
             "ent_purge": ChangeLogInspection(
                 recording=True,
-                purge_mark=ChangePosition(xact=9, seq=0),
+                purge_mark=ChangePosition(commit_seq=9, seq=2),
                 capture_bound=9,
             )
         }
@@ -437,8 +470,12 @@ def test_a_checkpoint_behind_purge_is_unhealthy(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
     detail = assess_channel("chn_purge")
     assert detail is not None
-    assert detail["overall_status"] == "unhealthy"
-    assert detail["primary_reason_code"] == "CHECKPOINT_BEHIND_PURGE"
+    if stored:
+        assert detail["overall_status"] == "unhealthy"
+        assert detail["primary_reason_code"] == "CHECKPOINT_BEHIND_PURGE"
+    else:
+        reading = next(p for p in detail["pillars"] if p["pillar"] == "checkpoint")
+        assert reading["reason_code"] == "CHECKPOINT_STALLED"
 
 
 def test_an_unreachable_change_log_stays_unknown_and_http_200(
@@ -457,7 +494,7 @@ def test_an_unreachable_change_log_stays_unknown_and_http_200(
         ],
     )
 
-    def _logs(_ids: list[str]) -> dict[str, ChangeLogInspection]:
+    def _logs(_ids: list[str], *, cursors) -> dict[str, ChangeLogInspection]:
         raise RuntimeError("entity database down")
 
     monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)

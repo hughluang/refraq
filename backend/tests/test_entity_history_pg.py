@@ -12,7 +12,11 @@ from sqlalchemy.engine import Connection
 
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import create_role
-from backend.admin.system_parameters import is_registry_frozen, register_parameters
+from backend.admin.system_parameters import (
+    is_registry_frozen,
+    register_parameters,
+    reset_parameter_registry,
+)
 from backend.admin.user_store import UserRecord, get_user_store
 from backend.core.config import reset_settings_cache
 from backend.core.time import utc_now
@@ -133,11 +137,16 @@ def history_db(history_database, monkeypatch: pytest.MonkeyPatch):
     reset_settings_cache()
     reset_entity_engine()
     bind_entity_table_port(PostgresEntityTablePort())
-    if not is_registry_frozen():
+    registered_here = not is_registry_frozen()
+    if registered_here:
         register_parameters(
             ENTITY_PARAMETER_SPECS, group_order=("entity_access", "entity")
         )
-    yield history_database
+    try:
+        yield history_database
+    finally:
+        if registered_here:
+            reset_parameter_registry()
 
 
 class _World:
@@ -1088,6 +1097,31 @@ def test_interactive_page_continues_after_fifty_visible_events(history_db: objec
     )
     assert [_visible_sku(event) for event in second.events] == ["s00"]
     assert second.continuation is None
+
+
+def test_incremental_page_spans_versions_within_one_commit(history_db: object) -> None:
+    world = _publish([[_sku(), _qty()], [_sku(), _qty(), _note()]])
+    ensure_system_grant(world.entity_id, [_sku(), _qty(), _note()])
+    _ready(world.entity_id)
+    old, current = map(_relation, world.tables)
+    with get_entity_engine().begin() as conn:
+        conn.execute(text(f"INSERT INTO {old} (sku, qty) VALUES ('first', 3)"))
+        conn.execute(text(f"INSERT INTO {current} (sku, note) VALUES ('second', 'added')"))
+        conn.execute(text(f"DELETE FROM {old} WHERE sku = 'first'"))
+    bound = capture_bound(world.entity_id)
+    assert bound == 1
+    page = read_incremental(world.entity_id, after=None, bound=bound, limit=2)
+    assert page.has_more is True
+    first, second = page.events
+    assert [first.version_id, second.version_id] == world.version_ids
+    assert first.after.values["qty"] == 3
+    assert second.after.values["note"] == "added"
+    tail = read_incremental(world.entity_id, after=page.progress, bound=bound, limit=2)
+    assert tail.has_more is False
+    (deleted,) = tail.events
+    assert deleted.operation == "delete"
+    assert deleted.version_id == first.version_id
+    assert deleted.before.values == first.after.values
 
 
 def test_incremental_limit_does_not_invent_a_time_window(history_db: object) -> None:
