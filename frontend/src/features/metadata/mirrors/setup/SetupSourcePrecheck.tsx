@@ -120,114 +120,81 @@ export function SetupSourcePrecheck({
   }
 
   const credentialLabel = t(credentialSet ? "sources.capture.set" : "sources.capture.unset");
+  const loginHint = intent === "replace"
+    ? "mirrorSetup.precheck.draft"
+    : credentialSet ? "mirrorSetup.precheck.stored" : "mirrorSetup.precheck.access";
 
   return (
-    <Stack gap="md">
-      <Paper withBorder p="md" radius="sm" role="region" aria-label={t("sources.capture.credential")}>
-        <Stack gap="sm">
-          <Stack gap={2}>
-            <Text fw={600} size="sm">
-              {t("sources.capture.credential")}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {t("mirrorSetup.credential.help")}
-            </Text>
-          </Stack>
-
-          <DisplayField
-            label={t("mirrorSetup.credential.status")}
-            value={credentialUpdatedAt ? `${credentialLabel} · ${credentialUpdatedAt}` : credentialLabel}
-            helper={t("sources.capture.helper")}
-          />
-
-          {!writable ? (
-            <Text size="sm" c="dimmed" role="status">
-              {t("mirrorSetup.credential.forbidden")}
-            </Text>
-          ) : intent === "retain" ? (
-            <Group gap="xs" wrap="wrap">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                disabled={saving}
-                onClick={() => setIntent("replace")}
-              >
-                {t(credentialSet ? "sources.capture.replace" : "sources.workflow.setCredential")}
-              </Button>
-              {credentialSet && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="light"
-                  color="red"
-                  disabled={saving}
-                  onClick={() => setClearOpen(true)}
-                >
-                  {t("sources.capture.clear")}
-                </Button>
-              )}
-            </Group>
-          ) : (
-            <Stack gap="sm">
-              <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                <TextField
-                  editable
-                  required
-                  label={t("sources.capture.username")}
-                  autoComplete="off"
-                  value={username}
-                  error={errors.username}
-                  onChange={event => {
-                    setUsername(event.currentTarget.value);
-                    if (errors.username) setErrors(current => ({ ...current, username: undefined }));
-                  }}
-                />
-                <TextField
-                  editable
-                  required
-                  type="password"
-                  label={t("sources.capture.password")}
-                  autoComplete="new-password"
-                  value={password}
-                  error={errors.password}
-                  onChange={event => {
-                    setPassword(event.currentTarget.value);
-                    if (errors.password) setErrors(current => ({ ...current, password: undefined }));
-                  }}
-                />
-              </SimpleGrid>
-              <Group gap="xs" wrap="wrap">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="default"
-                  loading={saving}
-                  onClick={() => void saveCredential()}
-                >
-                  {t("mirrorSetup.precheck.saveCredential")}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="subtle"
-                  disabled={saving}
-                  onClick={resetDraft}
-                >
-                  {t("sources.workflow.undoCredential")}
-                </Button>
-              </Group>
-            </Stack>
-          )}
-        </Stack>
-      </Paper>
-
+    <>
       <Paper withBorder p="md" radius="sm" role="region" aria-label={t("mirrorSetup.precheck.title")}>
         <Stack gap="sm">
           <Stack gap={2}>
             <Text fw={600} size="sm">{t("mirrorSetup.precheck.title")}</Text>
             <Text size="xs" c="dimmed">{t("mirrorSetup.precheck.help")}</Text>
           </Stack>
+
+          <Group gap="md" role="group" aria-label={t("sources.capture.credential")}>
+            <DisplayField
+              label={t("sources.capture.credential")}
+              value={credentialUpdatedAt ? `${credentialLabel} · ${credentialUpdatedAt}` : credentialLabel}
+            />
+            {writable && intent === "retain" && (
+              <Group gap="xs">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  disabled={saving}
+                  onClick={() => setIntent("replace")}
+                >
+                  {t(credentialSet ? "sources.capture.replace" : "sources.workflow.setCredential")}
+                </Button>
+                {credentialSet && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="light"
+                    color="red"
+                    disabled={saving}
+                    onClick={() => setClearOpen(true)}
+                  >
+                    {t("sources.capture.clear")}
+                  </Button>
+                )}
+              </Group>
+            )}
+          </Group>
+
+          {writable && <Text size="sm">{t(loginHint)}</Text>}
+          {writable && intent === "replace" && (
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <TextField
+                editable
+                required
+                label={t("sources.capture.username")}
+                autoComplete="off"
+                value={username}
+                error={errors.username}
+                onChange={event => {
+                  setUsername(event.currentTarget.value);
+                  if (errors.username) setErrors(current => ({ ...current, username: undefined }));
+                }}
+              />
+              <TextField
+                editable
+                required
+                type="password"
+                label={t("sources.capture.password")}
+                autoComplete="new-password"
+                value={password}
+                error={errors.password}
+                onChange={event => {
+                  setPassword(event.currentTarget.value);
+                  if (errors.password) setErrors(current => ({ ...current, password: undefined }));
+                }}
+              />
+            </SimpleGrid>
+          )}
           {writable ? (
             <SourceCapturePrecheck
               key={checkResetKey}
@@ -235,6 +202,28 @@ export function SetupSourcePrecheck({
               sourceName={sourceName}
               endpointAccess={access}
               draft={intent === "replace" ? { credential: { username, password }, validate: validateEntered } : undefined}
+              credentialActions={intent === "replace" && (
+                <Group gap="xs" wrap="wrap">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="default"
+                    loading={saving}
+                    onClick={() => void saveCredential()}
+                  >
+                    {t("mirrorSetup.precheck.saveCredential")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="subtle"
+                    disabled={saving}
+                    onClick={resetDraft}
+                  >
+                    {t("sources.workflow.undoCredential")}
+                  </Button>
+                </Group>
+              )}
               disabled={saving}
             />
           ) : (
@@ -255,6 +244,6 @@ export function SetupSourcePrecheck({
         loading={saving}
         onConfirm={() => void clearCredential()}
       />
-    </Stack>
+    </>
   );
 }

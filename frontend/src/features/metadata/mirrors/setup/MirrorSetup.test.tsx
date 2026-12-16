@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { createElement, forwardRef, type ComponentProps, type ReactNode } from "react";
 import { MantineProvider } from "@mantine/core";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import en from "@/locales/en-US/common.json";
 import { MirrorSetup } from "./MirrorSetup";
@@ -54,12 +54,16 @@ const guide: SetupGuide = {
   connector_version: "3.7.1.Final",
   compose_service: "api",
   site_inputs: [
+    { token: "KAFKA_BOOTSTRAP_SERVERS", kind: "bootstrap_servers" },
+    { token: "CONNECT_ORIGIN", kind: "https_origin" },
+    { token: "CONNECTOR_NAME", kind: "connector_name" },
+    { token: "TOPIC_PREFIX", kind: "topic_prefix" },
     { token: "GATEWAY_ORIGIN", kind: "https_origin" },
     { token: "CONFIG_DIRECTORY", kind: "directory" },
   ],
   steps: ["source", "transport", "target", "gateway", "config", "runtime", "verify"],
   bounds: { poll_interval_seconds_max: 3600, sources_max: 100, timeout_seconds_max: 120, max_response_bytes_max: 1048576, readiness_max_age_seconds: 3600 },
-  patterns: { connector_name: "[A-Za-z0-9_-]{1,128}", topic_prefix: "[A-Za-z0-9._-]{1,200}", bootstrap_servers: "[A-Za-z0-9.-]+:[0-9]{1,5}" },
+  patterns: { connector_name: "[A-Za-z0-9_-]{1,128}", topic_prefix: "[A-Za-z0-9._-]{1,200}", bootstrap_servers: "[A-Za-z0-9.-]+:[0-9]{1,5}(?:,[A-Za-z0-9.-]+:[0-9]{1,5})*" },
   protected_forbidden_bits: 63,
   target: {
     schema_version: 4, schemas: ["source_mirror"], roles: ["refraq_mirror_owner"], login_roles: ["refraq_mirror_gateway", "refraq_mirror_applier"],
@@ -78,16 +82,22 @@ const guide: SetupGuide = {
     fatal_message: "capture_runtime_blocked", fault_codes: ["readiness_unknown_or_failed"], readiness_policy_keys: [], credential_file_keys: [],
     delivery_settings_keys: [], native_types: ["numeric"],
   },
-  gateway: { paths: ["/v1/capture/observations"], optional_paths: ["/v1/capture/diagnostics"], connect_paths: [], required_checks: ["profile_qualified"], signing_trust_keys: [], snapshot_observer_keys: [] },
+  gateway: { paths: ["/v1/capture/observations"], optional_paths: ["/v1/capture/diagnostics"], connect_paths: ["/connectors/{name}/status"], required_checks: ["profile_qualified"], signing_trust_keys: [], snapshot_observer_keys: [] },
   transport: { tls_keys: ["origin"], data_partition: 0 },
   deployment_owned: ["delivery_settings_file"],
   engines: [{
     code: "postgresql", profile_key: "postgresql_profile", prerequisites: ["wal_level"], snapshot_prerequisite: "signal_relation",
     source_entry: {
       source_id: "<SOURCE_ID>",
+      connect_tls: { origin: "<CONNECT_ORIGIN>", ca_file: "<CONFIG_DIRECTORY>/ca.pem" },
       signals_tls: { origin: "<GATEWAY_ORIGIN>" },
       postgresql_profile: { scope: { host: "<HOST>", port: "<PORT>", database: "<DATABASE>", tables: ["<QUALIFIED_TABLE>"], username: "<USERNAME>" }, tls: {} },
     },
+  }, {
+    code: "mssql", profile_key: "mssql_profile",
+    prerequisites: ["engine_version", "cdc_enabled", "agent_running", "retention"],
+    snapshot_prerequisite: "signal_relation",
+    source_entry: { source_id: "<SOURCE_ID>" },
   }],
 };
 
@@ -119,6 +129,56 @@ function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
   state.inventory.mockResolvedValue({ items: [{ qualified_table: "public.orders" }], total: 1 });
   return render(createElement(MirrorSetup), { wrapper: ({ children }: { children: ReactNode }) => createElement(MantineProvider, null, children) });
 }
+
+it("guides a first-time operator from requesting missing transport values to checking a populated preview", async () => {
+  location.search = "source_id=source-1&step=transport";
+  renderSetup();
+  const checklist = await screen.findByRole("button", { name: "Copy checklist for operations" });
+  expect(screen.getByText(/does not install Kafka/)).toBeTruthy();
+  expect(screen.getByLabelText("Topic prefix").getAttribute("placeholder")).toContain("Example");
+  fireEvent.click(screen.getByText("Installing the services yourself"));
+  expect(screen.getByText(/plugin\.path/)).toBeTruthy();
+  expect(screen.getByText(/GET \/connector-plugins/)).toBeTruthy();
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Kafka bootstrap servers", "kafka1:9093,kafka2:9093");
+  fill("Kafka Connect HTTPS address", "https://user:secret@connect.internal");
+  expect(screen.getByText(en["mirrorSetup.transport.connectError"])).toBeTruthy();
+  fireEvent.click(checklist);
+  const request = state.copyText.mock.calls[0][0];
+  expect(request).toContain("Sales");
+  expect(request).toContain("kafka1:9093,kafka2:9093");
+  expect(request).toContain("Kafka Connect HTTPS address");
+  expect(request).toContain("Debezium 3.7.1.Final");
+  expect(request).toContain("PostgreSQL");
+  expect(request).not.toMatch(/secret|sales-cdc|refraq\.sales|<CONNECT_ORIGIN>/);
+
+  fill("Kafka Connect HTTPS address", "https://connect.internal:8443/");
+  fill("Connector name", "orders-cdc");
+  fill("Topic prefix", "west");
+  expect(screen.getByText("west.public.orders")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("Target DB");
+  fireEvent.click(screen.getByText(/connect_tls/, { selector: "summary" }));
+  fireEvent.click(screen.getByRole("button", { name: "Copy preview" }));
+  const preview = state.copyText.mock.calls[1][0];
+  expect(preview).toContain("https://connect.internal:8443/connectors/orders-cdc/status");
+  expect(preview).toContain("west.public.orders");
+  expect(preview).toContain("<CONFIG_DIRECTORY>/ca.pem");
+  expect(preview).not.toMatch(/west\.schema|secret/);
+  fill("Topic prefix", "invalid prefix");
+  expect(screen.queryByText("west.public.orders")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("Topic prefix");
+});
+
+it("lets an operator prepare services before choosing a Source without inventing a plugin or topic", async () => {
+  location.search = "step=transport";
+  renderSetup();
+  expect(await screen.findByText(en["mirrorSetup.transport.selectSource"])).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Topic prefix"), { target: { value: "west" } });
+  fireEvent.click(screen.getByRole("button", { name: "Copy checklist for operations" }));
+  const request = state.copyText.mock.calls[0][0];
+  expect(request).toContain("Confirm the database engine");
+  expect(request).not.toMatch(/No Source selected|PostgreSQL|west\.schema|<QUALIFIED_TABLE>/);
+});
 
 it("renders the component map, navigates setup steps, updates previews, and copies the instruction", async () => {
   renderSetup();
@@ -192,6 +252,7 @@ it("renders the component map, navigates setup steps, updates previews, and copi
   expect(state.copyText.mock.calls[0]?.[0]).toContain("https://gateway.internal");
   expect(state.copyText.mock.calls[0]?.[0]).toContain("In Catalog, turn synchronization on for each table you want to mirror.");
   expect(state.copyText.mock.calls[0]?.[0]).toContain(en["mirrorSetup.step.verify.body"]);
+  expect(state.copyText.mock.calls[0]?.[0]).toContain(en["mirrorSetup.prerequisite.postgresql.wal_level"]);
   expect(state.copyText.mock.calls[0]?.[0]).not.toContain("On the Source, set the capture credential.");
 });
 
@@ -208,12 +269,78 @@ const precheckPass = {
   ],
 };
 
+it("does not present SQL Server CDC and Agent as confirmed before running the precheck", async () => {
+  location.search = "source_id=source-1&step=source";
+  state.checkCapture.mockResolvedValue({
+    ...precheckPass, engine: "mssql", credential: "access",
+    stages: [
+      precheckPass.stages[0],
+      { key: "changelog", status: "fail", items: [
+        { key: "engine_version", result: "not_applicable", observed: "16.0" },
+        { key: "cdc_enabled", result: "pass" },
+        { key: "agent_running", result: "fail", action: "start_sql_agent" },
+      ] },
+      ...precheckPass.stages.slice(2),
+    ],
+  });
+  renderSetup({ engine: "mssql" });
+  const run = await screen.findByRole("button", { name: en["sources.precheck.check"] });
+  expect(state.checkCapture).not.toHaveBeenCalled();
+  expect(screen.getByText(en["mirrorSetup.precheck.access"])).toBeTruthy();
+  const manual = screen.getByRole("region", { name: en["mirrorSetup.source.manual"] });
+  expect(within(manual).getAllByRole("listitem").map(item => item.textContent)).toEqual([
+    en["mirrorSetup.prerequisite.mssql.engine_version"],
+    en["mirrorSetup.prerequisite.mssql.retention"],
+    en["mirrorSetup.prerequisite.mssql.signal_relation"],
+  ]);
+  expect(screen.queryByText(en["mirrorSetup.prerequisite.mssql.cdc_enabled"])).toBeNull();
+  expect(screen.queryByText(en["mirrorSetup.prerequisite.mssql.agent_running"])).toBeNull();
+
+  fireEvent.click(run);
+  const report = await screen.findByRole("region", { name: en["sources.precheck.title"] });
+  fireEvent.click(within(report).getByRole("button", { name: /Server and change log/ }));
+  expect(within(report).getByText(en["sources.precheck.action.start_sql_agent"])).toBeTruthy();
+  expect(within(report).getByText(en["sources.precheck.result.not_applicable"])).toBeTruthy();
+  expect(screen.queryByText(en["mirrorSetup.prerequisite.mssql.agent_running"])).toBeNull();
+});
+
+it("displays and copies SQL Server grants for the saved login without a second username input", async () => {
+  location.search = "source_id=source-1&step=source";
+  const sql = "USE [msdb];\nGRANT SELECT ON [dbo].[cdc_jobs] TO [cdc_reader];";
+  state.checkCapture.mockResolvedValue({
+    ...precheckPass, engine: "mssql",
+    stages: [
+      ...precheckPass.stages.slice(0, 2),
+      { key: "privileges", status: "fail", items: [{
+        key: "cdc_jobs_readable", result: "fail", action: "grant_cdc_jobs",
+        snippets: [{ kind: "sql", text: sql }],
+      }] },
+      precheckPass.stages[3],
+    ],
+  });
+  renderSetup({ engine: "mssql", capture_credential_set: true });
+  const panel = await screen.findByRole("region", { name: en["mirrorSetup.precheck.title"] });
+  expect(within(panel).queryByRole("textbox")).toBeNull();
+  fireEvent.click(within(panel).getByRole("button", { name: en["sources.precheck.check"] }));
+  const report = await screen.findByRole("region", { name: en["sources.precheck.title"] });
+  fireEvent.click(within(report).getByRole("button", { name: /Capture account/ }));
+  fireEvent.click(await within(report).findByRole("button", { name: en["sources.precheck.remediation.showSnippet"] }));
+  expect(report.querySelector("pre")?.textContent).toBe(sql);
+  fireEvent.click(within(report).getByRole("button", { name: en["sources.precheck.remediation.copySnippet"] }));
+  expect(state.copyText).toHaveBeenLastCalledWith(sql);
+  fireEvent.click(within(report).getByRole("button", { name: en["sources.precheck.brief.copy"] }));
+  const brief = state.copyText.mock.calls.at(-1)?.[0];
+  expect(brief).toContain("GRANT SELECT ON [dbo].[cdc_jobs] TO [cdc_reader];");
+  expect(brief).not.toContain("secretuser");
+  expect(brief).not.toContain("<CAPTURE_LOGIN>");
+});
+
 it("runs Capture Precheck inline in the Source step without leaving the page", async () => {
   location.search = "source_id=source-1&step=source";
   state.checkCapture.mockResolvedValue(precheckPass);
   renderSetup();
 
-  const checkBtn = await screen.findByRole("button", { name: "Check capture conditions" });
+  const checkBtn = await screen.findByRole("button", { name: en["sources.precheck.check"] });
   expect(screen.queryByRole("link", { name: "Open Source precheck" })).toBeNull();
   expect(state.checkCapture).not.toHaveBeenCalled();
 
@@ -221,7 +348,7 @@ it("runs Capture Precheck inline in the Source step without leaving the page", a
   await waitFor(() => expect(state.checkCapture).toHaveBeenCalledWith("source-1", {}));
   expect(await screen.findByText(/1\. Connection and scope/)).toBeTruthy();
   expect(screen.getByLabelText("Capture credential")).toBeTruthy();
-  expect(screen.getByLabelText("Source capture precheck")).toBeTruthy();
+  expect(screen.getByRole("region", { name: en["mirrorSetup.precheck.title"] })).toBeTruthy();
   expect(screen.getByText("4 passed")).toBeTruthy();
   expect(screen.queryByRole("button", { name: en["sources.precheck.brief.copy"] })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -231,7 +358,8 @@ it("discards the report when Source write permission is lost", async () => {
   location.search = "source_id=source-1&step=source";
   state.checkCapture.mockResolvedValue(precheckPass);
   const { rerender } = renderSetup({ capture_credential_set: true });
-  fireEvent.click(await screen.findByRole("button", { name: "Check capture conditions" }));
+  fireEvent.click(await screen.findByRole("button", { name: en["sources.precheck.check"] }));
+  expect(screen.getByText(en["mirrorSetup.precheck.stored"])).toBeTruthy();
   expect(await screen.findByLabelText(en["sources.precheck.title"])).toBeTruthy();
 
   state.canWrite = false;
@@ -251,9 +379,10 @@ it("allows a new check after editing a pending login and ignores the earlier res
   state.checkCapture.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...precheckPass, credential: "request" });
   renderSetup();
 
-  fireEvent.click(await screen.findByRole("button", { name: "Check capture conditions" }));
+  fireEvent.click(await screen.findByRole("button", { name: en["sources.precheck.check"] }));
   fireEvent.click(screen.getByRole("button", { name: "Set capture credential" }));
-  const check = screen.getByRole("button", { name: "Check with this login" });
+  expect(screen.getByText(en["mirrorSetup.precheck.draft"])).toBeTruthy();
+  const check = screen.getByRole("button", { name: en["mirrorSetup.precheck.checkWithLogin"] });
   fireEvent.click(check);
   expect(state.checkCapture).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByLabelText(/Capture username/, { selector: "input" }), { target: { value: "reader" } });
@@ -277,7 +406,7 @@ it("tests a temporary capture login and saves or clears the Source capture crede
   fireEvent.change(screen.getByLabelText(/Capture username/), { target: { value: "cdc_reader" } });
   fireEvent.change(screen.getByLabelText(/Capture password/), { target: { value: "s3cr3t" } });
 
-  fireEvent.click(screen.getByRole("button", { name: "Check with this login" }));
+  fireEvent.click(screen.getByRole("button", { name: en["mirrorSetup.precheck.checkWithLogin"] }));
   await waitFor(() =>
     expect(state.checkCapture).toHaveBeenCalledWith("source-1", {
       capture_credential: { username: "cdc_reader", password: "s3cr3t" },
@@ -308,8 +437,9 @@ it("shows a permission hint instead of precheck actions when the Source is not w
   state.canWrite = false;
   renderSetup({ can_write: false });
 
-  expect(await screen.findByText("Source write permission is required to update this credential.")).toBeTruthy();
-  expect(screen.getByText("Source write permission is required to run Capture Precheck.")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Check capture conditions" })).toBeNull();
+  expect(await screen.findByText(en["mirrorSetup.precheck.forbidden"])).toBeTruthy();
+  const requirements = screen.getByRole("region", { name: en["mirrorSetup.source.requirements"] });
+  expect(within(requirements).getByText(en["mirrorSetup.prerequisite.postgresql.wal_level"])).toBeTruthy();
+  expect(screen.queryByRole("button", { name: en["sources.precheck.check"] })).toBeNull();
   expect(screen.queryByRole("button", { name: "Set capture credential" })).toBeNull();
 });

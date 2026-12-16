@@ -163,6 +163,52 @@
   align-items: start;
 }
 
+.transportTools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+}
+
+.transportLead {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.transportFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  align-items: start;
+}
+
+.transportLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-md);
+}
+
+.transportFacts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--mantine-spacing-xs) var(--mantine-spacing-lg);
+  align-items: start;
+}
+
+.transportFact {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.transportReview {
+  overflow-wrap: anywhere;
+}
+
+.transportReview pre {
+  white-space: pre-wrap;
+}
+
 .checkRow {
   display: flex;
   align-items: flex-start;
@@ -198,7 +244,12 @@
   position: relative;
 }
 
-.fieldWrap label {
+.fieldError {
+  display: block;
+  max-width: min(18rem, 75vw);
+}
+
+.fieldWrap :global(.field-chrome__label) {
   padding-right: 120px;
 }
 
@@ -246,6 +297,17 @@
 
 @media (max-width: 56em) {
   .workbenchGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40em) {
+  .transportTools {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .transportFields {
     grid-template-columns: minmax(0, 1fr);
   }
 }

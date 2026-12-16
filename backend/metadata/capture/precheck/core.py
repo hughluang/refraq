@@ -100,6 +100,7 @@ def run_capture_precheck(
             progress["connected"] = True
             stages = inspect_capture(
                 engine, connection, access, credential, deadline=deadline, progress=progress,
+                grant_login=username,
             )
             progress["stages"] = stages
             progress["done"] = True
@@ -112,6 +113,7 @@ def run_capture_precheck(
             return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_TIMEOUT", action="connect_timed_out")
         stages = progress["stages"] if progress["done"] else _finalize(
             engine, credential, list(progress["items"]), progress["tables"], timed_out=True, access=access,
+            grant_login=username,
         )
     except Exception:
         if progress["done"] and progress["stages"] is not None:
@@ -119,13 +121,14 @@ def run_capture_precheck(
         elif progress["connected"]:
             stages = _finalize(
                 engine, credential, list(progress["items"]), progress["tables"], timed_out=False, access=access,
+                grant_login=username,
             )
         else:
             return _closed(engine, credential, code="SOURCE_CAPTURE_CHECK_FAILED", action="connect_failed")
     return PrecheckResult(ok=True, credential=credential, engine=engine, stages=stages)
 
 
-def inspect_capture(engine, connection, access, credential, *, deadline=None, progress=None):
+def inspect_capture(engine, connection, access, credential, *, deadline=None, progress=None, grant_login=None):
     """Stage report from an open connection. Does not open or close it."""
     if progress is None:
         progress = {}
@@ -153,6 +156,7 @@ def inspect_capture(engine, connection, access, credential, *, deadline=None, pr
         engine, credential, items, tables,
         timed_out=budget.timed_out,
         access=access,
+        grant_login=grant_login,
     )
 
 
@@ -287,10 +291,9 @@ def _stages(engine, items, tables):
     return stages
 
 
-def _apply_remedies(engine: str, items: list[dict[str, Any]], tables: dict[str, Any], access: dict[str, Any] | None) -> None:
+def _apply_remedies(engine: str, items: list[dict[str, Any]], tables: dict[str, Any], scope: dict[str, str]) -> None:
     spec = ENGINE_PRECHECK_SPECS[engine]
     fact_map = spec.fact_map
-    scope = _safe_scope(access)
 
     for entry in items:
         hint = entry.pop("_hint", None)
@@ -325,7 +328,7 @@ def _apply_remedies(engine: str, items: list[dict[str, Any]], tables: dict[str, 
     tables["cause_snippets"] = cause_snippets
 
 
-def _finalize(engine, credential, items, tables, *, timed_out, access=None):
+def _finalize(engine, credential, items, tables, *, timed_out, access=None, grant_login=None):
     items = [dict(entry) for entry in items]
     if tables is not None:
         tables = {**tables, "items": [dict(row) for row in tables["items"]]}
@@ -343,7 +346,10 @@ def _finalize(engine, credential, items, tables, *, timed_out, access=None):
         ))
     if credential == "access":
         _annotate(engine, items, tables)
-    _apply_remedies(engine, items, tables, access)
+    scope = _safe_scope(access)
+    if engine == "mssql" and credential in {"request", "stored"} and grant_login:
+        scope["grant_login"] = grant_login
+    _apply_remedies(engine, items, tables, scope)
     return _stages(engine, items, tables)
 
 

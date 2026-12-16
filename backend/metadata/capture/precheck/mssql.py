@@ -75,13 +75,25 @@ def _start_sql_agent(_scope, hint):
     ]
 
 
-def _agent_unreadable(_scope, _hint):
-    return [
-        snippet(
-            "sql",
-            f"USE [master];\nGRANT VIEW SERVER STATE TO [<CAPTURE_LOGIN>];\n\n{MSSQL_AGENT_SQL};",
-        )
-    ]
+# The login appears in both a bracketed identifier and a Unicode string literal.
+_GRANT_LOGIN = re.compile(r"[\w.$#@\\-]{1,128}")
+
+
+def _grant_snippet(scope, template):
+    """Only grant to a validated capture login, never the ordinary connection login."""
+    result = snippet("sql", template)
+    login = scope.get("grant_login")
+    if not login:
+        result["grant_login_issue"] = "missing"
+    elif not _GRANT_LOGIN.fullmatch(login):
+        result["grant_login_issue"] = "unsupported"
+    else:
+        result["text"] = template.replace("<CAPTURE_LOGIN>", login)
+    return [result]
+
+
+def _agent_unreadable(scope, _hint):
+    return [*_grant_view_server_state(scope, _hint), snippet("sql", f"{MSSQL_AGENT_SQL};")]
 
 
 def _mssql_retention(scope, _hint):
@@ -94,18 +106,47 @@ def _mssql_retention(scope, _hint):
     ]
 
 
-def _grant_view_server_state(_scope, _hint):
-    return [snippet("sql", "USE [master];\nGRANT VIEW SERVER STATE TO [<CAPTURE_LOGIN>];")]
+def _grant_view_server_state(scope, _hint):
+    return _grant_snippet(scope, "USE [master];\nGRANT VIEW SERVER STATE TO [<CAPTURE_LOGIN>];")
 
 
-def _grant_cdc_jobs(_scope, _hint):
+def _grant_cdc_jobs(scope, _hint):
+    return _grant_snippet(
+        scope,
+        "USE [msdb];\n"
+        "DECLARE @login sysname = N'<CAPTURE_LOGIN>';\n"
+        "DECLARE @sid varbinary(85) = SUSER_SID(@login);\n"
+        "IF @sid IS NULL\n"
+        "    THROW 50000, 'Capture login not found or not visible.', 1;\n"
+        "IF OBJECT_ID(N'dbo.cdc_jobs') IS NULL\n"
+        "    THROW 50001, 'msdb.dbo.cdc_jobs is missing or not visible; enable CDC on at least one table and run as a login with msdb access.', 1;\n\n"
+        "IF NOT EXISTS (\n"
+        "    SELECT 1 FROM sys.database_principals\n"
+        "    WHERE name = @login OR sid = @sid\n"
+        ")\n"
+        "    CREATE USER [<CAPTURE_LOGIN>] FOR LOGIN [<CAPTURE_LOGIN>];\n\n"
+        "IF EXISTS (\n"
+        "    SELECT 1 FROM sys.database_principals\n"
+        "    WHERE name = @login AND sid = @sid AND type IN ('S', 'U', 'G')\n"
+        ")\n"
+        "    GRANT SELECT ON [dbo].[cdc_jobs] TO [<CAPTURE_LOGIN>];\n"
+        "ELSE\n"
+        "    THROW 50002, 'Verify the capture login and its msdb user mapping.', 1;",
+    )
+
+
+def _cdc_jobs_missing(scope, _hint):
+    database = scope["database"]
+    schema = scope["schema"]
     return [
         snippet(
             "sql",
-            "-- Enable database CDC first so msdb.dbo.cdc_jobs exists.\n"
-            "USE [msdb];\n"
-            "CREATE USER [<CAPTURE_LOGIN>] FOR LOGIN [<CAPTURE_LOGIN>];\n"
-            "GRANT SELECT ON [dbo].[cdc_jobs] TO [<CAPTURE_LOGIN>];",
+            "-- SQL Server creates msdb.dbo.cdc_jobs when the first CDC job is added\n"
+            "-- (automatically on the first sp_cdc_enable_table call).\n"
+            f"USE [{database}];\n"
+            f"EXEC sys.sp_cdc_enable_table @source_schema = N'{schema}', @source_name = N'<TABLE>', @role_name = NULL;\n"
+            "-- Verify the job catalog was created:\n"
+            "SELECT OBJECT_ID(N'msdb.dbo.cdc_jobs') AS cdc_jobs_id;",
         )
     ]
 
@@ -120,7 +161,7 @@ def _table_permission(scope, names):
         lines.append(f"GRANT SELECT ON {target} TO [<CAPTURE_LOGIN>];")
     if extra:
         lines.append(f"-- ... and {extra} more tables")
-    return [snippet("sql", "\n".join(lines))]
+    return _grant_snippet(scope, "\n".join(lines))
 
 
 def _table_schema(scope, names):
@@ -192,7 +233,10 @@ SPEC = EnginePrecheckSpec(
             "privileges",
             _conn_dep(FactDep("cdc_enabled")),
             is_permission=True,
-            remedies={"grant_cdc_jobs": _grant_cdc_jobs},
+            remedies={
+                "grant_cdc_jobs": _grant_cdc_jobs,
+                "cdc_jobs_missing": _cdc_jobs_missing,
+            },
         ),
     ),
     table_stage_deps=(
@@ -222,6 +266,28 @@ def mssql_edition_result(edition: str | None) -> str:
     return "fail"
 
 
+def _is_missing_cdc_jobs_error(exc: Exception) -> bool:
+    """True when SQL Server reports msdb.dbo.cdc_jobs does not exist yet (error 208 / SQLSTATE 42S02)."""
+    orig = getattr(exc, "orig", None)
+    for err in (orig, exc):
+        if err is None:
+            continue
+        args = getattr(err, "args", ())
+        if args and (args[0] == 208 or args[0] == "42S02"):
+            return True
+        text_msg = str(err).lower()
+        if "invalid object name" in text_msg and "cdc_jobs" in text_msg:
+            return True
+    return False
+
+
+def _read_cdc_jobs_retention(connection):
+    try:
+        return connection.execute(text(MSSQL_RETENTION_SQL)).scalar(), True, False
+    except Exception as exc:
+        return None, False, _is_missing_cdc_jobs_error(exc)
+
+
 def inspect(connection, access, budget, progress, *, probe_tables):
     if budget.expired():
         return [], None
@@ -230,9 +296,15 @@ def inspect(connection, access, budget, progress, *, probe_tables):
     instance_name, instance_ok = read_outcome(connection, MSSQL_INSTANCE_NAME_SQL)
     enabled, _enabled_ok = read_outcome(connection, MSSQL_CDC_SQL)
     agent, agent_ok = read_outcome(connection, MSSQL_AGENT_SQL)
-    minutes, retention_ok = read_outcome(connection, MSSQL_RETENTION_SQL)
+    minutes, retention_ok, cdc_jobs_missing = _read_cdc_jobs_retention(connection)
     view_state, _view_ok = read_outcome(connection, MSSQL_VIEW_SERVER_SQL)
     edition_state = mssql_edition_result(edition)
+    if retention_ok:
+        cdc_jobs_item = item("cdc_jobs_readable", "pass")
+    elif cdc_jobs_missing:
+        cdc_jobs_item = item("cdc_jobs_readable", "fail", observed="missing", action="cdc_jobs_missing")
+    else:
+        cdc_jobs_item = item("cdc_jobs_readable", "fail", action="grant_cdc_jobs")
     items = [
         _observed("engine_version", version),
         item(
@@ -245,7 +317,7 @@ def inspect(connection, access, budget, progress, *, probe_tables):
         _bit_item("cdc_enabled", enabled, "enabled", "enable_database_cdc"),
         _retention(minutes, retention_ok, "retention_missing"),
         _bit_item("view_server_state", view_state, "1", "grant_view_server_state"),
-        item("cdc_jobs_readable", "pass" if retention_ok else "fail", action="grant_cdc_jobs"),
+        cdc_jobs_item,
     ]
     if budget.expired() or not probe_tables or edition_state == "fail":
         return items, None

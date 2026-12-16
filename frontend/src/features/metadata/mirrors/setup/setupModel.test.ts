@@ -3,7 +3,7 @@ import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
 import {
   acceptedSite, agentInstruction, directoryTreePreview, gatewayPreview, httpsOrigin,
-  instructionVariables, resolveActiveStep, runtimeConfig, shellCommand, stepInputStats,
+  instructionVariables, resolveActiveStep, runtimeConfig, shellCommand, sourceRequirements, stepInputStats,
   stepSiteInputs, transportPreview, type SetupGuide, type SetupSelection, type Translate,
 } from "./setupModel";
 
@@ -13,7 +13,7 @@ const patterns = {
   bootstrap_servers: "[A-Za-z0-9.-]+:[0-9]{1,5}(?:,[A-Za-z0-9.-]+:[0-9]{1,5})*",
 };
 
-function guide(engine: "postgresql" | "oracle"): SetupGuide {
+function guide(engine: "postgresql" | "oracle" | "mssql" | "mysql"): SetupGuide {
   const scope = engine === "oracle"
     ? { host: "<HOST>", port: "<PORT>", service_name: "<SERVICE_NAME>", tables: ["<QUALIFIED_TABLE>"] }
     : { host: "<HOST>", port: "<PORT>", database: "<DATABASE>", tables: ["<QUALIFIED_TABLE>"], username: "<USERNAME>" };
@@ -60,6 +60,7 @@ function guide(engine: "postgresql" | "oracle"): SetupGuide {
       code: engine, profile_key: `${engine}_profile`, prerequisites: ["wal_level"], snapshot_prerequisite: "signal_relation",
       source_entry: {
         source_id: "<SOURCE_ID>", connector_name: "<CONNECTOR_NAME>",
+        connect_tls: { origin: "<CONNECT_ORIGIN>", ca_file: "<CONFIG_DIRECTORY>/ca.pem" },
         signals_tls: { origin: "<GATEWAY_ORIGIN>" },
         [`${engine}_profile`]: { scope, tls: {} },
       },
@@ -73,14 +74,43 @@ const translate: Translate = (key, params = {}) => {
   return text;
 };
 
-function selection(engine: "postgresql" | "oracle", site: Record<string, string>, access: Record<string, unknown> | null, tables: string[] = ["public.orders"]): SetupSelection {
+function selection(engine: Parameters<typeof guide>[0], site: Record<string, string>, access: Record<string, unknown> | null, tables: string[] = ["public.orders"]): SetupSelection {
   return { guide: guide(engine), engine, access, tables, tablesTruncated: false, sourceId: "source-1", sourceName: "Sales", site };
 }
+
+it.each([
+  {
+    code: "postgresql",
+    automatic: ["wal_level", "replication_role", "select_privilege"],
+    manual: ["server_version", "publication", "published_tables", "slot"],
+  },
+  {
+    code: "mysql",
+    automatic: ["binlog_enabled", "row_format", "full_row_image", "privileges"],
+    manual: ["engine_version", "server_identity", "retention", "lineage_mode", "binlog_capacity"],
+  },
+  {
+    code: "oracle",
+    automatic: ["archivelog", "supplemental_logging", "privileges"],
+    manual: ["engine_version", "retention"],
+  },
+])("keeps profile comparisons and snapshot setup in manual review for $code", ({ code, automatic, manual }) => {
+  const engine = {
+    code, profile_key: `${code}_profile`, prerequisites: [...automatic, ...manual],
+    snapshot_prerequisite: "signal_relation", source_entry: {},
+  };
+  expect(sourceRequirements(engine, "manual")).toEqual([...manual, "signal_relation"]);
+  expect(sourceRequirements(engine, "all")).toEqual([...automatic, ...manual, "signal_relation"]);
+});
 
 it("accepts only an https origin with a host and no path, user, query, or fragment", () => {
   expect(httpsOrigin("https://gateway.internal")).toBe(true);
   expect(httpsOrigin("https://gateway.internal/")).toBe(true);
+  expect(httpsOrigin("https://gateway.internal:8443")).toBe(true);
+  expect(httpsOrigin("https://gateway.internal:0")).toBe(false);
   expect(httpsOrigin("https://gateway.internal/v1")).toBe(false);
+  expect(httpsOrigin("https://connect.internal/connectors/..")).toBe(false);
+  expect(httpsOrigin("https:connect.internal")).toBe(false);
   expect(httpsOrigin("https://user:secret@gateway.internal")).toBe(false);
   expect(httpsOrigin("https://gateway.internal?ready=1")).toBe(false);
   expect(httpsOrigin("https://gateway.internal#top")).toBe(false);
@@ -90,6 +120,7 @@ it("accepts only an https origin with a host and no path, user, query, or fragme
 it("keeps invalid site values out and fills only the same-named access fields", () => {
   const projected = guide("postgresql");
   expect(acceptedSite(projected, { GATEWAY_ORIGIN: " http://no ", KAFKA_BOOTSTRAP_SERVERS: "kafka:9092" })).toEqual({ KAFKA_BOOTSTRAP_SERVERS: "kafka:9092" });
+  expect(acceptedSite(projected, { KAFKA_BOOTSTRAP_SERVERS: "kafka:9092,backup:65536" })).toEqual({});
   const config = runtimeConfig(selection("postgresql", { GATEWAY_ORIGIN: "https://gateway.internal" }, {
     host: "db.example", port: 5432, database: "app", username: "secretuser", password: "secret",
   }));
@@ -133,6 +164,7 @@ it("keeps deploy-and-connect copy aligned and only interpolates known facts", ()
   const known = new Set(Object.keys(instructionVariables(translate, selection("postgresql", {}, null)).vars));
   const localTokens: Record<string, string[]> = {
     "mirrorSetup.steps.itemLabel": ["index", "total", "title"],
+    "mirrorSetup.transport.example": ["value"],
     "mirrorSetup.precheck.summary.pass": ["count"],
     "mirrorSetup.precheck.summary.fail": ["count"],
     "mirrorSetup.precheck.summary.blocked": ["count"],
@@ -147,6 +179,16 @@ it("keeps deploy-and-connect copy aligned and only interpolates known facts", ()
       for (const token of tokens(english[key])) expect(known.has(token), `${key}: ${token}`).toBe(true);
     }
   }
+});
+
+it.each([
+  ["mssql", "dbo.orders", "sales.Shop.dbo.orders"],
+  ["mysql", "Shop.orders", "sales.Shop.orders"],
+  ["oracle", "APP.ORDERS", "sales.APP.ORDERS"],
+] as const)("shows the %s table topic and includes schema history in the handoff", (engine, table, topic) => {
+  const sel = selection(engine, { TOPIC_PREFIX: "sales" }, { database: "Shop" }, [table]);
+  expect(transportPreview(sel)).toMatchObject({ dataTopic: topic, historyTopic: "sales.schema" });
+  expect(agentInstruction(translate, sel)).toContain("sales.schema");
 });
 
 it("resolves active step and builds live previews for transport, gateway, and directory tree", () => {
@@ -173,11 +215,11 @@ it("resolves active step and builds live previews for transport, gateway, and di
   }, { host: "db.example", port: 5432, database: "app" });
 
   const tp = transportPreview(sel);
-  expect(tp).toContain("https://connect.internal:8443/connectors/sales-cdc/status");
-  expect(tp).toContain("kafka-1.internal:9093");
-  expect(tp).toContain("refraq.sales.schema");
-  expect(tp).toContain("refraq.sales.public.orders (partition 0)");
-  expect(tp).toContain("connect_tls:");
+  expect(tp.statusUrl).toBe("https://connect.internal:8443/connectors/sales-cdc/status");
+  expect(tp.historyTopic).toBeNull();
+  expect(agentInstruction(translate, sel)).not.toContain("refraq.sales.schema");
+  expect(tp.dataTopic).toBe("refraq.sales.public.orders");
+  expect(tp.connectTls).toMatchObject({ origin: "https://connect.internal:8443" });
 
   const gp = gatewayPreview(sel);
   expect(gp).toContain("signals_tls");

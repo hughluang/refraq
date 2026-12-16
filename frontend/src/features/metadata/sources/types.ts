@@ -18,6 +18,7 @@ export type CaptureCheckSnippet = {
   kind: "sql" | "shell" | "config";
   platform?: "windows" | "linux" | null;
   text: string;
+  grant_login_issue?: "missing" | "unsupported";
 };
 
 export type CaptureCheckItem = {

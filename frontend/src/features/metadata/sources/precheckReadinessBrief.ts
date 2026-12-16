@@ -23,6 +23,10 @@ function formatBriefSnippets(snippets: CaptureCheckSnippet[] | undefined, t: Pre
   if (!snippets?.length) return [];
   const lines: string[] = [];
   for (const item of snippets) {
+    if (item.grant_login_issue) {
+      lines.push(`  - ${t(`sources.precheck.remediation.grantLogin.${item.grant_login_issue}`)}`);
+      continue;
+    }
     const lang = item.kind === "shell" ? "bash" : item.kind === "config" ? "ini" : "sql";
     const kindLabel = t(`sources.precheck.snippet.kind.${item.kind}`);
     const platformLabel = item.platform ? ` (${t(`sources.precheck.snippet.platform.${item.platform}`)})` : "";

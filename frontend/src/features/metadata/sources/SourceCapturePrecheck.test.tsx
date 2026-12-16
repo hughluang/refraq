@@ -121,6 +121,33 @@ it("renders inline report and copies readiness brief", async () => {
   expect(state.copyText.mock.calls[0]?.[0]).toContain("net start SQLAgent$APSALL");
 });
 
+it.each(["missing", "unsupported"] as const)("shows guidance for a %s grant login without a copyable placeholder", async issue => {
+  state.checkCapture.mockResolvedValue({
+    ok: true,
+    advisory: true,
+    credential: issue === "missing" ? "access" : "stored",
+    engine: "mssql",
+    stages: [{
+      key: "privileges", status: "fail",
+      items: [{
+        key: "cdc_jobs_readable", result: "fail", action: "grant_cdc_jobs",
+        snippets: [{
+          kind: "sql", grant_login_issue: issue,
+          text: "GRANT SELECT ON [dbo].[cdc_jobs] TO [<CAPTURE_LOGIN>];",
+        }],
+      }],
+    }],
+  });
+  renderPrecheck();
+  fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.check"] }));
+  fireEvent.click(await screen.findByRole("button", { name: /Capture account/ }));
+  expect(screen.getByText(en[`sources.precheck.remediation.grantLogin.${issue}`])).toBeTruthy();
+  expect(screen.queryByText(en["sources.precheck.remediation.showSnippet"])).toBeNull();
+  expect(screen.queryByText(en["sources.precheck.remediation.copySnippet"])).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: en["sources.precheck.brief.preview_show"] }));
+  expect(document.body.textContent).not.toContain("<CAPTURE_LOGIN>");
+});
+
 it("distinguishes a request failure from a completed timeout report on retry", async () => {
   state.checkCapture.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({
     ok: false,
@@ -176,8 +203,11 @@ it("supports table cause grouping and pagination", async () => {
 
   const region = await screen.findByLabelText(en["sources.precheck.title"]);
   expect(region).toBeTruthy();
+  expect(screen.getByText("1 / 13 ready")).toBeTruthy();
+  expect(screen.getByText("0 failed")).toBeTruthy();
   expect(screen.getByRole("button", { name: en["sources.precheck.brief.copy"] })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /4\. Table capture/ }));
+  expect(screen.getByText(en["sources.precheck.tables.inventoryHint"])).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Show table details (13)" }));
   expect(screen.getByText("public.table_01")).toBeTruthy();
   expect(screen.queryByText("public.quiet")).toBeNull();

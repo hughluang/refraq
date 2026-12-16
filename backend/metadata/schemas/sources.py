@@ -109,6 +109,7 @@ class CaptureCheckSnippet(BaseModel):
     kind: Literal["sql", "shell", "config"]
     platform: Literal["windows", "linux"] | None = None
     text: str
+    grant_login_issue: Literal["missing", "unsupported"] | None = None
 
 
 class CaptureCheckItem(BaseModel):

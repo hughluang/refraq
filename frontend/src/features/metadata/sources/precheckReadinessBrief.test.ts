@@ -71,7 +71,10 @@ describe("precheckReadinessBrief", () => {
               { name: "dbo.orders", result: "blocked", cause: "schema", blocked_by: "cdc_enabled" },
             ],
             cause_snippets: {
-              permission: [{ kind: "sql", platform: null, text: "GRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];" }],
+              permission: [{
+                kind: "sql", platform: null, grant_login_issue: "missing",
+                text: "GRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];",
+              }],
               schema: [],
             },
           },
@@ -102,7 +105,8 @@ describe("precheckReadinessBrief", () => {
     expect(brief).toContain("Database CDC: Enable CDC for the database | Expected: enabled | Observed: 0");
     expect(brief).toContain("EXEC sys.sp_cdc_enable_db;");
     expect(brief).toContain("Read permission (1): dbo.secret");
-    expect(brief).toContain("GRANT SELECT ON [dbo].[secret] TO [<CAPTURE_LOGIN>];");
+    expect(brief).not.toContain("<CAPTURE_LOGIN>");
+    expect(brief).toContain(en["sources.precheck.remediation.grantLogin.missing"]);
     expect(brief).toContain("CDC job catalog (Blocked by Database CDC)");
     expect(brief).toContain("1 tables blocked by upstream prerequisite failures");
   });

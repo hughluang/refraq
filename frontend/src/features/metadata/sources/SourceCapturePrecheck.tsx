@@ -29,6 +29,7 @@ type Props = {
   sourceName: string;
   endpointAccess: SourceAccess | null;
   draft?: { credential: CaptureCredential; validate: () => boolean };
+  credentialActions?: ReactNode;
   disabled: boolean;
 };
 
@@ -44,6 +45,7 @@ export function SourceCapturePrecheck({
   sourceName,
   endpointAccess,
   draft,
+  credentialActions,
   disabled,
 }: Props) {
   const t = useTranslate();
@@ -74,14 +76,10 @@ export function SourceCapturePrecheck({
   return (
     <>
       <Group gap="sm" align="center">
-        <Button type="button" size="sm" variant="light" disabled={disabled} loading={state === "pending"} onClick={() => void check()}>
+        <Button type="button" size="sm" disabled={disabled} loading={state === "pending"} onClick={() => void check()}>
           {t(draft ? "mirrorSetup.precheck.checkWithLogin" : "sources.precheck.check")}
         </Button>
-        {result && (
-          <Button type="button" size="compact-xs" variant="subtle" onClick={() => setState("idle")}>
-            {t("form.dialog.close")}
-          </Button>
-        )}
+        {credentialActions}
         <span role="status" aria-live="polite">
           {state === "unavailable" && <StatusBadge tone="danger" labelKey="sources.precheck.unavailable" />}
         </span>
@@ -92,13 +90,18 @@ export function SourceCapturePrecheck({
           sourceId={sourceId}
           sourceName={sourceName}
           endpointAccess={endpointAccess}
+          onClose={() => setState("idle")}
         />
       )}
     </>
   );
 }
 
-function CaptureCheckReport(props: PrecheckBriefInput) {
+function isTableInventory(stage: CaptureCheckStage): stage is CaptureCheckStage & { tables: CaptureCheckTables } {
+  return stage.key === "tables" && stage.tables != null && stage.items.length === 0;
+}
+
+function CaptureCheckReport(props: PrecheckBriefInput & { onClose: () => void }) {
   const { result } = props;
   const { stages } = result;
   const t = useTranslate();
@@ -107,8 +110,11 @@ function CaptureCheckReport(props: PrecheckBriefInput) {
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const stageCounts = { pass: 0, fail: 0, blocked: 0 };
-  for (const stage of stages) stageCounts[stage.status] += 1;
-  const brief = stageCounts.fail > 0 ? buildPrecheckReadinessBrief(t, props) : null;
+  for (const stage of stages) {
+    if (!isTableInventory(stage)) stageCounts[stage.status] += 1;
+  }
+  const hasFailures = stages.some((stage) => stage.status === "fail");
+  const brief = hasFailures ? buildPrecheckReadinessBrief(t, props) : null;
 
   async function copyBrief(text: string) {
     try {
@@ -121,6 +127,12 @@ function CaptureCheckReport(props: PrecheckBriefInput) {
 
   return (
     <Stack gap="sm" role="region" aria-label={t("sources.precheck.title")}>
+      <Group justify="space-between">
+        <Text fw={600} size="sm">{t("sources.precheck.title")}</Text>
+        <Button type="button" size="compact-xs" variant="subtle" onClick={props.onClose}>
+          {t("form.dialog.close")}
+        </Button>
+      </Group>
       <Stack gap="xs">
         {!result.ok && (
           <Text size="sm" c="red">
@@ -134,6 +146,7 @@ function CaptureCheckReport(props: PrecheckBriefInput) {
       </Stack>
       <Text size="sm" c="dimmed">{t("sources.precheck.advisory")}</Text>
       <Group gap="xs" wrap="wrap" role="group" aria-label={t("mirrorSetup.precheck.summaryLabel")}>
+        <Text size="xs" c="dimmed">{t("mirrorSetup.precheck.summaryLabel")}</Text>
         {(["pass", "fail", "blocked"] as const).map(status => (
           <Badge
             key={status}
@@ -149,7 +162,7 @@ function CaptureCheckReport(props: PrecheckBriefInput) {
         <Paper withBorder p="xs" radius="sm">
           <Stack gap="xs">
             <Group justify="space-between" align="center" gap="sm" wrap="wrap">
-              <Stack gap={2} style={{ flex: 1, minWidth: 0 }}>
+              <Stack gap={2} style={{ flex: "1 1 16rem", minWidth: 0 }}>
                 <Text size="sm" fw={500}>{t("sources.precheck.brief.title")}</Text>
                 <Text size="xs" c="dimmed">{t("sources.precheck.brief.help")}</Text>
               </Stack>
@@ -182,21 +195,36 @@ function CaptureCheckReport(props: PrecheckBriefInput) {
         </Paper>
       )}
       <Accordion multiple value={open} onChange={setOpen}>
-        {stages.map((stage, index) => (
-          <Accordion.Item key={stage.key} value={stage.key}>
-            <Accordion.Control>
-              <Group justify="space-between" wrap="nowrap" gap="sm">
-                <Text size="sm">{index + 1}. {t(`sources.precheck.stage.${stage.key}`)}</Text>
-                <StatusBadge size="sm" tone={TONE[stage.status]} labelKey={`sources.precheck.result.${stage.status}`} />
-              </Group>
-            </Accordion.Control>
-            <Accordion.Panel>
-              {open.includes(stage.key) && (
-                <StageBody stage={stage} />
-              )}
-            </Accordion.Panel>
-          </Accordion.Item>
-        ))}
+        {stages.map((stage, index) => {
+          const inventory = isTableInventory(stage);
+          const readyCount = inventory
+            ? stage.tables.items.filter((row) => row.result === "pass").length
+            : 0;
+          const inspectedCount = inventory ? stage.tables.items.length : 0;
+          const inventoryTone: Tone =
+            inspectedCount > 0 && readyCount === inspectedCount ? "success" : "neutral";
+          return (
+            <Accordion.Item key={stage.key} value={stage.key}>
+              <Accordion.Control>
+                <Group justify="space-between" wrap="nowrap" gap="sm">
+                  <Text size="sm">{index + 1}. {t(`sources.precheck.stage.${stage.key}`)}</Text>
+                  {inventory ? (
+                    <Badge size="sm" variant="light" color={toneMantineColor(inventoryTone)}>
+                      {t("sources.precheck.tables.inventory", { ready: readyCount, total: inspectedCount })}
+                    </Badge>
+                  ) : (
+                    <StatusBadge size="sm" tone={TONE[stage.status]} labelKey={`sources.precheck.result.${stage.status}`} />
+                  )}
+                </Group>
+              </Accordion.Control>
+              <Accordion.Panel>
+                {open.includes(stage.key) && (
+                  <StageBody stage={stage} />
+                )}
+              </Accordion.Panel>
+            </Accordion.Item>
+          );
+        })}
       </Accordion>
     </Stack>
   );
@@ -238,6 +266,8 @@ function SnippetList({ snippets }: { snippets: CaptureCheckSnippet[] }) {
   const t = useTranslate();
   const { open: notify } = useNotification();
   const [open, setOpen] = useState(false);
+  const loginIssue = snippets.find(segment => segment.grant_login_issue)?.grant_login_issue;
+  const commands = snippets.filter(segment => !segment.grant_login_issue);
 
   async function copySnippet(text: string) {
     try {
@@ -250,17 +280,20 @@ function SnippetList({ snippets }: { snippets: CaptureCheckSnippet[] }) {
 
   return (
     <Stack gap={4}>
-      <Button
-        type="button"
-        size="compact-xs"
-        variant="subtle"
-        style={{ alignSelf: "flex-start" }}
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {t(open ? "sources.precheck.remediation.hideSnippet" : "sources.precheck.remediation.showSnippet")}
-      </Button>
-      {open && snippets.map((segment, index) => {
+      {loginIssue && <Text size="sm">{t(`sources.precheck.remediation.grantLogin.${loginIssue}`)}</Text>}
+      {commands.length > 0 && (
+        <Button
+          type="button"
+          size="compact-xs"
+          variant="subtle"
+          style={{ alignSelf: "flex-start" }}
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {t(open ? "sources.precheck.remediation.hideSnippet" : "sources.precheck.remediation.showSnippet")}
+        </Button>
+      )}
+      {open && commands.map((segment, index) => {
         const kindLabel = t(`sources.precheck.snippet.kind.${segment.kind}`);
         const platformLabel = segment.platform
           ? ` · ${t(`sources.precheck.snippet.platform.${segment.platform}`)}`
@@ -411,6 +444,9 @@ function TableSection({
         blocked: counts.blocked,
         passing: counts.pass,
       })}</Text>
+      {!allPassed && rows.length > 0 && (
+        <Text size="xs" c="dimmed">{t("sources.precheck.tables.inventoryHint")}</Text>
+      )}
       {tables.truncated && (
         <Text size="xs" c="dimmed">
           {t("sources.precheck.tables.truncated", { shown: rows.length, total: tables.total })}

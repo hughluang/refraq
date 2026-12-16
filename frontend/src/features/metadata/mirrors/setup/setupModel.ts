@@ -68,6 +68,22 @@ export type SetupGuide = {
   }[];
 };
 
+// The precheck can judge these rules without a deployment profile. An observed
+// version, retention interval or candidate publication still needs comparison.
+const AUTOMATIC_REQUIREMENTS: Record<string, readonly string[]> = {
+  mssql: ["cdc_enabled", "agent_running"],
+  mysql: ["binlog_enabled", "row_format", "full_row_image", "privileges"],
+  oracle: ["archivelog", "supplemental_logging", "privileges"],
+  postgresql: ["wal_level", "replication_role", "select_privilege"],
+};
+
+export function sourceRequirements(engine: SetupGuide["engines"][number], scope: "manual" | "all") {
+  const requirements = [...engine.prerequisites, engine.snapshot_prerequisite];
+  if (scope === "all") return requirements;
+  const automatic = AUTOMATIC_REQUIREMENTS[engine.code];
+  return requirements.filter(name => !automatic.includes(name));
+}
+
 export const PROMPT_FACT_KEYS = [
   "mirrorSetup.prompt.goal",
   "mirrorSetup.prompt.boundary",
@@ -107,10 +123,11 @@ export type SetupSelection = {
 };
 
 export function httpsOrigin(value: string) {
+  // URL normalizes missing slashes and paths such as /connectors/.. before validation.
+  if (!/^https:\/\/[^\s/\\?#@]+\/?$/i.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === ""
-      && (url.pathname === "" || url.pathname === "/") && url.search === "" && url.hash === "";
+    return url.port !== "0";
   } catch {
     return false;
   }
@@ -120,7 +137,13 @@ export function acceptSiteValue(kind: SetupInputKind, value: string, patterns: S
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (kind === "https_origin") return httpsOrigin(trimmed);
-  if (kind === "bootstrap_servers") return new RegExp(`^(?:${patterns.bootstrap_servers})$`).test(trimmed);
+  if (kind === "bootstrap_servers") {
+    return new RegExp(`^(?:${patterns.bootstrap_servers})$`).test(trimmed)
+      && trimmed.split(",").every(server => {
+        const port = Number(server.slice(server.lastIndexOf(":") + 1));
+        return port > 0 && port <= 65535;
+      });
+  }
   if (kind === "connector_name") return new RegExp(`^(?:${patterns.connector_name})$`).test(trimmed);
   if (kind === "topic_prefix") return new RegExp(`^(?:${patterns.topic_prefix})$`).test(trimmed);
   return true;
@@ -240,7 +263,7 @@ export function instructionVariables(t: Translate, selection: SetupSelection) {
       setting: guide.target.setting,
       bootstrapEnv: guide.target.bootstrap_env,
       sslmode: guide.target.sslmode,
-      topicPrefix: selection.site.TOPIC_PREFIX || "<TOPIC_PREFIX>",
+      historyTopic: `${selection.site.TOPIC_PREFIX || "<TOPIC_PREFIX>"}.schema`,
       partition: guide.transport.data_partition,
       paths: guide.gateway.paths.join(", "),
       optionalPath: guide.gateway.optional_paths[0] ?? "",
@@ -275,9 +298,12 @@ export function agentInstruction(t: Translate, selection: SetupSelection) {
   for (const step of selection.guide.steps) {
     lines.push(t(`mirrorSetup.step.${step}.title`, vars), t(`mirrorSetup.step.${step}.body`, vars));
     if (step === "source" && engine) {
-      for (const name of [...engine.prerequisites, engine.snapshot_prerequisite]) {
+      for (const name of sourceRequirements(engine, "all")) {
         lines.push(t(`mirrorSetup.prerequisite.${engine.code}.${name}`));
       }
+    }
+    if (step === "transport" && usesSchemaHistory(selection.engine)) {
+      lines.push(t("mirrorSetup.transport.history", vars));
     }
     if (step === "target") lines.push(commands.bootstrap, setting);
     if (step === "config") {
@@ -297,6 +323,8 @@ export function agentInstruction(t: Translate, selection: SetupSelection) {
 export type SiteInputMeta = {
   originTagKey: string;
   placeholder: string;
+  helperKey?: string;
+  errorKey?: string;
 };
 
 const DEFAULT_INPUT_META: SiteInputMeta = {
@@ -307,19 +335,27 @@ const DEFAULT_INPUT_META: SiteInputMeta = {
 const SITE_INPUT_META: Record<string, SiteInputMeta> = {
   KAFKA_BOOTSTRAP_SERVERS: {
     originTagKey: "mirrorSetup.originTag.opsHostPort",
-    placeholder: "kafka-1.internal:9093,kafka-2.internal:9093",
+    placeholder: "kafka-1:9093,kafka-2:9093",
+    helperKey: "mirrorSetup.transport.kafkaHelp",
+    errorKey: "mirrorSetup.transport.kafkaError",
   },
   CONNECT_ORIGIN: {
     originTagKey: "mirrorSetup.originTag.opsHttps",
     placeholder: "https://connect.internal:8443",
+    helperKey: "mirrorSetup.transport.connectHelp",
+    errorKey: "mirrorSetup.transport.connectError",
   },
   CONNECTOR_NAME: {
-    originTagKey: "mirrorSetup.originTag.customName",
+    originTagKey: "mirrorSetup.originTag.assigned",
     placeholder: "sales-cdc",
+    helperKey: "mirrorSetup.transport.nameHelp",
+    errorKey: "mirrorSetup.transport.nameError",
   },
   TOPIC_PREFIX: {
-    originTagKey: "mirrorSetup.originTag.customName",
+    originTagKey: "mirrorSetup.originTag.assigned",
     placeholder: "refraq.sales",
+    helperKey: "mirrorSetup.transport.prefixHelp",
+    errorKey: "mirrorSetup.transport.prefixError",
   },
   GATEWAY_ORIGIN: {
     originTagKey: "mirrorSetup.originTag.opsHttps",
@@ -386,32 +422,27 @@ export function resolveActiveStep(rawStep: string, steps: readonly SetupStep[]):
   return steps.find(step => step === rawStep) ?? "source";
 }
 
-export function transportPreview(selection: SetupSelection): string {
-  const site = selection.site;
-  const connectOrigin = site.CONNECT_ORIGIN || "<CONNECT_ORIGIN>";
-  const connectorName = site.CONNECTOR_NAME || "<CONNECTOR_NAME>";
-  const bootstrap = site.KAFKA_BOOTSTRAP_SERVERS || "<KAFKA_BOOTSTRAP_SERVERS>";
-  const topicPrefix = site.TOPIC_PREFIX || "<TOPIC_PREFIX>";
-  const firstTable = selection.tables[0] || "<QUALIFIED_TABLE>";
-  const partition = selection.guide.transport.data_partition;
-  const config = runtimeConfig(selection);
-  const firstSource = config.sources[0] as Record<string, unknown> | undefined;
-  const dir = site.CONFIG_DIRECTORY || "<CONFIG_DIRECTORY>";
-  const connectTls = firstSource?.connect_tls ?? {
-    origin: connectOrigin,
-    ca_file: `${dir}/ca.pem`,
-    cert_file: `${dir}/client.pem`,
-    key_file: `${dir}/client.key`,
+function usesSchemaHistory(engine: string | null) {
+  return engine === "mysql" || engine === "mssql" || engine === "oracle";
+}
+
+export function transportPreview(selection: SetupSelection) {
+  const { site, engine, guide } = selection;
+  const origin = site.CONNECT_ORIGIN?.replace(/\/$/, "");
+  const statusPath = guide.gateway.connect_paths.find(path => path.endsWith("/status"));
+  const table = selection.tables[0];
+  const database = selection.access?.database;
+  const entry = guide.engines.find(item => item.code === engine)?.source_entry;
+  // Only SQL Server inserts the database before the registered schema.table.
+  const parts = engine === "mssql" ? [site.TOPIC_PREFIX, database, table] : [site.TOPIC_PREFIX, table];
+  return {
+    statusUrl: origin && site.CONNECTOR_NAME && statusPath
+      ? origin + statusPath.replace("{name}", site.CONNECTOR_NAME)
+      : null,
+    dataTopic: entry && parts.every(part => typeof part === "string" && part.length > 0) ? parts.join(".") : null,
+    historyTopic: site.TOPIC_PREFIX && usesSchemaHistory(engine) ? `${site.TOPIC_PREFIX}.schema` : null,
+    connectTls: entry?.connect_tls ? substitute(entry.connect_tls, site) : null,
   };
-  return [
-    `Connect status: ${connectOrigin}/connectors/${connectorName}/status`,
-    `Kafka bootstrap: ${bootstrap}`,
-    `Schema history topic: ${topicPrefix}.schema`,
-    `Data topic example: ${topicPrefix}.${firstTable} (partition ${partition})`,
-    "",
-    "connect_tls:",
-    JSON.stringify(connectTls, null, 2),
-  ].join("\n");
 }
 
 export function gatewayPreview(selection: SetupSelection): string {

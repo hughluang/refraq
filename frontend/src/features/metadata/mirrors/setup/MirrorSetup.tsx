@@ -1,8 +1,9 @@
 "use client";
 
-import { Badge, Button, Code, Drawer, Group, Stack, Text } from "@mantine/core";
+import { Badge, Button, Code, Drawer, Group, Paper, Stack, Text } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState } from "react";
+import { FieldDisclosureContext } from "@/components/form/FieldChrome";
 import { sourceRecordAdapter } from "@/components/form/recordPickerAdapters";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import { TextField } from "@/components/form/TextField";
@@ -27,6 +28,7 @@ import { getMirrorSetup, listMirrorInventory } from "../api";
 import { OperationsNavigation, operationsHref } from "../OperationsNavigation";
 import classes from "./MirrorSetup.module.css";
 import { SetupSourcePrecheck } from "./SetupSourcePrecheck";
+import { TransportPreparation, TransportReview } from "./SetupTransport";
 import { setupHref, type SetupStep } from "./setupLinks";
 import {
   acceptSiteValue,
@@ -40,9 +42,9 @@ import {
   resolveActiveStep,
   runtimeConfig,
   siteInputMeta,
+  sourceRequirements,
   stepInputStats,
   stepSiteInputs,
-  transportPreview,
   type SetupGuide,
   type SetupInputKind,
   type SetupSelection,
@@ -186,6 +188,10 @@ export function MirrorSetup() {
     const raw = values[input.token] ?? "";
     const invalid = raw.trim() !== "" && !acceptSiteValue(input.kind, raw, guide.patterns);
     const meta = siteInputMeta(input.token);
+    const errorKey = meta.errorKey ?? (input.kind === "https_origin" ? "mirrorSetup.inputs.invalidOrigin" : "mirrorSetup.inputs.invalid");
+    const error = invalid ? t(errorKey) : undefined;
+    const transport = activeStep === "transport";
+    const guidance = meta.helperKey ? t(meta.helperKey) : undefined;
     return (
       <div key={input.token} className={classes.fieldWrap}>
         <Badge size="xs" variant="light" className={classes.fieldOriginBadge}>
@@ -194,10 +200,17 @@ export function MirrorSetup() {
         <TextField
           editable
           label={t(`mirrorSetup.input.${input.token}`)}
-          placeholder={meta.placeholder || undefined}
+          description={transport ? guidance : undefined}
+          placeholder={transport ? t("mirrorSetup.transport.example", { value: meta.placeholder }) : meta.placeholder || undefined}
           value={raw}
-          error={invalid ? t(input.kind === "https_origin" ? "mirrorSetup.inputs.invalidOrigin" : "mirrorSetup.inputs.invalid") : undefined}
-          onChange={event => setValues(current => ({ ...current, [input.token]: event.currentTarget.value }))}
+          helper={transport
+            ? (error ? <Text component="span" size="xs" c="red">{error}</Text> : undefined)
+            : guidance}
+          error={transport && error ? <span className={classes.fieldError}>{error}</span> : error}
+          onChange={event => {
+            const value = event.currentTarget.value;
+            setValues(current => ({ ...current, [input.token]: value }));
+          }}
         />
       </div>
     );
@@ -208,6 +221,7 @@ export function MirrorSetup() {
   const nextStep = guide?.steps[activeIndex + 1];
   const activeEngine = guide ? guide.engines.find(item => item.code === selection?.engine) : undefined;
   const sourceWritable = Boolean(canWriteSources?.can && source?.canWrite);
+  const requirementsTitle = t(sourceWritable ? "mirrorSetup.source.manual" : "mirrorSetup.source.requirements");
   const observerInputs = guide ? gatewayObserverInputs(guide) : [];
   const observerOpen = observerInputs.some(item => (values[item.token] ?? "").trim() !== "");
 
@@ -432,47 +446,39 @@ export function MirrorSetup() {
                   <Badge variant="light">{t(`mirrorSetup.step.${activeStep}.owner`)}</Badge>
                 </Group>
                 <Text size="sm" c="dimmed">
-                  {t(`mirrorSetup.step.${activeStep}.goal`, built.vars)}
+                  {activeStep === "source" && !sourceWritable
+                    ? t("mirrorSetup.source.reviewGoal")
+                    : t(`mirrorSetup.step.${activeStep}.goal`, built.vars)}
                 </Text>
               </Stack>
 
+              {activeStep === "transport" ? (
+                <Stack gap="sm">
+                  <TransportPreparation selection={selection} onCopy={copy} />
+                  <FieldDisclosureContext.Provider value="quiet">
+                    <div className={classes.transportFields}>
+                      {stepSiteInputs(guide, "transport").map(renderInput)}
+                    </div>
+                  </FieldDisclosureContext.Provider>
+                  <TransportReview selection={selection} onCopy={copy} />
+                </Stack>
+              ) : (
               <div className={classes.workbenchGrid}>
                 <Stack gap="md" miw={0}>
-                  {activeStep === "source" && (
-                    <>
-                      {activeEngine ? (
-                        <Stack gap="xs">
-                          {[...activeEngine.prerequisites, activeEngine.snapshot_prerequisite].map(name => (
-                            <div key={name} className={classes.checkRow}>
-                              <CheckIcon size={16} />
-                              <Text size="sm">{t(`mirrorSetup.prerequisite.${activeEngine.code}.${name}`)}</Text>
-                            </div>
-                          ))}
-                        </Stack>
-                      ) : (
-                        <Text size="sm" c="dimmed">
-                          {t("mirrorSetup.source.selectHint")}
-                        </Text>
-                      )}
-                      {sourceId && source?.engine && (
-                        <SetupSourcePrecheck
-                          key={`${sourceId}:${sourceWritable}`}
-                          sourceId={sourceId}
-                          sourceName={source.name}
-                          access={source.access}
-                          credentialSet={source.captureCredentialSet}
-                          credentialUpdatedAt={source.captureCredentialUpdatedAt}
-                          writable={sourceWritable}
-                          onSaved={() => setSourceAttempt(value => value + 1)}
-                        />
-                      )}
-                    </>
+                  {activeStep === "source" && !sourceId && (
+                    <Text size="sm" c="dimmed">{t("mirrorSetup.source.selectHint")}</Text>
                   )}
-
-                  {activeStep === "transport" && (
-                    <Stack gap="md">
-                      {stepSiteInputs(guide, "transport").map(renderInput)}
-                    </Stack>
+                  {activeStep === "source" && sourceId && source?.engine && (
+                    <SetupSourcePrecheck
+                      key={`${sourceId}:${sourceWritable}`}
+                      sourceId={sourceId}
+                      sourceName={source.name}
+                      access={source.access}
+                      credentialSet={source.captureCredentialSet}
+                      credentialUpdatedAt={source.captureCredentialUpdatedAt}
+                      writable={sourceWritable}
+                      onSaved={() => setSourceAttempt(value => value + 1)}
+                    />
                   )}
 
                   {activeStep === "target" && (
@@ -597,21 +603,24 @@ export function MirrorSetup() {
                 </Stack>
 
                 <Stack gap="md" miw={0}>
+                  {activeStep === "source" && activeEngine && (
+                    <Paper withBorder p="md" radius="sm" role="region" aria-label={requirementsTitle}>
+                      <Text fw={600} size="sm">{requirementsTitle}</Text>
+                      <Stack component="ul" gap="xs" mt="xs" mb={0} pl="lg">
+                        {sourceRequirements(activeEngine, sourceWritable ? "manual" : "all").map(name => (
+                          <Text component="li" key={name} size="sm">
+                            {t(`mirrorSetup.prerequisite.${activeEngine.code}.${name}`)}
+                          </Text>
+                        ))}
+                      </Stack>
+                    </Paper>
+                  )}
                   {activeStep === "source" && (
                     <Copyable
                       label={t("mirrorSetup.source.scopeTitle")}
                       text={sourceScopeText}
                       copyLabel={t("mirrorSetup.config.copy")}
                       onCopy={() => void copy(sourceScopeText)}
-                    />
-                  )}
-
-                  {activeStep === "transport" && (
-                    <Copyable
-                      label={t("mirrorSetup.transport.previewTitle")}
-                      text={transportPreview(selection)}
-                      copyLabel={t("mirrorSetup.transport.previewCopy")}
-                      onCopy={() => void copy(transportPreview(selection))}
                     />
                   )}
 
@@ -720,6 +729,7 @@ export function MirrorSetup() {
                   )}
                 </Stack>
               </div>
+              )}
 
               <div className={classes.workbenchFooter}>
                 <Button

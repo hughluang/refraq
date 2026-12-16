@@ -19,6 +19,7 @@ services:
       - refraq_pg:/var/lib/postgresql
     ports:
       - "${REFRAQ_POSTGRES_PORT:-5432}:5432"
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U refraq -d refraq"]
       interval: 5s
@@ -54,6 +55,7 @@ services:
       - refraq_redis:/data
     ports:
       - "${REFRAQ_REDIS_PORT:-6379}:6379"
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
