@@ -162,27 +162,19 @@ def write_rows(
             if chunk:
                 first = chunk
                 break
-        if first is None:
-            if mode != "replace":
-                session.record_mutation(MutationDelta())
-                return RowWriteResult(0, 0, 0, 0, 0)
-            budget = pulse or _deadline_pulse(
-                300_000 if statement_timeout_ms is None else statement_timeout_ms
-            )
-            with data_sql.entity_connection() as conn:
-                if channel_run_id is not None:
-                    data_sql.set_change_log_actor(
-                        conn, SOURCE_CHANNEL_RUN, channel_run_id
-                    )
-                deleted = _clear_in_transaction(conn, budget, access, target, key_name)
-            session.record_mutation(MutationDelta(deleted=deleted))
-            return RowWriteResult(0, 0, 0, deleted, 0)
+        if first is None and mode != "replace":
+            session.record_mutation(MutationDelta())
+            return RowWriteResult(0, 0, 0, 0, 0)
         budget = pulse or _deadline_pulse(
             300_000 if statement_timeout_ms is None else statement_timeout_ms
         )
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(target, pulse=budget) as conn:
             if channel_run_id is not None:
                 data_sql.set_change_log_actor(conn, SOURCE_CHANNEL_RUN, channel_run_id)
+            if first is None:
+                deleted = _clear_in_transaction(conn, budget, access, target, key_name)
+                session.record_mutation(MutationDelta(deleted=deleted))
+                return RowWriteResult(0, 0, 0, deleted, 0)
             result = _write_in_transaction(
                 conn,
                 access,
@@ -197,6 +189,7 @@ def write_rows(
                 inserted=result.inserted,
                 updated=result.updated,
                 deleted=result.deleted,
+                unchanged=result.unchanged,
             )
         )
         return result

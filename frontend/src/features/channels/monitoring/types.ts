@@ -29,6 +29,14 @@ export type MonitoringTrendPoint = {
   failed: number;
 };
 
+type WriteCounts = {
+  updated: number;
+  unchanged: number;
+  matched: number;
+};
+
+type MatchedWrites = WriteCounts & { update_ratio: number };
+
 export type MonitoringRow = {
   channel_id: string;
   name: string;
@@ -52,6 +60,12 @@ export type MonitoringRow = {
   failed: number;
   succeeded: number;
   runs_unhealthy: boolean;
+  write_quality: WriteCounts & {
+    update_ratio: number | null;
+    version: number | null;
+    runs: number;
+    full_update_streak: number;
+  };
 };
 
 export type PillarReading = {
@@ -80,6 +94,12 @@ export type ChannelMonitoring = MonitoringRow & {
   pillars: PillarReading[];
   draft_runs: number;
   rows_written: number;
+  write_trend: (MatchedWrites & { bucket_start: string })[];
+  write_runs: (MatchedWrites & {
+    job_id: string;
+    finished_at: string;
+    evidence_href: string | null;
+  })[];
   trend: MonitoringTrendPoint[];
   errors: { key: string; count: number }[];
   failed_nodes: { key: string; count: number }[];

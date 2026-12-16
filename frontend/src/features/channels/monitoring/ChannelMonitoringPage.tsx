@@ -280,7 +280,7 @@ function Overview({
       />
       <ListTable
         embedded
-        columnCount={5}
+        columnCount={6}
         list={{
           presentation,
           reload,
@@ -295,6 +295,7 @@ function Overview({
             <Table.Th>{t("channelMonitoring.columns.diagnosis")}</Table.Th>
             <Table.Th>{t("channelMonitoring.columns.rhythm")}</Table.Th>
             <Table.Th>{t("channelMonitoring.columns.window")}</Table.Th>
+            <Table.Th>{t("channelMonitoring.writes.ratio")}</Table.Th>
             <Table.Th />
           </Table.Tr>
         }
@@ -319,6 +320,14 @@ function Overview({
                   ? ` · ${t("channelMonitoring.retried", { count: row.retried })}`
                   : ""}
               </Text>
+            </Table.Td>
+            <Table.Td>
+              {formatRate(row.write_quality.update_ratio)}
+              {row.write_quality.matched > 0 ? (
+                <Text size="xs" c="dimmed">
+                  {t("channelMonitoring.writes.streakCount", { count: row.write_quality.full_update_streak })}
+                </Text>
+              ) : null}
             </Table.Td>
             <Table.Td>
               <RowActions

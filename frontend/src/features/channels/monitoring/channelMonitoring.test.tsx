@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import en from "@/locales/en-US/common.json";
+import { ApiError } from "@/lib/api";
 import { resetSessionStoreForTests, useSessionStore } from "@/providers/session-store";
 
 import { ChannelMonitoringDetailPage } from "./ChannelMonitoringDetailPage";
@@ -16,6 +17,7 @@ import type { ChannelMonitoring, FleetMonitoring, MonitoringRow } from "./types"
 
 const fetchChannelFleetMonitoring = vi.hoisted(() => vi.fn());
 const fetchChannelMonitoring = vi.hoisted(() => vi.fn());
+const fetchChangedFieldCounts = vi.hoisted(() => vi.fn());
 const getDatasetCapacity = vi.hoisted(() => vi.fn());
 
 const translate = (key: string, options?: Record<string, unknown>) => {
@@ -48,6 +50,11 @@ vi.mock("@/features/platform/branding/BrandingProvider", () => ({
 vi.mock("@/features/channels/monitoring/api", () => ({
   fetchChannelFleetMonitoring,
   fetchChannelMonitoring,
+  fetchChangedFieldCounts,
+}));
+vi.mock("@/hooks/useFormatInstant", () => ({
+  useShowInstant: () => (value: string) => value,
+  useFormatInstant: () => (value: string) => value,
 }));
 vi.mock("@/features/channels/definitions/api", () => ({
   getDatasetCapacity,
@@ -86,6 +93,7 @@ function row(partial: Partial<MonitoringRow> & Pick<MonitoringRow, "channel_id" 
     failed: 0,
     succeeded: 1,
     runs_unhealthy: false,
+    write_quality: { version: 1, runs: 0, matched: 0, updated: 0, unchanged: 0, update_ratio: null, full_update_streak: 0 },
     ...partial,
   };
 }
@@ -146,6 +154,8 @@ const manual: ChannelMonitoring = {
   ],
   draft_runs: 0,
   rows_written: 0,
+  write_trend: [],
+  write_runs: [],
   trend: [],
   errors: [],
   failed_nodes: [],
@@ -181,13 +191,19 @@ describe("channel monitoring", () => {
         id: "u1",
         account: "tester",
         display_name: "Tester",
-        role: "operator",
+        role_id: "role_ops",
+        role_key: "operator",
+        role_name: "Operator",
+        locale: "en-US",
+        email: null,
+        identity_source: "local",
         permissions: ["channel:read"],
         display_timezone: null,
       },
     });
     fetchChannelFleetMonitoring.mockReset();
     fetchChannelMonitoring.mockReset();
+    fetchChangedFieldCounts.mockReset();
     getDatasetCapacity.mockReset();
     unhealthy.issue_since = new Date(Date.now() - 14 * 60 * 60 * 1000).toISOString();
     fetchChannelFleetMonitoring.mockResolvedValue(fleet);
@@ -241,6 +257,32 @@ describe("channel monitoring", () => {
       .toBe("/console/channels/chn_manual");
     expect(screen.getByRole("link", { name: "Open rejections" }).getAttribute("href"))
       .toBe("/console/channels/chn_manual?panel=rejections");
+  });
+
+  it("shows the write ratio and loads changed fields only on request", async () => {
+    const counts = { matched: 10, updated: 3, unchanged: 7, update_ratio: 0.3 };
+    const href = "/console/channels/chn_ok/runs/job_ok";
+    fetchChannelMonitoring.mockResolvedValue({
+      ...manual, ...quiet,
+      write_quality: { ...counts, version: 2, runs: 1, full_update_streak: 0 },
+      write_runs: [{ ...counts, job_id: "job_ok", finished_at: fleet.generated_at, evidence_href: href }],
+      entities: [{ entity_id: "ent_1", role: "write", name: "Orders", status: "healthy" }],
+    });
+    fetchChangedFieldCounts.mockResolvedValueOnce({
+      sampled_updates: 8, fields: [{ name: "modified_at", count: 7 }],
+    }).mockRejectedValueOnce(new ApiError(403, "AUTH_FORBIDDEN", ""));
+    render(<ChannelMonitoringDetailPage channelId="chn_ok" />, { wrapper });
+    const sample = await screen.findByRole("button", { name: "Sample changed fields" });
+    expect(fetchChangedFieldCounts).not.toHaveBeenCalled();
+    expect(screen.getByText(/3 updated · 7 unchanged · 30.0%/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: fleet.generated_at }).getAttribute("href")).toBe(href);
+    fireEvent.click(sample);
+    expect(await screen.findByText("modified_at")).toBeTruthy();
+    expect(fetchChangedFieldCounts).toHaveBeenCalledWith("ent_1", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "Hide changed fields" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sample changed fields" }));
+    expect(await screen.findByText(/do not have access/)).toBeTruthy();
+    expect(screen.queryByText("modified_at")).toBeNull();
   });
 
   it("hides cadence, checkpoint, and admission sections that do not apply", async () => {

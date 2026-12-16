@@ -49,3 +49,10 @@ export function fetchChannelMonitoring(
     { signal: params?.signal },
   );
 }
+
+export function fetchChangedFieldCounts(entityId: string, signal: AbortSignal) {
+  return apiClient<{
+    sampled_updates: number;
+    fields: { name: string; count: number }[];
+  }>(`/entities/${encodeURIComponent(entityId)}/change-log/field-counts`, { signal });
+}

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,6 +33,9 @@ from backend.entity.data.capabilities import (  # noqa: E402
     upsert_key_for,
 )
 from backend.entity.ids import new_entity_id, new_version_id  # noqa: E402
+from backend.entity.data import sql as data_sql  # noqa: E402
+from backend.entity.data.head import resolve_head  # noqa: E402
+from backend.entity.errors import EntityPublishing  # noqa: E402
 from backend.entity.lifecycle import PUBLISHED, PUBLISHING  # noqa: E402
 from backend.entity.records import (  # noqa: E402
     AttributeRecord,
@@ -366,6 +372,52 @@ def test_schema_publishing_sets_writable_false(client: TestClient) -> None:
     response = client.post("/data/v1/entities/material/schema", json={})
     assert response.status_code == 200
     assert response.json()["entity"]["writable"] is False
+
+
+def test_pending_recording_refuses_writes_until_applied(client: TestClient) -> None:
+    entity = _seed_serving()
+    store = get_entity_store()
+    version = store.list_all_versions(entity.id)[0]
+    pending = replace(version, change_log_enabled=True, change_log_policy="pending")
+    store.save_version(pending)
+    assert not resolve_head(entity.table_name, for_write=False).writable
+    with pytest.raises(EntityPublishing):
+        resolve_head(entity.table_name, for_write=True)
+    store.save_version(replace(pending, change_log_policy="applied"))
+    assert resolve_head(entity.table_name, for_write=True).writable
+    store.save_version(replace(pending, change_log_enabled=False))
+    assert resolve_head(entity.table_name, for_write=True).writable
+
+
+@pytest.mark.parametrize("switch", ["publishing", "published", "pending"])
+def test_writer_rechecks_head_after_transaction_lock(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    entity = _seed_serving()
+    target = resolve_head(entity.table_name, for_write=True)
+    store = get_entity_store()
+    engine = Mock()
+    conn = Mock()
+
+    def switch_head(statement, params):
+        assert "pg_advisory_xact_lock_shared" in str(statement)
+        assert entity.id in params["key"]
+        if switch == "pending":
+            store.save_version(
+                replace(target.head, change_log_enabled=True, change_log_policy="pending")
+            )
+        else:
+            store.create_version(
+                replace(target.head, id=new_version_id(), version=2, publish_status=switch)
+            )
+
+    conn.execute.side_effect = switch_head
+    engine.begin.return_value = nullcontext(conn)
+    monkeypatch.setattr(data_sql, "require_entity_capacity", lambda: engine)
+    with pytest.raises(EntityPublishing):
+        with data_sql.entity_connection(target):
+            pytest.fail("DML must not start on an outdated or unrecorded head")
+    conn.execute.assert_called_once()
 
 
 def test_action_verbs_503_in_memory_without_entity_url(client: TestClient) -> None:

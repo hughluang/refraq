@@ -255,19 +255,39 @@ export type IncompatibleWriteNode = {
 
 export type ChangeLogPublishEffect = "delete_all" | "delete_expired" | "none";
 
+type PreserveRowsPreview = {
+  eligible: boolean;
+  blockers: string[];
+  removed_attributes: string[];
+  affected_channels: {
+    channel_id: string | null;
+    name: string | null;
+    role: "read" | "write";
+    sql_only: boolean;
+  }[];
+  affected_policies: Partial<Record<"profiles" | "grants" | "restrictions", string[]>>;
+};
+
+export type PublishPreview = {
+  incompatible_write_nodes: IncompatibleWriteNode[];
+  change_log_effect: ChangeLogPublishEffect;
+  preserve_rows: PreserveRowsPreview;
+};
+
 export function previewEntityPublish(entityId: string, versionId: string) {
-  return apiClient<{
-    incompatible_write_nodes: IncompatibleWriteNode[];
-    change_log_effect: ChangeLogPublishEffect;
-  }>(`/entities/${entityId}/versions/${versionId}/publish/preview`, {
+  return apiClient<PublishPreview>(`/entities/${entityId}/versions/${versionId}/publish/preview`, {
     method: "POST",
   });
 }
 
-export function publishVersion(entityId: string, versionId: string) {
+export function publishVersion(entityId: string, versionId: string, preserveRows?: boolean) {
   return apiClient<EntityJobEnqueue>(
     `/entities/${entityId}/versions/${versionId}/publish`,
-    { method: "POST" },
+    {
+      method: "POST",
+      // A retry without a selection reuses the active attempt's copy mode.
+      body: preserveRows === undefined ? undefined : JSON.stringify({ preserve_rows: preserveRows }),
+    },
   );
 }
 

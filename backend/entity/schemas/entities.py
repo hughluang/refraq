@@ -239,6 +239,16 @@ class ChangeLogEntryOut(BaseModel):
     after: ChangeLogSideOut
 
 
+class ChangeFieldCount(BaseModel):
+    name: str
+    count: int
+
+
+class ChangeFieldCounts(BaseModel):
+    sampled_updates: int
+    fields: list[ChangeFieldCount]
+
+
 class ChangeLogPageOut(BaseModel):
     """Change Log Sequence Page. ``limit`` is 50. No total."""
 
@@ -457,6 +467,12 @@ class ShapeWriteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     attributes: list[AttributeIn] | None = None
+
+
+class EntityPublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preserve_rows: bool = False
 
 
 class EntityJobEnqueueResponse(BaseModel):

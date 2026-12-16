@@ -126,6 +126,7 @@ class EntityAccessLogRow(Base):
     view_name: Mapped[str | None] = mapped_column(String(63), nullable=True)
     policy_revision: Mapped[int] = mapped_column(Integer, nullable=False)
     row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    unchanged_rows: Mapped[int | None] = mapped_column(Integer, nullable=True)
     outcome_code: Mapped[str] = mapped_column(String(64), nullable=False)
     preview_subject_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

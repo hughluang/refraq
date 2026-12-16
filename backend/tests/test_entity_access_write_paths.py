@@ -40,6 +40,7 @@ from backend.entity.access.service import (  # noqa: E402
     put_ladder,
 )
 from backend.entity.access.views import rebuild_entity_views  # noqa: E402
+from backend.entity.access.store import get_access_store  # noqa: E402
 from backend.entity.data import sql as data_sql  # noqa: E402
 from backend.entity.data.service import (  # noqa: E402
     create_row,
@@ -113,7 +114,7 @@ def channels(monkeypatch: pytest.MonkeyPatch) -> _Channels:
     found = _Channels()
 
     @contextmanager
-    def _owner():
+    def _owner(target):
         yield _Conn(found.owner, found.owner_answers)
 
     @contextmanager
@@ -351,7 +352,7 @@ def test_equal_update_where_counts_no_rows_and_does_not_write(channels: _Channel
     assert [statement for statement in channels.owner if statement.startswith("UPDATE")] == []
 
 
-def test_equal_upsert_stays_an_update_and_returns_the_current_row(channels: _Channels) -> None:
+def test_equal_upsert_returns_the_current_row_without_a_mutation(channels: _Channels) -> None:
     user, table = _masked_entity()
     channels.owner_answers.append([(7, "A1", "n", RAW)])
     channels.reader_answers.append([(7, "A1", "n", "**34")])
@@ -362,6 +363,10 @@ def test_equal_upsert_stays_an_update_and_returns_the_current_row(channels: _Cha
     assert row == {"row_id": 7, "sku": "A1", "note": "n", "secret": "**34"}
     assert [statement for statement in channels.owner if statement.startswith("UPDATE")] == []
     assert [statement for statement in channels.owner if statement.startswith("INSERT")] == []
+    entity = get_entity_store().get_entity_by_table_name(table)
+    assert entity is not None
+    log, = get_access_store().logs_for_entity(entity.id)
+    assert log.row_count == 0
 
 
 def test_equal_point_update_returns_the_current_row_without_writing(channels: _Channels) -> None:

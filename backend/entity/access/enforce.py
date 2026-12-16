@@ -132,6 +132,7 @@ class DataAccess:
         verb: str,
         duration_ms: int | None = None,
         query_shape: dict[str, Any] | None = None,
+        unchanged_rows: int | None = None,
     ) -> None:
         elapsed = (
             duration_ms
@@ -155,6 +156,7 @@ class DataAccess:
                 view_name=view_name,
                 policy_revision=self.revision,
                 row_count=row_count,
+                unchanged_rows=unchanged_rows,
                 outcome_code=outcome_code,
                 preview_subject_user_id=None,
                 duration_ms=elapsed,
@@ -228,9 +230,11 @@ class DataAccessSession:
     access: DataAccess
     row_count: int | None = None
     query_shape: dict[str, Any] | None = None
+    unchanged_rows: int | None = None
 
     def record_mutation(self, delta: MutationDelta) -> None:
         self.row_count = delta.mutated_rows
+        self.unchanged_rows = delta.unchanged
 
     def set_row_count(self, row_count: int | None) -> None:
         self.row_count = row_count
@@ -258,6 +262,7 @@ def open_data_access(
         yield session
         access.log(
             row_count=session.row_count,
+            unchanged_rows=session.unchanged_rows,
             outcome_code=OUTCOME_OK,
             verb=verb,
             query_shape=session.query_shape,

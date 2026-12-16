@@ -53,6 +53,7 @@ class MutationDelta:
     inserted: int = 0
     updated: int = 0
     deleted: int = 0
+    unchanged: int | None = None
 
     @property
     def mutated_rows(self) -> int:
@@ -154,6 +155,7 @@ class AccessLogRecord:
     statement_summary: str | None = None
     surface: str = ""
     query_shape: dict[str, Any] | None = None
+    unchanged_rows: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

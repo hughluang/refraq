@@ -95,6 +95,7 @@ def _fact_from_job(record: JobRecord) -> RunFact | None:
         rows_deleted=int(totals.get("deleted", 0)),
         rows_unchanged=int(totals.get("unchanged", 0)),
         target=_run_target(record, run),
+        version=run.version if run is not None else None,
         retry_pending=retry_still_due(record, run),
     )
 

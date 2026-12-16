@@ -25,6 +25,7 @@ __all__ = [
     "EntityNotPublished",
     "EntityNotServing",
     "EntityNotUnpublished",
+    "EntityPreserveRowsIneligible",
     "EntityPublishEmpty",
     "EntityPublishing",
     "EntityReferenced",
@@ -93,6 +94,14 @@ class EntityRequestInvalid(AppError):
 
     def _default_message(self) -> str:
         return "Request validation failed"
+
+
+class EntityPreserveRowsIneligible(AppError):
+    code = "ENTITY_PRESERVE_ROWS_INELIGIBLE"
+    http_status = 422
+
+    def _default_message(self) -> str:
+        return "This version cannot preserve rows during publish"
 
 
 class EntityIndexNotReady(AppError):

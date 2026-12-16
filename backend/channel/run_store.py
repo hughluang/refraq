@@ -254,6 +254,10 @@ class MemoryRunStore:
         with self._lock:
             return self._runs.get(job_id)
 
+    def retained_job_ids(self, job_ids: list[str]) -> set[str]:
+        with self._lock:
+            return self._runs.keys() & set(job_ids)
+
     def list_runs_for_root(self, root_job_id: str) -> list[ChannelRunRecord]:
         with self._lock:
             items = [
@@ -537,6 +541,12 @@ class SqlRunStore:
         with session_scope() as session:
             row = session.get(ChannelRunRow, job_id)
             return None if row is None else _run_record(row)
+
+    def retained_job_ids(self, job_ids: list[str]) -> set[str]:
+        with session_scope() as session:
+            return set(session.scalars(
+                select(ChannelRunRow.job_id).where(ChannelRunRow.job_id.in_(job_ids))
+            ))
 
     def list_runs_for_root(self, root_job_id: str) -> list[ChannelRunRecord]:
         with session_scope() as session:

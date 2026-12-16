@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -9,18 +10,16 @@ from fastapi.responses import JSONResponse
 
 from backend.admin.deps import (
     get_actor_token_id,
-    get_current_user,
+    get_current_principal,
     require_any_permission,
     require_permission,
-    resolve_user_permissions,
 )
-from backend.admin.errors import AuthForbidden
-from backend.admin.permissions import permissions_include
-from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord, get_user_store
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.entity.attribute_type import resolve
 from backend.entity.change_log import CHANGE_LOG_PAGE_LIMIT, SOURCE_USER
+from backend.entity.channel_links import read_channel_links
 from backend.entity.errors import EntityNotFound, EntityRequestInvalid
 from backend.entity.history.cursor import (
     HistoryQuery,
@@ -28,6 +27,7 @@ from backend.entity.history.cursor import (
     open_history_cursor,
 )
 from backend.entity.history.service import HistoryEvent, HistorySide, read_history
+from backend.entity.preserve_rows import check_preserve_rows
 from backend.entity.publish import accept
 from backend.entity.publish_confirmation import (
     change_log_publish_effect,
@@ -42,6 +42,8 @@ from backend.entity.schemas.entities import (
     EntitySummaryListResponse,
     EntitySummaryOut,
     ChangeLogEntryOut,
+    ChangeFieldCount,
+    ChangeFieldCounts,
     ChangeLogPageOut,
     ChangeLogSideOut,
     ClassificationOut,
@@ -54,6 +56,7 @@ from backend.entity.schemas.entities import (
     EntityFacetsResponse,
     EntityJobEnqueueResponse,
     EntityPatchRequest,
+    EntityPublishRequest,
     EntityTagsReplaceRequest,
     EntityTagsReplaceResponse,
     EntityTitleAttributeRequest,
@@ -83,11 +86,13 @@ from backend.entity.service import (
     patch_version,
     remove_entity_tags,
     replace_entity_tags,
+    require_entity,
+    require_version,
     set_entity_domain,
     set_entity_title_attribute,
 )
 from backend.jobs.api import get_schedule_name_store, present_jobs
-from backend.jobs.store import JobRecord
+from backend.jobs.store import JobRecord, get_job_store
 
 router = APIRouter(tags=["entities"])
 
@@ -357,6 +362,33 @@ def http_list_change_log(
     )
 
 
+@router.get("/entities/{entity_id}/change-log/field-counts")
+def http_change_field_counts(
+    entity_id: str,
+    user: UserRecord = Depends(require_permission("entity:data_read")),
+) -> ChangeFieldCounts:
+    page = read_history(entity_id, user)
+    counts: Counter[str] = Counter()
+    sampled = 0
+    for event in page.events:
+        if event.operation != "update":
+            continue
+        before, after = event.before.values, event.after.values
+        if before is None or after is None:
+            continue
+        changed = sorted(
+            key for key in before.keys() & after.keys()
+            if key != "row_id" and before[key] != after[key]
+        )
+        if changed:
+            sampled += 1
+            counts.update(changed)
+    return ChangeFieldCounts(
+        sampled_updates=sampled,
+        fields=[ChangeFieldCount(name=k, count=v) for k, v in counts.most_common()],
+    )
+
+
 @router.get(
     "/entities/{entity_id}/change-log/{sequence}",
     response_model=ChangeLogEntryOut,
@@ -613,14 +645,25 @@ def http_patch_version(
 def http_publish(
     entity_id: str,
     version_id: str,
+    body: EntityPublishRequest | None = None,
     user: UserRecord = Depends(require_permission("entity:write")),
+    principal: Principal = Depends(get_current_principal),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response | EntityJobEnqueueResponse:
+    preserve_rows = body is not None and body.preserve_rows
+    if body is None:
+        version = require_version(entity_id, version_id)
+        if version.publish_status == "publishing" and version.latest_reconcile_job_id:
+            prior = get_job_store().get(version.latest_reconcile_job_id)
+            preserve_rows = bool(prior and prior.input.get("preserve_rows"))
+    if preserve_rows:
+        principal.require("entity:access_manage")
     job, minted = accept(
         entity_id=entity_id,
         version_id=version_id,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        preserve_rows=preserve_rows,
     )
     payload = EntityJobEnqueueResponse(job=_present_job(job), version=None)
     if minted:
@@ -636,10 +679,39 @@ def http_publish_preview(
     entity_id: str,
     version_id: str,
     user: UserRecord = Depends(require_permission("entity:write")),
+    principal: Principal = Depends(get_current_principal),
 ) -> dict[str, Any]:
     version = get_version(entity_id, version_id, user=user)
     effective_enabled, effective_days = live_change_log(entity_id)
+    check = check_preserve_rows(
+        require_entity(entity_id),
+        require_version(entity_id, version_id),
+        effective=(effective_enabled, effective_days),
+    )
+    can_manage = principal.has("entity:access_manage")
+    if not can_manage:
+        check.blockers.append("permission_required")
+    affected_channels = []
+    if check.removed_attributes:
+        links = read_channel_links([entity_id], user=user)[entity_id]
+        affected_channels = [
+            {
+                "channel_id": None if link.inaccessible else link.channel_id,
+                "name": link.name if not link.inaccessible else None,
+                "role": role,
+                "sql_only": link.sql_only,
+            }
+            for role, targets in (("read", links.reads), ("write", links.writes))
+            for link in targets
+        ]
     return {
+        "preserve_rows": {
+            "eligible": not check.blockers,
+            "blockers": check.blockers,
+            "removed_attributes": check.removed_attributes,
+            "affected_policies": check.affected_policies if can_manage else {},
+            "affected_channels": affected_channels,
+        },
         "incompatible_write_nodes": incompatible_write_nodes(
             entity_id, version.get("attributes") or []
         ),

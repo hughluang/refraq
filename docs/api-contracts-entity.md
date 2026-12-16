@@ -162,7 +162,7 @@ A config key that belongs to another type, an unknown config key, or a top-level
 
 `version` is a positive integer. The first version is `1`. Each newly opened version is the previous current version plus one.
 
-`publish_status` is stored: `unpublished` | `publishing` | `published`. Create and open-version start `unpublished`. Publish is the only transition to `publishing` and then `published`. A failed publish Job returns the version to `unpublished` only when the failure happens before the version is stored `published`. A change-log policy failure after that leaves the version `published` (§5.5).
+`publish_status` is one of `unpublished`, `publishing` and `published`. Create and open-version start `unpublished`. Publish records the active Job and enters `publishing`. A confirmed rollback restores `unpublished`. A committed or uncertain activation awaiting metadata completion remains `publishing` for recovery (§5.5).
 
 `change_log_enabled` is a boolean. It defaults to `false`. `change_log_retention_days` is `null` for never-expire, otherwise a whole number of days of at least 1. Both are the version's draft. The stored `change_log_policy` string is not a response field. Alignment exposes whether that step is still pending.
 
@@ -589,6 +589,17 @@ Success `200` is one list item. It does not add a raw image:
 
 `before` and `after` follow the side rules in §4.9. The body does not contain `physical_table`. A dropped physical table leaves an eligible entry in place, projected from the stored snapshot and named by its logical version. The read does not select from the relation. The not-found body does not include a scan position and does not say whether a stored row exists.
 
+### 4.11 `GET /entities/{entity_id}/change-log/field-counts`
+
+Requires `entity:data_read` and the same current read grant as §4.9. This endpoint reads the first, newest page of up to 50 projected history events with no filters or cursor. It counts an update only when both sides are visible and at least one shared projected field differs. Each such update contributes once to `sampled_updates` and once per differing field to `fields`, excluding `row_id`. Results are ordered by descending count. These are counts for the caller's visible sample, with no raw values or estimate of full-table activity.
+
+```json
+{
+  "sampled_updates": 4,
+  "fields": [{ "name": "status", "count": 4 }, { "name": "price", "count": 1 }]
+}
+```
+
 ## 5. Entity Version And Attribute Endpoints
 
 | Method | Path | Permission | Purpose |
@@ -652,11 +663,15 @@ Success `200`: `{ "version": { … } }`.
 
 Publishes the current `unpublished` version: set `publishing` and enqueue `entity_reconcile` to CREATE the version's physical table, replace the stem view so it selects that table, then store `published`. A later retry of a `published` version whose `change_log_policy` is `pending` does not set `publishing`. The previous physical table is not renamed. Acceptance freezes each dictionary attribute's active codes and deprecation into that Job's `dictionary_bindings`. It also freezes each reference attribute's target **Business Key** (attribute name, type, and `max_length` when `string`) into `reference_bindings`. Between acceptance and execution, a changed active code set, a Dictionary deprecated after acceptance, or a target Business Key that no longer matches the freeze fails the Job with `ENTITY_ATTRIBUTE_INVALID` and creates no table. The CHECK uses the frozen codes. The reference column uses the frozen key.
 
-Body is empty.
+The optional JSON body accepts only `preserve_rows`, a boolean defaulting to `false`. An omitted body creates the usual empty table. Setting it to `true` requires `entity:access_manage` in addition to `entity:write`. A successful copy retains row IDs and the values of retained columns before the new table serves. It creates no Change Log entries. The Job input and successful result include `preserve_rows: true` for this mode.
+
+Review the copy eligibility and dependencies in §5.6 before requesting `preserve_rows`.
+
+Copying requires a serving predecessor and a pure removal of attributes. The Business Key, retained definitions and ordering, reference bindings, active dictionary codes and effective Change Log policy must stay unchanged. Resolve any pending policy and custom access dependencies first. The shared all-clear profile may only narrow. Eligibility is checked at enqueue and during execution. An ineligible request returns `422 ENTITY_PRESERVE_ROWS_INELIGIBLE`. Reusing a running publish with a different copy mode returns `422 ENTITY_PUBLISHING`.
 
 - Empty `attributes` is `422 ENTITY_PUBLISH_EMPTY`.
-- Non-current target is `422 ENTITY_VERSION_SUPERSEDED`, except a `published` version whose `change_log_policy` is `pending`. That version is accepted even when a later draft is current.
-- Non-unpublished is `422 ENTITY_NOT_UNPUBLISHED`, except that same pending version. A `published` version whose `change_log_policy` is null is rejected.
+- A non-current target is `422 ENTITY_VERSION_SUPERSEDED` except for policy recovery on the latest published version. A newer unpublished draft is allowed. A later published version prevents that recovery.
+- `422 ENTITY_NOT_UNPUBLISHED` applies to a published version with no pending policy. A current `publishing` version accepts an idempotent request or recovery of its original attempt.
 - Deprecated Entity is `422 ENTITY_DEPRECATED`.
 - The first publish of an Entity, and a publish whose shape is not `unchanged` relative to the latest published shape, apply the attribute write rules. Failure is `422 ENTITY_ATTRIBUTE_INVALID` and does not enqueue. A reference whose target current version has no Business Key is that failure. An `unchanged` successor of an already published shape is enqueued as stored and still freezes reference keys from the targets' current versions. Publish does not rewrite that shape. A publish that changes this entity's Business Key while an **Inbound Reference** exists is `409 ENTITY_REFERENCED`.
 
@@ -665,7 +680,11 @@ Enqueue is idempotent:
 - An in-flight create or drop Job for this version is returned as `200` with that Job. A second Job is not minted.
 - Otherwise the response is `201` `{ "job": { … } }`.
 
-A successful run writes `published`, the attribute-set snapshot, and the Job reference after the stem view selects the new table. On the entity database that same write stores `change_log_policy` `pending`, then applies policy outside the undo path and stores `applied`. Until that step finishes, writes follow the previous effective record. A failed policy step does not return the version to `unpublished`, does not drop the new table, and does not move the stem view back. Retrying publish of that same version, including after a later draft is current, does not set `publishing` and runs only the policy step. A failure before the version is stored `published` returns the version to `unpublished`, drops the new physical table only when it is still empty, leaves a nonempty new table in place, puts the stem view back when this attempt moved it, leaves the definition in place, and records failure on the Job. When putting the view back fails, the Job summary includes that failure and the new physical table is left in place. When the bound table port has no entity database, publish stores `change_log_policy` null and does not apply policy. A second publish of that version is still rejected.
+The current Job ID identifies the active attempt. Preparation stores stable attribute IDs while the version remains `publishing`. Under the exclusive per-Entity write lock, one PostgreSQL transaction creates the physical table, optionally copies retained fields and row IDs, applies the effective Change Log policy and triggers, swaps the stem, regenerates Profile Views and verifies activation. On success, metadata stores the bindings and version snapshots, marks the policy `applied` and the version `published`. A recording table port without an entity database stores a null policy.
+
+A confirmed rollback leaves the previous table serving and returns the version to `unpublished`. After an entity-database commit, or while its outcome remains uncertain, unfinished metadata keeps the version `publishing`. Retry this endpoint with the same `preserve_rows` setting. The new Job reuses the frozen input and attribute IDs. If the stem already selects the target, the Job verifies the policy and triggers and completes metadata without repeating the copy.
+
+A `published` version carrying a legacy `pending` policy can retry policy alone. The stem must still select its table. This retry keeps `published` and leaves earlier unrecorded writes outside the log. When a serving version has recording enabled and the policy is pending, API and Channel row writes fail with `ENTITY_PUBLISHING` until recovery.
 
 Success envelope on the Job (`result` only when `succeeded`):
 
@@ -716,11 +735,22 @@ Empty body. Computes, and does not store, the Data Channel write nodes whose map
       "reasons": ["attribute_missing"]
     }
   ],
-  "change_log_effect": "none"
+  "change_log_effect": "none",
+  "preserve_rows": {
+    "eligible": true,
+    "blockers": [],
+    "removed_attributes": ["synced_at"],
+    "affected_channels": [
+      { "channel_id": "chn_01HZX", "name": "Material master", "role": "write", "sql_only": false }
+    ],
+    "affected_policies": { "profiles": [], "grants": [], "restrictions": [] }
+  }
 }
 ```
 
 `reasons` is a non-empty list drawn from `attribute_missing`, `match_key_not_unique`, and `business_key_missing`. Only write nodes in each channel's current published version are listed. A version that cannot be published for another reason still returns this list. Missing entity or version is `404`.
+
+`preserve_rows` describes copy eligibility. `blockers` lists applicable reasons from `no_successor`, `shape_changed`, `policy_pending`, `policy_changed`, `bindings_changed`, `access_dependencies` and `permission_required`. For attribute removals, `affected_channels` lists linked readers and writers with `sql_only`. Restricted names and IDs are null. Review implicit source keys and SQL separately because the explicit mapping check cannot verify every column reference. Access managers see affected profile, grant and restriction IDs. Other callers receive an empty `affected_policies` object.
 
 `change_log_effect` is always present. It compares the effective record with that version's `change_log_enabled` and `change_log_retention_days`. `none` adds no deletion. `delete_all` is when effective recording is on and the draft turns it off. `delete_expired` is when recording stays on and the draft window is shorter. A never-expire draft is not shorter. A finite draft is shorter than never-expire. When both are finite, shorter means the draft's number of days is less than the effective number of days. This preview does not store the effect.
 
@@ -781,7 +811,8 @@ Kernel codes (`REQUEST_INVALID`, `AUTH_UNAUTHENTICATED`, and the other codes in 
 | `DICTIONARY_DEPRECATED` | 422 | A dictionary attribute newly selects, or changes `dictionary_id` to, a deprecated Dictionary |
 | `ENTITY_NOT_UNPUBLISHED` | 422 | Save or publish targeted a version that is not `unpublished` |
 | `ENTITY_NOT_PUBLISHED` | 422 | Open version while the current version is not `published` |
-| `ENTITY_PUBLISHING` | 422 | A write while any version is `publishing` |
+| `ENTITY_PUBLISHING` | 422 | Writes during publication or while required recording is pending, or a retry with a different copy mode |
+| `ENTITY_PRESERVE_ROWS_INELIGIBLE` | 422 | The requested row copy fails the conditions in §5.5 |
 | `ENTITY_PUBLISH_EMPTY` | 422 | Publish with an empty attribute list |
 | `ENTITY_DEPRECATED` | 422 | A deprecated Business Entity is closed. A bulk Tag add or remove lists every deprecated id in `subjects` as `{ "kind": "entity", "id" }` |
 | `ENTITY_NEVER_PUBLISHED` | 422 | Deprecate while the Entity has never been published |

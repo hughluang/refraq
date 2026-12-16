@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from contextlib import contextmanager
 from typing import Any, Iterator, Literal
@@ -60,6 +60,7 @@ from backend.entity.errors import (
     EntityRowLimitExceeded,
     EntityRowNotFound,
 )
+from backend.entity.write_fence import acquire_write_fence
 
 logger = logging.getLogger(__name__)
 
@@ -114,11 +115,16 @@ def require_entity_reader_capacity() -> Engine:
 
 
 @contextmanager
-def entity_connection() -> Iterator[Connection]:
+def entity_connection(
+    target: HeadTarget, *, pulse: Callable[[], int] | None = None
+) -> Iterator[Connection]:
     """Owner connection for writes. Reads use ``entity_read_connection``."""
     engine = require_entity_capacity()
     try:
         with engine.begin() as conn:
+            if pulse is not None:
+                set_write_timeouts(conn, pulse())
+            acquire_write_fence(conn, target)
             yield conn
     except Exception as exc:
         raise _translate(exc) from exc

@@ -54,7 +54,7 @@ def run_entity_table_job(job_id: str) -> dict[str, str]:
     lock = try_acquire_entity_table_lock(entity.id)
     if lock is None:
         if current.kind == KIND_RECONCILE:
-            rollback_status(version)
+            rollback_status(version.id, job_id)
         return _fail(
             job_id,
             "JOB_ALREADY_ACTIVE",

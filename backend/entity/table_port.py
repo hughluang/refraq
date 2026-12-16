@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from backend.core.config import get_settings, require_entity_database_url
 from backend.entity.ddl import (
@@ -19,6 +19,7 @@ from backend.entity.ddl import (
     comment_table_sql,
     create_table_statements,
     create_view_sql,
+    ident,
     drop_view_sql,
     qualified_table,
     view_security_statements,
@@ -77,7 +78,9 @@ class EntityTablePort(Protocol):
 
     def drop_retired_table(self, schema: str, table: str) -> None: ...
 
-    def ddl_transaction(self) -> Iterator[None]: ...
+    def ddl_transaction(self) -> Iterator[Connection | None]: ...
+
+    def copy_rows(self, schema: str, source: str, target: str, columns: list[str]) -> None: ...
 
     def probe_ready(self) -> bool: ...
 
@@ -96,6 +99,11 @@ class RecordingEntityTablePort:
     def table_exists(self, schema: str, table: str) -> bool:
         with self._lock:
             return (schema, table) in self._tables
+
+    def copy_rows(self, schema: str, source: str, target: str, columns: list[str]) -> None:
+        with self._lock:
+            self._row_counts[schema, target] = self._row_counts[schema, source]
+            self.statements.append(_copy_sql(schema, source, target, columns))
 
     def drop_table(self, schema: str, table: str) -> None:
         sql = f"DROP TABLE {qualified_table(schema, table)}"
@@ -245,6 +253,27 @@ class RecordingEntityTablePort:
 
 
 class PostgresEntityTablePort:
+    def copy_rows(self, schema: str, source: str, target: str, columns: list[str]) -> None:
+        src = qualified_table(schema, source)
+        dst = qualified_table(schema, target)
+        def copy_and_verify(conn: Connection) -> None:
+            conn.exec_driver_sql(f"LOCK TABLE {src} IN SHARE MODE")
+            conn.exec_driver_sql(_copy_sql(schema, source, target, columns))
+            differences = " OR ".join(
+                f"s.{ident(name)} IS DISTINCT FROM d.{ident(name)}" for name in columns
+            )
+            mismatch = conn.exec_driver_sql(
+                f"SELECT EXISTS (SELECT 1 FROM {src} s FULL JOIN {dst} d USING (row_id) "
+                f"WHERE s.row_id IS NULL OR d.row_id IS NULL OR {differences})"
+            ).scalar_one()
+            if mismatch:
+                raise RuntimeError("Projected rows differ from the previous Entity Table")
+            conn.execute(text(
+                "SELECT setval(pg_get_serial_sequence(:target, 'row_id'), "
+                f"COALESCE(max(row_id), 1), max(row_id) IS NOT NULL) FROM {dst}"
+            ), {"target": dst})
+        self._run(copy_and_verify)
+
     def table_exists(self, schema: str, table: str) -> bool:
         engine = get_entity_engine()
         with engine.connect() as conn:
@@ -306,7 +335,7 @@ class PostgresEntityTablePort:
                 if kind is not None:
                     raise EntityTableNameConflict(stem)
             else:
-                if kind != "v" or _view_base_table(conn, schema, stem) != expected_target:
+                if kind != "v" or view_base_table(conn, schema, stem) != expected_target:
                     raise EntityTableNameConflict(stem)
                 conn.execute(text(drop_view_sql(schema, stem)))  # type: ignore[union-attr]
             conn.execute(text(create_view_sql(schema, stem, physical)))  # type: ignore[union-attr]
@@ -343,13 +372,13 @@ class PostgresEntityTablePort:
             conn.execute(text(f"DROP TABLE IF EXISTS {qualified}"))
 
     @contextmanager
-    def ddl_transaction(self) -> Iterator[None]:
+    def ddl_transaction(self) -> Iterator[Connection]:
         """Join table create, stem swap, and profile views on one connection."""
         engine = get_entity_engine()
         with engine.begin() as conn:
             token = _PG_CONN.set(conn)
             try:
-                yield
+                yield conn
             finally:
                 _PG_CONN.reset(token)
 
@@ -401,6 +430,12 @@ class PostgresEntityTablePort:
             _analyze_tables(engine, schema, pending)
             found = _reltuples(engine, schema, names)
         return {name: int(est) for name, est in found.items() if est >= 0}
+
+
+def _copy_sql(schema: str, source: str, target: str, columns: list[str]) -> str:
+    fields = ", ".join(ident(name) for name in ["row_id", *columns])
+    return (f"INSERT INTO {qualified_table(schema, target)} ({fields}) "
+            f"SELECT {fields} FROM {qualified_table(schema, source)}")
 
 
 def _lock_and_assert_empty(conn: object, qualified: str) -> None:
@@ -491,7 +526,7 @@ def _relation_kind(conn: object, schema: str, name: str) -> str | None:
     return str(kind)
 
 
-def _view_base_table(conn: object, schema: str, view: str) -> str | None:
+def view_base_table(conn: object, schema: str, view: str) -> str | None:
     name = conn.execute(  # type: ignore[union-attr]
         text(
             "SELECT ref.relname "
@@ -499,8 +534,10 @@ def _view_base_table(conn: object, schema: str, view: str) -> str | None:
             "JOIN pg_namespace n ON n.oid = v.relnamespace "
             "JOIN pg_rewrite rw ON rw.ev_class = v.oid "
             "JOIN pg_depend d ON d.objid = rw.oid AND d.deptype = 'n' "
+            "AND d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass "
             "JOIN pg_class ref ON ref.oid = d.refobjid AND ref.relkind = 'r' "
-            "WHERE n.nspname = :schema AND v.relname = :view AND ref.oid <> v.oid"
+            "WHERE n.nspname = :schema AND ref.relnamespace = n.oid "
+            "AND v.relname = :view AND ref.oid <> v.oid"
         ),
         {"schema": schema, "view": view},
     ).scalar()

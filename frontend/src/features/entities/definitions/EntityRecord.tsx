@@ -444,11 +444,11 @@ export function EntityRecord(props: Props) {
     }
   };
 
-  const confirmPublish = async () => {
-    if (!entityId || !current) return;
+  const confirmPublish = async (versionId: string | undefined, preserveRows?: boolean) => {
+    if (!entityId || !versionId) return;
     setBusy(true);
     try {
-      const result = await publishVersion(entityId, current.id);
+      const result = await publishVersion(entityId, versionId, preserveRows);
       publishConfirm.close();
       if (result.job) {
         open?.({ type: "success", message: t("entities.publish.queued") });
@@ -608,7 +608,7 @@ export function EntityRecord(props: Props) {
             color="yellow"
             variant="light"
             loading={busy}
-            onClick={() => void confirmPublish()}
+            onClick={() => void confirmPublish(current?.id)}
           >
             {t("entities.versions.retryPolicy")}
           </Button>
@@ -904,7 +904,7 @@ export function EntityRecord(props: Props) {
                 notifyError(err, t("entities.versions.view.failed"))
               }
               onDrop={(version) => dropConfirm.open(version)}
-              onRetryPolicy={() => void confirmPublish()}
+              onRetryPublish={(version) => void confirmPublish(version.id)}
             />
           )
         }
@@ -1011,7 +1011,7 @@ export function EntityRecord(props: Props) {
             name={entity.name}
             everPublished={entity.ever_published}
             loading={busy}
-            onConfirm={() => void confirmPublish()}
+            onConfirm={(preserveRows) => void confirmPublish(current?.id, preserveRows)}
           />
           {lifecycle.dialog}
           <ConfirmActionModal

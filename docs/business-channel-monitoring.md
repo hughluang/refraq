@@ -41,11 +41,19 @@ The fleet is assessed, then sorted, then paged. The order is `unhealthy`, `atten
 
 `issue_since` for an open failure streak is the earliest finish time among the streak's terminal failures still held as facts.
 
+### 5.1 Scheduled Writes
+
+The list and detail show write diagnostics for the current published version in the selected window. The terminal fact stores the version that executed. Only retained, successful scheduled runs with known matching version and at least one matched row qualify. Draft, manual, retry, skipped, failed and cancelled runs are excluded. A fact with an unknown version stays unattributed. Hourly rollups cannot establish which version ran.
+
+For each qualifying run, matched rows are updated plus unchanged rows across all successful Entity write node executions, including repeated rounds. Inserted, deleted and unmatched rows do not enter the ratio. The rate for a window or bucket is total updated divided by total matched. The full update streak counts the latest consecutive qualifying runs in the window where every matched row was updated. It ends at a qualifying run with at least one unchanged row. A high rate can reflect genuine changes. These diagnostics leave the pillars, ordering, alerts and write behavior unchanged.
+
 ## 6. Change log and entities
 
 Checkpoint reads use one `inspect_change_logs` call. If that call fails, the Checkpoint pillar is `unknown` with `CHANGE_LOG_UNREACHABLE` and the channel request still succeeds.
 
 Detail may list Business Entities the caller can already open in Entity Monitoring, with that module's status. Channel Monitoring does not recompute entity freshness, volume, or write quality.
+
+For a linked write target the operator can request changed field counts from the Entity Change Log. The Entity read checks apply independently. The sample covers the latest visible page for the Entity across writers and is independent of the Channel version and monitoring window. It never returns row values.
 
 ## 7. Home
 

@@ -35,7 +35,7 @@ type Props = {
   onOpenJob: (jobId: string | null) => void;
   onViewError: (err: unknown) => void;
   onDrop: (version: EntityVersion) => void;
-  onRetryPolicy?: (version: EntityVersion) => void;
+  onRetryPublish?: (version: EntityVersion) => void;
 };
 
 function isMetadataHead(versions: EntityVersion[], version: EntityVersion): boolean {
@@ -77,7 +77,7 @@ export function EntityVersionsTab({
   onOpenJob,
   onViewError,
   onDrop,
-  onRetryPolicy,
+  onRetryPublish,
 }: Props) {
   const t = useTranslate();
   const [viewingId, setViewingId] = useState<string | null>(null);
@@ -128,13 +128,15 @@ export function EntityVersionsTab({
             },
           ];
           if (
-            onRetryPolicy &&
-            version.alignment.retry_action === "retry_change_log_policy"
+            onRetryPublish &&
+            (version.alignment.retry_action === "retry_change_log_policy" ||
+              (version.publish_status === "publishing" && version.alignment.retry_action === "publish"))
           ) {
             verbs.push({
               key: "retry",
-              label: t("entities.versions.retryPolicy"),
-              onClick: () => onRetryPolicy(version),
+              label: t(version.publish_status === "publishing"
+                ? "entities.publish" : "entities.versions.retryPolicy"),
+              onClick: () => onRetryPublish(version),
               safety: "immediate",
               disabledReason: busy ? t("common.loading") : undefined,
             });

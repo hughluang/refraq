@@ -496,6 +496,7 @@ class ChannelRunFactRow(Base):
     )
     finished_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     target: Mapped[str] = mapped_column(String(16), nullable=False, default="published")
+    version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     retry_pending: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     trigger_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)

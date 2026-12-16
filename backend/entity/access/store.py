@@ -455,7 +455,10 @@ class MemoryAccessStore:
                 if (
                     item.verb in WRITE_VERBS
                     and item.outcome_code == OUTCOME_OK
-                    and int(item.row_count or 0) > 0
+                    and (
+                        (item.row_count or 0) > 0
+                        or (item.verb == "channel-write" and (item.unchanged_rows or 0) > 0)
+                    )
                 ):
                     prev = last_write.get(item.entity_id)
                     if prev is None or item.created_at > prev:
@@ -1226,7 +1229,11 @@ class SqlAccessStore:
                     EntityAccessLogRow.entity_id.in_(wanted),
                     EntityAccessLogRow.verb.in_(tuple(WRITE_VERBS)),
                     EntityAccessLogRow.outcome_code == OUTCOME_OK,
-                    EntityAccessLogRow.row_count > 0,
+                    (EntityAccessLogRow.row_count > 0)
+                    | (
+                        (EntityAccessLogRow.verb == "channel-write")
+                        & (EntityAccessLogRow.unchanged_rows > 0)
+                    ),
                 )
                 .group_by(EntityAccessLogRow.entity_id)
             ).all()
@@ -1628,6 +1635,7 @@ def _log(row: EntityAccessLogRow) -> AccessLogRecord:
         view_name=row.view_name,
         policy_revision=row.policy_revision,
         row_count=row.row_count,
+        unchanged_rows=row.unchanged_rows,
         outcome_code=row.outcome_code,
         preview_subject_user_id=row.preview_subject_user_id,
         duration_ms=row.duration_ms,
@@ -1652,6 +1660,7 @@ def _log_row(record: AccessLogRecord) -> EntityAccessLogRow:
         view_name=record.view_name,
         policy_revision=record.policy_revision,
         row_count=record.row_count,
+        unchanged_rows=record.unchanged_rows,
         outcome_code=record.outcome_code,
         preview_subject_user_id=record.preview_subject_user_id,
         duration_ms=record.duration_ms,

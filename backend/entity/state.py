@@ -12,6 +12,7 @@ from typing import Literal
 
 from backend.entity.lifecycle import (
     PUBLISHED,
+    PUBLISHING,
     UNPUBLISHED,
     entity_list_status,
 )
@@ -191,7 +192,7 @@ def _publish_failed(
     versions: Sequence[EntityVersionRecord],
     jobs: Mapping[str, str],
 ) -> bool:
-    if current is not None and current.publish_status == UNPUBLISHED:
+    if current is not None and current.publish_status in (UNPUBLISHED, PUBLISHING):
         if _job_status(current, jobs) == "failed":
             return True
     for item in versions:
@@ -233,16 +234,14 @@ def _alignment(
     is_head = metadata_head is not None and version.id == metadata_head.id
     deprecated = entity.deprecated_at is not None
     can_drop = present and not is_head
-    policy_pending = (
-        version.publish_status == PUBLISHED and version.change_log_policy == "pending"
-    )
+    policy_pending = is_head and version.change_log_policy == "pending"
     retry: RetryAction | None = None
     if policy_pending and job_status not in _INFLIGHT:
         retry = "retry_change_log_policy"
     elif (
         current is not None
         and version.id == current.id
-        and version.publish_status == UNPUBLISHED
+        and version.publish_status in (UNPUBLISHED, PUBLISHING)
         and not deprecated
         and job_status == "failed"
     ):

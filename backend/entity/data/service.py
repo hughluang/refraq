@@ -210,7 +210,7 @@ def create_row(
         require_write_grant(
             access, written=set(encoded), before=[], after=[encoded]
         )
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             row_id = data_sql.insert_row(conn, access.target, encoded)
         row = _present(access, [row_id])[0]
@@ -251,7 +251,7 @@ def create_many_rows(
         require_write_grant(
             access, written=written, before=[], after=encoded_items
         )
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             row_ids = [
                 data_sql.insert_row(conn, target, values) for values in encoded_items
@@ -314,7 +314,7 @@ def update_row(
             raise EntityRowInvalid("values must not be empty")
         _reject_business_key_write(values_raw, target)
         encoded = encode_inbound_map(values_raw, target, partial=True)
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             pre, driver = data_sql.select_stored_row(
                 conn, access.full, column, value
@@ -343,7 +343,7 @@ def delete_row(table_name: str, body: dict[str, Any], user: UserRecord) -> None:
     ) as session:
         access = session.access
         column, value = _locator(body, write_locator_target(access), verb="delete")
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             pre = data_sql.select_by_column(conn, access.full, column, value, lock=True)
             if not row_visible(access, pre):
@@ -548,7 +548,7 @@ def update_where_rows(
         )
         assert compiled is not None
         encoded = encode_inbound_map(set_raw, target, partial=True)
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             pairs = data_sql.select_stored_matching(conn, access.full, compiled)
             visible = [
@@ -588,7 +588,7 @@ def delete_where_rows(
             body.get("filters"), write_locator_target(access), require_leaf=True
         )
         assert compiled is not None
-        with data_sql.entity_connection() as conn:
+        with data_sql.entity_connection(access.target) as conn:
             data_sql.set_change_log_actor(conn, SOURCE_USER, user.id)
             rows = data_sql.select_matching(conn, access.full, compiled)
             visible = [row for row in rows if row_visible(access, row)]
@@ -609,19 +609,16 @@ def upsert_one(
         table_name, user, body, verb="upsert", action="write", for_write=True
     ) as session:
         access = session.access
-        target = access.target
-        row_id, created = _upsert_body(access, target, body)
+        row_id, delta = _upsert_body(access, body)
         row = _present(access, [row_id])[0]
-        if created:
-            session.record_mutation(MutationDelta(inserted=1))
-        else:
-            session.record_mutation(MutationDelta(updated=1))
-        return row, created
+        session.record_mutation(delta)
+        return row, bool(delta.inserted)
 
 
 def _upsert_body(
-    access: DataAccess, target: HeadTarget, body: dict[str, Any]
-) -> tuple[int, bool]:
+    access: DataAccess, body: dict[str, Any]
+) -> tuple[int, MutationDelta]:
+    target = access.target
     _forbid_keys(body, allowed={"key", "values"}, verb="upsert")
     if "key" not in body:
         marked = business_key_attr(target.attributes)
@@ -648,7 +645,7 @@ def _upsert_body(
     encoded = encode_inbound_map(values_raw, target, partial=False)
     key_value = encoded[key_name]
     update_values = {name: value for name, value in encoded.items() if name != key_name}
-    with data_sql.entity_connection() as conn:
+    with data_sql.entity_connection(target) as conn:
         data_sql.set_change_log_actor(conn, SOURCE_USER, access.user.id)
         try:
             found = data_sql.select_stored_row(
@@ -662,16 +659,17 @@ def _upsert_body(
             require_write_grant(
                 access, written=set(encoded), before=[], after=[encoded]
             )
-            return data_sql.insert_row(conn, target, encoded), True
+            return data_sql.insert_row(conn, target, encoded), MutationDelta(inserted=1)
         pre, driver = found
         post = {**pre, **update_values}
         require_write_grant(
             access, written=set(update_values), before=[pre], after=[post]
         )
         row_id = int(pre["row_id"])
-        if update_values and _assignment_differs(target, driver, update_values):
-            data_sql.update_ids(conn, target, [row_id], update_values)
-        return row_id, False
+        if _assignment_differs(target, driver, update_values):
+            updated = data_sql.update_ids(conn, target, [row_id], update_values)
+            return row_id, MutationDelta(updated=updated)
+        return row_id, MutationDelta()
 
 
 def _present(access: DataAccess, row_ids: list[int]) -> list[dict[str, Any]]:

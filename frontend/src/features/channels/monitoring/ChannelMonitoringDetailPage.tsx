@@ -15,6 +15,7 @@ import { channelMonitoringRoutes, entityMonitoringRoutes } from "@/features/cons
 import type { LocaleKey } from "@/providers/locale-catalog";
 
 import { fetchChannelMonitoring } from "./api";
+import { ChangedFields, WriteQuality } from "./WriteQuality";
 import {
   fleetTrend,
   formatDuration,
@@ -232,6 +233,7 @@ function DetailBody({
           <Text size="sm" c="dimmed">{t("channelMonitoring.draftRuns", { count: detail.draft_runs })}</Text>
         ) : null}
       </section>
+      {scheduled ? <WriteQuality detail={detail} /> : null}
       {detail.entities.length > 0 ? (
         <section>
           <SectionHeader order={2} title={t("channelMonitoring.entities")} />
@@ -241,6 +243,7 @@ function DetailBody({
                 {entity.name}
               </ConsoleLink>
               <Text span size="sm" c="dimmed"> {statusLabel(entity.status as ChannelMonitoring["overall_status"], t)}</Text>
+              {entity.role === "write" ? <ChangedFields entityId={entity.entity_id} /> : null}
             </div>
           ))}
         </section>

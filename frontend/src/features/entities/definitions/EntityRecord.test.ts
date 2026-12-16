@@ -117,7 +117,14 @@ vi.mock("@/features/entities/definitions/api", () => ({
   listVersions: vi.fn(),
   getVersion: vi.fn(),
   publishVersion: vi.fn(),
-  previewEntityPublish: vi.fn(async () => ({ incompatible_write_nodes: [] })),
+  previewEntityPublish: vi.fn(async () => ({
+    incompatible_write_nodes: [],
+    change_log_effect: "none",
+    preserve_rows: {
+      eligible: false, blockers: ["no_successor"], removed_attributes: [],
+      affected_channels: [], affected_policies: {},
+    },
+  })),
   deprecateEntity: vi.fn(),
   createEntity: vi.fn(),
   deleteEntity: vi.fn(),
@@ -369,7 +376,7 @@ describe("EntityRecord lifecycle confirms", () => {
     });
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Publish" }));
     await waitFor(() => {
-      expect(publishVersion).toHaveBeenCalledWith("ent_1", "encv_1");
+      expect(publishVersion).toHaveBeenCalledWith("ent_1", "encv_1", false);
     });
   });
 

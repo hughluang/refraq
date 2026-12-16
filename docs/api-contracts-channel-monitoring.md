@@ -30,6 +30,16 @@ Each item includes `channel_id`, `name`, `domain_id`, `active`, `trigger_type`, 
 
 `totals.success_rate` is succeeded / (succeeded + failed) for root published runs in the window, or null when that denominator is 0. `subchannel` and `error` runs are not in `totals` or `trend`.
 
+Each item includes `write_quality` for the selected window under `docs/business-channel-monitoring.md` §5.1.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | Current published version number, or null |
+| `runs` | Number of qualifying retained run facts |
+| `updated`, `unchanged`, `matched` | Updated and unchanged rows and their sum |
+| `update_ratio` | Updated divided by matched, or null without matched rows |
+| `full_update_streak` | Consecutive qualifying runs ending at the latest qualifying run with every match updated |
+
 ## 3. `GET /channels/monitoring/{channel_id}`
 
 Same `window` query. An unknown channel is `404` `CHANNEL_NOT_FOUND`.
@@ -39,6 +49,8 @@ Same `window` query. An unknown channel is `404` `CHANNEL_NOT_FOUND`.
 `pillars` has one reading for `runs`, `cadence`, `checkpoint`, and `admission`. Each reading has `status`, `reason_code`, `issue_since`, `evidence_href`, and `detail`.
 
 `errors` merges facts still in the window with `error_counts` on sealed hours. `failed_nodes` counts only facts that have not been purged. `draft_runs` is not part of `success_rate`.
+
+`write_trend` lists qualifying buckets by ascending `bucket_start` (hour for `24h`, day otherwise). `write_runs` lists up to five recent qualifying runs by descending `finished_at` and `job_id`, with `evidence_href` null after the run detail expires. Both arrays include `updated`, `unchanged`, `matched` and `update_ratio` on each item. Both are empty when no runs qualify.
 
 `entities` lists published entity references the caller can open in Entity Monitoring. Each entry has `entity_id`, `role`, `name`, and `status`. A caller who cannot open an entity does not receive that entity's name.
 

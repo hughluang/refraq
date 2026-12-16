@@ -1,23 +1,18 @@
 "use client";
 
-import { Button, Stack, Text } from "@mantine/core";
+import { Button, Checkbox, Stack, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import {
   previewEntityPublish,
-  type ChangeLogPublishEffect,
-  type IncompatibleWriteNode,
+  type PublishPreview,
 } from "@/features/entities/definitions/api";
 
 type PreviewState =
   | { phase: "loading" }
-  | {
-      phase: "ready";
-      nodes: IncompatibleWriteNode[];
-      changeLogEffect: ChangeLogPublishEffect;
-    }
+  | { phase: "ready"; data: PublishPreview }
   | { phase: "failed" };
 
 type Props = {
@@ -28,7 +23,7 @@ type Props = {
   name: string;
   everPublished: boolean;
   loading: boolean;
-  onConfirm: () => void;
+  onConfirm: (preserveRows: boolean) => void;
 };
 
 export function EntityPublishConfirm({
@@ -45,9 +40,11 @@ export function EntityPublishConfirm({
   const [preview, setPreview] = useState<PreviewState>({ phase: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [openEpoch, setOpenEpoch] = useState(opened);
+  const [preserveRows, setPreserveRows] = useState(false);
 
   if (opened !== openEpoch) {
     setOpenEpoch(opened);
+    setPreserveRows(false);
     setPreview({ phase: "loading" });
   }
 
@@ -58,15 +55,12 @@ export function EntityPublishConfirm({
       return;
     }
     let cancelled = false;
+    setPreserveRows(false);
     setPreview({ phase: "loading" });
     void previewEntityPublish(entityId, versionId)
       .then((body) => {
         if (!cancelled) {
-          setPreview({
-            phase: "ready",
-            nodes: body.incompatible_write_nodes,
-            changeLogEffect: body.change_log_effect,
-          });
+          setPreview({ phase: "ready", data: body });
         }
       })
       .catch(() => {
@@ -82,13 +76,17 @@ export function EntityPublishConfirm({
     setAttempt((current) => current + 1);
   };
 
+  const preservation = preview.phase === "ready" ? preview.data.preserve_rows : undefined;
+  const keeping = Boolean(preservation?.eligible && preserveRows);
   return (
     <ConfirmActionModal
       opened={opened}
       onClose={onClose}
       title={t("entities.publish.confirmTitle")}
       body={t(
-        everPublished
+        keeping
+          ? "entities.publish.confirmBodyPreserve"
+          : everPublished
           ? "entities.publish.confirmBodySuccessor"
           : "entities.publish.confirmBody",
         { name },
@@ -96,13 +94,48 @@ export function EntityPublishConfirm({
       loading={loading}
       confirmDisabled={preview.phase !== "ready"}
       confirmLabel={t("entities.publish")}
-      onConfirm={onConfirm}
+      onConfirm={() => onConfirm(keeping)}
     >
-      {preview.phase === "ready" && preview.changeLogEffect === "delete_all" ? (
+      {everPublished && preservation && preservation.removed_attributes.length > 0 ? (
+        <Stack gap="xs">
+          <Text size="sm">
+            {t("entities.publish.removed", { names: preservation.removed_attributes.join(", ") })}
+          </Text>
+          <Checkbox
+            label={t("entities.publish.preserveRows")}
+            checked={keeping}
+            disabled={loading || !preservation.eligible}
+            onChange={(event) => setPreserveRows(event.currentTarget.checked)}
+          />
+          {preservation.blockers.map((reason) => (
+            <Text key={reason} size="sm" c="dimmed">
+              {t(`entities.publish.blockers.${reason}`)}
+            </Text>
+          ))}
+          {Object.entries(preservation.affected_policies).map(([kind, ids]) =>
+            ids.length ? (
+              <Text key={kind} size="sm">
+                {t(`entities.publish.affected.${kind}`, { names: ids.join(", ") })}
+              </Text>
+            ) : null,
+          )}
+          {preservation.affected_channels.length > 0 ? (
+            <Text size="sm">
+              {t("entities.publish.channels", {
+                names: Array.from(new Set(preservation.affected_channels.map(
+                  (channel) => channel.name ?? t("entities.publish.hiddenChannel"),
+                ))).join(", "),
+              })}
+            </Text>
+          ) : null}
+          <Text c="dimmed" size="sm">{t("entities.publish.reviewSql")}</Text>
+        </Stack>
+      ) : null}
+      {preview.phase === "ready" && preview.data.change_log_effect === "delete_all" ? (
         <Text size="sm">{t("entities.publish.confirmDeleteAll")}</Text>
       ) : null}
       {preview.phase === "ready" &&
-      preview.changeLogEffect === "delete_expired" ? (
+      preview.data.change_log_effect === "delete_expired" ? (
         <Text size="sm">{t("entities.publish.confirmDeleteExpired")}</Text>
       ) : null}
       <PreviewNotice preview={preview} onRetry={retry} />
@@ -131,10 +164,10 @@ function PreviewNotice({
       </Stack>
     );
   }
-  if (preview.nodes.length === 0) {
+  if (preview.data.incompatible_write_nodes.length === 0) {
     return <Text size="sm">{t("entities.publish.noIncompatible")}</Text>;
   }
-  return preview.nodes.map((node) => (
+  return preview.data.incompatible_write_nodes.map((node) => (
     <Text key={`${node.channel_id}-${node.node_id}`} size="sm">
       {node.channel_name} / {node.node_name}: {node.reasons.join(", ")}
     </Text>

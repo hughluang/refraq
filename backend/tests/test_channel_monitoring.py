@@ -84,6 +84,9 @@ def _fact(
     retry_pending: bool = False,
     age: timedelta = timedelta(hours=1),
     error_code: str | None = None,
+    version: int | None = None,
+    updated: int = 0,
+    unchanged: int = 0,
 ) -> None:
     get_stats_store().add_fact(
         RunFact(
@@ -97,9 +100,10 @@ def _fact(
             error_code=error_code,
             failed_node_id=None,
             rows_inserted=0,
-            rows_updated=0,
+            rows_updated=updated,
             rows_deleted=0,
-            rows_unchanged=0,
+            rows_unchanged=unchanged,
+            version=version,
             target=target,
             retry_pending=retry_pending,
         )
@@ -141,6 +145,57 @@ def _login(client: TestClient) -> None:
     )
     response = client.post("/auth/login", json={"account": "admin", "password": "secret"})
     assert response.status_code == 200, response.text
+
+
+def test_write_quality_uses_current_version_matched_scheduled_runs_only() -> None:
+    channel = "chn_writes"
+    _publish(channel, "Orders", "trigger.scheduled")
+    for job, hours, updated, unchanged in [
+        ("old", 48, 800, 0),
+        ("partial", 5, 0, 80),
+        ("full", 3, 10, 0),
+        ("recent", 2, 10, 0),
+    ]:
+        _fact(channel, job, version=1, age=timedelta(hours=hours), updated=updated, unchanged=unchanged)
+    for job, overrides in [
+        ("unknown", {"version": None}),
+        ("other", {"version": 2}),
+        ("draft", {"target": "draft"}),
+        ("manual", {"trigger_kind": "manual"}),
+        ("skipped", {"outcome": "skipped"}),
+        ("failure", {"status": "failed"}),
+        ("cancelled", {"status": "cancelled"}),
+        ("empty", {"unchanged": 0}),
+    ]:
+        _fact(channel, job, **{"version": 1, "unchanged": 50, **overrides})
+    now = utc_now()
+    summary = assess_fleet(now=now)["items"][0]["write_quality"]
+    assert summary == {
+        "version": 1, "runs": 3, "updated": 20, "unchanged": 80, "matched": 100,
+        "update_ratio": 0.2, "full_update_streak": 2,
+    }
+    detail = assess_channel(channel, now=now)
+    assert detail is not None
+    assert detail["write_quality"] == summary
+    assert [point["updated"] for point in detail["write_trend"]] == [0, 10, 10]
+    assert [run["job_id"] for run in detail["write_runs"]] == ["recent", "full", "partial"]
+    assert detail["write_runs"][0]["evidence_href"] is None
+    weekly = assess_channel(channel, window="7d", now=now)
+    assert weekly is not None
+    assert weekly["write_quality"]["updated"] == 820
+    assert weekly["write_quality"]["full_update_streak"] == 2
+    _fact(channel, "reset", version=1, unchanged=1, age=timedelta(minutes=2))
+    assert assess_fleet(now=now)["items"][0]["write_quality"]["full_update_streak"] == 0
+
+
+def test_write_quality_has_no_ratio_until_the_first_eligible_fact() -> None:
+    _publish("chn_new", "Orders", "trigger.scheduled")
+    _fact("chn_new", "unknown", updated=12)
+    detail = assess_channel("chn_new")
+    assert detail is not None
+    assert detail["write_quality"]["matched"] == 0
+    assert detail["write_quality"]["update_ratio"] is None
+    assert detail["write_runs"] == detail["write_trend"] == []
 
 
 def test_wilson_separation_uses_the_interval_not_a_fixed_share() -> None:

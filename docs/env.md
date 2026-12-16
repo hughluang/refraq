@@ -440,3 +440,19 @@ python -m backend.entity.change_log_maintenance --execute \
 
 Execution checks the database name, index state, locks and long transactions. It replaces the full commit index with a partial index for legacy rows and runs `VACUUM (FULL, ANALYZE)` on `entity_change_log.entry`. The rewrite takes an exclusive lock. Keep clients offline through verification of row counts, commit bounds, purge marks and index validity. The final JSON report includes released bytes. Index replacement commits separately from the rewrite. On failure keep clients offline, check the database and backup, and resolve the cause before retrying.
 
+## 13. Entity Change Log Consistency
+
+Use the runtime environment with `REFRAQ_STORE_BACKEND=persistent`, the site's metadata `DATABASE_URL` and the matching owner `ENTITY_DATABASE_URL`. The default command reads one Entity and prints JSON with its latest published version, serving table, missing historical tables, trigger differences and effective recording policy. Exit status 0 means consistent, 1 indicates drift and 2 indicates invalid arguments or a refused repair.
+
+```sh
+python -m backend.entity.check_change_log "$ENTITY_ID"
+```
+
+After verifying the missing historical tables were retired, pass the exact `version_id` from the report. The command takes the Entity lifecycle lock and waits for in-flight writes. It refuses a superseded version, active publication, a mismatched serving table, disabled recording or a difference in retention.
+
+```sh
+python -m backend.entity.check_change_log "$ENTITY_ID" --repair "$PUBLISHED_VERSION_ID"
+```
+
+Repair reinstalls recording triggers on surviving tables, updates the effective version and verifies activation. After that transaction commits it clears stale materialization metadata for missing older tables, marks the policy applied and checks again. A retry after an interruption is safe. Existing entries stay intact. The command cannot reconstruct events from the recording gap. Reconcile affected downstream consumers against the source of truth before resuming incremental processing.
+

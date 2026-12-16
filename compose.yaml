@@ -10,6 +10,8 @@ services:
       - effective_cache_size=3GB
       - -c
       - work_mem=16MB
+      - -c
+      - wal_compression=lz4
     environment:
       POSTGRES_USER: refraq
       POSTGRES_PASSWORD: refraq

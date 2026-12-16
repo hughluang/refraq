@@ -492,6 +492,18 @@ def _publish(client: TestClient, entity: dict) -> dict:
     return detail.json()["version"]
 
 
+def test_field_counts_return_only_visible_names_and_counts(client: TestClient) -> None:
+    entity = _create_logged(client)
+    version = _publish(client, entity)
+    table = f'"entity_data"."{version["table_name"]}"'
+    with get_entity_engine().begin() as conn:
+        conn.exec_driver_sql(f"INSERT INTO {table} (sku) VALUES ('first')")
+        conn.exec_driver_sql(f"UPDATE {table} SET sku = 'second'")
+        conn.exec_driver_sql(f"UPDATE {table} SET sku = 'third'")
+    result = client.get(f"/entities/{entity['id']}/change-log/field-counts")
+    assert result.json() == {"sampled_updates": 2, "fields": [{"name": "sku", "count": 2}]}
+
+
 def test_fractionless_occurred_to_includes_the_stored_second(
     client: TestClient,
 ) -> None:
@@ -1327,6 +1339,8 @@ def test_one_visible_side_is_returned_and_an_equal_update_is_not(
     assert [item["sequence"] for item in listed.json()["items"]] == [3]
     shown = listed.json()["items"][0]
     assert shown["before"] == {"state": "unavailable"}
+    counts = client.get(f"/entities/{entity['id']}/change-log/field-counts")
+    assert counts.json() == {"sampled_updates": 0, "fields": []}
     assert "values" not in shown["before"]
     assert shown["after"]["state"] == "visible"
     assert shown["after"]["values"]["qty"] == 5

@@ -164,6 +164,8 @@ def test_store_owned_transition_survives_an_observer_error() -> None:
 
 
 def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
+    from backend.channel.monitoring.writes import recent_writes
+
     channel = create_channel(
         name="Kept fact",
         description=None,
@@ -209,6 +211,9 @@ def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
     assert sum(row.rows_deleted for row in slices.runs) == 1
     assert sum(row.rows_unchanged for row in slices.runs) == 2
     assert sum(row.rows_updated for row in slices.runs) == 0
+    assert recent_writes(list(slices.facts), get_run_store().retained_job_ids)[0]["evidence_href"] == (
+        f"/console/channels/{channel.id}/runs/{job.id}"
+    )
     run = get_run_store().get_run(job.id)
     assert run is not None
     settle_success(run)
@@ -220,6 +225,8 @@ def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
         bucket="hour",
     )
     assert sum(row.succeeded for row in kept.runs) == 1
+    assert kept.facts[0].version == 1
+    assert recent_writes(list(kept.facts), get_run_store().retained_job_ids)[0]["evidence_href"] is None
 
 
 def test_worker_lost_writes_one_failed_fact() -> None:

@@ -55,12 +55,12 @@ export function EntityRowActions({
     });
   };
 
-  const confirmPublish = async () => {
+  const confirmPublish = async (preserveRows: boolean) => {
     const versionId = entity.current_version?.id;
     if (!versionId) return;
     setBusy(true);
     try {
-      const result = await publishVersion(entity.id, versionId);
+      const result = await publishVersion(entity.id, versionId, preserveRows);
       publishConfirm.close();
       if (result.job) {
         open?.({ type: "success", message: t("entities.publish.queued") });
@@ -189,7 +189,7 @@ export function EntityRowActions({
         name={entity.name}
         everPublished={entity.ever_published}
         loading={busy}
-        onConfirm={() => void confirmPublish()}
+        onConfirm={(preserveRows) => void confirmPublish(preserveRows)}
       />
     </>
   );

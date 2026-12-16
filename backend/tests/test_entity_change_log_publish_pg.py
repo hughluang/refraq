@@ -3,13 +3,14 @@
 A draft save does not touch the effective record or the entries. A successful
 Publish creates the new empty head, leaves old rows on the old table, then
 applies the draft. A failure before the version is published leaves both.
-A policy failure after publish is retried without another head.
+Policy installation and activation commit together.
 """
 
 from __future__ import annotations
 
 import os
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -565,7 +566,7 @@ def test_failure_before_publish_leaves_the_effective_record_and_entries(
     assert _stem_target(entity["table_name"]) == old
 
 
-def test_policy_failure_after_publish_is_retried_without_another_head(
+def test_policy_failure_rolls_back_activation(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from backend.entity import change_log
@@ -586,14 +587,11 @@ def test_policy_failure_after_publish_is_retried_without_another_head(
     version_id = entity["current_version"]["id"]
     stored = get_entity_store().get_version(version_id)
     assert stored is not None
-    assert stored.publish_status == "published"
-    assert stored.change_log_policy == "pending"
+    assert stored.publish_status == "unpublished"
+    assert stored.change_log_policy is None
     physical = _physical(entity["table_name"], 1, version_id)
-    assert _count_rows(physical) == 0
-    assert _triggers(physical) == set()
     assert _effective(entity["id"]) is None
-    assert _materialized_count(entity["id"]) == 1
-    _insert_sku(physical, "stored")
+    assert _materialized_count(entity["id"]) == 0
     monkeypatch.undo()
     retried = client.post(
         f"/entities/{entity['id']}/versions/{version_id}/publish"
@@ -602,13 +600,13 @@ def test_policy_failure_after_publish_is_retried_without_another_head(
     retry_job = get_job_store().get(retried.json()["job"]["id"])
     assert retry_job is not None
     assert retry_job.status == "succeeded"
-    assert retry_job.result["action"] == "change_log_policy"
+    assert retry_job.result["action"] == "created"
     stored = get_entity_store().get_version(version_id)
     assert stored is not None
     assert stored.publish_status == "published"
     assert stored.change_log_policy == "applied"
     assert _materialized_count(entity["id"]) == 1
-    assert _count_rows(physical) == 1
+    assert _count_rows(physical) == 0
     assert _triggers(physical) == _ARMED
     assert _entries(entity["id"]) == []
     effective = _effective(entity["id"])
@@ -619,6 +617,121 @@ def test_policy_failure_after_publish_is_retried_without_another_head(
     again = client.post(f"/entities/{entity['id']}/versions/{version_id}/publish")
     assert again.status_code == 422
     assert again.json()["code"] == "ENTITY_NOT_UNPUBLISHED"
+
+
+def test_pending_policy_recovery_with_newer_draft_keeps_the_serving_table(
+    client: TestClient,
+) -> None:
+    from backend.entity.store import get_entity_store
+
+    entity = _create(client, change_log_enabled=True)
+    _publish(client, entity)
+    version_id = entity["current_version"]["id"]
+    physical = _physical(entity["table_name"], 1, version_id)
+    _insert_sku(physical, "kept")
+    store = get_entity_store()
+    head = store.get_version(version_id)
+    store.save_version(replace(head, change_log_policy="pending"))
+    draft = _open(client, entity["id"])
+
+    retry = _publish(client, entity)["job"]
+    assert retry["result"]["action"] == "change_log_policy"
+    assert store.get_version(version_id).change_log_policy == "applied"
+    assert store.get_version(draft["id"]).publish_status == "unpublished"
+    assert _stem_target(entity["table_name"]) == physical
+    assert _count_rows(physical) == 1
+    assert _triggers(physical) == _ARMED
+
+
+def test_interrupted_activation_resumes_without_replacing_table(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.entity import publish
+    from backend.entity.data.head import resolve_head
+    from backend.entity.errors import EntityPublishing
+    from backend.entity.store import get_entity_store
+
+    entity = _create(client, change_log_enabled=True)
+    version_id = entity["current_version"]["id"]
+    physical = _physical(entity["table_name"], 1, version_id)
+    with monkeypatch.context() as patch:
+        def fail_metadata(*args):
+            raise RuntimeError("metadata commit interrupted")
+
+        patch.setattr(publish, "persist_ready", fail_metadata)
+        _publish(client, entity)
+    staged = get_entity_store().get_version(version_id)
+    assert staged.publish_status == "publishing"
+    assert _triggers(physical) == _ARMED
+    with pytest.raises(EntityPublishing):
+        resolve_head(entity["table_name"], for_write=True)
+    _publish(client, entity)
+    activated = get_entity_store().get_version(version_id)
+    assert activated.publish_status == "published"
+    assert activated.attributes[0].attribute_id == staged.attributes[0].attribute_id
+    assert resolve_head(entity["table_name"], for_write=True).physical_table == physical
+
+
+def test_preserve_projection_has_no_synthetic_events(client: TestClient) -> None:
+    extra = dict(_SKU, name="sync_marker", required=False, unique=False)
+    entity = _create(client, change_log_enabled=True, attributes=[_SKU, extra])
+    _publish(client, entity)
+    old = _physical(entity["table_name"], 1, entity["current_version"]["id"])
+    _insert_sku(old, "stored")
+    draft = _open(client, entity["id"])
+    path = f"/entities/{entity['id']}/versions/{draft['id']}"
+    changed = client.patch(path, json={"attributes": [_SKU]})
+    assert changed.status_code == 200, changed.text
+    published = client.post(path + "/publish", json={"preserve_rows": True})
+    assert published.status_code == 201, published.text
+    new = _physical(entity["table_name"], 2, draft["id"])
+    assert _stem_target(entity["table_name"]) == new, published.text
+    assert _count_rows(new) == _count_rows(old) == 1
+    assert len(_entries(entity["id"])) == 1
+    _insert_sku(new, "next")
+    assert len(_entries(entity["id"])) == 2
+    assert _count_rows(new) == 2
+
+
+def test_retention_clears_physical_snapshot_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.entity import retention
+    from backend.entity.store import get_entity_store
+
+    entity = _create(client, change_log_enabled=True)
+    _publish(client, entity)
+    first_id = entity["current_version"]["id"]
+    _insert_sku(_physical(entity["table_name"], 1, first_id), "historical")
+    second = _open(client, entity["id"])
+    _publish(client, {**entity, "current_version": second})
+    monkeypatch.setattr(retention, "entity_version_retention_count", lambda: 0)
+    monkeypatch.setattr(retention, "entity_version_retention_days", lambda: 0)
+    assert retention.retire_entity_versions() == 1
+    assert retention.retire_entity_versions() == 0
+    first = get_entity_store().get_version(first_id)
+    assert first and first.attributes and not first.materialized_attributes
+    assert len(_entries(entity["id"])) == 1
+
+
+def test_retired_physical_table_cannot_break_later_publish(client: TestClient) -> None:
+    from backend.entity.entity_db import get_entity_engine
+
+    entity = _create(client, change_log_enabled=True)
+    _publish(client, entity)
+    old = _physical(entity["table_name"], 1, entity["current_version"]["id"])
+    _insert_sku(old, "historical")
+    second = _open(client, entity["id"])
+    _publish(client, {**entity, "current_version": second})
+    with get_entity_engine().begin() as conn:
+        conn.exec_driver_sql(f"DROP TABLE {_relation(old)}")
+    third = _open(client, entity["id"])
+    _publish(client, {**entity, "current_version": third})
+    current = _physical(entity["table_name"], 3, third["id"])
+    assert _triggers(current) == _ARMED
+    assert _effective(entity["id"]).applied_version_id == third["id"]
+    _insert_sku(current, "new")
+    assert len(_entries(entity["id"])) == 2
 
 
 def test_open_version_copies_the_effective_record_not_the_draft_columns(

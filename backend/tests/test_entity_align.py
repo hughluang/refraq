@@ -172,6 +172,126 @@ def test_long_stem_is_shortened_and_commented(
     assert detail.json()["version"]["table_name"] == physical
 
 
+def _preserve_candidate(client: TestClient) -> tuple[str, str]:
+    response = client.post(
+        "/entities",
+        json=_create_body(attributes=[SKU, {**SKU, "name": "sync_tag", "unique": False}]),
+    )
+    assert response.status_code == 201, response.text
+    entity = response.json()["entity"]
+    assert _publish(client, entity)["job"]["status"] == "succeeded"
+    path = f"/entities/{entity['id']}/versions"
+    opened = client.post(path, json={"attributes": [SKU]})
+    assert opened.status_code == 201, opened.text
+    return entity["id"], f"{path}/{opened.json()['version']['id']}/publish"
+
+
+def test_preserve_rows_requires_a_pure_deletion(client: TestClient) -> None:
+    entity = _create(client)
+    path = f"/entities/{entity['id']}/versions/{entity['current_version']['id']}/publish"
+    assert client.post(path, json={"preserve_rows": "true"}).status_code == 422
+    assert client.post(path, json={"unknown": True}).status_code == 422
+    blocked = client.post(path, json={"preserve_rows": True})
+    assert blocked.status_code == 422
+    assert blocked.json()["code"] == "ENTITY_PRESERVE_ROWS_INELIGIBLE"
+    assert _publish(client, entity)["job"]["status"] == "succeeded"
+    versions = f"/entities/{entity['id']}/versions"
+    draft = client.post(versions, json={}).json()["version"]
+    successor = f"{versions}/{draft['id']}/publish"
+    preview = client.post(successor + "/preview").json()["preserve_rows"]
+    assert preview["blockers"] == ["shape_changed"]
+    assert client.post(successor, json={"preserve_rows": True}).status_code == 422
+
+
+def test_preserve_rows_preview_and_publish(client: TestClient) -> None:
+    _, path = _preserve_candidate(client)
+    preview = client.post(path + "/preview").json()["preserve_rows"]
+    assert preview["eligible"] is True, preview
+    assert preview["removed_attributes"] == ["sync_tag"]
+    result = client.post(path, json={"preserve_rows": True})
+    assert result.status_code == 201, result.text
+    job = result.json()["job"]
+    assert job["status"] == "succeeded", job
+    assert job["result"]["preserve_rows"] is True
+
+
+def test_publish_copy_mode_can_only_be_inherited_on_an_omitted_body(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, path = _preserve_candidate(client)
+    _defer_publish(monkeypatch)
+    first = client.post(path, json={"preserve_rows": True})
+    assert first.status_code == 201
+    retry = client.post(path)
+    assert retry.status_code == 200
+    assert retry.json()["job"]["id"] == first.json()["job"]["id"]
+    for body in ({}, {"preserve_rows": False}):
+        mismatch = client.post(path, json=body)
+        assert mismatch.status_code == 422
+        assert mismatch.json()["code"] == "ENTITY_PUBLISHING"
+
+
+def test_stale_job_cannot_roll_back_the_active_publish_on_lock_contention(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entity = _create(client)
+    version_id = entity["current_version"]["id"]
+    _defer_publish(monkeypatch)
+    active = client.post(f"/entities/{entity['id']}/versions/{version_id}/publish")
+    stale = create_queued_job(
+        kind=KIND_RECONCILE,
+        input={"entity_version_id": version_id},
+        created_by="user_admin",
+        trigger_kind="user",
+        trigger_ref="user_admin",
+    )
+    held = try_acquire_entity_table_lock(entity["id"])
+    assert held is not None
+    try:
+        assert run_job(stale.id)["error_code"] == "JOB_ALREADY_ACTIVE"
+    finally:
+        held.release()
+    version = get_entity_store().get_version(version_id)
+    assert version.latest_reconcile_job_id == active.json()["job"]["id"]
+    assert version.publish_status == PUBLISHING
+
+
+def test_preserve_rows_checks_the_active_credential(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from backend.admin.deps import get_current_principal
+    from backend.admin.principal import Principal, ResourceSurface
+
+    _, path = _preserve_candidate(client)
+    admin = get_user_store().get_by_account("admin")
+    assert admin is not None
+    principal = Principal(
+        user=admin, surface=ResourceSurface.API, credential_kind="oauth_delegated",
+        actor_token_id=None, effective_permissions=frozenset({"entity:write"}),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_current_principal, lambda: principal)
+    preview = client.post(path + "/preview").json()["preserve_rows"]
+    assert not preview["eligible"]
+    assert "permission_required" in preview["blockers"]
+    assert preview["affected_policies"] == {}
+    assert client.post(path, json={"preserve_rows": True}).status_code == 403
+
+
+def test_preserve_rows_rechecks_custom_profile_after_preview(client: TestClient) -> None:
+    entity_id, path = _preserve_candidate(client)
+    assert client.post(path + "/preview").json()["preserve_rows"]["eligible"]
+    store = get_access_store()
+    profile = store.profile_by_key(entity_id, "all_clear")
+    assert profile is not None
+    store.insert_profile(replace(profile, id="custom", key="custom", name="Custom"))
+    blocked = client.post(path, json={"preserve_rows": True})
+    assert blocked.status_code == 422
+    preview = client.post(path + "/preview").json()["preserve_rows"]
+    assert preview["eligible"] is False
+    assert preview["affected_policies"]["profiles"] == ["custom"]
+    assert "access_dependencies" in preview["blockers"]
+
+
 def test_publish_successor_repoints_stem_view(
     client: TestClient, port: RecordingEntityTablePort
 ) -> None:

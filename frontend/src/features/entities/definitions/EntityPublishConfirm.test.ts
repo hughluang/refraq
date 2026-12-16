@@ -1,15 +1,26 @@
 /** @vitest-environment jsdom */
 
 import { MantineProvider } from "@mantine/core";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { previewEntityPublish } from "@/features/entities/definitions/api";
 import { EntityPublishConfirm } from "@/features/entities/definitions/EntityPublishConfirm";
 
+const noRemoval = {
+  eligible: false,
+  blockers: ["shape_changed"],
+  removed_attributes: [],
+  affected_channels: [],
+  affected_policies: {},
+};
+
 const LABELS: Record<string, string> = {
   "entities.publish.confirmTitle": "Publish this Business Entity?",
+  "entities.publish.preserveRows": "Copy existing rows",
+  "entities.publish.confirmBodyPreserve": "Keep rows and row IDs",
+  "entities.publish.removed": "Removing {{names}}",
   "entities.publish.confirmBody": "Publish “{{name}}”. Creates the table.",
   "entities.publish.confirmBodySuccessor":
     "Publish “{{name}}”. Creates an empty table. Rows stay on the previous table.",
@@ -54,7 +65,7 @@ function stubDomApis() {
   globalThis.ResizeObserver = ResizeObserverStub;
 }
 
-function renderConfirm() {
+function renderConfirm(onConfirm: (preserve: boolean) => void = () => undefined) {
   render(
     createElement(
       MantineProvider,
@@ -67,7 +78,7 @@ function renderConfirm() {
         name: "Material",
         everPublished: true,
         loading: false,
-        onConfirm: () => undefined,
+        onConfirm,
       }),
     ),
   );
@@ -83,10 +94,35 @@ describe("publish confirmation change-log sentence", () => {
     cleanup();
   });
 
+  it("copies rows only when explicitly selected after preview", async () => {
+    const confirm = vi.fn();
+    vi.mocked(previewEntityPublish).mockResolvedValue({
+      incompatible_write_nodes: [],
+      change_log_effect: "none",
+      preserve_rows: {
+        eligible: true,
+        blockers: [],
+        removed_attributes: ["sync_time"],
+        affected_channels: [],
+        affected_policies: {},
+      },
+    });
+    renderConfirm(confirm);
+    const checkbox = await screen.findByRole("checkbox", { name: "Copy existing rows" });
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText("Removing sync_time")).toBeTruthy();
+    fireEvent.click(checkbox);
+    expect(screen.getByText("Keep rows and row IDs")).toBeTruthy();
+    expect(screen.queryByText(/Rows stay on the previous table/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(confirm).toHaveBeenCalledWith(true);
+  });
+
   it("names a full delete only when the preview says delete_all", async () => {
     vi.mocked(previewEntityPublish).mockResolvedValue({
       incompatible_write_nodes: [],
       change_log_effect: "delete_all",
+      preserve_rows: noRemoval,
     });
     renderConfirm();
     expect(
@@ -103,6 +139,7 @@ describe("publish confirmation change-log sentence", () => {
     vi.mocked(previewEntityPublish).mockResolvedValue({
       incompatible_write_nodes: [],
       change_log_effect: "delete_expired",
+      preserve_rows: noRemoval,
     });
     renderConfirm();
     expect(
@@ -119,6 +156,7 @@ describe("publish confirmation change-log sentence", () => {
     vi.mocked(previewEntityPublish).mockResolvedValue({
       incompatible_write_nodes: [],
       change_log_effect: "none",
+      preserve_rows: noRemoval,
     });
     renderConfirm();
     await screen.findByText("No incompatible write nodes");

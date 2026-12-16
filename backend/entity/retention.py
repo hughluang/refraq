@@ -7,6 +7,7 @@ a stem view or a profile view still reads is left in place.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from backend.admin.audit import persist_audit_event
@@ -15,6 +16,7 @@ from backend.core.time import utc_now
 from backend.entity.ddl import ENTITY_DATA_SCHEMA
 from backend.entity.table_port import EntityTableNameConflict, get_entity_table_port
 from backend.entity.lifecycle import PUBLISHED, PUBLISHING, latest_published_of
+from backend.entity.locks import try_acquire_entity_table_lock
 from backend.entity.parameters import (
     entity_version_retention_count,
     entity_version_retention_days,
@@ -74,11 +76,22 @@ def retire_entity_versions() -> int:
             table = physical_table_name(version, entity.table_name)
             if table is None:
                 continue
+            lock = try_acquire_entity_table_lock(entity.id)
+            if lock is None:
+                continue
             try:
+                current = store.list_all_versions(entity.id)
+                if version not in versions_past_retention(
+                    current, keep_count=keep_count, keep_days=keep_days, now=now
+                ):
+                    continue
                 port.drop_retired_table(ENTITY_DATA_SCHEMA, table)
+                store.save_version(replace(version, materialized_attributes=[], updated_at=now))
             except EntityTableNameConflict:
                 logger.info("kept %s because a view still reads it", table)
                 continue
+            finally:
+                lock.release()
             persist_audit_event(
                 actor_user_id=SYSTEM_USER_ID,
                 actor_token_id=None,

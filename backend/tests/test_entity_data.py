@@ -996,6 +996,31 @@ def test_partial_mask_on_a_string_column_returns_the_masked_value(data_client) -
     assert raw not in queried.text
 
 
+def test_writer_fence_is_shared_per_entity_and_released_on_commit(data_client) -> None:
+    from sqlalchemy.exc import OperationalError
+
+    from backend.entity.data import sql as data_sql
+    from backend.entity.data.head import resolve_head
+    from backend.entity.entity_db import get_entity_engine
+    from backend.entity.write_fence import acquire_publish_fence
+
+    _client, stem, _physical, entity_id = data_client
+    target = resolve_head(stem, for_write=True)
+    engine = get_entity_engine()
+    with data_sql.entity_connection(target):
+        with data_sql.entity_connection(target, pulse=lambda: 500):
+            pass
+        with pytest.raises(OperationalError) as blocked:
+            with engine.begin() as publisher:
+                publisher.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                acquire_publish_fence(publisher, "another_entity")
+                acquire_publish_fence(publisher, entity_id)
+        assert blocked.value.orig.sqlstate == "55P03"
+    with engine.begin() as publisher:
+        publisher.execute(text("SET LOCAL lock_timeout = '500ms'"))
+        acquire_publish_fence(publisher, entity_id)
+
+
 def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> None:
     _client, _stem, _physical, entity_id = data_client
     from backend.admin.user_store import get_user_store
@@ -1003,6 +1028,7 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
     from backend.channel.runs import start_run
     from backend.channel.tasks import run_job
     from backend.entity.access.seed import ensure_system_grant
+    from backend.entity.access.store import get_access_store
     from backend.entity.access.views import rebuild_entity_views
     from backend.entity.lifecycle import latest_published_of
     from backend.entity.rows import read_rows, write_rows
@@ -1029,6 +1055,13 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
         statement_timeout_ms=5000,
     )
     assert second.unchanged == 1
+    writes = [
+        item for item in get_access_store().logs_for_entity(entity_id)
+        if item.verb == "channel-write"
+    ]
+    assert sorted((item.row_count, item.unchanged_rows) for item in writes) == [
+        (0, 1), (1, 0)
+    ]
     rows, _total = read_rows(entity_id, filters=[], user=admin, limit=50)
     kept = next(row for row in rows if row["sku"] == "RUN1")
     assert kept["note"] == "keep"
@@ -1309,6 +1342,11 @@ def test_chunk_iterator_matches_the_same_rows_as_a_list(data_client) -> None:
         0,
         0,
     )
+    cleared = write_rows(
+        entity_id, mode="replace", match_key="sku", rows=iter([[], []]), user=admin
+    )
+    assert cleared.deleted == 1
+    assert read_rows(entity_id, filters=[], user=admin, limit=20) == ([], 0)
 
 
 def test_http_create_rejects_an_integer_decimal_string(data_client) -> None:

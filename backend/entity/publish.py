@@ -7,12 +7,15 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import Connection, text
+
 logger = logging.getLogger(__name__)
 
 from backend.admin.audit import persist_audit_event
 from backend.core.time import utc_now
 from backend.entity.access.compiler import compile_policy
-from backend.entity.access.seed import ensure_creator_grant, ensure_system_grant
+from backend.entity.access.records import ProfileRecord
+from backend.entity.access.seed import ALL_CLEAR_KEY, ensure_creator_grant, ensure_system_grant
 from backend.entity.access.plan import load_policy, make_head
 from backend.entity.access.store import get_access_store
 from backend.entity.access.views import (
@@ -41,6 +44,7 @@ from backend.entity.errors import (
     EntityAttributeInvalid,
     EntityNotUnpublished,
     EntityPublishEmpty,
+    EntityPublishing,
     EntityVersionSuperseded,
 )
 from backend.entity.ids import new_attribute_id
@@ -52,6 +56,7 @@ from backend.entity.lifecycle import (
     current_version_of,
     latest_published_of,
 )
+from backend.entity.preserve_rows import require_preserve_rows
 from backend.entity.projection import drop_entity_projection
 from backend.entity.reference_binding import (
     bind_reference_publish,
@@ -79,13 +84,14 @@ from backend.entity.validate import TITLE_ATTRIBUTE_TYPES
 from backend.entity.table_name import (
     compose_physical_table_name,
     physical_table_name,
-    table_present,
 )
 from backend.entity.table_port import (
     EntityTableHasRows,
     EntityTableNameConflict,
     get_entity_table_port,
+    view_base_table,
 )
+from backend.entity.write_fence import acquire_publish_fence
 from backend.jobs.store import (
     TERMINAL,
     JobRecord,
@@ -111,6 +117,7 @@ def accept(
     version_id: str,
     actor_user_id: str,
     actor_token_id: str | None,
+    preserve_rows: bool = False,
 ) -> tuple[JobRecord, bool]:
     """Validate, freeze dictionary bindings, mark publishing, and enqueue."""
     from backend.entity import jobs as entity_jobs
@@ -119,32 +126,43 @@ def accept(
     version = _prepare(entity_id, version_id)
     inflight = entity_jobs.find_inflight_entity_table_job(version.id)
     if inflight is not None:
+        if bool(inflight.input.get("preserve_rows")) != preserve_rows:
+            raise EntityPublishing()
         return inflight, False
-    job = create_queued_job(
-        kind=KIND_RECONCILE,
-        input={
+    if version.publish_status == PUBLISHING:
+        prior_id = version.latest_reconcile_job_id
+        prior = get_job_store().get(prior_id) if prior_id else None
+        if prior is None:
+            raise EntityPublishing("The original publication inputs are unavailable")
+        if bool(prior.input.get("preserve_rows")) != preserve_rows:
+            raise EntityPublishing("Retry the original publication with its original copy mode")
+        payload = prior.input
+    else:
+        if preserve_rows:
+            require_preserve_rows(entity, version, effective=live_change_log(entity.id))
+        payload = {
             "entity_version_id": version.id,
+            **({"preserve_rows": True} if preserve_rows else {}),
             "dictionary_bindings": freeze_publish_bindings(version.attributes),
             "reference_bindings": freeze_reference_bindings(
                 get_entity_store(),
                 version.attributes,
                 entity_id=entity.id,
             ),
-        },
+        }
+    job = create_queued_job(
+        kind=KIND_RECONCILE,
+        input=payload,
         created_by=actor_user_id,
         summary=f"entity_reconcile · {entity.table_name}",
         trigger_kind="user",
         trigger_ref=actor_user_id,
         log_body=format_job_log_line(level="info", message="queued entity table publish"),
     )
-    policy_only = (
-        version.publish_status == PUBLISHED
-        and version.change_log_policy == "pending"
-    )
     get_entity_store().save_version(
         replace(
             version,
-            publish_status=version.publish_status if policy_only else PUBLISHING,
+            publish_status=PUBLISHED if version.publish_status == PUBLISHED else PUBLISHING,
             latest_reconcile_job_id=job.id,
             updated_at=utc_now(),
         )
@@ -171,8 +189,14 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
     entity = get_entity_store().get_entity(version.entity_id)
     if entity is None:
         return _fail(job_id, "ENTITY_NOT_FOUND", "Business Entity not found")
+    if version.latest_reconcile_job_id != job_id:
+        return _fail(job_id, "ENTITY_VERSION_SUPERSEDED", "Inactive publication")
     if version.publish_status == PUBLISHED and version.change_log_policy == "pending":
+        if latest_published_of(get_entity_store().list_all_versions(entity.id)) != version:
+            return _fail(job_id, "ENTITY_VERSION_SUPERSEDED", "Policy target is no longer the head")
         return _finish_change_log_policy(job_id, entity, version)
+    if version.publish_status != PUBLISHING:
+        return _fail(job_id, "ENTITY_VERSION_SUPERSEDED", "Inactive publication")
     bindings = frozen_bindings_cover(
         version.attributes, job_input.get("dictionary_bindings")
     )
@@ -180,7 +204,7 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         version.attributes, job_input.get("reference_bindings")
     )
     if bindings is None or reference_bindings is None:
-        rollback_status(version)
+        rollback_status(version.id, job_id)
         return _fail(
             job_id,
             "JOB_INPUT_INVALID",
@@ -191,14 +215,10 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
     physical, comment = compose_physical_table_name(stem, version.version, version.id)
     versions = get_entity_store().list_all_versions(entity.id)
     previous = latest_published_of(versions)
-    expected_target: str | None = None
-    if (
-        previous is not None
-        and previous.id != version.id
-        and table_present(previous)
-    ):
-        expected_target = physical_table_name(previous, stem)
-    attributes = assign_attribute_ids(version.attributes, previous)
+    expected_target = physical_table_name(previous, stem) if previous else None
+    resuming = version.change_log_policy == "pending"
+    attributes = version.attributes if resuming else assign_attribute_ids(version.attributes, previous)
+    preserve_rows = job_input.get("preserve_rows") is True
     try:
         definition, snapshots = bind_publish(attributes, bindings)
         definition, reference_snapshots = bind_reference_publish(
@@ -208,10 +228,9 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
             entity_id=entity.id,
         )
     except EntityAttributeInvalid as exc:
-        rollback_status(version)
+        rollback_status(version.id, job_id)
         return _fail(job_id, exc.code, exc.message)
     access_store = get_access_store()
-    policy_revision = access_store.revision(entity.id)
     previous_bindings = access_store.bindings(entity.id)
     previous_views_revision = access_store.views_revision(entity.id)
     planned = replace(
@@ -228,13 +247,19 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         attributes=tuple(definition),
         physical=physical,
     )
-    created = False
-    swapped = False
+    activated = False
     persisted = False
-    view_names: list[str] = []
-    unique_added = 0
-    indexes_added = 0
+    prior_profile = access_store.profile_by_key(entity.id, ALL_CLEAR_KEY)
     try:
+        if preserve_rows and not resuming:
+            source = require_preserve_rows(entity, version, effective=live_change_log(entity.id))
+            if previous is None or source.id != previous.id:
+                raise EntityVersionSuperseded()
+        if not resuming and change_log_on_entity_database():
+            # Freeze IDs before the cross-database commit so a retry compiles the
+            # same profiles even if the process exits immediately after DDL.
+            version = replace(version, attributes=attributes, change_log_policy="pending")
+            get_entity_store().save_version(version)
         ensure_system_grant(entity.id, definition)
         if previous is None:
             job = get_job_store().get(job_id)
@@ -270,18 +295,40 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
             level="info",
             message=f"creating {schema}.{physical}",
         )
-        with port.ddl_transaction():
-            port.create_physical_table(schema, physical, definition, comment=comment)
-            port.analyze_table(schema, physical)
-            port.swap_stem_view(
-                schema,
-                stem,
-                physical=physical,
-                expected_target=expected_target,
-            )
+        with port.ddl_transaction() as conn:
+            if conn is not None:
+                acquire_publish_fence(conn, entity.id)
+                _require_owner(version.id, job_id)
+            recovered = conn is not None and view_base_table(conn, schema, stem) == physical
+            if recovered and not resuming:
+                raise EntityTableNameConflict(physical)
+            if not recovered:
+                if preserve_rows and resuming:
+                    effective = entity_change_log.read_effective(conn, entity.id)
+                    require_preserve_rows(
+                        entity, version,
+                        effective=(effective.recording, effective.retention_days)
+                        if effective else (False, None),
+                    )
+                port.create_physical_table(schema, physical, definition, comment=comment)
+                if preserve_rows:
+                    if expected_target is None:
+                        raise EntityVersionSuperseded()
+                    port.copy_rows(schema, expected_target, physical, [a.name for a in definition])
+                port.analyze_table(schema, physical)
+                if conn is not None:
+                    _apply_change_log_policy(conn, entity, version, physical)
+                port.swap_stem_view(
+                    schema,
+                    stem,
+                    physical=physical,
+                    expected_target=expected_target,
+                )
             port.execute_ddl(view_statements)
-        created = True
-        swapped = True
+            if conn is not None:
+                _verify_activation(conn, entity, version, physical)
+                _require_owner(version.id, job_id)
+        activated = True
         unique_added = sum(1 for attr in definition if attr.unique)
         indexes_added = sum(1 for attr in definition if attr_wants_index(attr))
         materialized = [
@@ -290,6 +337,13 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         ]
         persist_ready(head, compiled, policy_revision)
         persisted = True
+        if entity.title_attribute is not None and not any(
+            attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
+            for attr in attributes
+        ):
+            get_entity_store().set_title_attribute(
+                entity.id, title_attribute=None, now=utc_now()
+            )
         get_entity_store().save_version(
             replace(
                 version,
@@ -300,18 +354,11 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
                 reference_snapshots=reference_snapshots,
                 latest_reconcile_job_id=job_id,
                 change_log_policy=(
-                    "pending" if change_log_on_entity_database() else None
+                    "applied" if change_log_on_entity_database() else None
                 ),
                 updated_at=utc_now(),
             )
         )
-        if entity.title_attribute is not None and not any(
-            attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
-            for attr in attributes
-        ):
-            get_entity_store().set_title_attribute(
-                entity.id, title_attribute=None, now=utc_now()
-            )
     except Exception as exc:  # noqa: BLE001
         if isinstance(exc, EntityTableNameConflict):
             code = "ENTITY_TABLE_NAME_CONFLICT"
@@ -319,23 +366,26 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         else:
             code = "JOB_EXECUTION_FAILED"
             summary = str(exc)
-        undo_error = _undo_entity_changes(
-            job_id,
-            schema=schema,
-            stem=stem,
-            physical=physical,
-            expected_target=expected_target,
-            created=created,
-            swapped=swapped,
-            view_scripts=[(item.view_name, item.sql) for item in previous_bindings],
-            view_names=[item.view_name for item in previous_bindings] + view_names,
-        )
-        if persisted:
-            access_store.replace_bindings(entity.id, previous_bindings)
-            access_store.set_views_revision(entity.id, previous_views_revision)
-        if undo_error is not None:
-            summary = f"{summary}; restore view failed: {undo_error}"
-        rollback_status(version)
+        if activated and version.change_log_policy == "pending":
+            # The database committed. Keep writes blocked until metadata catches up.
+            return _fail(job_id, code, f"Retry publication to reconcile activation: {summary}")
+        if activated:
+            undo_error = _undo_entity_changes(
+                job_id,
+                schema=schema,
+                stem=stem,
+                physical=physical,
+                expected_target=expected_target,
+                view_scripts=[(item.view_name, item.sql) for item in previous_bindings],
+                view_names=[item.view_name for item in previous_bindings] + view_names,
+            )
+            if persisted:
+                access_store.replace_bindings(entity.id, previous_bindings)
+                access_store.set_views_revision(entity.id, previous_views_revision)
+            if undo_error is not None:
+                summary = f"{summary}; restore view failed: {undo_error}"
+        if not rollback_status(version.id, job_id, prior_profile=prior_profile):
+            summary = f"Retry publication to reconcile activation: {summary}"
         return _fail(job_id, code, summary)
     drop_entity_projection(entity.id)
     try:
@@ -348,15 +398,12 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
             entity.id,
             exc_info=True,
         )
-    if change_log_on_entity_database():
-        failed = _apply_pending_policy(job_id, entity, version)
-        if failed is not None:
-            return failed
     result = {
         "schema": "entity_reconcile.v1",
         "entity_version_id": version_id,
         "table_name": physical,
         "action": "created",
+        **({"preserve_rows": True} if preserve_rows else {}),
         "columns_added": len(definition),
         "nullability_relaxed": 0,
         "types_widened": 0,
@@ -395,10 +442,17 @@ def _finish_change_log_policy(
     version: EntityVersionRecord,
 ) -> dict[str, str]:
     """Run an unfinished policy. The head and published status stay as they are."""
-    failed = _apply_pending_policy(job_id, entity, version)
-    if failed is not None:
-        return failed
-    physical = physical_table_name(version, entity.table_name)
+    try:
+        physical = physical_table_name(version, entity.table_name)
+        with get_entity_engine().begin() as conn:
+            acquire_publish_fence(conn, entity.id)
+            if not physical or view_base_table(conn, ENTITY_DATA_SCHEMA, entity.table_name) != physical:
+                raise RuntimeError("Policy target is not the serving table")
+            _apply_change_log_policy(conn, entity, version, physical)
+            _verify_activation(conn, entity, version, physical)
+        _store_policy_applied(version.id)
+    except Exception as exc:  # noqa: BLE001
+        return _fail(job_id, "JOB_EXECUTION_FAILED", str(exc))
     result = {
         "schema": "entity_reconcile.v1",
         "entity_version_id": version.id,
@@ -410,24 +464,6 @@ def _finish_change_log_policy(
     return {"status": "succeeded"}
 
 
-def _apply_pending_policy(
-    job_id: str,
-    entity: BusinessEntityRecord,
-    version: EntityVersionRecord,
-) -> dict[str, str] | None:
-    """Apply the policy and mark it applied.
-
-    Returns the failed job result. Does not undo the head or the published
-    status. None means the policy is stored.
-    """
-    try:
-        _apply_change_log_policy(entity, version)
-        _store_policy_applied(version.id)
-    except Exception as exc:  # noqa: BLE001
-        return _fail(job_id, "JOB_EXECUTION_FAILED", str(exc))
-    return None
-
-
 def _store_policy_applied(version_id: str) -> None:
     fresh = get_entity_store().get_version(version_id)
     if fresh is None:
@@ -437,60 +473,100 @@ def _store_policy_applied(version_id: str) -> None:
     )
 
 
-def _apply_change_log_policy(
-    entity: BusinessEntityRecord, version: EntityVersionRecord
+def _require_owner(version_id: str, job_id: str) -> None:
+    stored = get_entity_store().get_version(version_id)
+    job = get_job_store().get(job_id)
+    if (
+        stored is None or stored.publish_status != PUBLISHING
+        or stored.latest_reconcile_job_id != job_id or not job or job.status in TERMINAL
+    ):
+        raise EntityVersionSuperseded()
+
+
+def _activation_uncertain(entity: BusinessEntityRecord, physical: str) -> bool:
+    try:
+        with get_entity_engine().begin() as conn:
+            acquire_publish_fence(conn, entity.id)
+            return view_base_table(conn, ENTITY_DATA_SCHEMA, entity.table_name) == physical
+    except Exception:
+        logger.exception("Could not confirm activation for %s", entity.id)
+        return True
+
+
+def _verify_activation(
+    conn: Connection, entity: BusinessEntityRecord, version: EntityVersionRecord, physical: str
 ) -> None:
-    """Delete what the new settings condemn, then publish the effective row.
-
-    Earlier transactions may remove condemned entries. The effective row stays
-    on its previous value until the finishing transaction, which also installs
-    or removes triggers on every physical table that still exists.
-    """
-    tables = _physical_tables(entity)
-    draft_on = bool(version.change_log_enabled)
-    draft_days = version.change_log_retention_days
-    effective_on, effective_days = live_change_log(entity.id)
-    effect = change_log_publish_effect(
-        effective_recording=effective_on,
-        effective_retention_days=effective_days,
-        draft_recording=draft_on,
-        draft_retention_days=draft_days,
-    )
-    cutoff = None
-    engine = get_entity_engine()
-    if effect == "delete_expired" and draft_days is not None:
-        cutoff = utc_now() - timedelta(days=draft_days)
-        with engine.begin() as conn:
-            delete_entries_before(conn, entity.id, cutoff)
-    if effect == "delete_all":
-        with engine.begin() as conn:
-            delete_entries(conn, entity.id)
-    with engine.begin() as conn:
-        if draft_on:
-            install_triggers(conn, entity.id, tables)
-        else:
-            remove_triggers(conn, entity.id, tables)
-            delete_entries(conn, entity.id)
-        if cutoff is not None:
-            delete_entries_before(conn, entity.id, cutoff)
-        entity_change_log.write_effective(
-            conn,
-            ChangeLogEffective(
-                entity_id=entity.id,
-                recording=draft_on,
-                retention_days=draft_days,
-                applied_version_id=version.id,
-            ),
-        )
+    effective = entity_change_log.read_effective(conn, entity.id)
+    if (
+        view_base_table(conn, ENTITY_DATA_SCHEMA, entity.table_name) != physical
+        or effective is None
+        or effective.applied_version_id != version.id
+        or effective.recording != version.change_log_enabled
+        or effective.retention_days != version.change_log_retention_days
+    ):
+        raise RuntimeError("Entity serving view and Change Log policy do not match")
+    triggers = conn.execute(
+        text(
+            "SELECT t.tgname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname=:schema AND c.relname=:table AND NOT t.tgisinternal "
+            "AND t.tgenabled IN ('O','A') AND t.tgfoid = "
+            "'entity_change_log.append_change()'::regprocedure"
+        ),
+        {"schema": ENTITY_DATA_SCHEMA, "table": physical},
+    ).scalars()
+    required = {"change_log_insert", "change_log_update", "change_log_delete"}
+    if set(triggers) != (required if effective.recording else set()):
+        raise RuntimeError("Incomplete Change Log triggers on serving table")
 
 
-def _physical_tables(entity: BusinessEntityRecord) -> list[str]:
-    names: list[str] = []
+def _apply_change_log_policy(
+    conn: Connection, entity: BusinessEntityRecord, version: EntityVersionRecord, physical: str
+) -> None:
+    """Reconcile existing tables and policy in the activation transaction."""
+    candidates = {physical}
     for item in get_entity_store().list_all_versions(entity.id):
         name = physical_table_name(item, entity.table_name)
         if name is not None:
-            names.append(name)
-    return names
+            candidates.add(name)
+    relations = conn.execute(
+        text(
+            "SELECT c.relname, c.relkind FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = :schema AND c.relname = ANY(:names)"
+        ),
+        {"schema": ENTITY_DATA_SCHEMA, "names": sorted(candidates)},
+    ).all()
+    tables = {name for name, kind in relations if kind == "r"}
+    if physical not in tables or len(tables) != len(relations):
+        raise RuntimeError("Expected physical Entity Table missing or invalid")
+    if missing := candidates - tables:
+        logger.warning("Missing historical Entity Tables for %s: %s", entity.id, sorted(missing))
+    draft_on = bool(version.change_log_enabled)
+    draft_days = version.change_log_retention_days
+    effective = entity_change_log.read_effective(conn, entity.id)
+    effect = change_log_publish_effect(
+        effective_recording=effective.recording if effective else False,
+        effective_retention_days=effective.retention_days if effective else None,
+        draft_recording=draft_on,
+        draft_retention_days=draft_days,
+    )
+    if draft_on:
+        install_triggers(conn, entity.id, sorted(tables))
+    else:
+        remove_triggers(conn, entity.id, sorted(tables))
+        delete_entries(conn, entity.id)
+    if effect == "delete_expired" and draft_days is not None:
+        delete_entries_before(conn, entity.id, utc_now() - timedelta(days=draft_days))
+    entity_change_log.write_effective(
+        conn,
+        ChangeLogEffective(
+            entity_id=entity.id,
+            recording=draft_on,
+            retention_days=draft_days,
+            applied_version_id=version.id,
+        ),
+    )
 
 
 def _prepare(entity_id: str, version_id: str) -> EntityVersionRecord:
@@ -503,6 +579,8 @@ def _prepare(entity_id: str, version_id: str) -> EntityVersionRecord:
     version = require_version(entity_id, version_id)
     if version.publish_status == PUBLISHED and version.change_log_policy == "pending":
         _assert_not_deprecated(entity)
+        if latest_published_of(get_entity_store().list_all_versions(entity.id)) != version:
+            raise EntityVersionSuperseded()
         return version
     versions = get_entity_store().list_all_versions(entity_id)
     current = current_version_of(versions)
@@ -544,20 +622,32 @@ def _shape_unchanged(
     )
 
 
-def rollback_status(version: EntityVersionRecord) -> None:
-    fresh = get_entity_store().get_version(version.id)
-    if fresh is None or fresh.publish_status != PUBLISHING:
-        return
+def rollback_status(
+    version_id: str, job_id: str, *, prior_profile: ProfileRecord | None = None
+) -> bool:
+    """Only the owning attempt can restore metadata after a confirmed rollback."""
+    fresh = get_entity_store().get_version(version_id)
+    if fresh is None or fresh.publish_status != PUBLISHING or fresh.latest_reconcile_job_id != job_id:
+        return False
+    if fresh.change_log_policy == "pending":
+        entity = require_entity(fresh.entity_id)
+        physical, _ = compose_physical_table_name(entity.table_name, fresh.version, fresh.id)
+        if _activation_uncertain(entity, physical):
+            return False
+    if prior_profile is not None:
+        get_access_store().update_profile(prior_profile)
     get_entity_store().save_version(
         replace(
             fresh,
             publish_status=UNPUBLISHED,
+            change_log_policy=None,
             materialized_attributes=[],
             dictionary_snapshots={},
             reference_snapshots={},
             updated_at=utc_now(),
         )
     )
+    return True
 
 
 def _undo_entity_changes(
@@ -567,27 +657,20 @@ def _undo_entity_changes(
     stem: str,
     physical: str,
     expected_target: str | None,
-    created: bool,
-    swapped: bool,
     view_scripts: list[tuple[str, str]],
     view_names: list[str],
 ) -> Exception | None:
-    if swapped:
-        try:
-            _restore_stem_view(
-                schema=schema,
-                stem=stem,
-                physical=physical,
-                expected_target=expected_target,
-            )
-        except Exception as exc:  # noqa: BLE001
-            return exc
-    if created:
+    try:
+        _restore_stem_view(
+            schema=schema,
+            stem=stem,
+            physical=physical,
+            expected_target=expected_target,
+        )
         _revert_physical_table(job_id, schema, physical)
-        try:
-            restore_profile_views(view_scripts, view_names)
-        except Exception as exc:  # noqa: BLE001
-            return exc
+        restore_profile_views(view_scripts, view_names)
+    except Exception as exc:  # noqa: BLE001
+        return exc
     return None
 
 

@@ -31,6 +31,7 @@ from backend.channel.monitoring.types import (
     primary_reading,
     worst_status,
 )
+from backend.channel.monitoring.writes import matched_runs, recent_writes, write_summary, write_trend
 from backend.channel.run_store import get_run_store
 from backend.channel.stats_store import (
     CountSlice,
@@ -133,9 +134,12 @@ def assess_channel(
     shown = _slices_for_window(
         [record], window=window, now=moment, wide=wide, recent=recent
     )
-    row = _project_row(evaluated[0], shown)
+    writes = matched_runs(shown.facts, {record.id: record.published_version_number})
+    row = _project_row(evaluated[0], shown, writes.get(record.id, []))
     row.entities = _entity_links(record.id, user)
     body = _detail_dict(row)
+    body["write_trend"] = write_trend(row.writes, window)
+    body["write_runs"] = recent_writes(row.writes, get_run_store().retained_job_ids)
     body["window"] = window
     body["generated_at"] = format_instant(moment)
     return body
@@ -222,6 +226,7 @@ class _Row:
         self.last_success_at: datetime | None = None
         self.unconsumed: int | None = None
         self.trend: list[RunBucket] = []
+        self.writes: list[RunFact] = []
         self.errors: list[CountSlice] = []
         self.nodes: list[CountSlice] = []
         self.inbound: list[CountSlice] = []
@@ -374,8 +379,9 @@ def _slices_for_window(
     )
 
 
-def _project_row(ev: _EvaluatedChannel, shown: Any) -> _Row:
+def _project_row(ev: _EvaluatedChannel, shown: Any, writes: list[RunFact]) -> _Row:
     row = _Row(ev.record)
+    row.writes = writes
     row.readings = list(ev.readings)
     row.overall = ev.overall
     row.primary = ev.primary
@@ -410,7 +416,10 @@ def _project(evaluation: _FleetEvaluation, *, window: str) -> list[_Row]:
         wide=evaluation.wide,
         recent=evaluation.recent,
     )
-    return [_project_row(ev, shown) for ev in evaluation.rows]
+    writes = matched_runs(
+        shown.facts, {record.id: record.published_version_number for record in evaluation.channels}
+    )
+    return [_project_row(ev, shown, writes.get(ev.record.id, [])) for ev in evaluation.rows]
 
 
 def _fill_runs(row: _Row, shown: Any) -> None:
@@ -910,6 +919,7 @@ def _row_dict(row: _Row) -> dict[str, Any]:
         "failed": row.window.failed,
         "succeeded": row.window.succeeded,
         "runs_unhealthy": row.record.runs_unhealthy,
+        "write_quality": write_summary(row.record.published_version_number, row.writes),
     }
 
 

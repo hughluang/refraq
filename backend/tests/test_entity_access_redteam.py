@@ -305,7 +305,7 @@ def test_unique_conflict_names_no_other_row(monkeypatch: pytest.MonkeyPatch) -> 
     secret = {"row_id": 99, "sku": "taken"}
 
     @contextmanager
-    def _open():
+    def _open(target):
         yield object()
 
     monkeypatch.setattr(data_sql, "entity_connection", _open)

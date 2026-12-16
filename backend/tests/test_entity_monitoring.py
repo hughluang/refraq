@@ -774,6 +774,36 @@ def test_access_log_list_matches_on_memory_and_sql() -> None:
         _assert_access_log_queries(SqlAccessStore())
 
 
+def test_unchanged_channel_matches_refresh_freshness_without_writes() -> None:
+    store = MemoryAccessStore()
+    log = replace(
+        _access_log(
+            "log_unchanged", _LOG_T, entity_id="e1", verb="channel-write",
+            outcome_code=OUTCOME_OK, user_id="system", pat_id=None, request_id="req",
+        ),
+        row_count=0,
+        unchanged_rows=12,
+    )
+    for item in (
+        replace(log, id="empty", unchanged_rows=0),
+        replace(log, id="legacy", unchanged_rows=None),
+        replace(log, id="failed", outcome_code="error"),
+        replace(log, id="api", verb="upsert"),
+    ):
+        store.append_log(item)
+    assert not store.aggregate_log_facts(["e1"], _LOG_T).last_write_ok_by_entity
+    store.append_log(log)
+    facts = store.aggregate_log_facts(["e1"], _LOG_T)
+    assert facts.last_write_ok_by_entity == {"e1": _LOG_T}
+    assert sum(item.row_sum for item in facts.counts) == 0
+    with _sqlite_access_logs():
+        sql = SqlAccessStore()
+        sql.append_log(log)
+        stored = sql.get_log(log.id)
+        assert stored is not None
+        assert (stored.row_count, stored.unchanged_rows) == (0, 12)
+
+
 def test_assess_fleet_shares_evaluation_across_page_limits(monkeypatch) -> None:
     from backend.entity.access.store import get_access_store
 

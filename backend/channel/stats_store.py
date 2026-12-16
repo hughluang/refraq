@@ -102,6 +102,7 @@ class RunFact:
     rows_unchanged: int
     target: str = "published"
     retry_pending: bool = False
+    version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -564,6 +565,7 @@ def _fact_from_row(row: ChannelRunFactRow) -> RunFact:
         rows_unchanged=int(row.rows_unchanged),
         target=row.target or "published",
         retry_pending=bool(row.retry_pending),
+        version=row.version,
     )
 
 
@@ -847,6 +849,7 @@ def _insert_fact(session: Session, fact: RunFact) -> bool:
             rows_unchanged=fact.rows_unchanged,
             target=fact.target,
             retry_pending=fact.retry_pending,
+            version=fact.version,
         )
         .on_conflict_do_nothing(index_elements=["job_id"])
         .returning(ChannelRunFactRow.job_id)
