@@ -3,7 +3,6 @@
 import {
   Alert,
   Badge,
-  Button,
   Code,
   Group,
   NativeSelect,
@@ -15,23 +14,16 @@ import {
   Text,
   Tooltip,
 } from "@mantine/core";
-import { usePermissions, useTranslate } from "@refinedev/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslate } from "@refinedev/core";
 
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { ListTable } from "@/components/display/ListTable";
 import { toneMantineColor } from "@/components/display/statusTone";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { SectionHeader } from "@/components/layout/SectionHeader";
 import { StatStrip } from "@/components/observation";
-import { entityMonitoringRoutes } from "@/features/console/monitoringRoutes";
-import { useListQuery } from "@/hooks/useListQuery";
-import { isSessionExpiredError } from "@/lib/api";
 
 import { AccessLogsPanel } from "./AccessLogsPanel";
-import { fetchFleetMonitoring, fetchMcpMonitoring } from "./api";
 import {
   formatDurationMs,
   outcomeClassColor,
@@ -41,133 +33,28 @@ import {
   pillarLabelKey,
   pillarStatusLabelKey,
 } from "./pillarPresentation";
-import type {
-  FleetMonitoringResponse,
-  McpMonitoringResponse,
-  MonitoringWindow,
-  PillarName,
-  PillarStatus,
-} from "./types";
-
-const PAGE_LIMIT = 25;
+import { monitoringDetailHref } from "./links";
+import { MonitoringActions, MonitoringFeedback } from "./MonitoringControls";
+import { PAGE_LIMIT, useMonitoringPage } from "./useMonitoringPage";
 
 export function EntityMonitoringPage() {
   const t = useTranslate();
-  const tRef = useRef(t);
-  tRef.current = t;
-  const { data: permissions } = usePermissions<string[]>({});
-  const canAccessManage =
-    Array.isArray(permissions) &&
-    (permissions.includes("entity:access_manage") || permissions.includes("*"));
-
-  const listQuery = useListQuery({
-    search: false,
-    filters: [
-      {
-        key: "tab",
-        type: "select",
-        defaultValue: "overview",
-        accept: ["overview", "mcp", "logs"],
-      },
-      {
-        key: "window",
-        type: "select",
-        defaultValue: "1h",
-        accept: ["1h", "24h", "7d"],
-      },
-      {
-        key: "pillar",
-        type: "select",
-        defaultValue: "",
-        accept: ["", ...PILLAR_ORDER],
-      },
-      {
-        key: "status",
-        type: "select",
-        defaultValue: "",
-        accept: ["", "healthy", "attention", "unhealthy", "unknown"],
-      },
-    ],
-  });
-
-  const activeTab = listQuery.select("tab") || "overview";
-  const windowSpan = (listQuery.select("window") || "1h") as MonitoringWindow;
-  const pillarFilter = (listQuery.select("pillar") || "") as PillarName | "";
-  const statusFilter = (listQuery.select("status") || "") as PillarStatus | "";
-
-  const [fleet, setFleet] = useState<FleetMonitoringResponse | null>(null);
-  const [mcp, setMcp] = useState<McpMonitoringResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const offset = (listQuery.page - 1) * PAGE_LIMIT;
-
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      if (activeTab === "mcp") {
-        const res = await fetchMcpMonitoring(windowSpan);
-        setMcp(res);
-      } else if (activeTab === "overview") {
-        const res = await fetchFleetMonitoring({
-          window: windowSpan,
-          pillar: pillarFilter || undefined,
-          status: statusFilter || undefined,
-          limit: PAGE_LIMIT,
-          offset,
-        });
-        setFleet(res);
-      }
-    } catch (error) {
-      if (!isSessionExpiredError(error)) {
-        presentProblemNotification(tRef.current, error);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [activeTab, windowSpan, pillarFilter, statusFilter, offset]);
-
-  useEffect(() => {
-    if (activeTab !== "logs") {
-      void refresh();
-    } else {
-      setLoading(false);
-    }
-  }, [activeTab, refresh]);
-
-  const effectiveTab = activeTab === "logs" && !canAccessManage ? "overview" : activeTab;
+  const page = useMonitoringPage();
+  const { listQuery, activeTab, canAccessManage, windowSpan, query, refresh } = page;
+  const pillarFilter = listQuery.select("pillar");
+  const statusFilter = listQuery.select("status");
+  const fleet = query.data?.fleet;
+  const mcp = query.data?.mcp;
 
   return (
     <PageChrome
       title={t("entityMonitoring.title")}
       description={t("entityMonitoring.subtitle")}
-      actions={
-        <HeaderActions
-          standard={
-            <Group gap="xs">
-              <NativeSelect
-                aria-label={t("entityMonitoring.window.label")}
-                value={windowSpan}
-                onChange={(e) =>
-                  listQuery.setFilter("window", e.currentTarget.value as MonitoringWindow)
-                }
-                data={[
-                  { value: "1h", label: t("entityMonitoring.window.1h") },
-                  { value: "24h", label: t("entityMonitoring.window.24h") },
-                  { value: "7d", label: t("entityMonitoring.window.7d") },
-                ]}
-              />
-              <HeaderAction>
-                <Button onClick={() => void refresh()} loading={loading}>
-                  {t("common.refresh")}
-                </Button>
-              </HeaderAction>
-            </Group>
-          }
-        />
-      }
+      actions={<MonitoringActions page={page} />}
     >
       <Tabs
-        value={effectiveTab}
+        keepMounted={false}
+        value={activeTab}
         onChange={(val) => listQuery.setFilter("tab", val || "overview")}
       >
         <Tabs.List mb="md">
@@ -177,6 +64,7 @@ export function EntityMonitoringPage() {
             <Tabs.Tab value="logs">{t("entityMonitoring.tab.logs")}</Tabs.Tab>
           ) : null}
         </Tabs.List>
+        {activeTab !== "logs" ? <MonitoringFeedback query={query} /> : null}
 
         <Tabs.Panel value="overview">
           <Stack gap="md">
@@ -309,13 +197,8 @@ export function EntityMonitoringPage() {
                     emptyMessage={t("entityMonitoring.entities.empty")}
                     list={{
                       presentation: {
-                        state:
-                          loading && fleet.items.length === 0
-                            ? "loading"
-                            : fleet.items.length === 0
-                              ? "empty"
-                              : "ready",
-                        refreshing: loading && fleet.items.length > 0,
+                        state: fleet.items.length === 0 ? "empty" : "ready",
+                        refreshing: query.isFetching,
                       },
                       reload: refresh,
                       page: listQuery.page,
@@ -338,7 +221,7 @@ export function EntityMonitoringPage() {
                     {fleet.items.map((item) => (
                       <Table.Tr key={item.entity_id}>
                         <Table.Td>
-                          <ConsoleLink href={entityMonitoringRoutes.show(item.entity_id)}>
+                          <ConsoleLink href={monitoringDetailHref(item.entity_id, windowSpan)}>
                             {item.name}
                           </ConsoleLink>
                         </Table.Td>
@@ -611,7 +494,7 @@ export function EntityMonitoringPage() {
                         {mcp.entities.map((e) => (
                           <Table.Tr key={e.entity_id}>
                             <Table.Td>
-                              <ConsoleLink href={entityMonitoringRoutes.show(e.entity_id)}>
+                              <ConsoleLink href={monitoringDetailHref(e.entity_id, windowSpan)}>
                                 {e.name}
                               </ConsoleLink>
                             </Table.Td>
@@ -630,7 +513,7 @@ export function EntityMonitoringPage() {
 
         {canAccessManage ? (
           <Tabs.Panel value="logs">
-            <AccessLogsPanel />
+            <AccessLogsPanel page={page} />
           </Tabs.Panel>
         ) : null}
       </Tabs>

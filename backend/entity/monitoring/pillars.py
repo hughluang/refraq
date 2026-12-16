@@ -10,7 +10,6 @@ from typing import Any
 from backend.entity.access.records import (
     OUTCOME_OK,
     WRITE_VERBS,
-    LogAggregateFacts,
     LogVerbOutcomeCount,
 )
 from backend.entity.channel_links import EntityChannelLinkSummary
@@ -40,7 +39,8 @@ class PillarContext:
     versions_by_entity: dict[str, list[Any]]
     current_by_entity: dict[str, Any]
     pending_view_ids: set[str]
-    log_facts: LogAggregateFacts
+    p95_by_entity_ms: dict[str, int]
+    last_write_ok_by_entity: dict[str, datetime]
     channel_links: dict[str, EntityChannelLinkSummary]
     volumes_by_entity: dict[str, list[VolumeSnapshotRecord]]
     inbound_refs_by_entity: dict[str, list[tuple[str, str]]]
@@ -64,7 +64,7 @@ def _read_service(ctx: PillarContext) -> dict[str, PillarReading]:
             else:
                 service_errors += row.count
         err_rate = (service_errors / total) if total > 0 else 0.0
-        p95 = ctx.log_facts.p95_by_entity_ms.get(ent.id)
+        p95 = ctx.p95_by_entity_ms.get(ent.id)
         pending_views = ent.id in ctx.pending_view_ids
 
         status: PillarStatus = "healthy"
@@ -115,7 +115,7 @@ def _read_freshness(ctx: PillarContext) -> dict[str, PillarReading]:
             for w in links.writes
             if w.schedule_interval_seconds is not None and w.schedule_interval_seconds > 0
         ]
-        last_write = ctx.log_facts.last_write_ok_by_entity.get(ent.id)
+        last_write = ctx.last_write_ok_by_entity.get(ent.id)
         lag_sec = (
             max(0, int((ctx.now - last_write).total_seconds()))
             if last_write is not None

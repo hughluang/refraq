@@ -12,10 +12,13 @@ __all__ = [
     "BindingRecord",
     "GrantRecord",
     "LadderRecord",
-    "LogAggregateFacts",
     "LogHourlyBucket",
     "LogVerbOutcomeCount",
+    "McpEntityLogCount",
     "MembershipFacts",
+    "MonitoringEntityFacts",
+    "MonitoringFleetFacts",
+    "MonitoringMcpFacts",
     "OUTCOME_OK",
     "ProfileRecord",
     "RestrictionRecord",
@@ -165,7 +168,6 @@ class LogVerbOutcomeCount:
     outcome_code: str
     count: int
     row_sum: int
-    last_at: datetime | None
     surface: str = ""
 
 
@@ -190,17 +192,36 @@ class SqlDigestCount:
 @dataclass(frozen=True, slots=True)
 class LogHourlyBucket:
     hour: datetime
-    surface: str
     calls: int
     errors: int
 
 
 @dataclass(frozen=True, slots=True)
-class LogAggregateFacts:
+class McpEntityLogCount:
+    entity_id: str
+    calls: int
+    errors: int
+
+
+@dataclass(frozen=True, slots=True)
+class MonitoringFleetFacts:
     counts: tuple[LogVerbOutcomeCount, ...]
     p95_overall_ms: int | None
     p95_by_entity_ms: dict[str, int]
     last_write_ok_by_entity: dict[str, datetime]
     actors: tuple[ActorUsageCount, ...]
-    sql_digests: tuple[SqlDigestCount, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MonitoringEntityFacts:
+    counts: tuple[LogVerbOutcomeCount, ...]
+    p95_ms: int | None
+    last_write_at: datetime | None
+    actors: tuple[ActorUsageCount, ...]
     hourly: tuple[LogHourlyBucket, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class MonitoringMcpFacts:
+    entities: tuple[McpEntityLogCount, ...]
+    sql_digests: tuple[SqlDigestCount, ...]

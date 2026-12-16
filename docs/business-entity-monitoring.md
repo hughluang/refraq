@@ -1,26 +1,47 @@
 # refraq Business Rules: Entity Monitoring
 
-## 1. Purpose
+## 1. Scope
 
-Defines Phase 1 of the **Entity Monitoring** domain (`backend/entity/monitoring/`): six observability pillars for Business Entities, **Entity MCP** operational health, **Call Usage Ledger** aggregation, consumer ranking, identity redaction, and **Entity Access Log** evidence inspection.
+**Entity Monitoring** assesses six pillars for visible **Business Entities**, reports **Entity MCP** health and connects the Console to **Entity Access Log** evidence. The Console module `entity-monitoring` opens at `/console/monitoring/entities` and `/console/monitoring/entities/:id`.
 
-The first module in Monitoring & jobs (`operations`) under Governance & operations (`governance-operations`) is `entity-monitoring`. Its list (`/console/monitoring/entities`) and detail (`/console/monitoring/entities/:id`) require any of `entity:read`, `entity:access_manage`, or `entity:data_read`.
+Related boundaries:
 
-## 2. Core Design: Entity Assessment
+- `docs/api-contracts-entity-monitoring.md` defines request parameters and response fields.
+- `docs/business-entity-access.md` defines how access decisions produce logs and how long the platform retains them.
 
-All callers — Console HTTP (`/entities/monitoring*`), the home **Entity Serving Health** widget, attention signal providers, and Phase 2 monitor rules — read through a single deep module (`backend/entity/monitoring/`) with three entry points:
+## 2. Entity Assessment
 
-- `assess_fleet(viewer, window, filters, page) -> FleetAssessment`
-- `assess_entity(viewer, entity_id, window) -> EntityAssessment`
-- `assess_entity_mcp(viewer, window) -> McpAssessment`
+The Console, home **Entity Serving Health** card and attention signals use the assessment module in `backend/entity/monitoring/`. Fleet and detail share the same pillar evaluator. The Access Store supplies the facts for each entry point.
 
-Thresholds, pillar readers, visibility scoping, and identity redaction are internal to the module. Callers never recompute pillar statuses or thresholds. Within a process, `assess_fleet` shares a 15-second single-flight evaluation cache per `(user, window, visible_entity_ids)`, so fleet assessments may be up to 15 seconds stale.
+| Entry point | Access Log reads |
+| --- | --- |
+| `assess_fleet` | Counts and row sums by Entity, surface, verb and outcome, exact fleet and per-Entity P95, latest qualifying writes and top consumers |
+| `assess_entity` | Counts and row sums grouped by UTC hour and the same dimensions, Entity P95, latest qualifying write and top consumers. The hourly groups supply both the totals and the trend. Index advice separately samples the latest 500 retained `query` records, including records without a query shape. |
+| `assess_entity_mcp` | SQL rankings and digests for visible Entities. The Call Usage Ledger independently supplies tool and client usage. |
 
-## 3. Six Pillars & Phase 1 Thresholds
+Fleet evaluation covers every visible Entity before list filters and pagination. Within a process, concurrent calls for the same user, window and set of visible Entity IDs share one evaluation for 15 seconds. A card and signals with different windows require separate evaluations.
 
-Each pillar produces a `PillarReading` with `status` (`healthy`, `attention`, `unhealthy`, `unknown`), `sli_value`, `reason_code`, and an evidence link (`target`: `access_logs` or `service_events`, plus query parameters).
+### 2.1 Rolling Windows
 
-| Pillar | What it measures | Phase 1 Thresholds |
+The Console reads `window` from the URL. Missing or unsupported values resolve to `1h`, which links may omit. A window spans the last hour, 24 hours or seven days as of evaluation. Request timing and the fleet cache can produce small differences across pages.
+
+- The home card passes its configured window to the list and detail. Home attention signals use `1h`.
+- Fleet rows, MCP rankings, related Entities and log details pass the selected window to Entity detail. Access log navigation keeps the window and any applicable Entity and outcome filters.
+- A window change preserves the active tab and filters and resets pagination to the first page. Opening, reloading or returning to a URL restores its selection.
+- Refresh reads only the active content. All metric tabs on an Entity share its assessment. The logs tab reads the filtered log page and requires `entity:access_manage`.
+- A changed query shows loading until matching data is available. A failed initial load offers retry. A refresh keeps the last successful result for those conditions and reports any failure. Canceled requests produce no error notice.
+
+Windowed access statistics include records created exactly at the lower bound. P95 is the discrete 95th percentile of all non-null durations in scope. A fleet percentile uses the underlying durations across visible Entities. An empty duration set gives a null percentile.
+
+### 2.2 Freshness And Retention
+
+Freshness measures elapsed time since the latest qualifying write in the retained log, including writes before the selected window. The greatest `created_at` wins regardless of arrival order. Purged records cease to contribute on the next evaluation. A daily writer that last succeeded six hours ago has a freshness age of 21,600 seconds and remains healthy in a one-hour view even with no calls in that hour. Its evidence page still opens with the one-hour filter.
+
+## 3. Six Pillars And Thresholds
+
+Each pillar produces a `PillarReading` with `status` (`healthy`, `attention`, `unhealthy`, `unknown`), `sli_value`, `reason_code`, and an evidence link with a `kind` of `access_logs` or `service_events` and any applicable filters.
+
+| Pillar | What it measures | Thresholds |
 | --- | --- | --- |
 | **Service** | Request count, service-error rate, and p95 latency across `data_api`, `entity_mcp`, and `channel`. The rate is service errors divided by calls (`classify_entity_outcome`, §3.1). Caller rejects are reported beside the rate and do not change this pillar | `unhealthy` when the service-error rate >= 5% with >= 20 samples (`HIGH_ERROR_RATE`), or `p95_ms >= 10000` (`HIGH_LATENCY_P95`); `attention` when any service error is observed (`ERRORS_OBSERVED`); `unknown` when the window has no calls (`NO_TRAFFIC`) |
 | **Freshness** | Age since the last successful mutation or Channel write that matched unchanged rows, compared to the shortest schedule interval among Data Channels that write this Entity through `write.entity`. A write that exists only as entity-database SQL does not supply that interval | `unhealthy` when age > 2x that interval (`FRESHNESS_STALE`) or a schedule exists and no successful write is recorded (`NEVER_WRITTEN`); `unknown` when there is no writer schedule and no successful write (`NO_WRITER_SCHEDULE`) |
@@ -46,11 +67,12 @@ Only service errors burn the Service SLI and `ERRORS_OBSERVED` / `HIGH_ERROR_RAT
 
 `assess_entity_mcp` evaluates the Entity MCP endpoint across:
 
-- **Liveness** (`ProcessLivenessPort`): compares the `/readyz` probe with Prometheus `up`. When they disagree, `inconsistent` is true and status is `attention` (`PROBE_INCONSISTENT`) with the probe URL surfaced.
+- **Liveness** (`ProcessLivenessPort`): compares the `/readyz` probe with Prometheus `up`. When they disagree, `inconsistent` is true and status is `attention` (`ENTITY_MCP_PROBE_INCONSISTENT`) with the probe URL surfaced.
 - **Tool Matrix**: per-tool call count, service-error rate, caller-reject rate, `p95_ms`, and top outcome codes from the **Call Usage Ledger** (`surface = "entity_mcp"`), classified by `classify_entity_outcome` (§3.1). Service-error rate >= 5% with >= 20 calls triggers `unhealthy` (`MCP_TOOL_HIGH_ERROR_RATE`). Caller rejects alone do not.
-- **Rejections & Capacity**: counts `PLATFORM_CAPACITY_EXCEEDED` and admission rejections; any rejection triggers `attention` (`MCP_CAPACITY_REJECTIONS`).
+- **Rejections & Capacity**: counts `PLATFORM_CAPACITY_EXCEEDED` and admission rejections; any rejection triggers `attention` (`MCP_ADMISSION_REJECTS`).
 - **SQL Profile**: share of `ENTITY_SQL_INVALID` over `run_sql` + `validate_sql` calls. `ENTITY_SQL_INVALID` is a caller outcome. >= 30% triggers `attention` (`MCP_SQL_INVALID_HIGH`) and does not by itself trigger `MCP_TOOL_HIGH_ERROR_RATE`.
-- **Clients & Entities**: top MCP clients (by PAT / User) and top Entities accessed via MCP (`sql`, `get`, `query`, `schema`).
+- **Clients** come from the ledger for the `entity_mcp` surface.
+- **SQL rankings and digests** count visible Access Log records with `verb = 'sql'`. Each referenced Entity contributes a record. Records without a digest still count toward the Entity ranking. A single tool call can contribute several records or none.
 
 ## 5. Call Usage Ledger & Retention
 
@@ -64,10 +86,14 @@ Only service errors burn the Service SLI and `ERRORS_OBSERVED` / `HIGH_ERROR_RAT
 
 - **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, or `entity:data_read`.
 - **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User (`entity:write` or `entity:access_manage` sees all Entities; otherwise only Entities with an effective `read` grant).
-- **Identity redaction**: consumer labels (`user_id`, `actor_token_id`, `display_name`) are visible only when the caller holds `entity:access_manage`. Otherwise consumers are redacted to `credential_kind` labels (`pat`, `session`, `system`) or `"redacted"`.
+- **Identity redaction** limits consumer identities and SQL statement summaries to holders of `entity:access_manage`. Other viewers see numbered consumer labels and credential kinds with null user and token IDs.
 - **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_manage`. Non-holders receive `403 AUTH_FORBIDDEN`.
 
-## 7. References
+## 7. Non-Goals
+
+The selected window does not change retention, writer cadence, daily volume snapshots or index advice sampling. Evidence links do not widen the window to find an older write.
+
+## 8. References
 
 - `docs/api-contracts-entity-monitoring.md`
 - `docs/business-entity-access.md`

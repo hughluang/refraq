@@ -12,103 +12,39 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
-import { usePermissions, useTranslate } from "@refinedev/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslate } from "@refinedev/core";
+import { hashKey, skipToken, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { ListTable } from "@/components/display/ListTable";
 import { toneMantineColor } from "@/components/display/statusTone";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { SectionHeader } from "@/components/layout/SectionHeader";
-import { entityMonitoringRoutes } from "@/features/console/monitoringRoutes";
-import { useListQuery } from "@/hooks/useListQuery";
 import { useShowInstant } from "@/hooks/useFormatInstant";
-import { isSessionExpiredError } from "@/lib/api";
 
-import { getEntityAccessLogDetail, listEntityAccessLogs } from "./api";
-import type { EntityAccessLogDetail, EntityAccessLogItem } from "./types";
+import { getEntityAccessLogDetail } from "./api";
+import { monitoringDetailHref } from "./links";
+import { MonitoringFeedback } from "./MonitoringControls";
+import type { EntityAccessLogPage } from "./types";
+import { PAGE_LIMIT, type MonitoringPage } from "./useMonitoringPage";
 
-const PAGE_LIMIT = 25;
+function withSelected(options: { value: string; label: string }[], value: string) {
+  return options.some((item) => item.value === value)
+    ? options
+    : [...options, { value, label: value }];
+}
 
 type Props = {
+  page: MonitoringPage;
   fixedEntityId?: string;
 };
 
-export function AccessLogsPanel({ fixedEntityId }: Props) {
+export function AccessLogsPanel({ page, fixedEntityId }: Props) {
   const t = useTranslate();
-  const tRef = useRef(t);
-  tRef.current = t;
-  const showInstant = useShowInstant();
-  const { data: permissions } = usePermissions<string[]>({});
-  const canHostRead =
-    Array.isArray(permissions) &&
-    (permissions.includes("host:read") || permissions.includes("*"));
-
-  const listQuery = useListQuery({
-    search: false,
-    filters: [
-      { key: "entity_id", type: "select", defaultValue: "" },
-      { key: "outcome", type: "select", defaultValue: "" },
-      { key: "verb", type: "select", defaultValue: "" },
-      { key: "request_id", type: "select", defaultValue: "" },
-    ],
-  });
-
-  const entityIdFilter = fixedEntityId ?? listQuery.select("entity_id");
+  const { listQuery } = page;
   const outcomeFilter = listQuery.select("outcome");
   const verbFilter = listQuery.select("verb");
   const requestIdFilter = listQuery.select("request_id");
-
-  const [items, setItems] = useState<EntityAccessLogItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
-
-  const [detailOpen, setDetailOpen] = useState(false);
-  const [detail, setDetail] = useState<EntityAccessLogDetail | null>(null);
-  const [detailError, setDetailError] = useState(false);
-
-  const offset = (listQuery.page - 1) * PAGE_LIMIT;
-
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await listEntityAccessLogs({
-        entity_id: entityIdFilter || undefined,
-        outcome: outcomeFilter || undefined,
-        verb: verbFilter || undefined,
-        request_id: requestIdFilter || undefined,
-        limit: PAGE_LIMIT,
-        offset,
-      });
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (error) {
-      if (!isSessionExpiredError(error)) {
-        presentProblemNotification(tRef.current, error);
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [entityIdFilter, outcomeFilter, verbFilter, requestIdFilter, offset]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  async function openDetail(logId: string) {
-    setDetailOpen(true);
-    setDetail(null);
-    setDetailError(false);
-    try {
-      const res = await getEntityAccessLogDetail(logId);
-      setDetail(res);
-    } catch (error) {
-      setDetailError(true);
-      if (!isSessionExpiredError(error)) {
-        presentProblemNotification(t, error);
-      }
-    }
-  }
 
   const outcomeOptions = useMemo(
     () => [
@@ -150,7 +86,7 @@ export function AccessLogsPanel({ fixedEntityId }: Props) {
             <TextInput
               aria-label={t("entityMonitoring.logs.filter.entityId")}
               placeholder={t("entityMonitoring.logs.filter.entityId")}
-              value={entityIdFilter}
+              value={listQuery.select("entity_id")}
               onChange={(e) => listQuery.setFilter("entity_id", e.currentTarget.value)}
             />
           ) : null}
@@ -158,13 +94,13 @@ export function AccessLogsPanel({ fixedEntityId }: Props) {
             aria-label={t("entityMonitoring.logs.filter.outcome")}
             value={outcomeFilter}
             onChange={(e) => listQuery.setFilter("outcome", e.currentTarget.value)}
-            data={outcomeOptions}
+            data={withSelected(outcomeOptions, outcomeFilter)}
           />
           <NativeSelect
             aria-label={t("entityMonitoring.logs.filter.verb")}
             value={verbFilter}
             onChange={(e) => listQuery.setFilter("verb", e.currentTarget.value)}
-            data={verbOptions}
+            data={withSelected(verbOptions, verbFilter)}
           />
           <TextInput
             aria-label={t("entityMonitoring.logs.filter.requestId")}
@@ -174,83 +110,102 @@ export function AccessLogsPanel({ fixedEntityId }: Props) {
           />
         </Group>
 
-        <ListTable
-          embedded
-          columnCount={7}
-          emptyMessage={t("entityMonitoring.logs.empty")}
-          list={{
-            presentation: {
-              state:
-                loading && items.length === 0
-                  ? "loading"
-                  : items.length === 0
-                    ? "empty"
-                    : "ready",
-              refreshing: loading && items.length > 0,
-            },
-            reload: refresh,
-            page: listQuery.page,
-            setPage: listQuery.setPage,
-            pageSize: PAGE_LIMIT,
-            total,
-          }}
-          head={
-            <Table.Tr>
-              <Table.Th>{t("entityMonitoring.logs.col.time")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.entity")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.verb")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.outcome")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.actor")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.duration")}</Table.Th>
-              <Table.Th>{t("entityMonitoring.logs.col.rows")}</Table.Th>
-            </Table.Tr>
-          }
-        >
-          {items.map((row) => (
-            <Table.Tr
-              key={row.id}
-              style={{ cursor: "pointer" }}
-              onClick={() => void openDetail(row.id)}
-            >
-              <Table.Td>{showInstant(row.created_at)}</Table.Td>
-              <Table.Td>{row.entity_name ?? row.entity_id}</Table.Td>
-              <Table.Td>
-                <Code>{row.verb}</Code>
-              </Table.Td>
-              <Table.Td>
-                <Badge
-                  variant="light"
-                  tt="none"
-                  color={toneMantineColor(row.outcome_code === "ok" ? "success" : "danger")}
-                >
-                  {row.outcome_code}
-                </Badge>
-              </Table.Td>
-              <Table.Td>
-                <Text size="xs">
-                  {row.user_label ?? row.user_id}
-                  {row.pat_id ? ` (${row.pat_id})` : ""}
-                </Text>
-              </Table.Td>
-              <Table.Td>{row.duration_ms != null ? `${row.duration_ms} ms` : "—"}</Table.Td>
-              <Table.Td>{row.row_count != null ? row.row_count : "—"}</Table.Td>
-            </Table.Tr>
-          ))}
-        </ListTable>
+        <MonitoringFeedback query={page.query} />
+        {page.query.data?.logs ? (
+          <LogRows key={hashKey(page.queryKey)} page={page} logs={page.query.data.logs} />
+        ) : null}
       </Paper>
+    </Stack>
+  );
+}
+
+function LogRows({ page, logs }: { page: MonitoringPage; logs: EntityAccessLogPage }) {
+  const t = useTranslate();
+  const showInstant = useShowInstant();
+  const { listQuery, query, refresh, windowSpan, queryKey, canHostRead } = page;
+  const [logId, setLogId] = useState<string | null>(null);
+  const detailQuery = useQuery({
+    queryKey: [...queryKey, "detail", logId],
+    queryFn: logId ? ({ signal }) => getEntityAccessLogDetail(logId, signal) : skipToken,
+    placeholderData: undefined,
+    retry: false,
+  });
+  const detail = detailQuery.data;
+
+  return (
+    <>
+      <ListTable
+        embedded
+        columnCount={7}
+        emptyMessage={t("entityMonitoring.logs.empty")}
+        list={{
+          presentation: {
+            state: logs.items.length === 0 ? "empty" : "ready",
+            refreshing: query.isFetching,
+          },
+          reload: refresh,
+          page: listQuery.page,
+          setPage: listQuery.setPage,
+          pageSize: PAGE_LIMIT,
+          total: logs.total,
+        }}
+        head={
+          <Table.Tr>
+            <Table.Th>{t("entityMonitoring.logs.col.time")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.entity")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.verb")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.outcome")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.actor")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.duration")}</Table.Th>
+            <Table.Th>{t("entityMonitoring.logs.col.rows")}</Table.Th>
+          </Table.Tr>
+        }
+      >
+        {logs.items.map((row) => (
+          <Table.Tr
+            key={row.id}
+            style={{ cursor: "pointer" }}
+            onClick={() => setLogId(row.id)}
+          >
+            <Table.Td>{showInstant(row.created_at)}</Table.Td>
+            <Table.Td>{row.entity_name ?? row.entity_id}</Table.Td>
+            <Table.Td>
+              <Code>{row.verb}</Code>
+            </Table.Td>
+            <Table.Td>
+              <Badge
+                variant="light"
+                tt="none"
+                color={toneMantineColor(row.outcome_code === "ok" ? "success" : "danger")}
+              >
+                {row.outcome_code}
+              </Badge>
+            </Table.Td>
+            <Table.Td>
+              <Text size="xs">
+                {row.user_label ?? row.user_id}
+                {row.pat_id ? ` (${row.pat_id})` : ""}
+              </Text>
+            </Table.Td>
+            <Table.Td>{row.duration_ms != null ? `${row.duration_ms} ms` : "—"}</Table.Td>
+            <Table.Td>{row.row_count != null ? row.row_count : "—"}</Table.Td>
+          </Table.Tr>
+        ))}
+      </ListTable>
 
       <Drawer
-        opened={detailOpen}
-        onClose={() => setDetailOpen(false)}
+        opened={logId !== null}
+        onClose={() => setLogId(null)}
         title={t("entityMonitoring.logs.detail.title")}
         position="right"
         size="lg"
       >
+        {logId ? <MonitoringFeedback query={detailQuery} /> : null}
         {detail ? (
           <Stack gap="sm">
             <Text size="sm">
               {t("entityMonitoring.logs.col.entity")}:{" "}
-              <ConsoleLink href={entityMonitoringRoutes.show(detail.entity_id)}>
+              <ConsoleLink href={monitoringDetailHref(detail.entity_id, windowSpan)}>
                 {detail.entity_name ?? detail.entity_id}
               </ConsoleLink>
             </Text>
@@ -304,16 +259,8 @@ export function AccessLogsPanel({ fixedEntityId }: Props) {
               </>
             ) : null}
           </Stack>
-        ) : detailError ? (
-          <Text size="sm" c="dimmed">
-            {t("entityMonitoring.logs.detail.failed")}
-          </Text>
-        ) : (
-          <Text size="sm" c="dimmed">
-            {t("entityMonitoring.logs.detail.loading")}
-          </Text>
-        )}
+        ) : null}
       </Drawer>
-    </Stack>
+    </>
   );
 }

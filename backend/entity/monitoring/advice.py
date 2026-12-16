@@ -38,16 +38,13 @@ class IndexAdvice:
 def advise_indexes(
     entity_id: str, attributes: list[AttributeRecord]
 ) -> tuple[IndexAdvice, ...]:
-    logs, _total = get_access_store().list_logs(
-        entity_id=entity_id, verb="query", limit=_SAMPLE
-    )
+    shapes = get_access_store().recent_query_samples(entity_id, limit=_SAMPLE)
     declared = {
         attr.name: set(effective_access_patterns(attr)) for attr in attributes
     }
     counts: Counter[tuple[str, str, str]] = Counter()
-    for log in logs:
-        shape = log.query_shape or {}
-        for field, op in _leaves(shape.get("filters")):
+    for shape in shapes:
+        for field, op in _leaves((shape or {}).get("filters")):
             pattern = _PATTERN_FOR_OP.get(op)
             if pattern is None or not isinstance(field, str):
                 continue

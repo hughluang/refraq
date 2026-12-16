@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import math
 import threading
 from datetime import datetime, timedelta
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
-from typing import Protocol
+from typing import Any, Protocol
 
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +19,7 @@ from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.pagination import apply_offset_page, apply_sql_page
 from backend.core.time import utc_now
+from backend.entity.access import log_metrics
 from backend.entity.access.errors import EntityAccessKeyDup
 from backend.entity.access.models import (
     AccessGrantRow,
@@ -34,19 +34,16 @@ from backend.entity.access.models import (
 )
 from backend.entity.access.records import (
     AccessLogRecord,
-    ActorUsageCount,
     BindingRecord,
     GrantRecord,
     LadderRecord,
-    LogAggregateFacts,
-    LogHourlyBucket,
-    LogVerbOutcomeCount,
     MembershipFacts,
+    MonitoringEntityFacts,
+    MonitoringFleetFacts,
+    MonitoringMcpFacts,
     OUTCOME_OK,
     ProfileRecord,
     RestrictionRecord,
-    SqlDigestCount,
-    WRITE_VERBS,
     infer_surface,
 )
 
@@ -68,13 +65,6 @@ def _ceil_hour(ts: datetime) -> datetime:
 def _stored_surface(surface: str, verb: str) -> str:
     return surface or infer_surface(verb)
 
-
-def _p95_int(values: list[int]) -> int | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    idx = max(0, min(len(ordered) - 1, math.ceil(len(ordered) * 0.95) - 1))
-    return ordered[idx]
 
 __all__ = [
     "AccessStore",
@@ -164,9 +154,21 @@ class AccessStore(Protocol):
 
     def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]: ...
 
-    def aggregate_log_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> LogAggregateFacts: ...
+    def fleet_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringFleetFacts: ...
+
+    def entity_monitoring_facts(
+        self, entity_id: str, *, since: datetime
+    ) -> MonitoringEntityFacts: ...
+
+    def mcp_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringMcpFacts: ...
+
+    def recent_query_samples(
+        self, entity_id: str, *, limit: int = 500
+    ) -> list[dict[str, Any] | None]: ...
 
     def count_calls_by_entity(
         self, entity_ids: Sequence[str], *, since: datetime
@@ -434,153 +436,35 @@ class MemoryAccessStore:
                     pending.add(eid)
             return pending
 
-    def aggregate_log_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> LogAggregateFacts:
-        wanted = set(entity_ids)
-        if not wanted:
-            return LogAggregateFacts(
-                counts=(),
-                p95_overall_ms=None,
-                p95_by_entity_ms={},
-                last_write_ok_by_entity={},
-                actors=(),
-                sql_digests=(),
-                hourly=(),
-            )
+    def fleet_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringFleetFacts:
         with self._lock:
-            all_matching = [item for item in self._logs if item.entity_id in wanted]
-            last_write: dict[str, datetime] = {}
-            for item in all_matching:
-                if (
-                    item.verb in WRITE_VERBS
-                    and item.outcome_code == OUTCOME_OK
-                    and (
-                        (item.row_count or 0) > 0
-                        or (item.verb == "channel-write" and (item.unchanged_rows or 0) > 0)
-                    )
-                ):
-                    prev = last_write.get(item.entity_id)
-                    if prev is None or item.created_at > prev:
-                        last_write[item.entity_id] = item.created_at
+            return log_metrics.memory_fleet(self._logs, set(entity_ids), since)
 
-            window_logs = [item for item in all_matching if item.created_at >= since]
+    def entity_monitoring_facts(
+        self, entity_id: str, *, since: datetime
+    ) -> MonitoringEntityFacts:
+        with self._lock:
+            return log_metrics.memory_entity(self._logs, entity_id, since)
 
-        counts_map: dict[tuple[str, str, str], list[Any]] = {}
-        durations_all: list[int] = []
-        durations_by_entity: dict[str, list[int]] = {}
-        actors_map: dict[tuple[str, str | None], list[int]] = {}
-        sql_map: dict[str, list[Any]] = {}
-        hourly_map: dict[tuple[datetime, str], list[int]] = {}
+    def mcp_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringMcpFacts:
+        with self._lock:
+            return log_metrics.memory_mcp(self._logs, set(entity_ids), since)
 
-        for item in window_logs:
-            ck = (
-                item.entity_id,
-                item.verb,
-                item.outcome_code,
-                _stored_surface(item.surface, item.verb),
-            )
-            ce = counts_map.get(ck)
-            rc = int(item.row_count or 0)
-            if ce is None:
-                counts_map[ck] = [1, rc, item.created_at]
-            else:
-                ce[0] += 1
-                ce[1] += rc
-                if item.created_at > ce[2]:
-                    ce[2] = item.created_at
-
-            if item.duration_ms is not None:
-                durations_all.append(item.duration_ms)
-                durations_by_entity.setdefault(item.entity_id, []).append(item.duration_ms)
-
-            is_err = 0 if item.outcome_code == OUTCOME_OK else 1
-            ak = (item.user_id, item.pat_id)
-            ae = actors_map.get(ak)
-            rows_r = rc if item.verb not in WRITE_VERBS else 0
-            if ae is None:
-                actors_map[ak] = [1, is_err, rows_r]
-            else:
-                ae[0] += 1
-                ae[1] += is_err
-                ae[2] += rows_r
-
-            if item.verb == "sql" and item.sql_sha256:
-                se = sql_map.get(item.sql_sha256)
-                if se is None:
-                    sql_map[item.sql_sha256] = [
-                        item.statement_summary,
-                        1,
-                        is_err,
-                        int(item.duration_ms or 0),
-                        1 if item.duration_ms is not None else 0,
-                    ]
-                else:
-                    if not se[0] and item.statement_summary:
-                        se[0] = item.statement_summary
-                    se[1] += 1
-                    se[2] += is_err
-                    if item.duration_ms is not None:
-                        se[3] += item.duration_ms
-                        se[4] += 1
-
-            hour = item.created_at.replace(minute=0, second=0, microsecond=0)
-            hk = (hour, _stored_surface(item.surface, item.verb))
-            he = hourly_map.get(hk)
-            if he is None:
-                hourly_map[hk] = [1, is_err]
-            else:
-                he[0] += 1
-                he[1] += is_err
-
-        counts = tuple(
-            LogVerbOutcomeCount(
-                entity_id=k[0],
-                verb=k[1],
-                outcome_code=k[2],
-                count=v[0],
-                row_sum=v[1],
-                last_at=v[2],
-                surface=k[3],
-            )
-            for k, v in counts_map.items()
-        )
-        p95_by_entity = {
-            eid: p for eid, ds in durations_by_entity.items() if (p := _p95_int(ds)) is not None
-        }
-        actors = tuple(
-            ActorUsageCount(
-                user_id=k[0],
-                pat_id=k[1],
-                calls=v[0],
-                errors=v[1],
-                rows_read=v[2],
-            )
-            for k, v in sorted(actors_map.items(), key=lambda kv: kv[1][0], reverse=True)
-        )
-        sql_digests = tuple(
-            SqlDigestCount(
-                sql_sha256=sha,
-                statement_summary=v[0],
-                calls=v[1],
-                errors=v[2],
-                avg_duration_ms=round(v[3] / v[4]) if v[4] > 0 else None,
-            )
-            for sha, v in sorted(sql_map.items(), key=lambda kv: kv[1][1], reverse=True)
-        )
-        hourly = tuple(
-            LogHourlyBucket(hour=k[0], surface=k[1], calls=v[0], errors=v[1])
-            for k, v in sorted(hourly_map.items(), key=lambda kv: (kv[0][0], kv[0][1]))
-        )
-        return LogAggregateFacts(
-            counts=counts,
-            p95_overall_ms=_p95_int(durations_all),
-            p95_by_entity_ms=p95_by_entity,
-            last_write_ok_by_entity=last_write,
-            actors=actors,
-            sql_digests=sql_digests,
-            hourly=hourly,
-        )
+    def recent_query_samples(
+        self, entity_id: str, *, limit: int = 500
+    ) -> list[dict[str, Any] | None]:
+        with self._lock:
+            rows = [
+                item
+                for item in self._logs
+                if item.entity_id == entity_id and item.verb == "query"
+            ]
+        rows.sort(key=lambda item: (item.created_at, item.id), reverse=True)
+        return [item.query_shape for item in rows[:limit]]
 
     def count_calls_by_entity(
         self, entity_ids: Sequence[str], *, since: datetime
@@ -1137,211 +1021,40 @@ class SqlAccessStore:
 
         return self._run(read)
 
-    def aggregate_log_facts(
-        self, entity_ids: Sequence[str], since: datetime
-    ) -> LogAggregateFacts:
-        wanted = list(dict.fromkeys(entity_ids))
-        if not wanted:
-            return LogAggregateFacts(
-                counts=(),
-                p95_overall_ms=None,
-                p95_by_entity_ms={},
-                last_write_ok_by_entity={},
-                actors=(),
-                sql_digests=(),
-                hourly=(),
+    def fleet_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringFleetFacts:
+        return self._run(
+            lambda session: log_metrics.sql_fleet(session, entity_ids, since)
+        )
+
+    def entity_monitoring_facts(
+        self, entity_id: str, *, since: datetime
+    ) -> MonitoringEntityFacts:
+        return self._run(
+            lambda session: log_metrics.sql_entity(session, entity_id, since)
+        )
+
+    def mcp_monitoring_facts(
+        self, entity_ids: Sequence[str], *, since: datetime
+    ) -> MonitoringMcpFacts:
+        return self._run(
+            lambda session: log_metrics.sql_mcp(session, entity_ids, since)
+        )
+
+    def recent_query_samples(
+        self, entity_id: str, *, limit: int = 500
+    ) -> list[dict[str, Any] | None]:
+        statement = (
+            select(EntityAccessLogRow.query_shape)
+            .where(
+                EntityAccessLogRow.entity_id == entity_id,
+                EntityAccessLogRow.verb == "query",
             )
-
-        def read(session: Session) -> LogAggregateFacts:
-            count_rows = session.execute(
-                select(
-                    EntityAccessLogRow.entity_id,
-                    EntityAccessLogRow.verb,
-                    EntityAccessLogRow.outcome_code,
-                    EntityAccessLogRow.surface,
-                    func.count().label("cnt"),
-                    func.coalesce(func.sum(EntityAccessLogRow.row_count), 0).label("row_sum"),
-                    func.max(EntityAccessLogRow.created_at).label("last_at"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                )
-                .group_by(
-                    EntityAccessLogRow.entity_id,
-                    EntityAccessLogRow.verb,
-                    EntityAccessLogRow.outcome_code,
-                    EntityAccessLogRow.surface,
-                )
-            ).all()
-            counts = tuple(
-                LogVerbOutcomeCount(
-                    entity_id=r.entity_id,
-                    verb=r.verb,
-                    outcome_code=r.outcome_code,
-                    count=int(r.cnt),
-                    row_sum=int(r.row_sum or 0),
-                    last_at=r.last_at,
-                    surface=r.surface,
-                )
-                for r in count_rows
-            )
-
-            p95_overall_raw = session.execute(
-                select(
-                    func.percentile_disc(0.95)
-                    .within_group(EntityAccessLogRow.duration_ms)
-                    .label("p95")
-                ).where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                    EntityAccessLogRow.duration_ms.is_not(None),
-                )
-            ).scalar_one_or_none()
-            p95_overall = int(p95_overall_raw) if p95_overall_raw is not None else None
-
-            p95_ent_rows = session.execute(
-                select(
-                    EntityAccessLogRow.entity_id,
-                    func.percentile_disc(0.95)
-                    .within_group(EntityAccessLogRow.duration_ms)
-                    .label("p95"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                    EntityAccessLogRow.duration_ms.is_not(None),
-                )
-                .group_by(EntityAccessLogRow.entity_id)
-            ).all()
-            p95_by_entity = {
-                r.entity_id: int(r.p95)
-                for r in p95_ent_rows
-                if r.p95 is not None
-            }
-
-            last_write_rows = session.execute(
-                select(
-                    EntityAccessLogRow.entity_id,
-                    func.max(EntityAccessLogRow.created_at).label("last_at"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.verb.in_(tuple(WRITE_VERBS)),
-                    EntityAccessLogRow.outcome_code == OUTCOME_OK,
-                    (EntityAccessLogRow.row_count > 0)
-                    | (
-                        (EntityAccessLogRow.verb == "channel-write")
-                        & (EntityAccessLogRow.unchanged_rows > 0)
-                    ),
-                )
-                .group_by(EntityAccessLogRow.entity_id)
-            ).all()
-            last_write = {
-                r.entity_id: r.last_at
-                for r in last_write_rows
-                if r.last_at is not None
-            }
-
-            err_expr = case((EntityAccessLogRow.outcome_code == OUTCOME_OK, 0), else_=1)
-            read_rows_expr = case(
-                (EntityAccessLogRow.verb.in_(tuple(WRITE_VERBS)), 0),
-                else_=func.coalesce(EntityAccessLogRow.row_count, 0),
-            )
-            actor_rows = session.execute(
-                select(
-                    EntityAccessLogRow.user_id,
-                    EntityAccessLogRow.pat_id,
-                    func.count().label("calls"),
-                    func.sum(err_expr).label("errors"),
-                    func.sum(read_rows_expr).label("rows_read"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                )
-                .group_by(EntityAccessLogRow.user_id, EntityAccessLogRow.pat_id)
-                .order_by(func.count().desc())
-                .limit(50)
-            ).all()
-            actors = tuple(
-                ActorUsageCount(
-                    user_id=r.user_id,
-                    pat_id=r.pat_id,
-                    calls=int(r.calls),
-                    errors=int(r.errors or 0),
-                    rows_read=int(r.rows_read or 0),
-                )
-                for r in actor_rows
-            )
-
-            sql_rows = session.execute(
-                select(
-                    EntityAccessLogRow.sql_sha256,
-                    func.max(EntityAccessLogRow.statement_summary).label("summary"),
-                    func.count().label("calls"),
-                    func.sum(err_expr).label("errors"),
-                    func.avg(EntityAccessLogRow.duration_ms).label("avg_ms"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                    EntityAccessLogRow.verb == "sql",
-                    EntityAccessLogRow.sql_sha256.is_not(None),
-                )
-                .group_by(EntityAccessLogRow.sql_sha256)
-                .order_by(func.count().desc())
-                .limit(20)
-            ).all()
-            sql_digests = tuple(
-                SqlDigestCount(
-                    sql_sha256=r.sql_sha256,
-                    statement_summary=r.summary,
-                    calls=int(r.calls),
-                    errors=int(r.errors or 0),
-                    avg_duration_ms=round(float(r.avg_ms)) if r.avg_ms is not None else None,
-                )
-                for r in sql_rows
-                if r.sql_sha256 is not None
-            )
-
-            hour_col = func.date_trunc("hour", EntityAccessLogRow.created_at).label("hr")
-            surf_col = EntityAccessLogRow.surface.label("surf")
-            hourly_rows = session.execute(
-                select(
-                    hour_col,
-                    surf_col,
-                    func.count().label("calls"),
-                    func.sum(err_expr).label("errors"),
-                )
-                .where(
-                    EntityAccessLogRow.entity_id.in_(wanted),
-                    EntityAccessLogRow.created_at >= since,
-                )
-                .group_by(hour_col, surf_col)
-                .order_by(hour_col, surf_col)
-            ).all()
-            hourly = tuple(
-                LogHourlyBucket(
-                    hour=r.hr,
-                    surface=r.surf,
-                    calls=int(r.calls),
-                    errors=int(r.errors or 0),
-                )
-                for r in hourly_rows
-            )
-
-            return LogAggregateFacts(
-                counts=counts,
-                p95_overall_ms=p95_overall,
-                p95_by_entity_ms=p95_by_entity,
-                last_write_ok_by_entity=last_write,
-                actors=actors,
-                sql_digests=sql_digests,
-                hourly=hourly,
-            )
-
-        return self._run(read)
+            .order_by(EntityAccessLogRow.created_at.desc(), EntityAccessLogRow.id.desc())
+            .limit(limit)
+        )
+        return self._run(lambda session: list(session.scalars(statement)))
 
     def count_calls_by_entity(
         self, entity_ids: Sequence[str], *, since: datetime

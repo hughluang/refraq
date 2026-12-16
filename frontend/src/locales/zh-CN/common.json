@@ -4955,6 +4955,7 @@
   "sources.precheck.snippet.platform.linux": "Linux",
   "entityMonitoring.title": "实体监控",
   "entityMonitoring.subtitle": "实体服务、新鲜度、数据量、结构、质量、血缘与 Entity MCP 可观测性。",
+  "entityMonitoring.refreshFailed": "刷新失败，当前显示上次成功加载的结果。",
   "entityMonitoring.window.label": "时间窗口",
   "entityMonitoring.window.1h": "近 1 小时",
   "entityMonitoring.window.24h": "近 24 小时",

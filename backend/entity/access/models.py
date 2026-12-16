@@ -5,7 +5,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -111,8 +121,27 @@ class ProfileViewBindingRow(Base):
     sql: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+# Keep the predicate literal so prepared queries can use the same partial index.
+LAST_SUCCESSFUL_WRITE_PREDICATE_SQL = """
+    outcome_code = 'ok'
+    AND verb IN (
+        'channel-write', 'create', 'create-many', 'update', 'update-where',
+        'upsert', 'delete', 'delete-where'
+    )
+    AND (row_count > 0 OR (verb = 'channel-write' AND unchanged_rows > 0))
+"""
+
+
 class EntityAccessLogRow(Base):
     __tablename__ = "entity_access_logs"
+    __table_args__ = (
+        Index(
+            "ix_entity_access_logs_last_write",
+            "entity_id",
+            text("created_at DESC"),
+            postgresql_where=text(LAST_SUCCESSFUL_WRITE_PREDICATE_SQL),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, index=True)

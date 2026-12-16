@@ -1,20 +1,28 @@
 "use client";
 
 import { useTranslate } from "@refinedev/core";
+import { useQuery } from "@tanstack/react-query";
 
 import { SignalList, StatStrip, WidgetFrame } from "@/components/observation";
 import { entityMonitoringRoutes } from "@/features/console/monitoringRoutes";
+import { monitoringDetailHref, monitoringHref } from "@/features/entities/monitoring/links";
+import { useViewerScope } from "@/features/identity/useViewerScope";
 import { maxSignalRowsForHeight } from "@/features/dashboard/grid/gridMath";
 import { fetchFleetMonitoring } from "@/features/entities/monitoring/api";
 
-import { frameState, textConfig, useWidgetQuery, type WindowProps } from "./widgetKit";
+import { frameState, textConfig, type WindowProps } from "./widgetKit";
 
 export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
   const t = useTranslate();
   const windowKey = textConfig(item.config, "window") === "24h" ? "24h" : "1h";
-  const query = useWidgetQuery(["entity-monitoring-widget", windowKey], (signal) =>
-    fetchFleetMonitoring({ window: windowKey, limit: 8 }, signal),
-  );
+  const scope = useViewerScope();
+  const params = { window: windowKey, limit: 8 } as const;
+  const listHref = monitoringHref(entityMonitoringRoutes.list, windowKey);
+  const query = useQuery({
+    queryKey: ["dashboard", "entity-monitoring-widget", scope, params],
+    queryFn: ({ signal }) => fetchFleetMonitoring(params, signal),
+    placeholderData: undefined,
+  });
   const data = query.data;
   const badge =
     data?.entity_mcp_status === "unreachable" && !data.entity_mcp_inconsistent
@@ -36,7 +44,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
       return {
         id: row.entity_id,
         label: row.name,
-        href: entityMonitoringRoutes.show(row.entity_id),
+        href: monitoringDetailHref(row.entity_id, windowKey),
         tone:
           row.overall_status === "unhealthy"
             ? ("danger" as const)
@@ -52,7 +60,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
       state={frameState(query)}
       badge={badge}
       loadingKind="stat"
-      moduleHref={entityMonitoringRoutes.list}
+      moduleHref={listHref}
       onRetry={() => void query.refetch()}
     >
       {data ? (
@@ -86,7 +94,7 @@ export function EntityServingHealthWindow({ item, chrome }: WindowProps) {
           <SignalList
             dividedTop
             maxRows={maxSignalRowsForHeight(item.h, true)}
-            footerHref={entityMonitoringRoutes.list}
+            footerHref={listHref}
             footerLabel={t("dashboard.edit.openModule")}
             items={issueItems}
           />

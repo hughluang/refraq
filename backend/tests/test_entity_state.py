@@ -224,7 +224,6 @@ def test_guard_entity_disposal_blocks_deprecated_head_drop_in_use():
 def test_service_pillar_ignores_client_4xx_errors():
     from backend.entity.access.records import (
         OUTCOME_OK,
-        LogAggregateFacts,
         LogVerbOutcomeCount,
     )
     from backend.entity.monitoring.pillars import PillarContext, evaluate_pillars
@@ -232,30 +231,22 @@ def test_service_pillar_ignores_client_4xx_errors():
     ent = _entity()
     v1 = _version()
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    empty_facts = LogAggregateFacts(
-        counts=(),
-        p95_overall_ms=None,
-        p95_by_entity_ms={},
-        last_write_ok_by_entity={},
-        actors=(),
-        sql_digests=(),
-        hourly=(),
-    )
     ctx_4xx = PillarContext(
         now=now,
         entities=[ent],
         versions_by_entity={ent.id: [v1]},
         current_by_entity={ent.id: v1},
         pending_view_ids=set(),
-        log_facts=empty_facts,
+        p95_by_entity_ms={},
+        last_write_ok_by_entity={},
         channel_links={},
         volumes_by_entity={},
         inbound_refs_by_entity={},
         counts_by_entity={
             ent.id: [
-                LogVerbOutcomeCount(ent.id, "query", OUTCOME_OK, 5, 10, now),
-                LogVerbOutcomeCount(ent.id, "query", "REQUEST_INVALID", 5, 0, now),
-                LogVerbOutcomeCount(ent.id, "sql", "ENTITY_SQL_INVALID", 3, 0, now),
+                LogVerbOutcomeCount(ent.id, "query", OUTCOME_OK, 5, 10),
+                LogVerbOutcomeCount(ent.id, "query", "REQUEST_INVALID", 5, 0),
+                LogVerbOutcomeCount(ent.id, "sql", "ENTITY_SQL_INVALID", 3, 0),
             ]
         },
     )
@@ -271,14 +262,15 @@ def test_service_pillar_ignores_client_4xx_errors():
         versions_by_entity={ent.id: [v1]},
         current_by_entity={ent.id: v1},
         pending_view_ids=set(),
-        log_facts=empty_facts,
+        p95_by_entity_ms={},
+        last_write_ok_by_entity={},
         channel_links={},
         volumes_by_entity={},
         inbound_refs_by_entity={},
         counts_by_entity={
             ent.id: [
-                LogVerbOutcomeCount(ent.id, "query", OUTCOME_OK, 5, 10, now),
-                LogVerbOutcomeCount(ent.id, "query", "ENTITY_ACCESS_PENDING", 1, 0, now),
+                LogVerbOutcomeCount(ent.id, "query", OUTCOME_OK, 5, 10),
+                LogVerbOutcomeCount(ent.id, "query", "ENTITY_ACCESS_PENDING", 1, 0),
             ]
         },
     )

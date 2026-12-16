@@ -16,7 +16,9 @@ from backend.core.time import format_instant, utc_now
 from backend.entity.access.records import (
     OUTCOME_OK,
     WRITE_VERBS,
+    ActorUsageCount,
     LogVerbOutcomeCount,
+    MonitoringFleetFacts,
     infer_surface,
 )
 from backend.entity.access.store import get_access_store
@@ -124,11 +126,12 @@ def viewer_for(user: UserRecord) -> Viewer:
 def _build_context(
     entity_ids: list[str],
     *,
-    window: Window,
+    now: datetime,
     user: UserRecord | None,
+    counts: tuple[LogVerbOutcomeCount, ...],
+    p95_by_entity: dict[str, int],
+    last_write: dict[str, datetime],
 ) -> PillarContext:
-    now = utc_now()
-    since = now - _window_delta(window)
     since_day = (now - timedelta(days=30)).date()
 
     entity_store = get_entity_store()
@@ -156,7 +159,6 @@ def _build_context(
                     )
 
     pending_views = get_access_store().pending_view_entity_ids(entity_ids)
-    log_facts = get_access_store().aggregate_log_facts(entity_ids, since)
     channel_links = read_channel_links(entity_ids, user=user)
     volumes = get_volume_store().list_for_entities(entity_ids, since_day=since_day)
     volumes_by: dict[str, list[Any]] = {}
@@ -164,7 +166,7 @@ def _build_context(
         volumes_by.setdefault(v.entity_id, []).append(v)
 
     counts_by: dict[str, list[LogVerbOutcomeCount]] = {}
-    for c in log_facts.counts:
+    for c in counts:
         counts_by.setdefault(c.entity_id, []).append(c)
 
     return PillarContext(
@@ -173,7 +175,8 @@ def _build_context(
         versions_by_entity=versions_by,
         current_by_entity=current_by,
         pending_view_ids=pending_views,
-        log_facts=log_facts,
+        p95_by_entity_ms=p95_by_entity,
+        last_write_ok_by_entity=last_write,
         channel_links=channel_links,
         volumes_by_entity=volumes_by,
         inbound_refs_by_entity=inbound_refs,
@@ -206,9 +209,8 @@ def _label_text(lbl: object, fallback: str | None) -> str | None:
 
 
 def _build_consumers(
-    ctx: PillarContext, *, can_see_identities: bool, limit: int = 10
+    actors: tuple[ActorUsageCount, ...], *, can_see_identities: bool
 ) -> tuple[ConsumerUsageRow, ...]:
-    actors = ctx.log_facts.actors[:limit]
     labels: dict[str, object] = {}
     if can_see_identities and actors:
         labels = user_labels([a.user_id for a in actors if a.user_id])
@@ -229,16 +231,32 @@ def _build_consumers(
     return tuple(rows)
 
 
+_FleetEvaluation = tuple[
+    PillarContext, MonitoringFleetFacts, dict[str, dict[PillarName, PillarReading]]
+]
+
+
 def _evaluate_fleet(
     entity_ids: list[str],
     window: Window,
     user: UserRecord | None,
-) -> tuple[PillarContext, dict[str, dict[PillarName, PillarReading]]]:
+) -> _FleetEvaluation:
     key = (user.id if user is not None else None, window, frozenset(entity_ids))
 
-    def _compute() -> tuple[PillarContext, dict[str, dict[PillarName, PillarReading]]]:
-        ctx = _build_context(entity_ids, window=window, user=user)
-        return ctx, evaluate_pillars(ctx)
+    def _compute() -> _FleetEvaluation:
+        now = utc_now()
+        facts = get_access_store().fleet_monitoring_facts(
+            entity_ids, since=now - _window_delta(window)
+        )
+        ctx = _build_context(
+            entity_ids,
+            now=now,
+            user=user,
+            counts=facts.counts,
+            p95_by_entity=facts.p95_by_entity_ms,
+            last_write=facts.last_write_ok_by_entity,
+        )
+        return ctx, facts, evaluate_pillars(ctx)
 
     return _fleet_memo.get(key, _compute)
 
@@ -271,7 +289,7 @@ def assess_fleet(
     """Assess all Entities visible to the Viewer."""
     flt = filters or FleetFilters()
     entity_ids = sorted(viewer.visible_entity_ids)
-    ctx, per_entity = _evaluate_fleet(entity_ids, window, user)
+    ctx, facts, per_entity = _evaluate_fleet(entity_ids, window, user)
 
     serving_count = 0
     not_serving_count = 0
@@ -299,7 +317,7 @@ def assess_fleet(
     service_errors = 0
     caller_rejects = 0
     access_pending_rejects = 0
-    for c in ctx.log_facts.counts:
+    for c in facts.counts:
         surf = c.surface or infer_surface(c.verb)
         if surf == "entity_mcp":
             mcp_call_count += c.count
@@ -392,7 +410,7 @@ def assess_fleet(
                 error_count=svc_cnt + caller_cnt,
                 service_errors=svc_cnt,
                 caller_rejects=caller_cnt,
-                p95_duration_ms=ctx.log_facts.p95_by_entity_ms.get(ent.id),
+                p95_duration_ms=ctx.p95_by_entity_ms.get(ent.id),
             )
         )
 
@@ -411,7 +429,9 @@ def assess_fleet(
 
     liveness = read_entity_mcp_liveness()
     idx_state = get_entity_index_store().get()
-    consumers = _build_consumers(ctx, can_see_identities=viewer.can_see_identities)
+    consumers = _build_consumers(
+        facts.actors, can_see_identities=viewer.can_see_identities
+    )
 
     return FleetAssessment(
         window=window,
@@ -441,7 +461,7 @@ def assess_fleet(
         service_errors=service_errors,
         caller_rejects=caller_rejects,
         access_pending_rejects=access_pending_rejects,
-        p95_duration_ms=ctx.log_facts.p95_overall_ms,
+        p95_duration_ms=facts.p95_overall_ms,
         pillar_summary=tuple(pillar_summary),
         items=tuple(paged_rows),
         total=total,
@@ -461,7 +481,20 @@ def assess_entity(
     """Assess a single Entity visible to the Viewer."""
     if entity_id not in viewer.visible_entity_ids:
         raise EntityNotFound(f"Business Entity {entity_id!r} not found")
-    ctx = _build_context([entity_id], window=window, user=user)
+    now = utc_now()
+    facts = get_access_store().entity_monitoring_facts(
+        entity_id, since=now - _window_delta(window)
+    )
+    ctx = _build_context(
+        [entity_id],
+        now=now,
+        user=user,
+        counts=facts.counts,
+        p95_by_entity={entity_id: facts.p95_ms} if facts.p95_ms is not None else {},
+        last_write=(
+            {entity_id: facts.last_write_at} if facts.last_write_at is not None else {}
+        ),
+    )
     if not ctx.entities:
         raise EntityNotFound(f"Business Entity {entity_id!r} not found")
     ent = ctx.entities[0]
@@ -504,15 +537,9 @@ def assess_entity(
         for k, v in sorted(code_map.items(), key=lambda kv: kv[1], reverse=True)[:10]
     )
 
-    hour_map: dict[str, list[int]] = {}
-    for hb in ctx.log_facts.hourly:
-        ts = format_instant(hb.hour)
-        he = hour_map.setdefault(ts, [0, 0])
-        he[0] += hb.calls
-        he[1] += hb.errors
     series = tuple(
-        TimeSeriesPoint(ts=ts, calls=v[0], errors=v[1])
-        for ts, v in sorted(hour_map.items())
+        TimeSeriesPoint(ts=format_instant(bucket.hour), calls=bucket.calls, errors=bucket.errors)
+        for bucket in facts.hourly
     )
 
     vol_history = tuple(
@@ -557,7 +584,9 @@ def assess_entity(
                 )
             )
 
-    consumers = _build_consumers(ctx, can_see_identities=viewer.can_see_identities)
+    consumers = _build_consumers(
+        facts.actors, can_see_identities=viewer.can_see_identities
+    )
     from backend.entity.lifecycle import latest_published_of
     from backend.entity.monitoring.advice import advise_indexes
     from backend.entity.store import get_entity_store
@@ -580,7 +609,7 @@ def assess_entity(
         error_count=svc_cnt + caller_cnt,
         service_errors=svc_cnt,
         caller_rejects=caller_cnt,
-        p95_duration_ms=ctx.log_facts.p95_by_entity_ms.get(entity_id),
+        p95_duration_ms=facts.p95_ms,
         by_surface=by_surface,
         top_codes=top_codes,
         series=series,
@@ -665,25 +694,20 @@ def assess_entity_mcp(
 
     # Entity-level MCP usage & SQL digests from entity_access_logs (scoped to visible entities)
     entity_ids = sorted(viewer.visible_entity_ids)
-    log_facts = get_access_store().aggregate_log_facts(entity_ids, since)
+    log_facts = get_access_store().mcp_monitoring_facts(entity_ids, since=since)
     ent_store = get_entity_store()
     ent_map = {e.id: e for e in ent_store.list_all_entities() if e.deprecated_at is None}
-    mcp_ent_acc: dict[str, list[int]] = {}
-    for c in log_facts.counts:
-        if c.verb == "sql":
-            ee = mcp_ent_acc.setdefault(c.entity_id, [0, 0])
-            ee[0] += c.count
-            if c.outcome_code != OUTCOME_OK:
-                ee[1] += c.count
     entities = tuple(
         McpEntityRank(
-            entity_id=eid,
-            name=ent_map[eid].name if eid in ent_map else eid,
-            table_name=ent_map[eid].table_name if eid in ent_map else "",
-            calls=vals[0],
-            errors=vals[1],
+            entity_id=row.entity_id,
+            name=ent_map[row.entity_id].name if row.entity_id in ent_map else row.entity_id,
+            table_name=(
+                ent_map[row.entity_id].table_name if row.entity_id in ent_map else ""
+            ),
+            calls=row.calls,
+            errors=row.errors,
         )
-        for eid, vals in sorted(mcp_ent_acc.items(), key=lambda kv: kv[1][0], reverse=True)[:10]
+        for row in log_facts.entities
     )
 
     sql_digests = tuple(

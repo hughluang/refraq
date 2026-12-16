@@ -67,6 +67,7 @@ export function listEntityAccessLogs(
     request_id?: string;
     user_id?: string;
     pat_id?: string;
+    window?: MonitoringWindow;
     since?: string;
     until?: string;
     limit?: number;
@@ -81,6 +82,7 @@ export function listEntityAccessLogs(
   if (query.request_id) params.set("request_id", query.request_id);
   if (query.user_id) params.set("user_id", query.user_id);
   if (query.pat_id) params.set("pat_id", query.pat_id);
+  if (query.window && !query.since && !query.until) params.set("window", query.window);
   if (query.since) params.set("since", query.since);
   if (query.until) params.set("until", query.until);
   if (query.limit != null) params.set("limit", String(query.limit));

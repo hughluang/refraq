@@ -318,23 +318,14 @@ def test_sql_only_writes_do_not_set_freshness_cadence() -> None:
     assert by_channel["ch_sql_writer"].sql_only is True
     assert by_channel["ch_sql_writer"].schedule_interval_seconds is None
 
-    from backend.entity.access.records import LogAggregateFacts
-
     ctx = PillarContext(
         now=now,
         entities=[get_entity_store().get_entity("ent_orders")],
         versions_by_entity={},
         current_by_entity={},
         pending_view_ids=set(),
-        log_facts=LogAggregateFacts(
-            counts=(),
-            p95_overall_ms=None,
-            p95_by_entity_ms={},
-            last_write_ok_by_entity={},
-            actors=(),
-            sql_digests=(),
-            hourly=(),
-        ),
+        p95_by_entity_ms={},
+        last_write_ok_by_entity={},
         channel_links={"ent_orders": summary},
         volumes_by_entity={},
         inbound_refs_by_entity={},

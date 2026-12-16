@@ -31,7 +31,7 @@ from backend.core.telemetry import (
     record_mcp_tool_result,
     set_telemetry_actor,
 )
-from backend.core.time import utc_now
+from backend.core.time import FixedClock, set_clock, utc_now
 from backend.entity.access.models import EntityAccessLogRow
 from backend.entity.access.records import AccessLogRecord, OUTCOME_OK
 from backend.entity.access.store import MemoryAccessStore, SqlAccessStore, get_access_store
@@ -464,7 +464,7 @@ def test_freshness_and_volume_pillars_via_ports() -> None:
                         EntityChannelLinkTarget(
                             channel_id="ch_1",
                             name="ERP Sync",
-                            schedule_interval_seconds=3600,
+                            schedule_interval_seconds=86400,
                         ),
                     )
                 )
@@ -477,6 +477,29 @@ def test_freshness_and_volume_pillars_via_ports() -> None:
         assert detail.pillars["volume"].reason_code == "NO_VOLUME_SNAPSHOT"
         assert detail.pillars["freshness"].status == "unhealthy"
         assert detail.pillars["freshness"].reason_code == "NEVER_WRITTEN"
+
+        set_clock(FixedClock(_LOG_T))
+        written_at = utc_now() - timedelta(hours=6)
+        get_access_store().append_log(
+            _access_log(
+                "scheduled_write_6h_ago",
+                written_at,
+                entity_id=eid,
+                verb="channel-write",
+                outcome_code=OUTCOME_OK,
+                user_id=admin_id,
+                pat_id=None,
+                request_id="scheduled_write_6h_ago",
+            )
+        )
+        recent = assess_entity(viewer_for(admin_user), eid, window="1h")
+        assert recent.request_count == 0
+        assert recent.pillars["volume"].detail["written_rows"] == 0
+        assert recent.pillars["freshness"].status == "healthy"
+        assert recent.pillars["freshness"].sli_value == 21600
+        fleet = assess_fleet(viewer_for(admin_user), window="1h")
+        assert fleet.items[0].pillars["freshness"] == recent.pillars["freshness"]
+        assert recent.pillars["freshness"].detail["last_write_at"] == written_at.isoformat()
     finally:
         bind_channel_link_port(None)
 
@@ -791,9 +814,9 @@ def test_unchanged_channel_matches_refresh_freshness_without_writes() -> None:
         replace(log, id="api", verb="upsert"),
     ):
         store.append_log(item)
-    assert not store.aggregate_log_facts(["e1"], _LOG_T).last_write_ok_by_entity
+    assert store.entity_monitoring_facts("e1", since=_LOG_T).last_write_at is None
     store.append_log(log)
-    facts = store.aggregate_log_facts(["e1"], _LOG_T)
+    facts = store.fleet_monitoring_facts(["e1"], since=_LOG_T)
     assert facts.last_write_ok_by_entity == {"e1": _LOG_T}
     assert sum(item.row_sum for item in facts.counts) == 0
     with _sqlite_access_logs():
@@ -802,6 +825,27 @@ def test_unchanged_channel_matches_refresh_freshness_without_writes() -> None:
         stored = sql.get_log(log.id)
         assert stored is not None
         assert (stored.row_count, stored.unchanged_rows) == (0, 12)
+
+
+def test_fleet_and_detail_use_retained_writes_but_windowed_calls() -> None:
+    store = MemoryAccessStore()
+    write = _access_log(
+        "write", _LOG_T - timedelta(hours=6), entity_id="e1",
+        verb="create", outcome_code=OUTCOME_OK, user_id="u1", pat_id=None,
+        request_id="old",
+    )
+    store.append_log(write)
+    store.append_log(replace(write, id="late", created_at=_LOG_T - timedelta(hours=8)))
+    store.append_log(replace(write, id="failed", created_at=_LOG_T, outcome_code="error"))
+    store.append_log(replace(write, id="read", created_at=_LOG_T, verb="query"))
+    fleet = store.fleet_monitoring_facts(["e1", "e2"], since=_LOG_T)
+    assert fleet.last_write_ok_by_entity == {"e1": write.created_at}
+    assert sum(c.count for c in fleet.counts) == 2
+    detail = store.entity_monitoring_facts("e1", since=_LOG_T)
+    assert detail.counts == fleet.counts
+    assert detail.last_write_at == write.created_at
+    assert store.delete_logs_before(_LOG_T) == 2
+    assert store.entity_monitoring_facts("e1", since=_LOG_T).last_write_at is None
 
 
 def test_assess_fleet_shares_evaluation_across_page_limits(monkeypatch) -> None:
@@ -820,10 +864,10 @@ def test_assess_fleet_shares_evaluation_across_page_limits(monkeypatch) -> None:
         def __getattr__(self, name: str):
             return getattr(real_store, name)
 
-        def aggregate_log_facts(self, entity_ids, since):
+        def fleet_monitoring_facts(self, entity_ids, *, since):
             nonlocal calls
             calls += 1
-            return real_store.aggregate_log_facts(entity_ids, since)
+            return real_store.fleet_monitoring_facts(entity_ids, since=since)
 
     monkeypatch.setattr(
         "backend.entity.monitoring.service.get_access_store",

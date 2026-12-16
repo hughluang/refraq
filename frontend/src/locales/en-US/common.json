@@ -4955,6 +4955,7 @@
   "sources.precheck.snippet.platform.linux": "Linux",
   "entityMonitoring.title": "Entity monitoring",
   "entityMonitoring.subtitle": "Service, freshness, volume, structure, quality, lineage, and Entity MCP observability.",
+  "entityMonitoring.refreshFailed": "Refresh failed. Showing the last successful result.",
   "entityMonitoring.window.label": "Window",
   "entityMonitoring.window.1h": "Last 1 hour",
   "entityMonitoring.window.24h": "Last 24 hours",
