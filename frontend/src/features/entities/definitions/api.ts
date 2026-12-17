@@ -280,15 +280,21 @@ export function previewEntityPublish(entityId: string, versionId: string) {
   });
 }
 
-export function publishVersion(entityId: string, versionId: string, preserveRows?: boolean) {
-  return apiClient<EntityJobEnqueue>(
-    `/entities/${entityId}/versions/${versionId}/publish`,
-    {
-      method: "POST",
-      // A retry without a selection reuses the active attempt's copy mode.
-      body: preserveRows === undefined ? undefined : JSON.stringify({ preserve_rows: preserveRows }),
-    },
-  );
+export function publishVersion(
+  entityId: string,
+  versionId: string,
+  preserveRows?: boolean,
+) {
+  const path = `/entities/${entityId}/versions/${versionId}/publish`;
+  // A retry without a selection reuses the active attempt's copy mode.
+  if (preserveRows === undefined) {
+    return apiClient<EntityJobEnqueue>(path, { method: "POST" });
+  }
+  return apiClient<EntityJobEnqueue>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preserve_rows: preserveRows }),
+  });
 }
 
 export function deprecateEntity(entityId: string) {
