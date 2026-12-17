@@ -169,10 +169,16 @@ class RedisInboundResponseStore:
         return json.loads(raw)
 
     def wait(self, job_id: str, timeout_sec: float) -> dict[str, Any] | None:
+        deadline = time.monotonic() + timeout_sec
         found = self.read(job_id)
         if found is not None or timeout_sec <= 0:
             return found
-        get_redis().blpop([self._wake(job_id)], timeout=timeout_sec)
+        # Redis socket reads can time out after one second. Keep each
+        # blocking pop shorter while preserving the caller's deadline.
+        client = get_redis()
+        while (remaining := deadline - time.monotonic()) > 0:
+            if client.blpop([self._wake(job_id)], timeout=min(remaining, 0.5)):
+                break
         return self.read(job_id)
 
     def close(self, job_id: str) -> None:
