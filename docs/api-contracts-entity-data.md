@@ -44,7 +44,7 @@ A single Entity Table may reach on the order of 10 million rows. This API is the
 
 ### 2.4 Visibility And Lifecycle
 
-- Only the metadata **head** (latest published version that still has a table) is visible. After a successor publish, schema and row verbs move to the new empty table; prior rows are not migrated.
+- Only the metadata **head** (latest published version that still has a table) is visible. After a successor publish, schema and row verbs move to the new table. It starts empty by default. A successful `preserve_rows` publish retains row IDs and the values of retained columns (`docs/api-contracts-entity.md` §5.5).
 - Path `{table_name}` is the Entity stem. The service resolves head metadata and the caller's compiled shape. Reads select from the caller's **Profile View** of the head; writes address the head physical table. Neither goes through the stem view.
 - Platform `row_id` is server-issued. Clients must not submit it on create. An **Entity Reference** stores the target **Business Key** value without existence checks, foreign keys, or cascades. Encoding follows the reference snapshot frozen at publish.
 - Dictionary codes: writable = head snapshot ∩ Dictionary active set; filterable = full snapshot codes. Schema exposes `codes[].writable`.
@@ -171,6 +171,7 @@ Schema is read-only metadata plus Dictionary; it does not open an entity-databas
       "required": true,
       "unique": true,
       "indexed": false,
+      "access_patterns": ["exact", "prefix"],
       "business_key": true,
       "description": "SKU code",
       "config": { "max_length": 32 },
@@ -197,6 +198,7 @@ Rules:
 - Top-level `business_key` is the head attribute name marked `business_key`, or `null` when the head has none.
 - Top-level `title_attribute` is the Entity's `title_attribute` when that attribute is present in the caller's compiled `attributes` shape and has type `string` or `text`, otherwise `null` (so hidden column names never leak).
 - Attribute objects keep the definition attribute keys (`docs/api-contracts-entity.md` §3.1): `name`, `display_name`, `type`, `required`, `unique`, `indexed`, `business_key`, `description`, `config`.
+- `access_patterns` lists effective lookup patterns. It includes `exact` for every Business Key and `prefix` for string keys, even when `indexed` is false. Use the definition API to read editable declarations.
 - Additional keys: `operators`; `upsert_key` (true when `unique` and type is not `number` or `json`, **including** `boolean`); for `dictionary`, `dictionary`, `codes` (at most 50 entries in snapshot order as `[{ "code", "label", "writable" }]`), and `codes_truncated` (`true` when the snapshot has more than 50 codes, otherwise `false`; callers page or search full codes via `POST /data/v1/entities/{table_name}/dictionary-codes`); for `reference`, `target` as on definition reads (`{ entity_id, name, table_name, business_key, title_attribute }`) except that `target.business_key` is the attribute name stored in the head reference snapshot and `target.title_attribute` is filtered to the caller's readable target shape, `target` is `null` when the caller has no effective `read` grant on the target Entity under the request `narrow`, and `operators` are the operators of the snapshotted target Business Key type (`string` or `integer`). `entity:write` and `entity:access_manage` do not make a target visible. A self-reference is visible, because the caller is already reading that Entity.
 - `limits.page_limit_default` stays 50. `limits.page_limit_max` is the effective System Parameter value at read time; 200 in the example is the seed, not a fixed ceiling. Clients must still handle a later parameter change before their query.
 - `limits.row_write_max` is 1000 and is shared by `create-many` and conditional writes.

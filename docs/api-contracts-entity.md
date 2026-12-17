@@ -59,6 +59,7 @@ Each list endpoint declares its default and max `limit`. HTTP rejects out-of-ran
   "required": true,
   "unique": true,
   "indexed": false,
+  "access_patterns": [],
   "business_key": true,
   "description": "SKU code",
   "config": { "max_length": 32 }
@@ -109,13 +110,15 @@ Each list endpoint declares its default and max `limit`. HTTP rejects out-of-ran
 
 `type` is required and is one **Attribute Type**: `string`, `text`, `integer`, `decimal`, `number`, `boolean`, `date`, `timestamp`, `time`, `json`, `dictionary`, `reference`, or `user`. Any other type, including `many2one`, `one2many`, and `array`, is `ENTITY_ATTRIBUTE_INVALID`. `inverse_attribute` is not a field. `kind` is not a field.
 
+`access_patterns` accepts an array of `exact`, `range`, `prefix` and `contains`. Only `string` and `text` accept `prefix` or `contains`. Declaring `exact` or `range` sets `indexed` to true. With no patterns, `indexed: true` normalizes to `["exact"]`. Definition reads return this normalized declaration, including an empty array when no pattern is declared. Preserve it when editing other fields. Clients that need effective lookup capabilities including Business Key defaults should use the Entity Data API schema (`docs/api-contracts-entity-data.md` §5).
+
 A version read adds read-only `attribute_id` on every attribute: the id of the same-named attribute in the latest published version, a new id assigned at publish, or `null` for an attribute name that no published version has carried yet. `attribute_id` is rejected on write as an extra field.
 
 `config` is a required object. `string` requires `max_length`, an integer from 1 through 65535, and no other key. `text`, `integer`, `number`, `boolean`, `date`, `timestamp`, `time`, `json`, and `user` require `{}`. `user` stores a User id in a `VARCHAR(64)` column and may not carry `business_key`. `json` is a JSON document, including a JSON array, with no schema, path, or format key. The published column is `JSONB`. `decimal` requires `precision` (1–1000) and `scale` (0–`precision`) and no other key. `dictionary` requires `dictionary_id`, the id of an existing **Dictionary**, and no other key (§3.5). `entries` is rejected. A version read that includes attributes adds `dictionary` and `behind` on a `dictionary` attribute only. `dictionary` is `{ "id", "name", "display_name", "deprecated" }` when the id names a Dictionary, otherwise `null`. `behind` is a boolean (§3.5). Other attribute types omit both. Neither is stored on the attribute or accepted on write. `reference` requires `target_entity_id` and no other key. On write, `target_entity_id` is `self` or the id of an existing Business Entity that is not deprecated. `self` means the entity of this request. Create allocates that id and replaces `self` before the entity is stored. Save and classify replace `self` with the entity id in the path. The stored value is always that entity's id. A read never returns `self`. The target may be unpublished, and it may be this entity. A version read that includes attributes adds `target` on a `reference` attribute only: `{ "entity_id", "name", "table_name", "business_key" }` when the id names an entity, otherwise `null`. `business_key` is the name of the target current version's Business Key attribute, or `null` when that version has none. A version read also adds read-only `reference_snapshot` on a `reference` attribute: `{ "attribute", "type", "max_length" }` copied from that version's reference snapshot, or `null` when the version has none for the attribute. `max_length` is present only when `type` is `string`. `attribute` is the target Business Key name frozen at publish. `reference_snapshot` is not stored on the attribute and is rejected on write as an extra field. Other attribute types omit `target` and `reference_snapshot`. `target` is not stored and is rejected on write as an extra field. The example above is a read. Writers omit `target` and may send `"target_entity_id": "self"`. The published column stores the target **Business Key** value. Its type is `VARCHAR(max_length)` when that key is `string` and `BIGINT` when it is `integer`, taken from the reference snapshot frozen at publish (`docs/business-entity.md` §2.6). The contract does not create a foreign key. A stored value may not resolve. Save does not require the target to declare a Business Key. Publish does.
 
 A config key that belongs to another type, an unknown config key, or a top-level `kind`, `normalized_type`, `precision`, `scale`, `target_table_name`, `enumeration`, or `entries` is `ENTITY_ATTRIBUTE_INVALID`.
 
-`required`, `unique`, `indexed`, and `business_key` default to `false` when omitted. `unique` is a single-column UNIQUE constraint. `indexed` is a non-unique btree; when `unique` is true, publish does not also create a non-unique index for that column. On a reference, `unique` means at most one row points at a given target business-key value. A `number` attribute may be unique or indexed; it is a poor business key because the value is approximate and may be NaN.
+`required`, `unique`, `indexed`, and `business_key` default to `false` when omitted. `unique` is a single-column UNIQUE constraint. A UNIQUE constraint supplies the ordinary btree for `exact` and `range`. A string Business Key still gets its prefix index. On a reference, `unique` means at most one row points at a given target business-key value. A `number` attribute may be unique or indexed; it is a poor business key because the value is approximate and may be NaN.
 
 `business_key: true` marks the version's **Business Key**. At most one attribute in the version may set it. That attribute's `type` must be `string` or `integer`, and the body must set `unique: true` and `required: true`. The service does not imply those flags. A second business key, a business key of another type, or a business key that is not unique or not required is `ENTITY_ATTRIBUTE_INVALID`. A save or publish that removes the Business Key, moves it to another attribute, or changes its type or `string` `max_length` is `409 ENTITY_REFERENCED` while a current version (including this entity's own) has an **Entity Reference** aimed at this entity, or another entity's serving head freezes a reference to this entity. This entity's own serving head does not count. A version that is no longer serving does not count. Problem `detail` names each binding as `table_name.attribute`.
 
@@ -138,6 +141,7 @@ A config key that belongs to another type, an unknown config key, or a top-level
       "required": true,
       "unique": true,
       "indexed": false,
+      "access_patterns": [],
       "business_key": true,
       "description": "SKU code",
       "config": { "max_length": 32 }
@@ -659,11 +663,22 @@ Accepted fields: `attributes`. Omitted fields stay unchanged. `attributes`, when
 
 Success `200`: `{ "version": { … } }`.
 
+#### Restoring a Business Key declaration in a draft
+
+If a draft saved effective lookup patterns as explicit declarations, a removal-only publish can report `shape_changed`. An intentional edit can produce the same difference. Review it before restoring the declaration.
+
+1. List versions (§5.1) and find the version with `alignment.is_serving_head` set to true. Read its attributes and those of the current unpublished draft (§5.3).
+2. Confirm that the same attribute is still the Business Key and that its index settings should match the serving version. Copy only `indexed` and `access_patterns` from that key into the draft.
+3. PATCH the draft version (§5.4) with the complete draft attribute list in its existing order, keeping other edits. Include only writable fields (§3.1). Omit `attribute_id`, `dictionary`, `behind`, `target` and `reference_snapshot`.
+4. Preview the saved version (§5.6). Request `preserve_rows: true` only if the preview confirms eligibility.
+
 ### 5.5 `POST /entities/{id}/versions/{version_id}/publish`
 
 Publishes the current `unpublished` version: set `publishing` and enqueue `entity_reconcile` to CREATE the version's physical table, replace the stem view so it selects that table, then store `published`. A later retry of a `published` version whose `change_log_policy` is `pending` does not set `publishing`. The previous physical table is not renamed. Acceptance freezes each dictionary attribute's active codes and deprecation into that Job's `dictionary_bindings`. It also freezes each reference attribute's target **Business Key** (attribute name, type, and `max_length` when `string`) into `reference_bindings`. Between acceptance and execution, a changed active code set, a Dictionary deprecated after acceptance, or a target Business Key that no longer matches the freeze fails the Job with `ENTITY_ATTRIBUTE_INVALID` and creates no table. The CHECK uses the frozen codes. The reference column uses the frozen key.
 
-The optional JSON body accepts only `preserve_rows`, a boolean defaulting to `false`. An omitted body creates the usual empty table. Setting it to `true` requires `entity:access_manage` in addition to `entity:write`. A successful copy retains row IDs and the values of retained columns before the new table serves. It creates no Change Log entries. The Job input and successful result include `preserve_rows: true` for this mode.
+Send `Content-Type: application/json` when supplying a body. The optional body accepts only `preserve_rows`, a boolean defaulting to `false`. Omitting the entire body starts an ordinary empty-table publish for an unpublished version. On a retry of a `publishing` version, omission inherits the active attempt's mode. Sending `{}` or `{"preserve_rows": false}` selects the empty-table mode explicitly.
+
+Setting `preserve_rows` to `true` requires `entity:access_manage` in addition to `entity:write`. A successful copy retains row IDs and the values of retained columns before the new table serves. It creates no Change Log entries. The Job input and successful result include `preserve_rows: true` for this mode.
 
 Review the copy eligibility and dependencies in §5.6 before requesting `preserve_rows`.
 
@@ -699,10 +714,12 @@ Success envelope on the Job (`result` only when `succeeded`):
   "types_widened": 0,
   "unique_added": 1,
   "unique_dropped": 0,
-  "indexes_added": 0,
+  "indexes_added": 1,
   "indexes_dropped": 0
 }
 ```
+
+`indexes_added` counts attributes requiring an additional index beyond their unique constraint. A string Business Key contributes one for prefix lookup. An integer Business Key relies on its unique constraint and contributes zero.
 
 `action` is `created` when the run creates the table, including when that same run also applies policy. A retry that runs only the policy step returns `action` `change_log_policy` and does not include the column-count fields:
 

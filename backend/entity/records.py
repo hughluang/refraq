@@ -120,16 +120,17 @@ def _patterns_from_payload(payload: dict[str, Any]) -> tuple[str, ...]:
 def effective_access_patterns(
     attr: AttributeRecord, *, include_business_key: bool = True
 ) -> tuple[str, ...]:
-    """Patterns the platform will index. A business key always has exact and prefix."""
+    """Declared patterns, optionally including the key's type-specific defaults."""
     found: list[str] = [
         item for item in attr.access_patterns if item in ACCESS_PATTERNS
     ]
     if not found and attr.indexed:
         found.append("exact")
     if include_business_key and attr.business_key:
-        for item in ("exact", "prefix"):
-            if item not in found:
-                found.append(item)
+        if "exact" not in found:
+            found.append("exact")
+        if attr.type == "string" and "prefix" not in found:
+            found.append("prefix")
     return tuple(found)
 
 

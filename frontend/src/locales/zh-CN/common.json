@@ -2271,7 +2271,7 @@
   "entities.fields.accessPattern.prefix": "前缀查找",
   "entities.fields.accessPattern.contains": "包含查找",
   "entities.fields.businessKey": "业务键",
-  "entities.fields.businessKeyHint": "每个版本最多一个。类型只能是字符串或整数，并且必须显式勾选唯一和必填。",
+  "entities.fields.businessKeyHint": "每个版本最多一个业务键，类型为字符串或整数，须勾选唯一和必填。业务键自动支持精确查找，字符串业务键还支持前缀查找。",
   "entities.fields.titleAttribute": "标题属性",
   "entities.fields.titleAttributeHint": "作为其他实体引用本实体时的可读显示名称，只能是字符串或长文本属性。",
   "entities.titleAttribute.none": "无（使用业务键）",

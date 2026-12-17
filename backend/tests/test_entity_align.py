@@ -150,6 +150,42 @@ def test_publish_creates_table_and_locks(
     assert second.json()["code"] == "ENTITY_NOT_UNPUBLISHED"
 
 
+@pytest.mark.parametrize(
+    ("kind", "declared", "served", "indexes"),
+    [
+        ("string", [], ["exact", "prefix"], 1),
+        ("integer", [], ["exact"], 0),
+        ("integer", ["range"], ["range", "exact"], 0),
+    ],
+)
+def test_business_key_indexes_match_the_serving_schema(
+    client: TestClient,
+    port: RecordingEntityTablePort,
+    kind: str,
+    declared: list[str],
+    served: list[str],
+    indexes: int,
+) -> None:
+    key = {
+        **SKU,
+        "type": kind,
+        "config": SKU["config"] if kind == "string" else {},
+        "business_key": True,
+        "access_patterns": declared,
+    }
+    created = client.post("/entities", json=_create_body(attributes=[key]))
+    assert created.status_code == 201, created.text
+    result = _publish(client, created.json()["entity"])["job"]["result"]
+    statements = [s for s in port.statements if s.startswith("CREATE INDEX")]
+    assert len(statements) == indexes
+    assert result["indexes_added"] == indexes
+    schema = client.post("/data/v1/entities/material/schema", json={})
+    assert schema.status_code == 200, schema.text
+    sku = schema.json()["attributes"][0]
+    assert sku["access_patterns"] == served
+    assert ("starts_with" in sku["operators"]) == ("prefix" in served)
+
+
 def test_long_stem_is_shortened_and_commented(
     client: TestClient, port: RecordingEntityTablePort
 ) -> None:
@@ -213,6 +249,106 @@ def test_preserve_rows_preview_and_publish(client: TestClient) -> None:
     job = result.json()["job"]
     assert job["status"] == "succeeded", job
     assert job["result"]["preserve_rows"] is True
+
+
+def _open_projection_draft(client: TestClient, key: dict) -> tuple[str, str]:
+    attrs = [
+        key,
+        {"name": "quantity", "type": "integer", "config": {}},
+        {"name": "obsolete_note", "type": "text", "config": {}},
+    ]
+    created = client.post("/entities", json=_create_body(attributes=attrs))
+    assert created.status_code == 201, created.text
+    entity = created.json()["entity"]
+    assert _publish(client, entity)["job"]["status"] == "succeeded"
+    versions = f"/entities/{entity['id']}/versions"
+    opened = client.post(versions, json={})
+    assert opened.status_code == 201, opened.text
+    return (
+        f"{versions}/{entity['current_version']['id']}",
+        f"{versions}/{opened.json()['version']['id']}",
+    )
+
+
+def _writable_attributes(version: dict) -> list[dict]:
+    return [
+        {k: v for k, v in attr.items() if k != "attribute_id"}
+        for attr in version["attributes"]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "declared"),
+    [
+        pytest.param({}, [], id="implicit"),
+        pytest.param({"indexed": True}, ["exact"], id="indexed"),
+        pytest.param({"access_patterns": ["prefix"]}, ["prefix"], id="partial"),
+        pytest.param(
+            {"access_patterns": ["exact", "prefix"]}, ["exact", "prefix"], id="full"
+        ),
+        pytest.param({"type": "integer", "config": {}}, [], id="integer"),
+        pytest.param({"business_key": False}, [], id="no-key"),
+    ],
+)
+def test_preserve_rows_after_reading_and_saving_a_definition(
+    client: TestClient, overrides: dict, declared: list[str]
+) -> None:
+    key = {**SKU, "business_key": True, **overrides}
+    _, draft = _open_projection_draft(client, key)
+    version = client.get(draft).json()["version"]
+    entity = f"/entities/{version['entity_id']}"
+    attrs = _writable_attributes(version)
+    classified = client.post(entity + "/classify", json={"attributes": attrs})
+    assert classified.json() == {"class": "unchanged", "changes": []}
+    assert attrs[0]["access_patterns"] == declared
+
+    saved = client.patch(entity, json={"attributes": attrs[:-1]})
+    assert saved.status_code == 200, saved.text
+    kept = _writable_attributes(client.get(draft).json()["version"])
+    assert kept == attrs[:-1]
+    saved = client.patch(draft, json={"attributes": kept})
+    assert saved.status_code == 200, saved.text
+    assert _writable_attributes(saved.json()["version"]) == kept
+    preview = client.post(draft + "/publish/preview").json()["preserve_rows"]
+    assert preview["eligible"] is True, preview
+    assert preview["removed_attributes"] == ["obsolete_note"]
+    published = client.post(draft + "/publish", json={"preserve_rows": True})
+    assert published.status_code == 201, published.text
+    assert published.json()["job"]["result"]["preserve_rows"] is True
+
+
+def test_preserve_rows_requires_explicitly_restoring_changed_declarations(
+    client: TestClient,
+) -> None:
+    head, draft = _open_projection_draft(client, {**SKU, "business_key": True})
+    publish = draft + "/publish"
+    sku, quantity, _ = _writable_attributes(client.get(draft).json()["version"])
+    for changed in (
+        [quantity],
+        [quantity, sku],
+        [sku, {**quantity, "description": "Changed"}],
+        [{**sku, "indexed": True, "access_patterns": ["exact", "prefix"]}, quantity],
+    ):
+        saved = client.patch(draft, json={"attributes": changed})
+        assert saved.status_code == 200, saved.text
+        preview = client.post(publish + "/preview").json()["preserve_rows"]
+        assert preview["blockers"] == ["shape_changed"]
+        rejected = client.post(publish, json={"preserve_rows": True})
+        assert rejected.status_code == 422
+        assert rejected.json()["code"] == "ENTITY_PRESERVE_ROWS_INELIGIBLE"
+
+    # The operator chooses to restore only the key's declarations on this draft.
+    previous = _writable_attributes(client.get(head).json()["version"])[0]
+    kept = _writable_attributes(client.get(draft).json()["version"])
+    assert kept[0]["access_patterns"] == ["exact", "prefix"]
+    for field in ("indexed", "access_patterns"):
+        kept[0][field] = previous[field]
+    restored = client.patch(draft, json={"attributes": kept})
+    assert restored.status_code == 200, restored.text
+    assert client.post(publish + "/preview").json()["preserve_rows"]["eligible"]
+    result = client.post(publish, json={"preserve_rows": True})
+    assert result.status_code == 201, result.text
+    assert result.json()["job"]["status"] == "succeeded"
 
 
 def test_publish_copy_mode_can_only_be_inherited_on_an_omitted_body(

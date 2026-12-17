@@ -134,6 +134,28 @@ describe("draftsFromVersion", () => {
     expect(draftsFromVersion({ attributes: [] } as EntityVersion)).toEqual([]);
   });
 
+  it.each([
+    { type: "string", indexed: false, access_patterns: [] },
+    { type: "string", indexed: true, access_patterns: ["exact"] },
+    { type: "string", indexed: false, access_patterns: ["prefix"] },
+    { type: "integer", indexed: false, access_patterns: [] },
+  ])("preserves the business key declaration on save: %o", (declaration) => {
+    const key = {
+      ...declaration,
+      name: "sku",
+      display_name: null,
+      required: true,
+      unique: true,
+      business_key: true,
+      description: null,
+      config: declaration.type === "string" ? { max_length: 32 } : {},
+    };
+    const drafts = draftsFromVersion({ attributes: [key] } as EntityVersion);
+    expect(drafts[0].access_patterns).toEqual(declaration.access_patterns);
+    const [saved] = attributesFromDrafts(drafts);
+    expect({ ...saved, access_patterns: saved.access_patterns ?? [] }).toEqual(key);
+  });
+
   it("keeps reference config when other config fields are omitted", () => {
     expect(
       draftsFromVersion({

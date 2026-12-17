@@ -304,6 +304,7 @@ def test_describe_entity_returns_the_read_shape_without_write_fields(
     assert names == ["sku", "note"]
     sku = body["attributes"][0]
     assert sku["display_name"] == "SKU"
+    assert sku["access_patterns"] == ["exact", "prefix"]
     assert sku["description"] == "SKU code"
     assert "display_name" not in body["attributes"][1]
     assert "business_key" not in sku
@@ -317,6 +318,20 @@ def test_describe_entity_returns_the_read_shape_without_write_fields(
     assert "upsert_key" not in sku
     assert "codes_truncated" not in sku
     assert body["attributes"][1]["description"] == "Free text"
+
+
+def test_describe_entity_integer_key_serves_exact_lookup(client: TestClient) -> None:
+    _seed(
+        table_name="material",
+        attributes=[
+            AttributeRecord(
+                name="sku", type="integer", required=True, unique=True, business_key=True
+            ),
+        ],
+    )
+    sku = _describe(_secret(client), table_name="material")["attributes"][0]
+    assert sku["access_patterns"] == ["exact"]
+    assert "starts_with" not in sku["operators"]
 
 
 def test_describe_entity_does_not_open_an_entity_connection(

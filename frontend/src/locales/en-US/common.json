@@ -2271,7 +2271,7 @@
   "entities.fields.accessPattern.prefix": "Prefix lookup",
   "entities.fields.accessPattern.contains": "Contains lookup",
   "entities.fields.businessKey": "Business key",
-  "entities.fields.businessKeyHint": "At most one per version. It must be a string or integer, and unique and required must be set explicitly.",
+  "entities.fields.businessKeyHint": "Each version can have at most one business key. Choose a string or integer and turn on Unique and Required. Exact lookup is automatic for both types, and strings also support prefix lookup.",
   "entities.fields.titleAttribute": "Title attribute",
   "entities.fields.titleAttributeHint": "Used as the human-readable display label when other entities reference this entity. Must be a string or long text attribute.",
   "entities.titleAttribute.none": "None (use business key)",

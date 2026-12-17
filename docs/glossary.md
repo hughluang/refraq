@@ -552,6 +552,11 @@ Avoid confusing it with the Metadata **MCP endpoint** (`/mcp/metadata`), a Sessi
 The closed set of classes that define one attribute of a **Business Entity**: `string`, `text`, `integer`, `decimal`, `number`, `boolean`, `date`, `timestamp`, `time`, `json`, `dictionary`, `reference`, `user`. Each class owns its configuration. `json` is a JSON document with an empty configuration; a JSON array is a value of that type. `user` holds one **User** id. Every attribute also carries a server-assigned `attribute_id` that stays stable across versions while the name is unchanged. `required`, `unique`, `indexed`, and `business_key` are facts of every attribute.
 Avoid **Normalized Type**, **Semantic Type**, a JSON Schema or OpenAPI format, `array` as its own class, a unit or quantity on `decimal`, a cardinality on `reference`, and treating `dictionary` as a constraint on `string` or `integer`.
 
+### Access Pattern
+
+An attribute can support `exact`, `range`, `prefix`, or `contains` lookup. The definition records the author's declaration. The effective patterns also include `exact` for every **Business Key** and `prefix` for a string Business Key. The legacy `indexed` flag implies `exact` when the declaration is empty.
+Avoid copying effective patterns from a query schema into an editable definition.
+
 ### Dictionary
 
 A shared, operator-authored set of codes that a `dictionary` **Attribute Type** references by id. Codes are strings with an optional label. Publish snapshots the active codes into that version's CHECK. The list is not altered into a published table.
