@@ -1,14 +1,14 @@
 # refraq
 
-refraq is a **Data Business Platform**, and more specifically a **Data Product Integration Platform**. It integrates data from distributed enterprise source systems and turns it into unified, consumable, and governable data products for internal teams.
+<a href="docs/business-branding.md#5-visual-assets"><img align="right" src="backend/admin/branding/seeds/logo.svg" width="96" height="96" alt="Refraq Aperture logo"></a>
 
-It is designed to bring scattered operational data into one product experience so teams can work with governed, business-ready data instead of stitching together disconnected sources by hand.
+**Refraq** is a **Data Product Integration Platform**. It brings data from separate business systems together so teams can publish, govern, and reuse data products across the organization.
+
+For example, a team can publish a Customer entity once. Applications can read it through the Entity Data API, and analysts can query it through Entity MCP. The same access rules determine which records and fields each caller can see.
 
 ## Core Capabilities
 
 ### Data Product Capabilities
-
-These define the business identity of refraq:
 
 - Integrate data from distributed enterprise source systems into consistent internal data products
 - Support shared business entities and consumer-facing delivery layers for different use cases

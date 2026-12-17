@@ -6,7 +6,7 @@ This document defines **Site Branding**, the site-wide operator configuration th
 
 Related boundaries:
 
-- Terminology: `docs/glossary.md` and root `CONTEXT.md`.
+- Terminology: `docs/glossary.md`.
 - HTTP: `docs/api-contracts-branding.md`.
 - Console information architecture: `docs/business-management-console.md`.
 - Errors: `docs/conventions-errors.md`.
@@ -76,6 +76,18 @@ The invariant is enforced by contract shape: branding write schemas contain no a
 Attribution appears in the login footer and in About within the top-bar account menu. About is not structural navigation, does not enter the Console Module catalog, and requires no branding Permission. This invariant protects the supported product and management API. A downstream source fork can alter frontend constants and is outside the enforcement boundary.
 
 ## 5. Visual Assets
+
+Refraq's default mark is **Aperture**. Three identical planes turn around a hexagonal opening at 120-degree intervals. The gaps between them suggest light changing direction as it passes through a prism. The planes converge on one opening, echoing how Refraq brings data from separate systems into a shared product.
+
+The [SVG logo](../backend/admin/branding/seeds/logo.svg) and [256 × 256 PNG favicon](../backend/admin/branding/seeds/favicon.png) share the **Cascade** palette on a transparent background.
+
+| Plane | Color | Hex |
+| --- | --- | --- |
+| Top | Indigo | `#5364D8` |
+| Right | Blue | `#1084DB` |
+| Lower left | Teal | `#009F91` |
+
+The same artwork appears on light and dark surfaces. The site's primary color controls the Console theme independently of the colors in the artwork.
 
 ### 5.1 Accepted Assets
 
