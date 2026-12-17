@@ -23,7 +23,7 @@ from backend.channel.monitoring.stats_math import jeffreys_rate, separated
 from backend.channel.recovery import _bump_streak, settle_success
 from backend.channel.stats_store import RunFact, compact_run_facts, get_stats_store
 from backend.channel.store import ChannelRecord, empty_graph, get_channel_store
-from backend.core.time import utc_now
+from backend.core.time import FixedClock, set_clock, utc_now
 from backend.domain_composition import _DomainRelations
 from backend.domains.records import DomainRecord
 from backend.domains.store import get_domain_store, reset_domain_store
@@ -471,16 +471,165 @@ def test_checkpoint_lag_includes_the_unfinished_commit(
     assert checkpoint["reason_code"] == ("CHECKPOINT_STALLED" if remaining else "OK")
 
 
+def _reader(
+    node_id: str, kind: str = "read.changes", entity: str = "{{ self.trigger.output.entity_id }}"
+) -> dict:
+    return {"id": node_id, "type": kind, "config": {"entity_id": entity}}
+
+
+def _home_codes() -> list[str]:
+    viewer = UserRecord(
+        id="usr", account="ops", display_name="Ops", password_hash=None, role_id=None, status="active"
+    )
+    return [
+        item["code"]
+        for item in collect_channel_monitoring_signals(viewer, frozenset({"channel:read"}))
+    ]
+
+
+@pytest.mark.parametrize("kind", ["read.changes", "volume.changes_dataset"])
+def test_template_inspects_only_durable_streams_of_the_published_node(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    _publish("child", "Child", "trigger.subchannel", extra=[_reader("changes", kind)])
+    _publish("other", "Other", "trigger.manual", extra=[_reader("changes", entity="ent_a")])
+    store = get_checkpoint_store()
+    store.advance("child", "changes", "ent_b", ChangePosition(5, 8))
+    store.advance("child", "changes", "ent_a", ChangePosition(3, 4))
+    store.advance("child", "removed", "ent_removed", ChangePosition(7, 9))
+    store.advance("other", "changes", "ent_a", ChangePosition(3, 4))
+    store.advance("other", "changes", "ent_previous", ChangePosition(1, 2))
+    calls = []
+
+    def _logs(ids, *, cursors):
+        calls.append((ids, cursors))
+        bounds = {"ent_a": 3, "ent_b": 5}
+        return {key: ChangeLogInspection(key in bounds, None, bounds.get(key, 0)) for key in ids}
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    rows = assess_fleet()["items"]
+    assert calls == [
+        (["ent_a", "ent_b"], {("ent_a", ChangePosition(3, 4)), ("ent_b", ChangePosition(5, 8))})
+    ]
+    assert [item["unconsumed"] for item in rows] == [0, 0]
+    assert _home_codes() == []
+    child = assess_channel("child")
+    assert child is not None
+    assert child["overall_status"] == "healthy"
+    assert child["checkpoints"][0]["entity_id"] == "ent_a"
+
+
+def test_template_without_a_stream_is_unknown_until_a_real_binding_is_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish("child", "Child", "trigger.subchannel", extra=[_reader("unresolved")])
+    calls = []
+
+    def _logs(ids, *, cursors):
+        calls.append((ids, cursors))
+        return {"ent_fixed": ChangeLogInspection(True, None, 0)}
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    child = assess_channel("child")
+    assert child is not None
+    reading = next(p for p in child["pillars"] if p["pillar"] == "checkpoint")
+    assert (reading["status"], reading["reason_code"]) == ("unknown", "NO_CHECKPOINT_STREAM")
+    assert child["checkpoints"] == []
+    assert child["unconsumed"] is None
+    assert _home_codes() == []
+    assert calls == []
+
+    _publish(
+        "mixed",
+        "Mixed",
+        "trigger.manual",
+        extra=[_reader("unresolved"), _reader("fixed", entity="ent_fixed")],
+    )
+    mixed = assess_channel("mixed")
+    assert mixed is not None
+    assert calls == [(["ent_fixed"], set())]
+    assert mixed["checkpoints"][0]["entity_id"] == "ent_fixed"
+    assert mixed["unconsumed"] == 0
+
+
+@pytest.mark.parametrize("outcome", ["completed", "skipped"])
+def test_template_lag_depends_on_stream_age_even_after_another_run(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    clock = FixedClock(utc_now())
+    set_clock(clock)
+    _publish("child", "Child", "trigger.subchannel", extra=[_reader("changes")])
+    store = get_checkpoint_store()
+    store.advance("child", "changes", "ent_a", ChangePosition(1, 1))
+    clock.advance(timedelta(seconds=1))
+    store.advance("child", "changes", "ent_b", ChangePosition(3, 4))
+    _fact("child", "later", age=timedelta(), trigger_kind="subchannel", outcome=outcome)
+
+    def _logs(ids, *, cursors):
+        return {
+            "ent_a": ChangeLogInspection(True, None, 1, frozenset({ChangePosition(1, 1)})),
+            "ent_b": ChangeLogInspection(True, None, 3),
+        }
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    fresh = assess_channel("child")
+    assert fresh is not None
+    assert fresh["unconsumed"] == 1
+    reading = next(p for p in fresh["pillars"] if p["pillar"] == "checkpoint")
+    assert reading["reason_code"] == "OK"
+
+    clock.advance(timedelta(minutes=5))
+    stalled = assess_channel("child")
+    assert stalled is not None
+    assert stalled["primary_reason_code"] == "CHECKPOINT_STALLED"
+    assert stalled["checkpoints"][0]["entity_id"] == "ent_a"
+    assert stalled["unconsumed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "lag"),
+    [
+        (ChangeLogInspection(False, None, 0), "CHANGE_LOG_OFF", None),
+        (ChangeLogInspection(True, ChangePosition(2, 5), 5), "CHECKPOINT_BEHIND_PURGE", 3),
+    ],
+)
+def test_template_reports_the_worst_real_stream_in_detail_fleet_and_home(
+    monkeypatch: pytest.MonkeyPatch, state: ChangeLogInspection, reason: str, lag: int | None
+) -> None:
+    _publish("child", "Child", "trigger.subchannel", extra=[_reader("changes")])
+    store = get_checkpoint_store()
+    store.advance("child", "changes", "ent_a", ChangePosition(1, 1))
+    store.advance("child", "changes", "ent_b", ChangePosition(2, 4))
+
+    def _logs(ids, *, cursors):
+        return {"ent_a": ChangeLogInspection(True, None, 1), "ent_b": state}
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
+    detail = assess_channel("child")
+    assert detail is not None
+    reading = next(p for p in detail["pillars"] if p["pillar"] == "checkpoint")
+    assert reading["reason_code"] == reason
+    assert reading["detail"]["entity_id"] == "ent_b"
+    assert detail["checkpoints"] == [reading["detail"]]
+    assert detail["unconsumed"] == lag
+    row = assess_fleet(pillar="checkpoint")["items"][0]
+    assert row["primary_reason_code"] == reason
+    assert row["unconsumed"] == lag
+    assert _home_codes() == [reason]
+
+
 def test_checkpoint_inspection_batches_distinct_positions(monkeypatch: pytest.MonkeyPatch) -> None:
     nodes = [
-        {"id": "n_read", "type": "read.changes", "config": {"entity_id": "ent_shared"}},
-        {"id": "n_data", "type": "volume.changes_dataset", "config": {"entity_id": "ent_shared"}},
+        _reader("n_read", entity="ent_shared"),
+        _reader("n_data", "volume.changes_dataset", entity="ent_shared"),
+        _reader("n_dynamic"),
     ]
     _publish("chn_shared", "Shared", "trigger.manual", extra=nodes)
-    for node in nodes:
+    for node in nodes[:2]:
         get_checkpoint_store().advance(
             "chn_shared", node["id"], "ent_shared", ChangePosition(commit_seq=3, seq=1)
         )
+    get_checkpoint_store().advance("chn_shared", "n_dynamic", "ent_shared", ChangePosition(3, 2))
     calls = []
 
     def _logs(ids, *, cursors):
@@ -488,8 +637,12 @@ def test_checkpoint_inspection_batches_distinct_positions(monkeypatch: pytest.Mo
         return {"ent_shared": ChangeLogInspection(True, None, 3)}
 
     monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", _logs)
-    assert assess_channel("chn_shared") is not None
-    assert calls == [(["ent_shared"], {("ent_shared", ChangePosition(3, 1))})]
+    result = assess_channel("chn_shared")
+    assert result is not None
+    assert result["checkpoints"][0]["node_id"] == "n_read"
+    assert calls == [
+        (["ent_shared"], {("ent_shared", ChangePosition(3, 1)), ("ent_shared", ChangePosition(3, 2))})
+    ]
 
 
 @pytest.mark.parametrize("stored", [True, False])

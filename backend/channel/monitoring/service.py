@@ -15,6 +15,7 @@ from backend.channel.checkpoints import StoredCheckpoint, get_checkpoint_store
 from backend.channel.monitoring.pillars import (
     ACCEPTED_INBOUND,
     ROOT_EXCLUDED,
+    CheckpointBindings,
     RunTotals,
     add_bucket,
     assess_admission,
@@ -290,7 +291,14 @@ def _evaluate_channels(
     stats = get_stats_store()
     wide = stats.read_slices(channel_ids=ids, since=since_30, bucket="day")
     recent = stats.read_slices(channel_ids=ids, since=since_24, bucket="hour")
-    logs = _change_logs(graphs, points)
+    by_channel: dict[str, list[StoredCheckpoint]] = defaultdict(list)
+    for point in points:
+        by_channel[point.channel_id].append(point)
+    bindings = {
+        channel_id: checkpoint_bindings(graphs.get(channel_id), by_channel[channel_id])
+        for channel_id in ids
+    }
+    logs = _change_logs(bindings)
     by_fact: dict[str, list[RunFact]] = defaultdict(list)
     for fact in wide.facts:
         by_fact[fact.channel_id].append(fact)
@@ -330,8 +338,7 @@ def _evaluate_channels(
             ),
             _checkpoint_reading(
                 row,
-                graph,
-                points,
+                bindings[record.id],
                 logs,
                 cadence,
                 now,
@@ -504,8 +511,7 @@ def _runs_reading(
 
 def _checkpoint_reading(
     row: _Row,
-    graph: dict[str, Any] | None,
-    points: list[StoredCheckpoint],
+    bindings: CheckpointBindings,
     logs: dict[str, ChangeLogInspection] | None,
     cadence: int | None,
     now: datetime,
@@ -513,16 +519,9 @@ def _checkpoint_reading(
     last_success_at: datetime | None,
     p95_ms: int | None,
 ) -> PillarReading:
-    bindings = checkpoint_bindings(graph)
-    positions = {
-        (point.node_id, point.stream): (point.position, point.updated_at)
-        for point in points
-        if point.channel_id == row.record.id
-    }
     reading, row.unconsumed = assess_checkpoint(
         active=row.record.active,
         bindings=bindings,
-        positions=positions,
         logs=logs,
         last_success_at=last_success_at,
         cadence_seconds=cadence,
@@ -661,25 +660,19 @@ def _open_jobs(
 
 
 def _change_logs(
-    graphs: dict[str, dict[str, Any]],
-    points: list[StoredCheckpoint],
+    bindings: dict[str, CheckpointBindings],
 ) -> dict[str, ChangeLogInspection] | None:
-    bindings = {
-        (channel_id, node_id, entity_id)
-        for channel_id, graph in graphs.items()
-        for node_id, entity_id in checkpoint_bindings(graph)
-    }
-    if not bindings:
+    ids: set[str] = set()
+    cursors = set()
+    for channel in bindings.values():
+        for stream in channel.streams:
+            ids.add(stream.entity_id)
+            if stream.stored is not None:
+                cursors.add((stream.entity_id, stream.stored.position))
+    if not ids:
         return {}
-    cursors = {
-        (point.stream, point.position)
-        for point in points
-        if (point.channel_id, point.node_id, point.stream) in bindings
-    }
     try:
-        return inspect_change_logs(
-            sorted({entity_id for _, _, entity_id in bindings}), cursors=cursors
-        )
+        return inspect_change_logs(sorted(ids), cursors=cursors)
     except Exception:
         logger.exception("change log inspection failed")
         return None

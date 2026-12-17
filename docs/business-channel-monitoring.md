@@ -21,7 +21,7 @@ Each pillar is `healthy`, `attention`, `unhealthy`, or `unknown`. Overall status
 | Checkpoint | The published graph has `read.changes` or `volume.changes_dataset` and the channel is active | `CHANGE_LOG_OFF`, `CHECKPOINT_BEHIND_PURGE` | `CHECKPOINT_STALLED` |
 | Admission | A root run is queued, inbound traffic exists, or `concurrency` is `forbid` | `QUEUE_STARVED`, `HIGH_INBOUND_REJECT_RATE`, `INBOUND_CAPACITY_BUSY` | `RUNS_QUEUED`, `INBOUND_REJECTIONS_OBSERVED`, `HIGH_SKIP_RATE` |
 
-A pillar that does not apply stays `unknown` (`NEVER_PUBLISHED`, `CHANNEL_INACTIVE`, `NO_PUBLISHED_RUNS`, `NOT_SCHEDULED`, `NO_CHECKPOINT_NODE`, `NO_ADMISSION_ACTIVITY`, `CHANGE_LOG_UNREACHABLE`) and does not worsen overall status.
+A pillar that does not apply stays `unknown` (`NEVER_PUBLISHED`, `CHANNEL_INACTIVE`, `NO_PUBLISHED_RUNS`, `NOT_SCHEDULED`, `NO_CHECKPOINT_NODE`, `NO_CHECKPOINT_STREAM`, `NO_ADMISSION_ACTIVITY`, `CHANGE_LOG_UNREACHABLE`) and does not worsen overall status.
 
 ## 4. Comparisons
 
@@ -49,7 +49,9 @@ For each qualifying run, matched rows are updated plus unchanged rows across all
 
 ## 6. Change log and entities
 
-Checkpoint reads use one `inspect_change_logs` call. If that call fails, the Checkpoint pillar is `unknown` with `CHANGE_LOG_UNREACHABLE` and the channel request still succeeds.
+The **Checkpoint** pillar uses the incremental readers in the published graph. A fixed `entity_id` identifies one stream even before its first advance. For a template, the monitor checks every durable stream for that channel and node. Drafts and earlier published versions share those cursors (`docs/business-data-channel.md` §6.1). If readers exist but none has an identifiable stream, the pillar is `unknown` with `NO_CHECKPOINT_STREAM` and raises no home signal.
+
+One `inspect_change_logs` call checks all identified streams. If that call fails, the Checkpoint pillar is `unknown` with `CHANGE_LOG_UNREACHABLE` and the channel request still succeeds. For a template, a stream with unread commits is stalled when the time since its own last advance exceeds the duration scale in §4. A successful run may have read a different stream. The worst stream determines the pillar reading and the number of unconsumed commits. Ties follow published node order, then ascending entity id.
 
 Detail may list Business Entities the caller can already open in Entity Monitoring, with that module's status. Channel Monitoring does not recompute entity freshness, volume, or write quality.
 

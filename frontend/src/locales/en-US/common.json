@@ -3119,6 +3119,7 @@
   "channelMonitoring.reasons.SCHEDULE_OVERDUE": "The schedule is overdue",
   "channelMonitoring.reasons.CADENCE_DELAYED": "A success is late for this cadence",
   "channelMonitoring.reasons.NO_CHECKPOINT_NODE": "No checkpoint node",
+  "channelMonitoring.reasons.NO_CHECKPOINT_STREAM": "No stream has saved a checkpoint yet",
   "channelMonitoring.reasons.CHANGE_LOG_UNREACHABLE": "The change log could not be read",
   "channelMonitoring.reasons.CHANGE_LOG_OFF": "Change recording is off",
   "channelMonitoring.reasons.CHECKPOINT_BEHIND_PURGE": "Behind the purge mark",

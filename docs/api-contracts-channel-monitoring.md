@@ -48,6 +48,8 @@ Same `window` query. An unknown channel is `404` `CHANNEL_NOT_FOUND`.
 
 `pillars` has one reading for `runs`, `cadence`, `checkpoint`, and `admission`. Each reading has `status`, `reason_code`, `issue_since`, `evidence_href`, and `detail`.
 
+When the Checkpoint pillar identifies a stream, `checkpoints` contains the selected stream's `detail`, including its `node_id` and resolved `entity_id`. The list and detail report `unconsumed` for that same stream (`docs/business-channel-monitoring.md` §6). When all readers on an active published channel use templates and none has a durable stream, the pillar returns `unknown` with `NO_CHECKPOINT_STREAM`, `detail` is empty, `checkpoints` is `[]`, and `unconsumed` is null.
+
 `errors` merges facts still in the window with `error_counts` on sealed hours. `failed_nodes` counts only facts that have not been purged. `draft_runs` is not part of `success_rate`.
 
 `write_trend` lists qualifying buckets by ascending `bucket_start` (hour for `24h`, day otherwise). `write_runs` lists up to five recent qualifying runs by descending `finished_at` and `job_id`, with `evidence_href` null after the run detail expires. Both arrays include `updated`, `unchanged`, `matched` and `update_ratio` on each item. Both are empty when no runs qualify.

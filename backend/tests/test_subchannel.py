@@ -27,7 +27,7 @@ from backend.channel.runner import run_channel_job  # noqa: E402
 from backend.channel.store import get_channel_store  # noqa: E402
 from backend.channel.variables import get_variable_store  # noqa: E402
 from backend.core.time import utc_now  # noqa: E402
-from backend.entity.changes import ChangePosition  # noqa: E402
+from backend.entity.changes import ChangeLogInspection, ChangePosition  # noqa: E402
 from backend.entity.history.service import (  # noqa: E402
     HistorySide,
     IncrementalEvent,
@@ -1304,6 +1304,51 @@ def test_templated_entity_id_change_reader_in_parameterized_notification_subchan
     assert next(x for x in e3 if x["node_id"] == "nd_push")["output_preview"][
         "result"
     ] == {"routing_key": "isc.inventory", "sent": 1, "last_seq": 42}
+
+    # A new version keeps the same node. A complete draft run can advance
+    # a third stream without changing the published graph.
+    path = f"/channels/{notify_sub}"
+    draft = client.get(path + "/draft").json()
+    published = client.post(
+        path + "/publish", json={"draft_revision": draft["draft_revision"]}
+    )
+    assert published.status_code == 201, published.text
+    fake_events_by_entity["ent_draft"] = fake_events_by_entity["ent_capacity"]
+    draft["graph"]["nodes"][0]["config"]["sample_input"] = {
+        "entity_id": "ent_draft",
+        "routing_key": "isc.draft",
+    }
+    saved = client.put(
+        path + "/draft",
+        json={"base_revision": draft["draft_revision"], "graph": draft["graph"]},
+    )
+    assert saved.status_code == 200, saved.text
+    run = client.post(path + "/runs", json={"target": "draft"})
+    assert run.json()["run"]["status"] == "succeeded", run.text
+
+    inspections = []
+
+    def inspect(ids, *, cursors):
+        inspections.append((ids, cursors))
+        return {
+            key: ChangeLogInspection(True, None, events[-1].commit_seq)
+            for key, events in fake_events_by_entity.items()
+        }
+
+    monkeypatch.setattr("backend.channel.monitoring.service.inspect_change_logs", inspect)
+    response = client.get(f"/channels/monitoring/{notify_sub}")
+    assert response.status_code == 200, response.text
+    expected_cursors = {
+        ("ent_capacity", ChangePosition(11, 11)),
+        ("ent_inventory", ChangePosition(42, 42)),
+        ("ent_draft", ChangePosition(11, 11)),
+    }
+    assert inspections == [(sorted(fake_events_by_entity), expected_cursors)]
+    detail = response.json()
+    assert detail["unconsumed"] == 0
+    assert detail["checkpoints"][0]["entity_id"] == "ent_capacity"
+    checkpoint = next(p for p in detail["pillars"] if p["pillar"] == "checkpoint")
+    assert checkpoint["status"] == "healthy"
 
 
 def test_review_regressions_supervised_claim_order_cancel_contract_and_reaper(

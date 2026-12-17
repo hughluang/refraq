@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from backend.channel.checkpoints import StoredCheckpoint
 from backend.channel.monitoring.stats_math import (
     quantile_duration_ms,
     runs_unhealthy,
     separated,
 )
-from backend.channel.monitoring.types import PillarReading
-from backend.entity.changes import ChangeLogInspection, ChangePosition
+from backend.channel.monitoring.types import STATUS_RANK, PillarReading
+from backend.channel.node_support import is_entity_id_template
+from backend.entity.changes import ChangeLogInspection
 from backend.worker.parameters import BEAT_SYNC_EVERY_SEC
 
 ROOT_EXCLUDED = frozenset({"subchannel", "error"})
@@ -64,14 +66,31 @@ def add_bucket(totals: RunTotals, *, succeeded: int, failed: int, retried: int, 
             totals.buckets[index] += int(count)
 
 
-def checkpoint_bindings(graph: dict[str, Any] | None) -> list[tuple[str, str]]:
-    """``(node_id, entity_id)`` for published incremental nodes."""
-    if not isinstance(graph, dict):
-        return []
-    nodes = graph.get("nodes")
+@dataclass(frozen=True, slots=True)
+class CheckpointStream:
+    node_id: str
+    entity_id: str
+    stored: StoredCheckpoint | None
+    templated: bool
+
+
+@dataclass
+class CheckpointBindings:
+    has_nodes: bool = False
+    streams: list[CheckpointStream] = field(default_factory=list)
+
+
+def checkpoint_bindings(
+    graph: dict[str, Any] | None, points: list[StoredCheckpoint]
+) -> CheckpointBindings:
+    """Bind published readers in graph order, then by resolved entity for templates."""
+    found = CheckpointBindings()
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
     if not isinstance(nodes, list):
-        return []
-    found: list[tuple[str, str]] = []
+        return found
+    by_node: dict[str, dict[str, StoredCheckpoint]] = {}
+    for point in points:
+        by_node.setdefault(point.node_id, {})[point.stream] = point
     for node in nodes:
         if not isinstance(node, dict):
             continue
@@ -80,8 +99,19 @@ def checkpoint_bindings(graph: dict[str, Any] | None) -> list[tuple[str, str]]:
         config = node.get("config") if isinstance(node.get("config"), dict) else {}
         entity_id = config.get("entity_id")
         node_id = node.get("id")
-        if isinstance(entity_id, str) and entity_id and isinstance(node_id, str) and node_id:
-            found.append((node_id, entity_id))
+        if not isinstance(node_id, str) or not node_id:
+            continue
+        if not isinstance(entity_id, str) or not entity_id:
+            continue
+        found.has_nodes = True
+        stored = by_node.get(node_id, {})
+        if is_entity_id_template(entity_id):
+            for stream, point in sorted(stored.items()):
+                found.streams.append(CheckpointStream(node_id, stream, point, templated=True))
+        else:
+            found.streams.append(
+                CheckpointStream(node_id, entity_id, stored.get(entity_id), templated=False)
+            )
     return found
 
 
@@ -229,8 +259,7 @@ def assess_cadence(
 def assess_checkpoint(
     *,
     active: bool,
-    bindings: list[tuple[str, str]],
-    positions: dict[tuple[str, str], tuple[ChangePosition, datetime]],
+    bindings: CheckpointBindings,
     logs: dict[str, ChangeLogInspection] | None,
     last_success_at: datetime | None,
     cadence_seconds: int | None,
@@ -239,25 +268,27 @@ def assess_checkpoint(
 ) -> tuple[PillarReading, int | None]:
     if not active:
         return PillarReading("checkpoint", "unknown", "CHANNEL_INACTIVE"), None
-    if not bindings:
+    if not bindings.has_nodes:
         return PillarReading("checkpoint", "unknown", "NO_CHECKPOINT_NODE"), None
+    if not bindings.streams:
+        return PillarReading("checkpoint", "unknown", "NO_CHECKPOINT_STREAM"), None
     if logs is None:
         return PillarReading("checkpoint", "unknown", "CHANGE_LOG_UNREACHABLE"), None
     envelope = duration_scale_seconds(p95_ms, cadence_seconds)
-    rank = {"unhealthy": 0, "attention": 1, "healthy": 2}
     readings = (
         _one_checkpoint(
-            node_id=node_id,
-            entity_id=entity_id,
-            state=logs[entity_id],
-            stored=positions.get((node_id, entity_id)),
-            last_success_at=last_success_at,
+            node_id=binding.node_id,
+            entity_id=binding.entity_id,
+            state=logs[binding.entity_id],
+            stored=binding.stored,
+            # A successful invocation may have consumed an entirely different stream.
+            last_success_at=None if binding.templated else last_success_at,
             envelope=envelope,
             now=now,
         )
-        for node_id, entity_id in bindings
+        for binding in bindings.streams
     )
-    return min(readings, key=lambda item: rank[item[0].status])
+    return min(readings, key=lambda item: STATUS_RANK[item[0].status])
 
 
 def _one_checkpoint(
@@ -265,7 +296,7 @@ def _one_checkpoint(
     node_id: str,
     entity_id: str,
     state: ChangeLogInspection,
-    stored: tuple[ChangePosition, datetime] | None,
+    stored: StoredCheckpoint | None,
     last_success_at: datetime | None,
     envelope: float,
     now: datetime,
@@ -274,7 +305,8 @@ def _one_checkpoint(
     if not state.recording:
         return PillarReading("checkpoint", "unhealthy", "CHANGE_LOG_OFF", detail=detail), None
     purge = state.purge_mark
-    position, updated = stored if stored is not None else (None, None)
+    position = stored.position if stored else None
+    updated = stored.updated_at if stored else None
     lag = state.remaining_commits(position)
     detail.update(
         {

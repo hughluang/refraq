@@ -13,6 +13,7 @@ __all__ = [
     "InputCapture",
     "bind_execution_input",
     "canonical_json",
+    "is_entity_id_template",
     "output_schema",
     "record_execution_input_error",
     "render_field",
@@ -102,10 +103,14 @@ def record_execution_input_error(path: str, code: str, message: str) -> None:
         capture.record_error(path, code, message)
 
 
+def is_entity_id_template(raw_entity: str) -> bool:
+    return "{{" in raw_entity or "}}" in raw_entity
+
+
 def resolve_execution_entity_id(
     raw_entity: str, hooks: EngineHooks
 ) -> tuple[str | None, NodeResult | None]:
-    if "{{" not in raw_entity and "}}" not in raw_entity:
+    if not is_entity_id_template(raw_entity):
         return raw_entity, None
     rendered, failure = render_field(
         hooks,

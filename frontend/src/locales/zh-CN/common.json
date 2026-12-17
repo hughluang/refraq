@@ -3119,6 +3119,7 @@
   "channelMonitoring.reasons.SCHEDULE_OVERDUE": "调度逾期",
   "channelMonitoring.reasons.CADENCE_DELAYED": "距上次成功已超过该周期",
   "channelMonitoring.reasons.NO_CHECKPOINT_NODE": "无检查点节点",
+  "channelMonitoring.reasons.NO_CHECKPOINT_STREAM": "尚无已保存检查点的数据流",
   "channelMonitoring.reasons.CHANGE_LOG_UNREACHABLE": "变更日志暂时读不到",
   "channelMonitoring.reasons.CHANGE_LOG_OFF": "变更记录已关闭",
   "channelMonitoring.reasons.CHECKPOINT_BEHIND_PURGE": "落后清理边界",
