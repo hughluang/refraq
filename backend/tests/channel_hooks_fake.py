@@ -16,6 +16,7 @@ class FakeHooks:
         self,
         *,
         run_id: str = "run",
+        run_target: str = "published",
         channel_id: str = "chn",
         actor: Mapping[str, str] | None = None,
         started_at: str = "1970-01-01T00:00:00Z",
@@ -25,6 +26,7 @@ class FakeHooks:
         run_code: Callable[[str, float], Any] | None = None,
     ) -> None:
         self.run_id = run_id
+        self.run_target = run_target
         self.channel_id = channel_id
         self.actor = dict(actor) if actor is not None else dict(_ACTOR)
         self.started_at = started_at

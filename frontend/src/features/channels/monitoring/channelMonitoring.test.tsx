@@ -93,6 +93,10 @@ function row(partial: Partial<MonitoringRow> & Pick<MonitoringRow, "channel_id" 
     failed: 0,
     succeeded: 1,
     runs_unhealthy: false,
+    query_performance: {
+      query_count: 0, query_duration_ms: 0, max_query_duration_ms: 0, slow_query_count: 0,
+      rows_returned: 0, measured_count: 0, temp_read_bytes: null, temp_written_bytes: null,
+    },
     write_quality: { version: 1, runs: 0, matched: 0, updated: 0, unchanged: 0, update_ratio: null, full_update_streak: 0 },
     ...partial,
   };
@@ -118,6 +122,7 @@ const quiet = row({
 });
 
 const fleet: FleetMonitoring = {
+  query_since: "2026-12-08T01:00:00Z",
   generated_at: "2026-12-09T00:00:00Z",
   window: "24h",
   posture: { unhealthy: 1, attention: 0, running: 0, healthy: 1, unknown: 0 },
@@ -145,6 +150,9 @@ const manual: ChannelMonitoring = {
   name: "Manual load",
   trigger_type: "trigger.manual",
   generated_at: fleet.generated_at,
+  query_since: fleet.query_since,
+  query_nodes: [],
+  query_runs: [],
   window: "24h",
   pillars: [
     { pillar: "runs", status: "healthy", reason_code: "OK", issue_since: null, evidence_href: null, detail: {} },
@@ -259,6 +267,50 @@ describe("channel monitoring", () => {
       .toBe("/console/channels/chn_manual?panel=rejections");
   });
 
+  it("distinguishes partial, zero and missing spill measurements in the fleet", async () => {
+    const metrics = {
+      query_count: 3, query_duration_ms: 9000, max_query_duration_ms: 8000,
+      slow_query_count: 1, rows_returned: 12000, measured_count: 2,
+      temp_read_bytes: 0, temp_written_bytes: 1048576,
+    };
+    fetchChannelFleetMonitoring.mockResolvedValue({
+      ...fleet,
+      items: [
+        { ...quiet, query_performance: metrics },
+        { ...unhealthy, query_performance: { ...metrics, measured_count: 0, temp_written_bytes: null } },
+        { ...quiet, channel_id: "zero", query_performance: { ...metrics, measured_count: 3, temp_written_bytes: 0 } },
+      ],
+    });
+    render(<ChannelMonitoringPage />, { wrapper });
+    expect(await screen.findByText("Temp written ≥ 1 MiB")).toBeTruthy();
+    expect(screen.getByText("Temp written —")).toBeTruthy();
+    expect(screen.getByText("Temp written 0 B")).toBeTruthy();
+  });
+
+  it("shows actual node versions and links only to retained query runs", async () => {
+    const metrics = {
+      version: 3, query_count: 2, query_duration_ms: 11000, max_query_duration_ms: 10000,
+      slow_query_count: 1, rows_returned: 9999, measured_count: 2,
+      temp_read_bytes: 4194304, temp_written_bytes: 8388608,
+    };
+    const href = "/console/channels/chn_ok/runs/job_query";
+    fetchChannelMonitoring.mockResolvedValue({
+      ...manual, query_performance: metrics, query_since: fleet.generated_at,
+      query_nodes: [{ ...metrics, node_id: "nd_resolve" }],
+      query_runs: [
+        { ...metrics, job_id: "job_query", finished_at: "recent", evidence_href: href },
+        { ...metrics, job_id: "job_deleted", finished_at: "deleted", evidence_href: null },
+      ],
+    });
+    render(<ChannelMonitoringDetailPage channelId="chn_ok" />, { wrapper });
+    expect(await screen.findByText("nd_resolve")).toBeTruthy();
+    expect(screen.getAllByText("v3")).toHaveLength(3);
+    expect(screen.getAllByText("8 MiB").length).toBeGreaterThan(1);
+    expect(screen.getByRole("link", { name: "recent" }).getAttribute("href")).toBe(href);
+    expect(screen.queryByRole("link", { name: "deleted" })).toBeNull();
+    expect(screen.getByText("deleted")).toBeTruthy();
+  });
+
   it("shows the write ratio and loads changed fields only on request", async () => {
     const counts = { matched: 10, updated: 3, unchanged: 7, update_ratio: 0.3 };
     const href = "/console/channels/chn_ok/runs/job_ok";
@@ -291,6 +343,7 @@ describe("channel monitoring", () => {
     await waitFor(() => {
       expect(screen.getByText("Manual load")).toBeTruthy();
     });
+    expect(screen.getByText("No retained query measurements in this window.")).toBeTruthy();
     expect(screen.getAllByText("Not applicable").length).toBeGreaterThanOrEqual(3);
     expect(screen.queryByText("Cadence / Checkpoint")).toBeNull();
     expect(screen.queryByText("Open rejections")).toBeNull();

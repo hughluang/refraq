@@ -19,6 +19,7 @@ import { channelMonitoringRoutes } from "@/features/console/monitoringRoutes";
 import { isRefreshing, listStateOf } from "@/lib/list-state";
 import { useListQuery } from "@/hooks/useListQuery";
 
+import { QueryCell, QueryScope } from "./QueryPerformance";
 import { fetchChannelFleetMonitoring } from "./api";
 import {
   diagnosisText,
@@ -37,6 +38,18 @@ const TABS = [
 ] as const;
 
 const FILTERS = [
+  {
+    key: "query_filter",
+    type: "select" as const,
+    defaultValue: "all",
+    accept: ["all", "slow", "spill"],
+  },
+  {
+    key: "query_sort",
+    type: "select" as const,
+    defaultValue: "health",
+    accept: ["health", "duration", "spill"],
+  },
   {
     key: "tab",
     type: "select" as const,
@@ -89,6 +102,8 @@ export function ChannelMonitoringPage() {
   const pillar = query.select("pillar");
   const healthWindow = query.select("window") as MonitoringWindow;
   const hadFailures = query.select("had_failures") === "1";
+  const queryFilter = query.select("query_filter");
+  const querySort = query.select("query_sort");
   const fleet = useQuery({
     queryKey: [
       "channel-monitoring",
@@ -97,6 +112,8 @@ export function ChannelMonitoringPage() {
       pillar,
       query.search,
       hadFailures,
+      queryFilter,
+      querySort,
       query.page,
     ],
     queryFn: ({ signal }) =>
@@ -106,6 +123,8 @@ export function ChannelMonitoringPage() {
         pillar: pillar === "all" ? undefined : pillar,
         q: query.search || undefined,
         hadFailures,
+        queryFilter: queryFilter === "all" ? undefined : queryFilter,
+        querySort: querySort === "health" ? undefined : querySort,
         limit: 50,
         offset: (query.page - 1) * 50,
         signal,
@@ -267,6 +286,24 @@ function Overview({
               label: value === "all" ? t("channelMonitoring.pillars.all") : statusLabel(value as MonitoringRow["overall_status"], t),
             })),
           },
+          {
+            key: "query_filter",
+            label: t("channelMonitoring.query.title"),
+            options: [
+              { value: "all", label: t("channelMonitoring.pillars.all") },
+              { value: "slow", label: t("channelMonitoring.query.slow") },
+              { value: "spill", label: t("channelMonitoring.query.spilled") },
+            ],
+          },
+          {
+            key: "query_sort",
+            label: t("channelMonitoring.query.sort"),
+            options: [
+              { value: "health", label: t("channelMonitoring.query.health") },
+              { value: "duration", label: t("channelMonitoring.query.duration") },
+              { value: "spill", label: t("channelMonitoring.query.written") },
+            ],
+          },
         ]}
         extra={
           <Checkbox
@@ -278,9 +315,10 @@ function Overview({
           />
         }
       />
+      {fleet && <QueryScope since={fleet.query_since} />}
       <ListTable
         embedded
-        columnCount={6}
+        columnCount={7}
         list={{
           presentation,
           reload,
@@ -296,6 +334,7 @@ function Overview({
             <Table.Th>{t("channelMonitoring.columns.rhythm")}</Table.Th>
             <Table.Th>{t("channelMonitoring.columns.window")}</Table.Th>
             <Table.Th>{t("channelMonitoring.writes.ratio")}</Table.Th>
+            <Table.Th>{t("channelMonitoring.query.title")}</Table.Th>
             <Table.Th />
           </Table.Tr>
         }
@@ -329,6 +368,7 @@ function Overview({
                 </Text>
               ) : null}
             </Table.Td>
+            <Table.Td><QueryCell metrics={row.query_performance} /></Table.Td>
             <Table.Td>
               <RowActions
                 recordName={row.name}

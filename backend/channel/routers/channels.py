@@ -485,6 +485,8 @@ def http_channels_monitoring(
         default=None
     ),
     had_failures: bool = Query(default=False),
+    query_filter: Literal["slow", "spill"] | None = Query(default=None),
+    query_sort: Literal["duration", "spill"] | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: UserRecord = Depends(require_permission("channel:read")),
@@ -498,6 +500,8 @@ def http_channels_monitoring(
         status=status,
         pillar=pillar,
         had_failures=had_failures,
+        query_filter=query_filter,
+        query_sort=query_sort,
         limit=limit,
         offset=offset,
     )

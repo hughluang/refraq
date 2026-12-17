@@ -41,6 +41,7 @@ from backend.core.db import session_scope
 from backend.core.staging_types import StagingColumnType
 from backend.core.time import utc_now
 from backend.entity.datasets import (
+    QueryMeasurement,
     any_row_exists,
     drop_relation,
     iter_dataset_chunks,
@@ -505,6 +506,7 @@ class DatasetRegistry:
         node_id: str,
         seq: int,
         query: str,
+        measurement: QueryMeasurement | None = None,
         prepare: Callable[[Any], None] | None = None,
         params: Sequence[Any] | None = None,
         timeout_sec: int | None = None,
@@ -527,7 +529,8 @@ class DatasetRegistry:
                 None if timeout_sec is None else max(1, int(timeout_sec)) * 1000
             )
             raw_columns, chunks, close_fn = stream_query_rows(
-                query, prepare=prepare, params=params, timeout_ms=timeout_ms
+                query, prepare=prepare, params=params, timeout_ms=timeout_ms,
+                measurement=measurement,
             )
             columns = [_declared_format_column(col) for col in raw_columns]
             row_count, size = storage.write_chunks(

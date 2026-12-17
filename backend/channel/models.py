@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from backend.channel.query_stats import QueryMetrics
 from backend.core.db import Base
 from backend.core.time import UtcDateTime
 
@@ -396,6 +397,7 @@ class ChannelNodeExecutionRow(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     input: Mapped[Any] = mapped_column(JSONB, nullable=True)
+    query_metrics: Mapped[QueryMetrics | None] = mapped_column(JSONB(none_as_null=True))
     input_totals: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
 
@@ -472,6 +474,23 @@ class ChannelDatasetRow(Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class ChannelQueryFactRow(Base):
+    __tablename__ = "channel_query_facts"
+
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("channel_run_facts.job_id", ondelete="CASCADE"), primary_key=True
+    )
+    node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    query_count: Mapped[int] = mapped_column(BigInteger)
+    query_duration_ms: Mapped[int] = mapped_column(BigInteger)
+    max_query_duration_ms: Mapped[int] = mapped_column(BigInteger)
+    slow_query_count: Mapped[int] = mapped_column(BigInteger)
+    rows_returned: Mapped[int] = mapped_column(BigInteger)
+    measured_count: Mapped[int] = mapped_column(BigInteger)
+    temp_read_bytes: Mapped[int] = mapped_column(BigInteger)
+    temp_written_bytes: Mapped[int] = mapped_column(BigInteger)
 
 
 class ChannelRunFactRow(Base):

@@ -499,6 +499,31 @@ def extension_statements(*, pg_trgm_schema: str | None) -> list[str]:
     return statements
 
 
+def _install_fetch_stats(conn: Connection) -> None:
+    """Expose only this role's generated FETCH cursor identifiers and counters."""
+    schema = conn.scalar(text(
+        "SELECT n.nspname FROM pg_extension e "
+        "JOIN pg_namespace n ON n.oid = e.extnamespace "
+        "WHERE e.extname = 'pg_stat_statements' "
+        "AND current_setting('pg_stat_statements.track_utility', true) = 'on'"
+    ))
+    if not schema:
+        return
+    view = qualified_table(ACL_SCHEMA, "dataset_fetch_stats")
+    stats = qualified_table(schema, "pg_stat_statements")
+    _apply(conn, [
+        f"""CREATE OR REPLACE VIEW {view} WITH (security_barrier = true) AS
+            SELECT split_part(query, '"', 2) AS cursor_name, calls, rows,
+                   temp_blks_read, temp_blks_written
+            FROM {stats}
+            WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND userid = current_user::regrole::oid AND toplevel
+              AND query ~ '^FETCH FORWARD [0-9]+ FROM "refraq_ds_[0-9a-f]{{16}}"$'""",
+        f"REVOKE ALL ON {view} FROM PUBLIC",
+        f"GRANT SELECT ON {view} TO {ident(ENTITY_OWNER_ROLE)}",
+    ])
+
+
 def acl_statements(*, pgcrypto_schema: str | None) -> list[str]:
     """pgcrypto inside acl, key tables, and the SECURITY DEFINER functions."""
     acl = ident(ACL_SCHEMA)
@@ -1391,6 +1416,7 @@ def _converge(
     }
     _apply(conn, extension_statements(pg_trgm_schema=extension_schemas.get("pg_trgm")))
     _apply(conn, acl_statements(pgcrypto_schema=extension_schemas.get("pgcrypto")))
+    _install_fetch_stats(conn)
     _apply(conn, profile_page_statements())
     relations = _legacy_relations(conn, legacy_schema)
     occupied = frozenset(_relation_names(conn, ENTITY_DATA_SCHEMA, ("r", "v", "m", "p", "f")))

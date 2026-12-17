@@ -196,6 +196,14 @@ def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
             created_at=now,
         )
     )
+    for ms, written in [(5000, 8192), (4900, 0), (5, None)]:
+        query = get_run_store().start_execution(job.id, "n_lookup")
+        query.status = "succeeded"
+        query.query_metrics = {
+            "duration_ms": ms, "rows_returned": 5000,
+            "temp_read_bytes": written, "temp_written_bytes": written,
+        }
+        get_run_store().finish_execution(query)
     execution = get_run_store().start_execution(job.id, "n_write")
     execution.status = "succeeded"
     execution.output = {"inserted": 4, "updated": True, "deleted": 1, "unchanged": 2}
@@ -219,6 +227,13 @@ def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
     settle_success(run)
     assert get_run_store().get_run(job.id) is None
     assert get_job_store().get(job.id) is None
+    query_fact, = get_stats_store().query_facts(channel.id, now - timedelta(hours=1))
+    assert (query_fact.job_id, query_fact.node_id, query_fact.version) == (job.id, "n_lookup", 1)
+    assert query_fact.totals.public() == {
+        "query_count": 3, "query_duration_ms": 9905, "max_query_duration_ms": 5000,
+        "rows_returned": 15000, "measured_count": 2, "slow_query_count": 1,
+        "temp_read_bytes": 8192, "temp_written_bytes": 8192,
+    }
     kept = get_stats_store().read_slices(
         channel_ids=frozenset({channel.id}),
         since=now - timedelta(hours=1),
@@ -227,6 +242,8 @@ def test_fact_survives_a_discarded_run_and_keeps_write_totals() -> None:
     assert sum(row.succeeded for row in kept.runs) == 1
     assert kept.facts[0].version == 1
     assert recent_writes(list(kept.facts), get_run_store().retained_job_ids)[0]["evidence_href"] is None
+    get_stats_store().purge(facts_before=now + timedelta(hours=1), hourly_before=now)
+    assert not get_stats_store().query_facts(channel.id, now - timedelta(hours=1))
 
 
 def test_worker_lost_writes_one_failed_fact() -> None:

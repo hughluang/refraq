@@ -442,14 +442,17 @@ def test_create_from_query_forwards_the_statement_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from backend.channel.dataset_registry import DatasetRegistry
+    from backend.entity.datasets import QueryMeasurement
     from backend.worker.parameters import assemble_system_parameters
 
+    probe = QueryMeasurement()
     seen: dict[str, object] = {}
 
     def stream_query_rows(
-        query, *, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
+        query, *, measurement, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
     ):
         del chunk_size, prepare, params
+        assert measurement is probe
         seen["query"] = query
         seen["timeout_ms"] = timeout_ms
 
@@ -471,6 +474,7 @@ def test_create_from_query_forwards_the_statement_timeout(
         seq=1,
         query="SELECT 1 AS n",
         timeout_sec=12,
+        measurement=probe,
     )
     assert seen == {"query": "SELECT 1 AS n", "timeout_ms": 12_000}
     assert record.status == "ready"
@@ -632,3 +636,25 @@ def test_resolve_available_keeps_reader_and_subchannel_reasons(tmp_path: Path) -
     store.save(_record(id="ds_ready", row_count=1, storage_uri=uri))
     ready, reason = registry.resolve_available("ds_ready", run_id="job_bind")
     assert reason is None and ready is not None and ready.row_count == 1
+
+
+def test_spill_observation_rejects_partial_or_unavailable_statistics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from unittest.mock import MagicMock
+
+    from backend.entity.datasets import QueryMeasurement
+
+    conn = MagicMock()
+    conn.scalar.return_value = True
+    probe = QueryMeasurement(fetches=3, rows=11)
+    for entry in [None, (2, 11, 1, 3, 8192), (3, 10, 1, 3, 8192)]:
+        conn.execute.return_value.one_or_none.return_value = entry
+        probe.read_spill(conn, "test")
+        assert probe.temp_written_bytes is None and probe.temp_read_bytes is None
+    conn.execute.side_effect = TimeoutError("private query text")
+    with caplog.at_level("DEBUG", logger="backend.entity.datasets"):
+        probe.read_spill(conn, "test")
+    assert probe.temp_written_bytes is None and probe.temp_read_bytes is None
+    assert "TimeoutError" in caplog.text
+    assert "private query text" not in caplog.text

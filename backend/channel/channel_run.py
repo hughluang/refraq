@@ -643,7 +643,7 @@ class _RunHooks:
         self.user = user
         self.schedule = schedule
         self.channel_id = channel_id
-        self._target = target
+        self.run_target = target
         self._run_version = run_version
         self._pinned = pinned
         self._run = run
@@ -725,7 +725,7 @@ class _RunHooks:
         return False
 
     def superseded(self) -> bool:
-        if self._pinned or self._target != "published" or self._run_version is None:
+        if self._pinned or self.run_target != "published" or self._run_version is None:
             return False
         versions, _total = get_channel_store().list_versions(
             self.channel_id, limit=1, offset=0
@@ -791,6 +791,7 @@ class _RunHooks:
         record.preview_only = False
         record.preview_totals = {}
         record.output = result.output
+        record.query_metrics = result.query_metrics
         if captured is not None:
             record.input, record.input_totals = _clip_captured(captured.fields)
         store.finish_execution(record)

@@ -8,21 +8,24 @@ current hour) is read from the facts.
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from typing import Any, cast
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from backend.admin.service_health.usage import DURATION_BUCKET_BOUNDS_MS
 from backend.channel.models import (
     ChannelInboundStatsHourlyRow,
+    ChannelQueryFactRow,
     ChannelRunFactRow,
     ChannelRunStatsHourlyRow,
 )
+from backend.channel.query_stats import QueryFact, QueryTotals
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import utc_now
@@ -342,17 +345,49 @@ def _stitch_runs(
 class MemoryStatsStore:
     def __init__(self) -> None:
         self._facts: dict[str, RunFact] = {}
+        self._queries: dict[str, dict[str, QueryTotals]] = {}
         self._hourly: dict[tuple[datetime, str, str, str], RunBucket] = {}
         self._inbound: dict[tuple[datetime, str, str], int] = {}
         self._lock = threading.Lock()
 
-    def add_fact(self, fact: RunFact, session: Session | None = None) -> bool:
+    def add_fact(
+        self, fact: RunFact, session: Session | None = None, *,
+        queries: dict[str, QueryTotals] | None = None,
+    ) -> bool:
         del session
         with self._lock:
             if fact.job_id in self._facts:
                 return False
             self._facts[fact.job_id] = fact
+            if queries:
+                self._queries[fact.job_id] = queries
             return True
+
+    def _query_nodes(
+        self, channel_ids: frozenset[str], since: datetime
+    ) -> Iterator[tuple[RunFact, str, QueryTotals]]:
+        with self._lock:
+            for job_id, nodes in self._queries.items():
+                fact = self._facts[job_id]
+                if fact.target != "published" or fact.finished_at < since:
+                    continue
+                if fact.channel_id in channel_ids:
+                    for node, totals in nodes.items():
+                        yield fact, node, totals
+
+    def query_summaries(
+        self, channel_ids: frozenset[str], since: datetime
+    ) -> dict[str, QueryTotals]:
+        result: dict[str, QueryTotals] = defaultdict(QueryTotals)
+        for fact, _, totals in self._query_nodes(channel_ids, since):
+            result[fact.channel_id].merge(totals)
+        return result
+
+    def query_facts(self, channel_id: str, since: datetime) -> list[QueryFact]:
+        return [
+            QueryFact(fact.job_id, fact.version, fact.finished_at, node, totals)
+            for fact, node, totals in self._query_nodes(frozenset({channel_id}), since)
+        ]
 
     def count_inbound(self, channel_id: str, outcome: str, *, at: datetime | None = None) -> None:
         hour = truncate_hour(at or utc_now())
@@ -412,6 +447,7 @@ class MemoryStatsStore:
             for job_id, fact in list(self._facts.items()):
                 if fact.finished_at < facts_before:
                     del self._facts[job_id]
+                    self._queries.pop(job_id, None)
             for key in list(self._hourly):
                 if key[0] < hourly_before:
                     del self._hourly[key]
@@ -610,11 +646,55 @@ def _hourly_row(row: RunBucket) -> ChannelRunStatsHourlyRow:
 
 
 class SqlStatsStore:
-    def add_fact(self, fact: RunFact, session: Session | None = None) -> bool:
+    def query_summaries(
+        self, channel_ids: frozenset[str], since: datetime
+    ) -> dict[str, QueryTotals]:
+        if not channel_ids:
+            return {}
+        run = ChannelRunFactRow
+        node = ChannelQueryFactRow
+        columns = [
+            (func.max if f.name == "max_query_duration_ms" else func.sum)(
+                getattr(node, f.name)
+            )
+            for f in fields(QueryTotals)
+        ]
+        stmt = (
+            select(run.channel_id, *columns)
+            .join(node, run.job_id == node.job_id)
+            .where(run.channel_id.in_(channel_ids), run.target == "published", run.finished_at >= since)
+            .group_by(run.channel_id)
+        )
+        with session_scope() as session:
+            return {
+                channel_id: QueryTotals(*map(int, counts))
+                for channel_id, *counts in session.execute(stmt)
+            }
+
+    def query_facts(self, channel_id: str, since: datetime) -> list[QueryFact]:
+        run = ChannelRunFactRow
+        node = ChannelQueryFactRow
+        stmt = (
+            select(run.job_id, run.version, run.finished_at, node)
+            .join(node, run.job_id == node.job_id)
+            .where(run.channel_id == channel_id, run.target == "published", run.finished_at >= since)
+        )
+        with session_scope() as session:
+            return [
+                QueryFact(job, version, finished, row.node_id, QueryTotals(
+                    **{f.name: getattr(row, f.name) for f in fields(QueryTotals)}
+                ))
+                for job, version, finished, row in session.execute(stmt)
+            ]
+
+    def add_fact(
+        self, fact: RunFact, session: Session | None = None, *,
+        queries: dict[str, QueryTotals] | None = None,
+    ) -> bool:
         if session is not None:
-            return _insert_fact(session, fact)
+            return _insert_fact(session, fact, queries)
         with session_scope() as owned:
-            return _insert_fact(owned, fact)
+            return _insert_fact(owned, fact, queries)
 
     def count_inbound(
         self, channel_id: str, outcome: str, *, at: datetime | None = None
@@ -830,7 +910,9 @@ class SqlStatsStore:
         return summarize_published_activity_from(hourly, facts, since=since, now=now)
 
 
-def _insert_fact(session: Session, fact: RunFact) -> bool:
+def _insert_fact(
+    session: Session, fact: RunFact, queries: dict[str, QueryTotals] | None
+) -> bool:
     stmt = (
         pg_insert(ChannelRunFactRow)
         .values(
@@ -854,7 +936,14 @@ def _insert_fact(session: Session, fact: RunFact) -> bool:
         .on_conflict_do_nothing(index_elements=["job_id"])
         .returning(ChannelRunFactRow.job_id)
     )
-    return session.execute(stmt).first() is not None
+    if session.execute(stmt).first() is None:
+        return False
+    if queries:
+        session.execute(pg_insert(ChannelQueryFactRow), [
+            {"job_id": fact.job_id, "node_id": node_id, **asdict(totals)}
+            for node_id, totals in queries.items()
+        ])
+    return True
 
 
 _memory: MemoryStatsStore | None = None

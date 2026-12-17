@@ -125,6 +125,19 @@ def test_dataset_query_rejects_more_than_one_statement(
     assert result.error_message == "SQL must be exactly one statement"
 
 
+def test_dataset_query_skips_measurement_for_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    def create(_registry, *, measurement, **kwargs):
+        assert measurement is None
+        return SimpleNamespace(id="ds_draft", columns=[], row_count=0)
+
+    monkeypatch.setattr("backend.channel.dataset_registry.DatasetRegistry.create_from_query", create)
+    result = _execute("volume.dataset_query")(_query("SELECT 1"), FakeHooks(run_target="draft"))
+    assert result.status == "succeeded", result.error_message
+    assert result.query_metrics is None
+
+
 def test_materialize_rejects_an_empty_list_a_order_column_and_the_item_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -232,6 +245,8 @@ def test_dataset_query_loads_entity_data_and_pages_arrival_order(
         return real(query, **kwargs)
 
     monkeypatch.setattr(registry_mod, "stream_query_rows", wrapped)
+    # A submitted query can finish within one clock tick.
+    monkeypatch.setattr("backend.entity.datasets.perf_counter_ns", lambda: 42)
     hooks = FakeHooks(run_id="job_dataset_query")
     loaded = _execute("volume.dataset_query")(
         _query(
@@ -243,6 +258,8 @@ def test_dataset_query_loads_entity_data_and_pages_arrival_order(
         hooks,
     )
     assert loaded.status == "succeeded", loaded.error_message
+    assert loaded.query_metrics is not None and loaded.query_metrics["rows_returned"] == 1
+    assert loaded.query_metrics["duration_ms"] == 0
     probe = loaded.output
     Draft202012Validator(DATASET_REFERENCE_SCHEMA).validate(probe["dataset"])
     assert "relation" not in probe["dataset"]
@@ -334,6 +351,7 @@ def test_dataset_query_rejects_writes_order_collisions_and_a_short_timeout(
         hooks,
     )
     assert written.status == "failed"
+    assert written.query_metrics is None
     assert written.error_code == "CHANNEL_NODE_FAILED"
     assert written.error_message == "dataset query must be one SELECT"
     with get_entity_engine().connect() as conn:
@@ -353,6 +371,8 @@ def test_dataset_query_rejects_writes_order_collisions_and_a_short_timeout(
         hooks,
     )
     assert timed.status == "failed"
+    assert timed.query_metrics is not None
+    assert timed.query_metrics["temp_written_bytes"] is None
     assert timed.error_code == "CHANNEL_NODE_FAILED"
     assert list_dataset_relations() == []
 

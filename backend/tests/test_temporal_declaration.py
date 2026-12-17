@@ -198,9 +198,9 @@ def _storage(tmp_path):
 
 def _stream_columns(columns):
     def stream_query_rows(
-        query, *, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
+        query, *, measurement, chunk_size=10_000, prepare=None, params=None, timeout_ms=None
     ):
-        del query, chunk_size, prepare, params, timeout_ms
+        del query, measurement, chunk_size, prepare, params, timeout_ms
 
         def _iter():
             if False:

@@ -587,3 +587,61 @@ def test_stream_query_rows_closes_the_cursor_when_execute_fails(external_env: Pa
         assert seen["closed"] is True
     finally:
         engine.connect = real_connect  # type: ignore[method-assign]
+
+
+def test_query_measurement_tracks_overlapping_cursors_and_retention(external_env: Path) -> None:
+    from backend.channel.query_stats import QueryTotals
+    from backend.channel.service import create_channel
+    from backend.channel.stats_store import RunFact, get_stats_store
+    from backend.core.time import utc_now
+    from backend.entity.datasets import QueryMeasurement, stream_query_rows
+
+    with get_entity_engine().connect() as conn:
+        tracked = conn.scalar(text("SELECT to_regclass('acl.dataset_fetch_stats') IS NOT NULL"))
+        assert not conn.scalar(text("SELECT has_schema_privilege(current_user,'public','USAGE')"))
+
+    spilled = QueryMeasurement()
+    small = QueryMeasurement()
+    _, large_rows, large_close = stream_query_rows(
+        "SELECT i FROM generate_series(1,30000) i ORDER BY md5(i::text)",
+        prepare=lambda c: c.exec_driver_sql("SET LOCAL work_mem='64kB'"),
+        measurement=spilled,
+    )
+    try:
+        assert len(next(large_rows)) == 10000
+        _, small_rows, small_close = stream_query_rows("SELECT 1 AS n", measurement=small)
+        try:
+            assert list(small_rows) == [[(1,)]]
+        finally:
+            small_close()
+        assert sum(map(len, large_rows)) == 20000
+    finally:
+        large_close()
+    assert spilled.rows == 30000 and spilled.fetches == 4
+    assert small.rows == 1 and small.fetches == 2
+    if tracked:
+        assert spilled.temp_written_bytes and spilled.temp_written_bytes > 0
+        assert small.temp_written_bytes == 0
+    else:
+        assert small.temp_written_bytes is spilled.temp_written_bytes is None
+
+    channel = create_channel(name="Spill", description=None, actor_user_id="test", actor_token_id=None)
+    now = utc_now()
+    store = get_stats_store()
+    totals = QueryTotals(2, 6100, 6000, 1, 30001, 1, 8192, 40960)
+    fact = RunFact(
+        job_id="job_spill", channel_id=channel.id, finished_at=now, version=2,
+        trigger_kind="schedule", status="succeeded", outcome="completed", duration_ms=6200,
+        error_code=None, failed_node_id=None, rows_inserted=0, rows_updated=0,
+        rows_deleted=0, rows_unchanged=0,
+    )
+    queries = {"nd_resolve": totals, "other": totals}
+    assert store.add_fact(fact, queries=queries)
+    assert not store.add_fact(fact, queries=queries)
+    assert store.list_facts(since=now, channel_ids=frozenset({channel.id})) == (fact,)
+    assert store.query_summaries(frozenset({channel.id}), now)[channel.id] == QueryTotals(
+        4, 12200, 6000, 2, 60002, 2, 16384, 81920
+    )
+    assert {row.node_id for row in store.query_facts(channel.id, now)} == {"nd_resolve", "other"}
+    store.purge(facts_before=now + timedelta(hours=1), hourly_before=now)
+    assert not store.query_facts(channel.id, now)

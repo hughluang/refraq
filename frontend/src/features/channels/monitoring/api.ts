@@ -20,6 +20,8 @@ export function fetchChannelFleetMonitoring(params?: {
   status?: string;
   pillar?: string;
   hadFailures?: boolean;
+  queryFilter?: string;
+  querySort?: string;
   limit?: number;
   offset?: number;
   signal?: AbortSignal;
@@ -32,6 +34,8 @@ export function fetchChannelFleetMonitoring(params?: {
       q: params?.q,
       status: params?.status,
       pillar: params?.pillar,
+      query_filter: params?.queryFilter,
+      query_sort: params?.querySort,
       had_failures: params?.hadFailures ? true : undefined,
       limit: params?.limit,
       offset: params?.offset,

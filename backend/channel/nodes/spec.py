@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from backend.admin.user_store import UserRecord
+from backend.channel.query_stats import QueryMetrics
 
 __all__ = [
     "ERROR_OUTPUT",
@@ -50,6 +51,7 @@ class NodeResult:
     error_detail: dict[str, Any] | None = None
     ports: frozenset[str] | None = None
     minimum_wait_sec: float | None = None
+    query_metrics: QueryMetrics | None = None
 
 
 class EngineHooks(Protocol):
@@ -89,6 +91,9 @@ class EngineHooks(Protocol):
 
     @property
     def run_id(self) -> str: ...
+
+    @property
+    def run_target(self) -> str: ...
 
     @property
     def channel_id(self) -> str: ...

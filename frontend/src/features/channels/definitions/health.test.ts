@@ -45,6 +45,7 @@ vi.mock("@/features/channels/definitions/api", () => ({
 }));
 
 const fleet: FleetMonitoring = {
+  query_since: "2026-12-02T23:00:00Z",
   generated_at: "2026-12-03T22:00:00Z",
   window: "24h",
   posture: { unhealthy: 0, attention: 0, running: 0, healthy: 1, unknown: 0 },
@@ -94,6 +95,10 @@ const failing: FleetMonitoring = {
       failed: 3,
       succeeded: 1,
       runs_unhealthy: true,
+      query_performance: {
+        query_count: 0, query_duration_ms: 0, max_query_duration_ms: 0, slow_query_count: 0,
+        rows_returned: 0, measured_count: 0, temp_read_bytes: null, temp_written_bytes: null,
+      },
       write_quality: { version: 1, runs: 0, matched: 0, updated: 0, unchanged: 0, update_ratio: null, full_update_streak: 0 },
     },
   ],
@@ -103,6 +108,9 @@ const failing: FleetMonitoring = {
 const detail: ChannelMonitoring = {
   ...failing.items[0],
   generated_at: fleet.generated_at,
+  query_since: fleet.query_since,
+  query_nodes: [],
+  query_runs: [],
   window: "24h",
   pillars: [],
   draft_runs: 0,

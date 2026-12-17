@@ -15,6 +15,7 @@ import { channelMonitoringRoutes, entityMonitoringRoutes } from "@/features/cons
 import type { LocaleKey } from "@/providers/locale-catalog";
 
 import { fetchChannelMonitoring } from "./api";
+import { QueryPerformancePanel } from "./QueryPerformance";
 import { ChangedFields, WriteQuality } from "./WriteQuality";
 import {
   fleetTrend,
@@ -233,6 +234,7 @@ function DetailBody({
           <Text size="sm" c="dimmed">{t("channelMonitoring.draftRuns", { count: detail.draft_runs })}</Text>
         ) : null}
       </section>
+      <QueryPerformancePanel detail={detail} />
       {scheduled ? <WriteQuality detail={detail} /> : null}
       {detail.entities.length > 0 ? (
         <section>

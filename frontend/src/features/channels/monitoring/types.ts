@@ -37,7 +37,19 @@ type WriteCounts = {
 
 type MatchedWrites = WriteCounts & { update_ratio: number };
 
+export type QueryPerformance = {
+  query_count: number;
+  query_duration_ms: number;
+  max_query_duration_ms: number;
+  slow_query_count: number;
+  rows_returned: number;
+  measured_count: number;
+  temp_read_bytes: number | null;
+  temp_written_bytes: number | null;
+};
+
 export type MonitoringRow = {
+  query_performance: QueryPerformance;
   channel_id: string;
   name: string;
   domain_id: string | null;
@@ -78,6 +90,7 @@ export type PillarReading = {
 };
 
 export type FleetMonitoring = {
+  query_since: string;
   generated_at: string;
   window: MonitoringWindow;
   posture: MonitoringPosture;
@@ -89,6 +102,14 @@ export type FleetMonitoring = {
 };
 
 export type ChannelMonitoring = MonitoringRow & {
+  query_since: string;
+  query_nodes: (QueryPerformance & { node_id: string; version: number | null })[];
+  query_runs: (QueryPerformance & {
+    job_id: string;
+    version: number | null;
+    finished_at: string;
+    evidence_href: string | null;
+  })[];
   generated_at: string;
   window: MonitoringWindow;
   pillars: PillarReading[];

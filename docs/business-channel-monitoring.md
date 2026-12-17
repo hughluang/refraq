@@ -47,6 +47,16 @@ The list and detail show write diagnostics for the current published version in 
 
 For each qualifying run, matched rows are updated plus unchanged rows across all successful Entity write node executions, including repeated rounds. Inserted, deleted and unmatched rows do not enter the ratio. The rate for a window or bucket is total updated divided by total matched. The full update streak counts the latest consecutive qualifying runs in the window where every matched row was updated. It ends at a qualifying run with at least one unchanged row. A high rate can reflect genuine changes. These diagnostics leave the pillars, ordering, alerts and write behavior unchanged.
 
+### 5.2 Dataset Query performance
+
+The list and detail include timed attempts of Entity database Dataset Query nodes in terminal published runs. This includes failed attempts, retries and all container rounds. Source queries, drafts and nodes that failed before submitting a query have no measurements. Detail separates versions by the version that ran. These measurements do not change health, alerts or the default ordering.
+
+One server cursor counts as one query. Query time adds driver execution and fetch time, excluding input staging, connection acquisition and result storage. Five seconds or more counts as slow. The platform matches the generated cursor name, database, role, fetch count and row count to the top-level PostgreSQL FETCH statistics after the stream finishes. Nested statements can include the same work and are excluded. Temporary bytes count block I/O. Repeated writes to a file can exceed its size.
+
+An incomplete stream, unavailable statistics, a timeout or a mismatched entry leaves temporary I/O unknown. A measured zero means that the query used no temporary blocks. Totals with partial coverage include only measured attempts. Collection failures do not fail a query. The measurements store no SQL text, bound values or result data.
+
+The terminal observer retains one summary per Job and node alongside the run fact. The fact retention parameter bounds the window even when hourly run history covers a longer period. Runs before instrumentation have no query data. Discarding run details removes the evidence link and preserves the fact until its regular expiry.
+
 ## 6. Change log and entities
 
 The **Checkpoint** pillar uses the incremental readers in the published graph. A fixed `entity_id` identifies one stream even before its first advance. For a template, the monitor checks every durable stream for that channel and node. Drafts and earlier published versions share those cursors (`docs/business-data-channel.md` §6.1). If readers exist but none has an identifiable stream, the pillar is `unknown` with `NO_CHECKPOINT_STREAM` and raises no home signal.

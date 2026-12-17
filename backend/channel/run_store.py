@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping
@@ -16,6 +17,7 @@ from backend.channel.models import (
     ChannelNodeExecutionRow,
     ChannelRunRow,
 )
+from backend.channel.query_stats import QueryMetrics, QueryTotals
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import utc_now
@@ -23,6 +25,7 @@ from backend.jobs.store import TERMINAL, get_job_store, job_ids_with_status
 
 __all__ = [
     "ChannelRunRecord",
+    "execution_totals",
     "ContainerRoundRecord",
     "NodeExecutionRecord",
     "NodeExecutionSummary",
@@ -80,6 +83,7 @@ class NodeExecutionRecord:
     preview_totals: dict[str, int] = field(default_factory=dict)
     input: Any = None
     input_totals: dict[str, int] | None = None
+    query_metrics: QueryMetrics | None = None
 
 
 @dataclass
@@ -188,11 +192,16 @@ def _write_entity_ids(graph: Any) -> set[str]:
     return found
 
 
-def _sum_write_totals(graph: Any, executions: list[NodeExecutionRecord]) -> dict[str, int]:
-    """Sum succeeded write.entity outputs. A bool is not a count."""
+def execution_totals(
+    graph: Any, executions: list[NodeExecutionRecord]
+) -> tuple[dict[str, int], dict[str, QueryTotals]]:
+    """Count completed writes and all timed query attempts in the same pass."""
+    queries: dict[str, QueryTotals] = defaultdict(QueryTotals)
     ids = _write_entity_ids(graph)
     totals = {key: 0 for key in _WRITE_KEYS}
     for execution in executions:
+        if execution.query_metrics is not None:
+            queries[execution.node_id].observe(execution.query_metrics)
         if execution.node_id not in ids or execution.status != "succeeded":
             continue
         output = execution.output if isinstance(execution.output, dict) else {}
@@ -201,7 +210,7 @@ def _sum_write_totals(graph: Any, executions: list[NodeExecutionRecord]) -> dict
             if isinstance(value, bool) or not isinstance(value, int):
                 continue
             totals[key] += value
-    return totals
+    return totals, queries
 
 
 def _run_is_due(record: ChannelRunRecord, cutoff: datetime, jobs: Any) -> bool:
@@ -338,13 +347,6 @@ class MemoryRunStore:
             items = [item for item in self._execs.values() if item.job_id == job_id]
         items.sort(key=lambda item: item.seq)
         return items
-
-    def write_totals(self, job_id: str) -> dict[str, int]:
-        with self._lock:
-            run = self._runs.get(job_id)
-            executions = [item for item in self._execs.values() if item.job_id == job_id]
-        graph = run.graph if run is not None else None
-        return _sum_write_totals(graph, executions)
 
     def execution_summaries(self, job_id: str) -> list[NodeExecutionSummary]:
         with self._lock:
@@ -645,6 +647,7 @@ class SqlRunStore:
             row.error_detail = record.error_detail
             row.input = record.input
             row.input_totals = record.input_totals
+            row.query_metrics = record.query_metrics
 
     def list_executions(self, job_id: str) -> list[NodeExecutionRecord]:
         with session_scope() as session:
@@ -654,11 +657,6 @@ class SqlRunStore:
                 .order_by(ChannelNodeExecutionRow.seq)
             ).all()
             return [_exec_record(row) for row in rows]
-
-    def write_totals(self, job_id: str) -> dict[str, int]:
-        run = self.get_run(job_id)
-        graph = run.graph if run is not None else None
-        return _sum_write_totals(graph, self.list_executions(job_id))
 
     def execution_summaries(self, job_id: str) -> list[NodeExecutionSummary]:
         with session_scope() as session:
@@ -977,6 +975,7 @@ def _exec_record(row: ChannelNodeExecutionRow) -> NodeExecutionRecord:
         preview_totals=preview_totals,
         input=row.input,
         input_totals=_int_map(row.input_totals),
+        query_metrics=row.query_metrics,
     )
 
 

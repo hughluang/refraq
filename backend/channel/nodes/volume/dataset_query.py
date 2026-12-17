@@ -38,6 +38,7 @@ from backend.channel.nodes.spec import (
 )
 from backend.channel.run_store import get_run_store
 from backend.channel.nodes.volume.materialize import _CHUNK_ROWS
+from backend.entity.datasets import QueryMeasurement
 from backend.metadata.source_statements import (
     SourceStatementRejected,
     stream_source_statement,
@@ -104,25 +105,34 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
         return error
     bound = bind_entity_query(str(statement), records)
     timeout_sec = int(config.get("statement_timeout_sec", _DEFAULT_TIMEOUT_SEC))
+    measurement = QueryMeasurement() if hooks.run_target == "published" else None
     try:
         record = DatasetRegistry(get_dataset_store()).create_from_query(
             job_id=hooks.run_id,
             node_id=str(node["id"]),
             seq=_execution_seq(node, hooks),
             query=bound.sql,
+            measurement=measurement,
             prepare=bound.prepare,
             params=bound.params,
             timeout_sec=timeout_sec,
         )
     except DatasetQuotaExceeded:
-        return _quota_failed()
+        result = _quota_failed()
     except DBAPIError as exc:
-        return _node_failed(_db_message(exc))
-    except ValueError as exc:
-        return _node_failed(str(exc))
+        result = _node_failed(_db_message(exc))
     except Exception as exc:  # noqa: BLE001
-        return _node_failed(str(exc))
-    return _succeeded(record)
+        result = _node_failed(str(exc))
+    else:
+        result = _succeeded(record)
+    if measurement is not None and measurement.elapsed_ns is not None:
+        result.query_metrics = {
+            "duration_ms": measurement.elapsed_ns // 1_000_000,
+            "rows_returned": measurement.rows,
+            "temp_read_bytes": measurement.temp_read_bytes,
+            "temp_written_bytes": measurement.temp_written_bytes,
+        }
+    return result
 
 
 class _StreamHalted(Exception):

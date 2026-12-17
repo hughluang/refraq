@@ -7,12 +7,16 @@ row-level security.
 
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from time import perf_counter_ns
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlglot import exp, parse
 from sqlglot.errors import SqlglotError
 
@@ -28,6 +32,7 @@ from backend.entity.entity_db import get_entity_engine
 __all__ = [
     "CHANNEL_DATASET_SCHEMA",
     "ORD_COLUMN",
+    "QueryMeasurement",
     "any_row_exists",
     "create_table_from_query",
     "drop_relation",
@@ -37,6 +42,8 @@ __all__ = [
     "read_keyset_page",
     "stream_query_rows",
 ]
+
+logger = logging.getLogger(__name__)
 
 ORD_COLUMN = "_ord"
 _IDENT_MAX_BYTES = 63
@@ -272,10 +279,54 @@ def _without_driver_placeholders(sql: str) -> str:
     return "".join(out)
 
 
+@dataclass(slots=True)
+class QueryMeasurement:
+    """Driver time excludes pool waits, input staging and downstream storage."""
+
+    elapsed_ns: int | None = None
+    fetches: int = 0
+    rows: int = 0
+    temp_read_bytes: int | None = None
+    temp_written_bytes: int | None = None
+
+    def read_spill(self, conn: Connection, name: str) -> None:
+        # This runs once, after the business transaction ends. A probe failure
+        # can only abort its own transaction, rolled back by connection close.
+        try:
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '100ms'")
+            if not conn.scalar(text("SELECT to_regclass('acl.dataset_fetch_stats') IS NOT NULL")):
+                return
+            row = conn.execute(text(
+                "SELECT calls, rows, temp_blks_read, temp_blks_written, "
+                "current_setting('block_size')::bigint "
+                "FROM acl.dataset_fetch_stats WHERE cursor_name = :name"
+            ), {"name": name}).one_or_none()
+            # Eviction or reset during the stream can leave a partial entry.
+            if row is not None and row[0] == self.fetches and row[1] == self.rows:
+                self.temp_read_bytes, self.temp_written_bytes = row[2] * row[4], row[3] * row[4]
+        except Exception as exc:
+            # Driver exceptions may include SQL text and parameters.
+            logger.debug("Dataset FETCH statistics unavailable (%s)", type(exc).__name__)
+
+
+@contextmanager
+def _time_driver(measurement: QueryMeasurement | None) -> Iterator[None]:
+    if measurement is None:
+        yield
+        return
+    started = perf_counter_ns()
+    try:
+        yield
+    finally:
+        elapsed = perf_counter_ns() - started
+        measurement.elapsed_ns = (measurement.elapsed_ns or 0) + elapsed
+
+
 def stream_query_rows(
     query: str,
     *,
     chunk_size: int = 10_000,
+    measurement: QueryMeasurement | None = None,
     prepare: Callable[[Any], None] | None = None,
     params: Sequence[Any] | None = None,
     timeout_ms: int | None = None,
@@ -327,11 +378,14 @@ def stream_query_rows(
             {"path": ENTITY_DATA_SCHEMA},
         )
         raw = conn.connection.driver_connection
-        cursor = raw.cursor(name=f"refraq_ds_{uuid.uuid4().hex[:16]}")
-        if params is None:
-            cursor.execute(wrapped_sql)
-        else:
-            cursor.execute(wrapped_sql, tuple(params))
+        cursor_name = f"refraq_ds_{uuid.uuid4().hex[:16]}"
+        cursor = raw.cursor(name=cursor_name)
+        complete = False
+        with _time_driver(measurement):
+            if params is None:
+                cursor.execute(wrapped_sql)
+            else:
+                cursor.execute(wrapped_sql, tuple(params))
         description = cursor.description or ()
         columns = [
             {
@@ -344,10 +398,16 @@ def stream_query_rows(
             raise ValueError(f"dataset query cannot return reserved column {ORD_COLUMN}")
 
         def _iter() -> Iterator[list[tuple[Any, ...]]]:
+            nonlocal complete
             try:
-                while True:
-                    batch = cursor.fetchmany(chunk_size) if cursor is not None else None
+                while cursor is not None:
+                    with _time_driver(measurement):
+                        batch = cursor.fetchmany(chunk_size)
+                    if measurement is not None:
+                        measurement.fetches += 1
+                        measurement.rows += len(batch)
                     if not batch:
+                        complete = True
                         break
                     yield [tuple(row) for row in batch]
             finally:
@@ -363,6 +423,9 @@ def stream_query_rows(
                         transaction.rollback()
                     except Exception:  # noqa: BLE001
                         pass
+                else:
+                    if complete and measurement is not None:
+                        measurement.read_spill(conn, cursor_name)
             try:
                 conn.close()
             except Exception:  # noqa: BLE001

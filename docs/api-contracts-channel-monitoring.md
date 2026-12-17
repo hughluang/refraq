@@ -21,6 +21,8 @@ Query parameters:
 | `status` | `healthy`, `attention`, `unhealthy`, or `unknown` |
 | `pillar` | `runs`, `cadence`, `checkpoint`, or `admission`. Keeps channels whose pillar is `attention` or `unhealthy` |
 | `had_failures` | When true, keeps channels with a terminal published failure in `window` |
+| `query_filter` | Optional `slow` or `spill` for at least one slow query or positive measured temporary writes |
+| `query_sort` | Optional `duration` or `spill` for descending total SQL time or measured temporary writes. Missing data sorts last. Ties keep health order |
 | `limit` | Page size, 1 to 200, default 50 |
 | `offset` | Default 0 |
 
@@ -39,6 +41,18 @@ Each item includes `write_quality` for the selected window under `docs/business-
 | `updated`, `unchanged`, `matched` | Updated and unchanged rows and their sum |
 | `update_ratio` | Updated divided by matched, or null without matched rows |
 | `full_update_streak` | Consecutive qualifying runs ending at the latest qualifying run with every match updated |
+
+Both responses include `query_since`, the later of the window start and the run fact retention boundary. Each item and detail has a `query_performance` object over retained published run facts under §5.2. Filters and sorting apply before pagination and leave fleet totals unchanged.
+
+| Field | Value |
+| --- | --- |
+| `query_count`, `slow_query_count` | Timed attempts and attempts taking at least 5,000 ms |
+| `query_duration_ms`, `max_query_duration_ms` | Sum and maximum driver time in milliseconds |
+| `rows_returned` | Total rows fetched |
+| `measured_count` | Attempts with complete temporary I/O counters |
+| `temp_read_bytes`, `temp_written_bytes` | Totals for measured attempts only, both null if none were measured |
+
+When `query_count` is zero the client shows no measurements. Detail adds `query_nodes` grouped by `node_id` and executed `version`, ordered by temporary writes then duration, and `query_runs` for the ten latest retained facts with queries. Each entry carries the same counters. Run entries add `job_id`, `version`, `finished_at` and `evidence_href` (null after run removal). An unknown version stays null.
 
 ## 3. `GET /channels/monitoring/{channel_id}`
 

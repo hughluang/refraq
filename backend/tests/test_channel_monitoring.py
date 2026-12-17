@@ -20,6 +20,7 @@ from backend.channel.monitoring import (
     collect_channel_monitoring_signals,
 )
 from backend.channel.monitoring.stats_math import jeffreys_rate, separated
+from backend.channel.query_stats import QueryTotals
 from backend.channel.recovery import _bump_streak, settle_success
 from backend.channel.stats_store import RunFact, compact_run_facts, get_stats_store
 from backend.channel.store import ChannelRecord, empty_graph, get_channel_store
@@ -85,6 +86,7 @@ def _fact(
     age: timedelta = timedelta(hours=1),
     error_code: str | None = None,
     version: int | None = None,
+    queries: dict[str, QueryTotals] | None = None,
     updated: int = 0,
     unchanged: int = 0,
 ) -> None:
@@ -106,7 +108,8 @@ def _fact(
             version=version,
             target=target,
             retry_pending=retry_pending,
-        )
+        ),
+        queries=queries,
     )
 
 
@@ -878,6 +881,8 @@ def test_assess_fleet_avoids_duplicate_slice_and_fact_reads(
     fact_calls: list[datetime] = []
 
     class _CountingStats:
+        query_summaries = real_store.query_summaries
+
         def read_slices(
             self,
             *,
@@ -924,6 +929,8 @@ def test_assess_fleet_and_signals_share_evaluation_and_project_windows(
     slice_calls: list[tuple[datetime, str]] = []
 
     class _CountingStats:
+        query_summaries = real_store.query_summaries
+
         def read_slices(
             self,
             *,
@@ -959,3 +966,66 @@ def test_assess_fleet_and_signals_share_evaluation_and_project_windows(
     assert fleet_24h["window"] == "24h"
     assert fleet_30d["generated_at"] == fleet_24h["generated_at"]
     assert isinstance(signals, list)
+
+
+def test_monitoring_returns_empty_query_metrics_without_retained_queries() -> None:
+    _publish("empty", "Empty", "trigger.manual")
+    now = utc_now()
+    fleet = assess_fleet(now=now)
+    detail = assess_channel("empty", now=now)
+    assert detail is not None
+    assert detail["query_since"] == fleet["query_since"]
+    assert detail["query_performance"] == fleet["items"][0]["query_performance"]
+    assert detail["query_performance"]["query_count"] == 0
+    assert detail["query_performance"]["temp_written_bytes"] is None
+    assert detail["query_nodes"] == detail["query_runs"] == []
+
+
+def test_query_sort_keeps_health_ties_and_ranks_measured_zero_before_missing() -> None:
+    for name in ("a", "b", "c"):
+        _publish(name, name, "trigger.manual")
+    zero = QueryTotals(query_count=1, measured_count=1)
+    _fact("a", "no-query", version=1)
+    _fact("b", "success", version=1, queries={"read": zero})
+    _fact("c", "failure", version=1, status="failed", queries={"read": zero})
+    _bump_streak("c")
+    now = utc_now()
+    assert [item["channel_id"] for item in assess_fleet(now=now)["items"]] == ["c", "a", "b"]
+    for sort in ("duration", "spill"):
+        fleet = assess_fleet(now=now, query_sort=sort)
+        assert [item["channel_id"] for item in fleet["items"]] == ["c", "b", "a"]
+
+
+def test_query_costs_are_versioned_filtered_before_paging_and_exclude_drafts() -> None:
+    for name in ("a", "b", "c"):
+        _publish(name, name, "trigger.manual")
+    slow = QueryTotals(1, 6050, 6050, 1, 5, 0)
+    zero = QueryTotals(1, 300, 300, 0, 5, 1)
+    spill = QueryTotals(1, 200, 200, 0, 5, 1, 0, 4096)
+    _fact("a", "old", version=1, queries={"read": spill})
+    _fact("a", "new", version=2, queries={"read": zero})
+    _fact("a", "draft", target="draft", queries={"read": slow})
+    _fact("b", "unknown", status="failed", version=1, queries={"lookup": slow})
+    _fact("c", "zero", version=1, queries={"read": zero})
+    _fact("c", "prior", age=timedelta(days=10), queries={"read": spill})
+    now = utc_now()
+    by_time = assess_fleet(now=now, query_sort="duration", limit=1)
+    assert by_time["items"][0]["channel_id"] == "b"
+    assert by_time["items"][0]["query_performance"]["temp_written_bytes"] is None
+    by_spill = assess_fleet(now=now, query_sort="spill", window="30d")
+    assert [row["channel_id"] for row in by_spill["items"]] == ["a", "c", "b"]
+    assert by_spill["items"][1]["query_performance"]["temp_written_bytes"] == 0
+    assert assess_fleet(now=now, query_filter="slow")["total"] == 1
+    assert assess_fleet(now=now, query_filter="spill")["total"] == 1
+    detail = assess_channel("a", now=now)
+    assert detail is not None
+    assert detail["query_performance"] == by_spill["items"][0]["query_performance"]
+    assert detail["query_performance"]["query_count"] == 2
+    assert [node["version"] for node in detail["query_nodes"]] == [1, 2]
+    assert all(run["evidence_href"] is None for run in detail["query_runs"])
+    with TestClient(app) as client:
+        url = "/channels/monitoring?query_filter=spill&query_sort=duration"
+        assert client.get(url).status_code == 401
+        _login(client)
+        assert client.get(url).json()["items"][0]["channel_id"] == "a"
+        assert client.get("/channels/monitoring?query_sort=sql").status_code == 422

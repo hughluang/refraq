@@ -19,7 +19,8 @@ from backend.channel.parameters import (
     channel_run_facts_retention_days,
     channel_run_stats_retention_days,
 )
-from backend.channel.run_store import get_run_store
+from backend.channel.query_stats import QueryTotals
+from backend.channel.run_store import execution_totals, get_run_store
 from backend.channel.stats_store import RunFact, get_stats_store, truncate_hour
 from backend.core.config import get_settings
 from backend.core.db import session_scope
@@ -29,13 +30,6 @@ from backend.jobs.store import JobRecord, get_job_store, register_terminal_obser
 __all__ = ["count_inbound", "maintain_channel_stats"]
 
 logger = logging.getLogger(__name__)
-
-_ZERO = {
-    "inserted": 0,
-    "updated": 0,
-    "deleted": 0,
-    "unchanged": 0,
-}
 
 
 def _clip(value: str | None, limit: int, default: str) -> str:
@@ -61,7 +55,7 @@ def _channel_id(record: JobRecord, run: object) -> str | None:
     return None
 
 
-def _fact_from_job(record: JobRecord) -> RunFact | None:
+def _facts_from_job(record: JobRecord) -> tuple[RunFact, dict[str, QueryTotals]] | None:
     from backend.channel.recovery import retry_still_due
 
     runs = get_run_store()
@@ -69,7 +63,10 @@ def _fact_from_job(record: JobRecord) -> RunFact | None:
     channel_id = _channel_id(record, run)
     if channel_id is None:
         return None
-    totals = runs.write_totals(record.id) if run is not None else dict(_ZERO)
+    totals, queries = execution_totals(
+        run.graph if run is not None else None,
+        runs.list_executions(record.id) if run is not None else [],
+    )
     finished = record.finished_at or utc_now()
     anchor = record.started_at or record.created_at
     outcome = getattr(run, "outcome", None) if run is not None else None
@@ -80,7 +77,7 @@ def _fact_from_job(record: JobRecord) -> RunFact | None:
     failed_node = getattr(run, "failed_node_id", None) if run is not None else None
     if not isinstance(failed_node, str) or not failed_node:
         failed_node = None
-    return RunFact(
+    fact = RunFact(
         job_id=record.id,
         channel_id=channel_id[:64],
         finished_at=finished,
@@ -90,23 +87,25 @@ def _fact_from_job(record: JobRecord) -> RunFact | None:
         duration_ms=_millis(anchor, finished),
         error_code=record.error_code[:64] if record.error_code else None,
         failed_node_id=failed_node[:64] if failed_node else None,
-        rows_inserted=int(totals.get("inserted", 0)),
-        rows_updated=int(totals.get("updated", 0)),
-        rows_deleted=int(totals.get("deleted", 0)),
-        rows_unchanged=int(totals.get("unchanged", 0)),
+        rows_inserted=totals["inserted"],
+        rows_updated=totals["updated"],
+        rows_deleted=totals["deleted"],
+        rows_unchanged=totals["unchanged"],
         target=_run_target(record, run),
         version=run.version if run is not None else None,
         retry_pending=retry_still_due(record, run),
     )
+    return fact, queries
 
 
 def _observe_channel_run_terminal(record: JobRecord, session: Session | None) -> None:
     """Insert one fact for a channel_run Job that just became terminal."""
-    fact = _fact_from_job(record)
-    if fact is None:
+    facts = _facts_from_job(record)
+    if facts is None:
         logger.warning("channel run %s has no channel id; fact skipped", record.id)
         return
-    get_stats_store().add_fact(fact, session)
+    fact, queries = facts
+    get_stats_store().add_fact(fact, session, queries=queries)
 
 
 def _run_target(record: JobRecord, run: Any) -> str:
@@ -161,10 +160,11 @@ def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None
             continue
         if channels is not None and hinted is not None and hinted not in channels:
             continue
-        fact = _fact_from_job(job)
-        if fact is None:
+        facts = _facts_from_job(job)
+        if facts is None:
             logger.warning("channel run %s has no channel id; fact skipped", job.id)
             continue
+        fact, queries = facts
         if channels is not None and fact.channel_id not in channels:
             continue
         if (
@@ -178,7 +178,7 @@ def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None
             in sealed
         ):
             continue
-        store.add_fact(fact)
+        store.add_fact(fact, queries=queries)
 
 
 def count_inbound(channel_id: str, outcome: str) -> None:

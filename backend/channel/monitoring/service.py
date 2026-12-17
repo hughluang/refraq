@@ -25,6 +25,7 @@ from backend.channel.monitoring.pillars import (
     checkpoint_bindings,
     concurrency_forbid,
 )
+from backend.channel.monitoring.queries import query_detail
 from backend.channel.monitoring.stats_math import runs_unhealthy
 from backend.channel.monitoring.types import (
     EntityLink,
@@ -33,6 +34,8 @@ from backend.channel.monitoring.types import (
     worst_status,
 )
 from backend.channel.monitoring.writes import matched_runs, recent_writes, write_summary, write_trend
+from backend.channel.parameters import channel_run_facts_retention_days
+from backend.channel.query_stats import QueryTotals
 from backend.channel.run_store import get_run_store
 from backend.channel.stats_store import (
     CountSlice,
@@ -90,6 +93,8 @@ def assess_fleet(
     status: str | None = None,
     pillar: str | None = None,
     had_failures: bool = False,
+    query_filter: str | None = None,
+    query_sort: str | None = None,
     limit: int | None = 50,
     offset: int = 0,
     now: datetime | None = None,
@@ -106,7 +111,25 @@ def assess_fleet(
         for row in built
         if _keeps(row, status=status, pillar=pillar, had_failures=had_failures)
     ]
-    visible.sort(key=_sort_key)
+    query_since = _query_since(window, evaluation.evaluated_at)
+    ids = frozenset(row.record.id for row in visible)
+    costs = defaultdict(QueryTotals, get_stats_store().query_summaries(ids, query_since))
+    if query_filter == "slow":
+        visible = [row for row in visible if costs[row.record.id].slow_query_count]
+    elif query_filter == "spill":
+        visible = [row for row in visible if costs[row.record.id].temp_written_bytes]
+
+    def rank(row: _Row) -> tuple[Any, ...]:
+        health = _sort_key(row)
+        if query_sort == "duration":
+            totals = costs[row.record.id]
+            return totals.query_count == 0, -totals.query_duration_ms, health
+        if query_sort == "spill":
+            totals = costs[row.record.id]
+            return totals.measured_count == 0, -totals.temp_written_bytes, health
+        return health
+
+    visible.sort(key=rank)
     page = visible if limit is None else visible[offset : offset + limit]
     return {
         "generated_at": format_instant(evaluation.evaluated_at),
@@ -115,7 +138,11 @@ def assess_fleet(
         "pillars": _pillar_counts(built),
         "totals": _fleet_totals(built),
         "trend": _fleet_trend(built),
-        "items": [_row_dict(row) for row in page],
+        "query_since": format_instant(query_since),
+        "items": [
+            {**_row_dict(row), "query_performance": costs[row.record.id].public()}
+            for row in page
+        ],
         "total": len(visible),
     }
 
@@ -139,8 +166,13 @@ def assess_channel(
     row = _project_row(evaluated[0], shown, writes.get(record.id, []))
     row.entities = _entity_links(record.id, user)
     body = _detail_dict(row)
+    query_since = _query_since(window, moment)
+    facts = get_stats_store().query_facts(channel_id, query_since)
+    retained_job_ids = get_run_store().retained_job_ids
+    body["query_since"] = format_instant(query_since)
+    body.update(query_detail(channel_id, facts, retained_job_ids))
     body["write_trend"] = write_trend(row.writes, window)
-    body["write_runs"] = recent_writes(row.writes, get_run_store().retained_job_ids)
+    body["write_runs"] = recent_writes(row.writes, retained_job_ids)
     body["window"] = window
     body["generated_at"] = format_instant(moment)
     return body
@@ -770,6 +802,11 @@ def _inbound_counts(slices: Any, channel_id: str) -> dict[str, int]:
             continue
         found[item.key] = found.get(item.key, 0) + int(item.count)
     return found
+
+
+def _query_since(window: str, now: datetime) -> datetime:
+    retained = truncate_hour(now - timedelta(days=channel_run_facts_retention_days()))
+    return max(_window_bounds(window, now)[0], retained)
 
 
 def _window_bounds(window: str, now: datetime) -> tuple[datetime, str]:

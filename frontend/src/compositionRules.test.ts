@@ -47,6 +47,10 @@ const COLOR_ALLOW: Record<string, string> = {
 };
 
 const STATIC_TABLES: Record<string, { roots: number; reason: string }> = {
+  "features/channels/monitoring/QueryPerformance.tsx": {
+    roots: 1,
+    reason: "Channel detail supplies static per-node totals and the ten most recent query runs in one response.",
+  },
   "features/metadata/catalog/detail/SampleTab.tsx": {
     roots: 1,
     reason: "Catalog Sample is a static peek at source rows, not a paged collection.",
