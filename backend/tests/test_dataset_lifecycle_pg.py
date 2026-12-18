@@ -351,21 +351,22 @@ def test_purge_seals_a_terminal_dataset_the_runner_missed(entity_lifecycle: None
 
 
 def test_reaper_seals_a_job_it_marks_worker_lost(lifecycle: None) -> None:
+    from backend.worker.api import ensure_system_schedules
     from backend.worker.tasks import reap_stuck_jobs
 
+    clock = FixedClock(_FINISHED - timedelta(seconds=120))
+    set_clock(clock)
+    ensure_system_schedules()
     job = create_queued_job(
         kind="channel_run",
         input={"channel_id": "chn_lifecycle"},
         summary="lifecycle",
     )
     assert claim_for_execution(job.id, claimed_by="worker-a") is not None
-    running = get_job_store().get(job.id)
-    assert running is not None
-    running.locked_at = _FINISHED - timedelta(seconds=120)
-    get_job_store().save(running)
     _insert_run(job.id, "published")
     _insert_dataset(job.id, "dsealreap")
-    assert reap_stuck_jobs() == {"reaped": 1}
+    clock.advance(timedelta(seconds=120))
+    assert reap_stuck_jobs() == {"status": "processed", "result": {"reaped": 1}}
     stored = get_dataset_store().get("dsealreap")
     assert stored is not None
     assert stored.expires_at == _DAYS_EXPIRES

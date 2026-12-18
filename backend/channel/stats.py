@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -181,10 +182,10 @@ def _record_missing_facts(facts_start: datetime, hourly_start: datetime) -> None
         store.add_fact(fact, queries=queries)
 
 
-def count_inbound(channel_id: str, outcome: str) -> None:
+def count_inbound(channel_id: str, outcome: str, *, at: datetime) -> None:
     """Count one inbound admission. A stats failure does not fail the HTTP call."""
     try:
-        get_stats_store().count_inbound(channel_id, outcome[:64])
+        get_stats_store().count_inbound(channel_id, outcome, at=at)
     except Exception:
         logger.exception("inbound count failed for channel %s", channel_id)
 

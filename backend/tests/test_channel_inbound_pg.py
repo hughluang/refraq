@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -478,11 +479,17 @@ def _call(world: _World, path: str):
 
 
 def _only_job(world: _World, channel_id: str) -> str:
-    listed = world.client.get(f"/channels/{channel_id}/runs")
-    assert listed.status_code == 200, listed.text
-    body = listed.json()
-    assert body["total"] == 1
-    return body["items"][0]["job_id"]
+    deadline = time.monotonic() + 10
+    while True:
+        listed = world.client.get(f"/channels/{channel_id}/runs")
+        assert listed.status_code == 200, listed.text
+        body = listed.json()
+        assert body["total"] == 1
+        run = body["items"][0]
+        if run["status"] not in {"queued", "running"}:
+            return run["job_id"]
+        assert time.monotonic() < deadline, run
+        time.sleep(0.05)
 
 
 def _executions(world: _World, channel_id: str, job_id: str, node_id: str) -> list[dict]:

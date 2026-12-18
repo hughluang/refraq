@@ -6,7 +6,8 @@ import json
 import threading
 import uuid
 from collections import defaultdict
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Mapping
 
@@ -56,6 +57,7 @@ class ChannelRunRecord:
     checkpoint_proposals: dict[str, Any] | None = None
     parent_job_id: str | None = None
     root_job_id: str | None = None
+    trigger_input: dict[str, Any] | None = None
     return_value: Any = None
 
     def __post_init__(self) -> None:
@@ -237,6 +239,12 @@ def _due_runs_clause(cutoff: datetime) -> tuple[str, dict[str, Any]]:
     return clause, params
 
 
+def _copy_trigger_input(run: ChannelRunRecord) -> ChannelRunRecord:
+    if run.trigger_input is None:
+        return run
+    return replace(run, trigger_input=deepcopy(run.trigger_input))
+
+
 class MemoryRunStore:
     def __init__(self) -> None:
         self._runs: dict[str, ChannelRunRecord] = {}
@@ -246,11 +254,15 @@ class MemoryRunStore:
 
     def insert_run(self, record: ChannelRunRecord, *, session: Any = None) -> None:
         with self._lock:
-            self._runs[record.job_id] = record
+            self._runs[record.job_id] = _copy_trigger_input(record)
 
     def update_run(self, record: ChannelRunRecord) -> None:
         with self._lock:
-            self._runs[record.job_id] = record
+            stored = self._runs[record.job_id]
+            self._runs[record.job_id] = (
+                record if stored.trigger_input is record.trigger_input
+                else replace(record, trigger_input=stored.trigger_input)
+            )
 
     def set_checkpoint_proposals(self, job_id: str, proposals: dict[str, Any]) -> None:
         with self._lock:
@@ -261,7 +273,8 @@ class MemoryRunStore:
 
     def get_run(self, job_id: str) -> ChannelRunRecord | None:
         with self._lock:
-            return self._runs.get(job_id)
+            run = self._runs.get(job_id)
+            return _copy_trigger_input(run) if run else None
 
     def retained_job_ids(self, job_ids: list[str]) -> set[str]:
         with self._lock:
@@ -270,7 +283,7 @@ class MemoryRunStore:
     def list_runs_for_root(self, root_job_id: str) -> list[ChannelRunRecord]:
         with self._lock:
             items = [
-                item
+                _copy_trigger_input(item)
                 for item in self._runs.values()
                 if item.root_job_id == root_job_id
             ]
@@ -306,7 +319,7 @@ class MemoryRunStore:
             and (status is None or job.status == status)
         ]
         items.sort(key=lambda item: (item.created_at, item.job_id), reverse=True)
-        return items[offset : offset + limit], len(items)
+        return [_copy_trigger_input(run) for run in items[offset : offset + limit]], len(items)
 
     def start_execution(
         self,
@@ -904,6 +917,7 @@ def _run_row(record: ChannelRunRecord) -> ChannelRunRow:
         checkpoint_proposals=record.checkpoint_proposals,
         parent_job_id=record.parent_job_id,
         root_job_id=record.root_job_id,
+        trigger_input=record.trigger_input,
         return_value=record.return_value,
         created_at=record.created_at,
     )
@@ -929,6 +943,7 @@ def _run_record(row: ChannelRunRow) -> ChannelRunRecord:
         checkpoint_proposals=row.checkpoint_proposals,
         parent_job_id=row.parent_job_id,
         root_job_id=row.root_job_id,
+        trigger_input=row.trigger_input,
         return_value=row.return_value,
     )
 

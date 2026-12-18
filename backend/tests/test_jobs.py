@@ -98,7 +98,6 @@ def test_reaper_marks_running_timeout() -> None:
     assert stored is not None
     stored.started_at = utc_now() - timedelta(hours=2)
     stored.locked_at = utc_now()  # occupancy still fresh → timeout, not lost
-    get_job_store().save(stored)
 
     count = reap_stuck_running_jobs()
     assert count == 1
@@ -119,7 +118,6 @@ def test_reaper_skips_null_running_timeout() -> None:
     assert stored is not None
     stored.started_at = utc_now() - timedelta(hours=2)
     stored.locked_at = utc_now()
-    get_job_store().save(stored)
 
     count = reap_stuck_running_jobs()
     assert count == 0
@@ -141,7 +139,6 @@ def test_reaper_marks_worker_lost() -> None:
     stored.claimed_by = "celery@worker-a"
     stored.locked_at = utc_now() - timedelta(minutes=5)
     stored.started_at = utc_now() - timedelta(minutes=5)
-    get_job_store().save(stored)
 
     count = reap_stuck_running_jobs()
     assert count == 1
@@ -196,7 +193,7 @@ def test_reaper_task_consumes_commitment() -> None:
             )
         )
         result = reap_stuck_jobs()
-        assert result["reaped"] == 0
+        assert result == {"status": "processed", "result": {"reaped": 0}}
         refreshed = get_schedule_store().get_by_key(REAPER_SCHEDULE_KEY)
         assert refreshed is not None
         assert refreshed.last_run_at == clock.now()
@@ -392,7 +389,6 @@ def test_startup_abandons_fresh_leftover_same_identity(
     stored = get_job_store().get(job.id)
     assert stored is not None
     stored.locked_at = utc_now()  # still within lost-detection window
-    get_job_store().save(stored)
 
     occupancy.on_worker_ready(sender=type("S", (), {"hostname": "celery@w1"})())
     stored = get_job_store().get(job.id)

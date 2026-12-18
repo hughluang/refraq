@@ -114,7 +114,7 @@ from backend.channel.routers.variables import router as channel_variables_router
 from backend.channel.routers.webhooks import router as webhooks_router
 from backend.channel.routers.email_accounts import router as email_accounts_router
 from backend.channel.routers.http_accounts import router as http_accounts_router
-from backend.channel.routers.hooks import router as inbound_hooks_router
+from backend.channel.routers.hooks import inbound_runtime, router as inbound_hooks_router
 from backend.channel.routers.inbound_credentials import router as inbound_credentials_router
 from backend.channel.subject_displays import channel_subject_displays
 from backend.channel.write_targets import incompatible_writers
@@ -240,7 +240,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             enqueue_stale_view_jobs()
         except Exception:
             logger.exception("entity access view reconciliation failed")
-        async with loop_heartbeat():
+        async with loop_heartbeat(), inbound_runtime(app):
             yield
     finally:
         bind_history(None)

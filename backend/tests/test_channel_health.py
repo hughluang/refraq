@@ -252,7 +252,6 @@ def test_worker_lost_writes_one_failed_fact() -> None:
     record = get_job_store().get(job.id)
     assert record is not None
     record.locked_at = utc_now() - timedelta(hours=2)
-    get_job_store().save(record)
     assert reap_stale_occupancy() == 1
     slices = get_stats_store().read_slices(
         channel_ids=frozenset({"chn_stats"}),
@@ -336,14 +335,12 @@ def test_maintain_seals_a_terminal_job_the_observer_missed() -> None:
     record.status = "succeeded"
     record.started_at = finished - timedelta(seconds=3)
     record.finished_at = finished
-    get_job_store().save(record)
     recent = _job(trigger_kind="user")
     recent_row = get_job_store().get(recent.id)
     assert recent_row is not None
     recent_row.status = "failed"
     recent_row.finished_at = utc_now() - timedelta(hours=1)
     recent_row.started_at = recent_row.finished_at - timedelta(seconds=1)
-    get_job_store().save(recent_row)
     blank = create_queued_job(
         kind="channel_run",
         input={},
@@ -354,7 +351,6 @@ def test_maintain_seals_a_terminal_job_the_observer_missed() -> None:
     assert blank_row is not None
     blank_row.status = "cancelled"
     blank_row.finished_at = utc_now() - timedelta(hours=2)
-    get_job_store().save(blank_row)
 
     from backend.channel.stats import maintain_channel_stats
 

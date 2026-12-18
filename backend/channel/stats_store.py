@@ -389,8 +389,8 @@ class MemoryStatsStore:
             for fact, node, totals in self._query_nodes(frozenset({channel_id}), since)
         ]
 
-    def count_inbound(self, channel_id: str, outcome: str, *, at: datetime | None = None) -> None:
-        hour = truncate_hour(at or utc_now())
+    def count_inbound(self, channel_id: str, outcome: str, *, at: datetime) -> None:
+        hour = truncate_hour(at)
         key = (hour, channel_id, outcome)
         with self._lock:
             self._inbound[key] = self._inbound.get(key, 0) + 1
@@ -697,9 +697,9 @@ class SqlStatsStore:
             return _insert_fact(owned, fact, queries)
 
     def count_inbound(
-        self, channel_id: str, outcome: str, *, at: datetime | None = None
+        self, channel_id: str, outcome: str, *, at: datetime
     ) -> None:
-        hour = truncate_hour(at or utc_now())
+        hour = truncate_hour(at)
         with session_scope() as session:
             session.execute(
                 pg_insert(ChannelInboundStatsHourlyRow)

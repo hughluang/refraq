@@ -492,7 +492,7 @@ def test_recorded_input_paths_exist_on_each_node_config(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "backend.channel.nodes.read.source_query.run_controlled_query",
-        lambda **kwargs: SimpleNamespace(columns=["n"], rows=[[1]], truncated=False),
+        lambda **kwargs: SimpleNamespace(columns=["n"], declarations=[{}], rows=[[1]], truncated=False),
     )
     monkeypatch.setattr(
         "backend.channel.nodes.write.entity.head_target",
@@ -540,6 +540,12 @@ def test_recorded_input_paths_exist_on_each_node_config(monkeypatch) -> None:
             get=lambda job_id: SimpleNamespace(input={}, trigger_kind="manual")
         ),
     )
+    monkeypatch.setattr(
+        "backend.channel.nodes.read.entity.read_rows", lambda *args, **kwargs: ([], 0)
+    )
+    monkeypatch.setattr(
+        "backend.channel.nodes.write.source.write_source", lambda *args, **kwargs: {}
+    )
     rows = "{{ rows }}"
     same = "{{ n }}"
     samples = {
@@ -562,6 +568,15 @@ def test_recorded_input_paths_exist_on_each_node_config(monkeypatch) -> None:
             "sample_input": {"text": "hello"},
         },
         "read.changes": {"entity_id": "ent_1"},
+        "read.entity": {"entity_id": "ent_1", "where": "{{ value }}"},
+        "state.checkpoint": {},
+        "write.source": {
+            "source_id": "src_1",
+            "target_fingerprint": "fixture",
+            "table": "orders",
+            "mode": "append",
+            "source": "{{ source }}",
+        },
         "volume.changes_dataset": {"entity_id": "ent_1"},
         "volume.dataset_buffer": {
             "mode": "create",
@@ -638,6 +653,9 @@ def test_recorded_input_paths_exist_on_each_node_config(monkeypatch) -> None:
         "trigger.scheduled": set(),
         "trigger.subchannel": set(),
         "read.changes": set(),
+        "read.entity": {"where"},
+        "state.checkpoint": set(),
+        "write.source": {"source"},
         "volume.changes_dataset": set(),
         "volume.dataset_buffer": set(),
         "read.sql": {"sql"},

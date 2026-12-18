@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import threading
-import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from contextvars import copy_context
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl
 
+import anyio
+from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.responses import Response
 
+from backend.channel import inbound_dedup as events
+from backend.channel import inbound_response as responses
 from backend.channel.channel_run import dispatch, mint_inbound_run
 from backend.channel.errors import (
     ChannelInboundBusy,
@@ -23,12 +32,15 @@ from backend.channel.errors import (
     ChannelInboundInputInvalid,
     ChannelInboundUnauthenticated,
 )
-from backend.channel.inbound_credentials import get_inbound_credential_store
-from backend.channel.inbound_dedup import DedupReplay, get_inbound_dedup_store
-from backend.channel.inbound_paths import InboundPathRecord, get_inbound_path_store
-from backend.channel.inbound_response import (
-    InboundResponseStore,
-    get_inbound_response_store,
+from backend.channel.inbound_credentials import (
+    InboundCredentialRecord,
+    get_inbound_credential_store,
+)
+from backend.channel.inbound_paths import (
+    InboundPathRecord,
+    PublishedInbound,
+    get_inbound_path_store,
+    resolve_for_admission,
 )
 from backend.channel.inbound_rejections import (
     InboundRejectionRecord,
@@ -36,8 +48,8 @@ from backend.channel.inbound_rejections import (
     new_inbound_rejection_id,
 )
 from backend.channel.stats import count_inbound
-from backend.channel.store import get_channel_store
 from backend.core.errors import (
+    AppError,
     CODE_HTTP_ERROR,
     CODE_HTTP_METHOD_NOT_ALLOWED,
     CODE_HTTP_NOT_FOUND,
@@ -46,8 +58,9 @@ from backend.core.errors import (
     ProblemFieldError,
     problem_response,
 )
+from backend.core.runtime import get_runtime_capacity
 from backend.core.time import format_instant, utc_now
-from backend.jobs.store import get_job_store
+from backend.jobs.store import get_job_store, new_job_id
 
 _RETRY_AFTER = "5"
 
@@ -55,7 +68,7 @@ _MAX_BODY = 1024 * 1024
 _KEEP_BODY = 16 * 1024
 _TIMESTAMP_WINDOW_SEC = 300
 _REJECTION_HEADER_NAMES = frozenset({"authorization", "cookie"})
-_SLOT_MARGIN_SEC = 120
+logger = logging.getLogger(__name__)
 
 
 class _Body:
@@ -64,120 +77,202 @@ class _Body:
         self.too_large = too_large
 
 
-async def receive_inbound(request: Request, hook_path: str) -> Response:
-    path_row = get_inbound_path_store().get(hook_path)
-    if path_row is None:
+class InboundDispatch:
+    """Bound outstanding handoffs independently of HTTP waiters and request threads."""
+
+    def __init__(self) -> None:
+        capacity = get_runtime_capacity()
+        self.pool = ThreadPoolExecutor(
+            max_workers=capacity.thread_tokens, thread_name_prefix="hook"
+        )
+        self.slots = threading.BoundedSemaphore(capacity.http_max_inflight)
+
+    def submit(self, job_id: str) -> None:
+        if not self.slots.acquire(blocking=False):
+            logger.warning(
+                "Dispatch full, queued Job %s awaits admission sweep", job_id
+            )
+            return
+        try:
+            self.pool.submit(copy_context().run, self._dispatch, job_id)
+        except RuntimeError:
+            self.slots.release()
+            logger.exception("Cannot submit queued Job %s", job_id)
+
+    def _dispatch(self, job_id: str) -> None:
+        try:
+            dispatch(job_id)
+        except Exception:
+            logger.exception(
+                "Job %s handoff failed, admission sweep will retry", job_id
+            )
+        finally:
+            self.slots.release()
+
+
+@dataclass(frozen=True)
+class _Accepted:
+    job_id: str
+    config: Mapping[str, Any]
+    immediate: events.Payload | None
+
+
+async def receive_inbound(
+    request: Request, hook_path: str, handoff: InboundDispatch
+) -> Response:
+    arrived = utc_now()
+    path = await anyio.to_thread.run_sync(get_inbound_path_store().get, hook_path)
+    if path is None:
         return _not_found()
-    channel = get_channel_store().get(path_row.channel_id)
-    if channel is None:
-        return _not_found()
-    outcome, result = await _admit(request, path_row, channel)
-    if outcome is not None:
-        count_inbound(channel.id, outcome)
-    if isinstance(result, BaseException):
+    body = await _read_admitted(request)
+    result = await anyio.to_thread.run_sync(
+        _process,
+        path,
+        request.method.upper(),
+        _header_map(request),
+        _query_map(request),
+        body,
+        arrived,
+        handoff,
+    )
+    if isinstance(result, AppError):
         raise result
+    if isinstance(result, Response):
+        return result
+    if result.immediate is not None:
+        return _http_from_respond(result.immediate)
+    waiting = asyncio.create_task(responses.wait(result.job_id))
+    disconnected = asyncio.create_task(_disconnect(request))
+    try:
+        done, _ = await asyncio.wait(
+            (waiting, disconnected), return_when=asyncio.FIRST_COMPLETED
+        )
+        if disconnected in done:
+            disconnected.result()
+        if waiting not in done:
+            return Response(status_code=204)  # ASGI transport already closed.
+        payload = waiting.result()
+        if payload is None:
+            return _fallback_response(result.config)
+        return await anyio.to_thread.run_sync(_http_from_respond, payload)
+    finally:
+        for task in (waiting, disconnected):
+            task.cancel()
+        with anyio.CancelScope(shield=True):
+            await asyncio.gather(waiting, disconnected, return_exceptions=True)
+
+
+async def _disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+def _process(
+    path: InboundPathRecord,
+    method: str,
+    headers: dict[str, str],
+    query: dict[str, str],
+    body: _Body,
+    arrived: datetime,
+    handoff: InboundDispatch,
+) -> Response | AppError | _Accepted:
+    with events.transaction() as session:
+        channel = resolve_for_admission(session, path)
+        if channel is None:
+            return _not_found()
+        credential = _load_credential(channel.config or {}, session)
+        outcome, result = _admit(
+            session,
+            channel,
+            path,
+            credential,
+            method,
+            headers,
+            query,
+            body,
+            arrived,
+        )
+    if isinstance(result, _Accepted):
+        handoff.submit(result.job_id)
+    elif outcome is not None and outcome != "deduplicated":
+        _record(
+            path,
+            method,
+            headers,
+            query,
+            credential,
+            outcome,
+            None if outcome == "body_too_large" else _kept(body.raw),
+            arrived,
+        )
+    if outcome is not None:
+        count_inbound(path.channel_id, outcome, at=arrived)
     return result
 
 
-async def _admit(
-    request: Request, path_row: InboundPathRecord, channel: Any
-) -> tuple[str | None, Response | BaseException]:
-    """Decide one admission. The caller counts ``outcome`` exactly once."""
-    node = _published_node(channel.id, path_row.node_id)
-    config = _config(node)
-    credential = _load_credential(config)
-    method = request.method.upper()
-    headers = _header_map(request)
-    query = _query_map(request)
+def _admit(
+    session: Session | None,
+    channel: PublishedInbound,
+    path: InboundPathRecord,
+    credential: InboundCredentialRecord | None,
+    method: str,
+    headers: dict[str, str],
+    query: dict[str, str],
+    body: _Body,
+    arrived: datetime,
+) -> tuple[str | None, Response | AppError | _Accepted]:
     if not channel.active:
-        raw = await _read_prefix(request, _KEEP_BODY)
-        _record(path_row, method, headers, query, credential, "inactive", _kept(raw))
         return "inactive", ChannelInboundInactive()
-    if node is None:
+    config = channel.config
+    if config is None:
         return None, _not_found()
     if not _method_allowed(method, config):
-        raw = await _read_prefix(request, _KEEP_BODY)
-        _record(
-            path_row,
-            method,
-            headers,
-            query,
-            credential,
-            "method_not_allowed",
-            _kept(raw),
-        )
         return "method_not_allowed", _method_not_allowed()
-    body = await _read_admitted(request)
     if body.too_large:
-        _record(path_row, method, headers, query, credential, "body_too_large", None)
         return "body_too_large", _too_large()
-    now = utc_now()
-    if not _credential_ok(credential, headers, query, body.raw, now):
-        _record(
-            path_row,
-            method,
-            headers,
-            query,
-            credential,
-            "unauthenticated",
-            _kept(body.raw),
-        )
+    if not _credential_ok(credential, headers, query, body.raw, utc_now()):
         return "unauthenticated", ChannelInboundUnauthenticated()
     parsed, raw_text, errors = _interpret(headers.get("content-type"), body.raw, config)
     if errors:
-        _record(
-            path_row,
-            method,
-            headers,
-            query,
-            credential,
-            "input_invalid",
-            _kept(body.raw),
-        )
         return "input_invalid", ChannelInboundInputInvalid(errors)
-    response_config = config["response"]
-    received_at = format_instant(now)
+    response = config["response"]
     event_id = _event_id(config, headers, query, parsed)
-    if event_id is not None:
-        decision = get_inbound_dedup_store().admit(
-            channel_id=channel.id,
-            path=path_row.path,
-            event_id=event_id,
-            received_at=now,
-            expires_at=now + timedelta(seconds=config.get("dedup_window_sec", 86400)),
-        )
-        if isinstance(decision, DedupReplay):
-            return "deduplicated", _http_from_respond(
-                {
-                    "status": decision.status,
-                    "headers": decision.headers,
-                    "body": decision.body,
-                }
-            )
+    key = (path.channel_id, path.path, event_id) if event_id is not None else None
+    if key:
+        decision = events.duplicate(session, key, arrived)
         if decision == "in_flight":
-            _record(
-                path_row,
-                method,
-                headers,
-                query,
-                credential,
-                "duplicate_in_flight",
-                _kept(body.raw),
-            )
             return "duplicate_in_flight", _retry_unavailable()
-    if _unfinished_inbound(path_row.path) >= config.get("max_in_flight", 10):
-        if event_id is not None:
-            get_inbound_dedup_store().abandon(
-                channel_id=channel.id, path=path_row.path, event_id=event_id
-            )
-        _record(path_row, method, headers, query, credential, "busy", _kept(body.raw))
+        if decision is not None:
+            return "deduplicated", _http_from_respond(decision)
+    count = get_job_store().count_unfinished(
+        kind="channel_run",
+        trigger_kind="inbound",
+        trigger_ref=path.path,
+        session=session,
+    )
+    if count >= config.get("max_in_flight", 10):
         return "busy", ChannelInboundBusy()
-    try:
-        job, _run = mint_inbound_run(
-            channel_id=channel.id,
+    job_id = new_job_id()
+    immediate = None
+    if response["mode"] == "immediate":
+        immediate = _immediate_payload(response, query, parsed)
+    with ExitStack() as admission:
+        if key is not None:
+            expires = arrived + timedelta(seconds=config.get("dedup_window_sec", 86400))
+            admission.enter_context(
+                events.prepare_owner(session, key, job_id, arrived, expires, immediate)
+            )
+        if immediate is None:
+            admission.enter_context(
+                responses.prepare(session, job_id, response.get("wait_sec", 5))
+            )
+        mint_inbound_run(
+            channel_id=path.channel_id,
             channel_name=channel.name,
-            path=path_row.path,
-            trigger_node_id=path_row.node_id,
+            path=path.path,
+            trigger_node_id=path.node_id,
+            job_id=job_id,
+            session=session,
             request={
                 "method": method,
                 "headers": _output_headers(headers, credential),
@@ -185,37 +280,10 @@ async def _admit(
                 "body": parsed,
                 "raw_body": raw_text,
                 "event_id": event_id,
-                "received_at": received_at,
+                "received_at": format_instant(arrived),
             },
         )
-    except Exception:
-        if event_id is not None:
-            get_inbound_dedup_store().abandon(
-                channel_id=channel.id, path=path_row.path, event_id=event_id
-            )
-        raise
-    if event_id is not None:
-        get_inbound_dedup_store().attach_job(
-            channel_id=channel.id,
-            path=path_row.path,
-            event_id=event_id,
-            job_id=job.id,
-        )
-    if response_config.get("mode") == "immediate":
-        payload = _immediate_payload(response_config, query, parsed)
-        if event_id is not None:
-            get_inbound_dedup_store().answer(
-                channel_id=channel.id,
-                path=path_row.path,
-                event_id=event_id,
-                job_id=job.id,
-                status=payload["status"],
-                headers=payload["headers"],
-                body=payload["body"],
-            )
-        dispatch(job.id)
-        return "accepted", _http_from_respond(payload)
-    return "accepted", _respond_node_response(job.id, response_config)
+    return "accepted", _Accepted(job_id, response, immediate)
 
 
 def _not_found() -> Response:
@@ -231,7 +299,9 @@ def _method_not_allowed() -> Response:
 
 
 def _too_large() -> Response:
-    return problem_response(status=413, code=CODE_HTTP_ERROR, detail="Payload Too Large")
+    return problem_response(
+        status=413, code=CODE_HTTP_ERROR, detail="Payload Too Large"
+    )
 
 
 def _retry_unavailable() -> Response:
@@ -241,71 +311,6 @@ def _retry_unavailable() -> Response:
         detail="Service Unavailable",
         headers={"Retry-After": _RETRY_AFTER},
     )
-
-
-def _unfinished_inbound(path: str) -> int:
-    store = get_job_store()
-    _queued, queued = store.list(
-        kind="channel_run",
-        status="queued",
-        trigger_kind="inbound",
-        trigger_ref=path,
-        limit=0,
-    )
-    _running, running = store.list(
-        kind="channel_run",
-        status="running",
-        trigger_kind="inbound",
-        trigger_ref=path,
-        limit=0,
-    )
-    return queued + running
-
-
-def _respond_node_response(job_id: str, config: Mapping[str, Any]) -> Response:
-    wait_sec = config.get("wait_sec", 5)
-    store = get_inbound_response_store()
-    store.open(job_id, ttl_sec=wait_sec + _SLOT_MARGIN_SEC)
-    deadline = time.monotonic() + wait_sec
-    cancel = threading.Event()
-    threading.Thread(
-        target=_close_slot_at,
-        args=(store, job_id, deadline, cancel),
-        daemon=True,
-    ).start()
-    dispatch(job_id)
-    payload = _read_until(store, job_id, deadline)
-    cancel.set()
-    if payload is None:
-        store.close(job_id)
-        payload = store.read(job_id)
-    if payload is None:
-        return _fallback_response(config)
-    return _http_from_respond(payload)
-
-
-def _close_slot_at(
-    store: InboundResponseStore,
-    job_id: str,
-    deadline: float,
-    cancel: threading.Event,
-) -> None:
-    remaining = deadline - time.monotonic()
-    if remaining > 0 and cancel.wait(remaining):
-        return
-    store.close(job_id)
-
-
-def _read_until(
-    store: InboundResponseStore, job_id: str, deadline: float
-) -> dict[str, Any] | None:
-    payload = store.read(job_id)
-    if payload is not None:
-        return payload
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    return store.wait(job_id, remaining)
 
 
 def _http_from_respond(payload: Mapping[str, Any]) -> Response:
@@ -332,28 +337,13 @@ def _fallback_response(config: Mapping[str, Any]) -> Response:
     )
 
 
-def _published_node(channel_id: str, node_id: str) -> dict[str, Any] | None:
-    versions, _total = get_channel_store().list_versions(channel_id, limit=1, offset=0)
-    if not versions:
-        return None
-    for node in versions[0].graph.get("nodes") or []:
-        if isinstance(node, dict) and node.get("id") == node_id:
-            return node
-    return None
-
-
-def _config(node: dict[str, Any] | None) -> dict[str, Any]:
-    if not isinstance(node, dict):
-        return {}
-    config = node.get("config")
-    return config if isinstance(config, dict) else {}
-
-
-def _load_credential(config: Mapping[str, Any]) -> Any:
+def _load_credential(
+    config: Mapping[str, Any], session: Session | None
+) -> InboundCredentialRecord | None:
     credential_id = config.get("credential_id")
     if not isinstance(credential_id, str) or credential_id == "":
         return None
-    return get_inbound_credential_store().get(credential_id)
+    return get_inbound_credential_store().get(credential_id, session=session)
 
 
 def _method_allowed(method: str, config: Mapping[str, Any]) -> bool:
@@ -373,19 +363,6 @@ def _query_map(request: Request) -> dict[str, str]:
     return found
 
 
-async def _read_prefix(request: Request, keep: int) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        if total >= keep:
-            continue
-        room = keep - total
-        piece = chunk[:room]
-        chunks.append(piece)
-        total += len(piece)
-    return b"".join(chunks)
-
-
 async def _read_admitted(request: Request) -> _Body:
     declared = request.headers.get("content-length")
     if declared is not None:
@@ -399,7 +376,9 @@ async def _read_admitted(request: Request) -> _Body:
     async for chunk in request.stream():
         total += len(chunk)
         if total > _MAX_BODY:
-            return _Body(b"", too_large=True)
+            return _Body(
+                (b"".join(chunks) + chunk[:_KEEP_BODY])[:_KEEP_BODY], too_large=True
+            )
         chunks.append(chunk)
     return _Body(b"".join(chunks), too_large=False)
 
@@ -418,6 +397,7 @@ def _record(
     credential: Any,
     reason: str,
     body: str | None,
+    arrived: datetime,
 ) -> None:
     get_inbound_rejection_store().insert(
         InboundRejectionRecord(
@@ -425,7 +405,7 @@ def _record(
             channel_id=path_row.channel_id,
             node_id=path_row.node_id,
             path=path_row.path,
-            received_at=utc_now(),
+            received_at=arrived,
             reason=reason,
             method=method,
             headers=_rejection_headers(headers, credential),
@@ -541,7 +521,11 @@ def _hmac_ok(
     if not isinstance(prefix, str):
         prefix = ""
     matched = _same_secret(provided, f"{prefix}{encoded}")
-    if isinstance(timestamp_name, str) and timestamp_name and not _timestamp_fresh(stamp, now):
+    if (
+        isinstance(timestamp_name, str)
+        and timestamp_name
+        and not _timestamp_fresh(stamp, now)
+    ):
         return False
     return matched
 
@@ -614,7 +598,9 @@ def _parse_form(
     return parsed, []
 
 
-def _field_errors(declared: Any, body: dict[str, Any] | None) -> list[ProblemFieldError]:
+def _field_errors(
+    declared: Any, body: dict[str, Any] | None
+) -> list[ProblemFieldError]:
     if not isinstance(declared, list) or not isinstance(body, dict):
         return []
     errors: list[ProblemFieldError] = []

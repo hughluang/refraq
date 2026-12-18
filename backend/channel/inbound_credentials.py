@@ -11,6 +11,7 @@ from functools import lru_cache
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from backend.admin.audit import persist_audit_event
 from backend.channel.errors import (
@@ -373,7 +374,7 @@ class MemoryInboundCredentialStore:
             self._rows[record.id] = _copy_sealed(sealed)
             return _open(_copy_sealed(sealed))
 
-    def get(self, credential_id: str) -> InboundCredentialRecord | None:
+    def get(self, credential_id: str, *, session: Session | None = None) -> InboundCredentialRecord | None:
         with self._lock:
             sealed = self._rows.get(credential_id)
             return None if sealed is None else _open(_copy_sealed(sealed))
@@ -434,10 +435,12 @@ class SqlInboundCredentialStore:
             session.flush()
             return _open(sealed)
 
-    def get(self, credential_id: str) -> InboundCredentialRecord | None:
-        with session_scope() as session:
-            row = session.get(InboundCredentialRow, credential_id)
-            return None if row is None else _open(_sealed_from_row(row))
+    def get(self, credential_id: str, *, session: Session | None = None) -> InboundCredentialRecord | None:
+        if session is None:
+            with session_scope() as owned:
+                return self.get(credential_id, session=owned)
+        row = session.get(InboundCredentialRow, credential_id)
+        return None if row is None else _open(_sealed_from_row(row))
 
     def list_credentials(
         self, *, q: str | None, limit: int, offset: int

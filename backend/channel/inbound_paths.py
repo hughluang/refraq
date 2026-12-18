@@ -6,19 +6,23 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
 
 from backend.channel.errors import (
     ChannelInboundCredentialNotFound,
     ChannelInboundPathTaken,
 )
 from backend.channel.inbound_credentials import get_inbound_credential_store
-from backend.channel.models import InboundPathRow
+from backend.channel.models import ChannelRow, ChannelVersionRow, InboundPathRow
+from backend.channel.store import get_channel_store
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 
 __all__ = [
     "InboundPathRecord",
+    "PublishedInbound",
+    "resolve_for_admission",
     "get_inbound_path_store",
     "require_inbound_publish",
     "reset_inbound_path_store",
@@ -141,6 +145,42 @@ def _config(node: dict[str, Any]) -> dict[str, Any]:
     if isinstance(config, dict):
         return config
     return {}
+
+
+@dataclass(frozen=True, slots=True)
+class PublishedInbound:
+    name: str
+    active: bool
+    config: dict[str, Any] | None
+
+
+def resolve_for_admission(
+    session: Session | None, path: InboundPathRecord
+) -> PublishedInbound | None:
+    """Recheck routing after body upload and serialize admission with publication."""
+    if session is None:
+        channel = get_channel_store().get(path.channel_id)
+        current = get_inbound_path_store().get(path.path)
+        versions, _ = get_channel_store().list_versions(path.channel_id, limit=1, offset=0)
+        graph = versions[0].graph if versions else None
+    else:
+        channel = session.get(ChannelRow, path.channel_id, with_for_update=True)
+        current = session.get(InboundPathRow, path.path, with_for_update=True)
+        graph = session.scalar(
+            select(ChannelVersionRow.graph)
+            .where(ChannelVersionRow.channel_id == path.channel_id)
+            .order_by(ChannelVersionRow.number.desc())
+            .limit(1)
+        )
+    if channel is None or current is None or (
+        current.channel_id, current.node_id
+    ) != (path.channel_id, path.node_id):
+        return None
+    node = _inbound_trigger(graph or {})
+    config = _config(node) if node and node.get("id") == path.node_id else None
+    if config is not None and config.get("path") != path.path:
+        config = None
+    return PublishedInbound(channel.name, channel.active, config)
 
 
 def _require_credential(credential_id: object) -> None:

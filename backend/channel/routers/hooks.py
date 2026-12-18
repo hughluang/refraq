@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 from starlette.requests import Request
@@ -11,9 +13,9 @@ from starlette.responses import Response
 
 from backend.admin.deps import require_permission
 from backend.admin.user_store import UserRecord
+from backend.channel import inbound_dedup, inbound_response
 from backend.channel.errors import ChannelNotFound
-from backend.channel.inbound_dedup import get_inbound_dedup_store
-from backend.channel.inbound_http import receive_inbound
+from backend.channel.inbound_http import InboundDispatch, receive_inbound
 from backend.channel.inbound_rejections import get_inbound_rejection_store
 from backend.channel.store import get_channel_store
 from backend.core.pagination import PageParams, page_params
@@ -49,9 +51,20 @@ class InboundRejectionListResponse(BaseModel):
     hit_count: int
 
 
+@asynccontextmanager
+async def inbound_runtime(app):
+    handoff = InboundDispatch()
+    app.state.inbound_dispatch = handoff
+    try:
+        async with inbound_response.listening():
+            yield
+    finally:
+        await anyio.to_thread.run_sync(handoff.pool.shutdown)
+
+
 @router.api_route("/hooks/{hook_path}", methods=_METHODS)
 async def http_receive_inbound(hook_path: str, request: Request) -> Response:
-    return await receive_inbound(request, hook_path)
+    return await receive_inbound(request, hook_path, request.app.state.inbound_dispatch)
 
 
 @router.get(
@@ -87,5 +100,5 @@ def http_list_inbound_rejections(
         "total": total,
         "limit": page.limit,
         "offset": page.offset,
-        "hit_count": get_inbound_dedup_store().hit_count(channel_id),
+        "hit_count": inbound_dedup.hit_count(channel_id),
     }

@@ -55,6 +55,9 @@ class NodeResult:
 
 
 class EngineHooks(Protocol):
+    @property
+    def trigger_input(self) -> Mapping[str, Any] | None: ...
+
     def cancelled(self) -> bool: ...
 
     def superseded(self) -> bool: ...

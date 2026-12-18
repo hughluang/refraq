@@ -523,7 +523,6 @@ def test_a_cancelled_run_is_kept_when_every_keep_setting_is_false(
         claimed = claim_for_execution(job_id, **kwargs)  # type: ignore[arg-type]
         if claimed is not None:
             claimed.status = "cancelled"
-            get_job_store().save(claimed)
         return claimed
 
     monkeypatch.setattr("backend.channel.runner.claim_for_execution", claim_then_cancel)

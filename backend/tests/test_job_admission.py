@@ -26,6 +26,7 @@ from backend.jobs.store import (
     mark_cancelled,
     mark_failed,
     mark_succeeded,
+    new_job_id,
     register_terminal_observer,
     reset_job_store,
 )
@@ -140,6 +141,8 @@ def test_admission_enforces_cap_and_interactive_reserve(
 
     # Interactive inbound run can still use the 1 reserved slot.
     inb, _ = mint_inbound_run(
+        session=None,
+        job_id=new_job_id(),
         channel_id=ch.id,
         channel_name=ch.name,
         path="/hook/test",

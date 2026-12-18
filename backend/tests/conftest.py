@@ -56,10 +56,9 @@ from backend.entity.locks import reset_entity_table_locks_for_tests
 from backend.entity.projection import reset_entity_projection_store
 from backend.entity.store import reset_entity_store
 from backend.channel.checkpoints import reset_checkpoint_store
-from backend.channel.inbound_dedup import reset_inbound_dedup_store
+from backend.channel import inbound_dedup, inbound_response
 from backend.channel.inbound_paths import reset_inbound_path_store
 from backend.channel.inbound_rejections import reset_inbound_rejection_store
-from backend.channel.inbound_response import reset_inbound_response_store
 from backend.channel.stats_store import reset_stats_store
 from backend.channel.store import reset_channel_store
 from backend.channel import variables as channel_variables
@@ -77,6 +76,13 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "integration: tests that require local Compose Postgres and Redis",
     )
+
+
+def reset_inbound_delivery() -> None:
+    with inbound_dedup._memory_lock:
+        inbound_dedup._events.clear()
+        inbound_dedup._hits.clear()
+        inbound_response._memory.clear()
 
 
 def reset_variable_store() -> None:
@@ -123,8 +129,7 @@ def _reset_foundation_singletons() -> None:
     reset_checkpoint_store()
     reset_inbound_path_store()
     reset_inbound_rejection_store()
-    reset_inbound_dedup_store()
-    reset_inbound_response_store()
+    reset_inbound_delivery()
     reset_variable_store()
     reset_access_store()
     reset_signing_ring()
@@ -173,8 +178,7 @@ def _reset_foundation_singletons() -> None:
     reset_checkpoint_store()
     reset_inbound_path_store()
     reset_inbound_rejection_store()
-    reset_inbound_dedup_store()
-    reset_inbound_response_store()
+    reset_inbound_delivery()
     reset_variable_store()
     reset_access_store()
     reset_dictionary_store()

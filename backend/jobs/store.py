@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal, Sequence
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from backend.core.config import get_settings
@@ -184,6 +184,7 @@ class MemoryJobStore:
         job_id: str,
         *,
         session: Session | None = None,
+        for_update: bool = False,
         access_stamps: AbstractSet[str] | None = None,
     ) -> JobRecord | None:
         del session
@@ -210,9 +211,25 @@ class MemoryJobStore:
         with self._lock:
             self._by_id.pop(job_id, None)
 
-    def save(self, record: JobRecord) -> JobRecord:
+    def count_unfinished(
+        self, *, kind: str, trigger_kind: str, trigger_ref: str, session: None
+    ) -> int:
         with self._lock:
-            self._by_id[record.id] = record
+            return sum(
+                r.kind == kind
+                and r.trigger_kind == trigger_kind
+                and r.trigger_ref == trigger_ref
+                and r.status in _UNFINISHED
+                for r in self._by_id.values()
+            )
+
+    def append_log(self, job_id: str, line: str, at: datetime) -> JobRecord | None:
+        with self._lock:
+            record = self._by_id.get(job_id)
+            if record is None:
+                return None
+            record.log_body = f"{record.log_body}\n{line}" if record.log_body else line
+            record.log_updated_at = at
             return record
 
     def list(
@@ -467,10 +484,11 @@ class SqlJobStore:
         job_id: str,
         *,
         session: Session | None = None,
+        for_update: bool = False,
         access_stamps: AbstractSet[str] | None = None,
     ) -> JobRecord | None:
         if session is not None:
-            row = session.get(JobRow, job_id)
+            row = session.get(JobRow, job_id, with_for_update=for_update)
             return _job_if_visible(row, access_stamps)
         with session_scope() as owned:
             row = owned.get(JobRow, job_id)
@@ -495,33 +513,37 @@ class SqlJobStore:
             if row is not None:
                 session.delete(row)
 
-    def save(self, record: JobRecord) -> JobRecord:
+    def append_log(self, job_id: str, line: str, at: datetime) -> JobRecord | None:
         with session_scope() as session:
-            row = session.get(JobRow, record.id)
-            if row is None:
-                raise KeyError(record.id)
-            row.status = record.status
-            row.input = dict(record.input)
-            row.result = dict(record.result) if record.result is not None else None
-            row.celery_task_id = record.celery_task_id
-            row.error_code = record.error_code
-            row.error_summary = record.error_summary
-            row.summary = record.summary
-            row.trigger_kind = record.trigger_kind
-            row.trigger_ref = record.trigger_ref
-            row.log_body = record.log_body
-            row.log_updated_at = record.log_updated_at
-            row.scheduled_for = record.scheduled_for
-            row.is_delayed_recovery = record.is_delayed_recovery
-            row.running_timeout_sec = record.running_timeout_sec
-            row.claimed_by = record.claimed_by
-            row.locked_at = record.locked_at
-            row.started_at = record.started_at
-            row.finished_at = record.finished_at
-            row.dispatched_at = record.dispatched_at
-            row.access_stamp = record.access_stamp
-            session.flush()
-            return _row_to_job(row)
+            row = session.scalar(
+                update(JobRow)
+                .where(JobRow.id == job_id)
+                .values(
+                    log_body=case(
+                        (JobRow.log_body == "", line),
+                        else_=JobRow.log_body + "\n" + line,
+                    ),
+                    log_updated_at=at,
+                )
+                .returning(JobRow)
+            )
+            return None if row is None else _row_to_job(row)
+
+    def count_unfinished(
+        self, *, kind: str, trigger_kind: str, trigger_ref: str, session: Session
+    ) -> int:
+        return int(
+            session.scalar(
+                select(func.count())
+                .select_from(JobRow)
+                .where(
+                    JobRow.kind == kind,
+                    JobRow.trigger_kind == trigger_kind,
+                    JobRow.trigger_ref == trigger_ref,
+                    JobRow.status.in_(_UNFINISHED),
+                )
+            )
+        )
 
     def list(
         self,
@@ -959,10 +981,11 @@ def create_queued_job(
     session: Session | None = None,
     created_at: datetime | None = None,
     access_stamp: str | None = None,
+    job_id: str | None = None,
 ) -> JobRecord:
     now = created_at or utc_now()
     record = JobRecord(
-        id=new_job_id(),
+        id=job_id or new_job_id(),
         kind=kind,
         status="queued",
         input=dict(input),
@@ -996,15 +1019,9 @@ def append_job_log(
     message: str,
 ) -> JobRecord | None:
     """Append one line to Job.log_body. Returns None if Job missing."""
-    store = get_job_store()
-    record = store.get(job_id)
-    if record is None:
-        return None
     now = utc_now()
     line = format_job_log_line(level=level, message=message, at=now)
-    record.log_body = f"{record.log_body}\n{line}" if record.log_body else line
-    record.log_updated_at = now
-    return store.save(record)
+    return get_job_store().append_log(job_id, line, now)
 
 
 def occupancy_worker_id(hostname: str | None) -> str:

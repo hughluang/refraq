@@ -15,7 +15,6 @@ from backend.channel.nodes.spec import (
     ReferenceResolver,
     object_schema,
 )
-from backend.jobs.store import get_job_store
 
 __all__ = ["NODE_TYPE"]
 
@@ -93,9 +92,14 @@ def _refine(
 
 
 def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
-    job = get_job_store().get(hooks.run_id)
-    if job is not None and job.trigger_kind == "inbound":
-        request = job.input["request"]
+    request = hooks.trigger_input
+    if request is not None:
+        if not isinstance(request.get("received_at"), str):
+            return NodeResult(
+                status="failed",
+                error_code="CHANNEL_NODE_FAILED",
+                error_message="Missing inbound request timestamp",
+            )
         return NodeResult(
             status="succeeded",
             output=build_inbound_trigger_output(

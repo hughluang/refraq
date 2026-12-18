@@ -7,8 +7,8 @@ from datetime import timedelta
 
 from celery import shared_task
 
+from backend.channel import inbound_dedup, inbound_response
 from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
-from backend.channel.inbound_dedup import get_inbound_dedup_store
 from backend.channel.inbound_rejections import get_inbound_rejection_store
 from backend.channel.parameters import (
     DEDUP_SCHEDULE_KEY,
@@ -42,7 +42,6 @@ def run_job(job_id: str) -> dict[str, str]:
         if result.get("status") in {"cancelled", "failed"}:
             settle_orphaned_subchannel_runs(job_id)
         seal_dataset_expiry(job_id)
-        _release_settled_inbound_dedup(job_id, result.get("status"))
         return result
     except Exception as exc:  # noqa: BLE001
         current = get_job_store().get(job_id)
@@ -52,12 +51,10 @@ def run_job(job_id: str) -> dict[str, str]:
             mark_failed(job_id, error_code="JOB_EXECUTION_FAILED", error_summary=summary)
             settle_orphaned_subchannel_runs(job_id)
             seal_dataset_expiry(job_id)
-            _release_settled_inbound_dedup(job_id, "failed")
             return {"status": "failed"}
         if current is not None and current.status in TERMINAL:
             settle_orphaned_subchannel_runs(job_id)
             seal_dataset_expiry(job_id)
-            _release_settled_inbound_dedup(job_id, current.status)
         raise
 
 
@@ -88,17 +85,6 @@ def settle_orphaned_subchannel_runs(root_job_id: str) -> None:
                 error_code=error_code,
                 error_summary=error_summary,
             )
-
-
-def _release_settled_inbound_dedup(job_id: str, status: object) -> None:
-    """Drop an unanswered event id once its run is terminal.
-
-    A keeping policy may already have deleted the Job row. The dedup record
-    still names that job, and an answered record is left in place.
-    """
-    if status in {"queued", "running"}:
-        return
-    get_inbound_dedup_store().release_unanswered(job_id)
 
 
 def purge_expired_run_records() -> int:
@@ -149,7 +135,9 @@ def _purge_inbound_dedup() -> dict[str, int]:
 
     The window is stored on the record. Run-keeping settings do not apply.
     """
-    return {"deleted": get_inbound_dedup_store().delete_expired(utc_now())}
+    now = utc_now()
+    inbound_response.purge_responses(now)
+    return {"deleted": inbound_dedup.delete_expired(now)}
 
 
 @shared_task(name=DEDUP_TASK_NAME)

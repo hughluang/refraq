@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.channel.errors import ChannelDraftConflict, ChannelNotFound, ChannelNotPublished, ChannelRunNotFound
 from backend.channel.models import ChannelRow, ChannelRunRow, ChannelVersionRow
@@ -49,6 +50,7 @@ from backend.jobs.store import (
     create_queued_job,
     format_job_log_line,
     get_job_store,
+    new_job_id,
 )
 from backend.worker.schedules import get_schedule_store
 
@@ -109,6 +111,7 @@ def mint_on_demand_run(
     stop_at_node_id: str | None,
     pin_version: bool = False,
     extra_input: Mapping[str, Any] | None = None,
+    trigger_input: dict[str, Any] | None = None,
 ) -> tuple[JobRecord, ChannelRunRecord]:
     payload: dict[str, Any] = {
         "channel_id": channel_id,
@@ -121,13 +124,15 @@ def mint_on_demand_run(
         payload["version"] = version
     if extra_input:
         payload.update(copy.deepcopy(dict(extra_input)))
-    return _mint_run(
-        channel_id=channel_id, channel_name=channel_name, target=target,
-        version=version, draft_revision=draft_revision, graph=graph,
-        trigger_node=trigger_node_id, ignore_checkpoints=ignore_checkpoints,
-        stop_at_node_id=stop_at_node_id, payload=payload,
-        trigger_kind="user", trigger_ref=actor_id,
-    )
+    with _mint_session() as session:
+        return _mint_run(
+            session=session,
+            channel_id=channel_id, channel_name=channel_name, target=target,
+            version=version, draft_revision=draft_revision, graph=graph,
+            trigger_node=trigger_node_id, ignore_checkpoints=ignore_checkpoints,
+            stop_at_node_id=stop_at_node_id, payload=payload,
+            trigger_kind="user", trigger_ref=actor_id, trigger_input=trigger_input,
+        )
 
 
 def mint_subchannel_run(
@@ -153,60 +158,69 @@ def mint_subchannel_run(
         "caller_channel_id": caller_channel_id,
         "caller_node_id": caller_node_id,
     }
-    return _mint_run(
-        channel_id=channel_id,
-        channel_name=channel_name,
-        target="published",
-        version=version,
-        draft_revision=None,
-        graph=None,
-        trigger_node=trigger_node_id,
-        ignore_checkpoints=ignore_checkpoints,
-        stop_at_node_id=None,
-        payload=payload,
-        trigger_kind="subchannel",
-        trigger_ref=parent_job_id,
-        parent_job_id=parent_job_id,
-        root_job_id=root_job_id,
-    )
+    with _mint_session() as session:
+        return _mint_run(
+            session=session,
+            channel_id=channel_id,
+            channel_name=channel_name,
+            target="published",
+            version=version,
+            draft_revision=None,
+            graph=None,
+            trigger_node=trigger_node_id,
+            ignore_checkpoints=ignore_checkpoints,
+            stop_at_node_id=None,
+            payload=payload,
+            trigger_kind="subchannel",
+            trigger_ref=parent_job_id,
+            parent_job_id=parent_job_id,
+            root_job_id=root_job_id,
+        )
 
 
 def _mint_run(*, channel_id, channel_name, target, version, draft_revision,
               graph, trigger_node, ignore_checkpoints, stop_at_node_id,
               payload, trigger_kind, trigger_ref,
-              parent_job_id: str | None = None, root_job_id: str | None = None):
-    with _mint_session() as session:
-        if session is not None:
-            channel = session.get(ChannelRow, channel_id, with_for_update=True)
-            if channel is None:
-                raise ChannelNotFound()
-            if target == "draft":
-                if channel.draft_revision != draft_revision or channel.draft_graph != graph:
-                    raise ChannelDraftConflict()
-            else:
-                query = select(ChannelVersionRow.number).where(ChannelVersionRow.channel_id == channel_id)
-                if version is not None:
-                    query = query.where(ChannelVersionRow.number == version)
-                version = session.scalar(query.order_by(ChannelVersionRow.number.desc()).limit(1))
-                if version is None:
-                    raise ChannelNotPublished()
-        if trigger_kind in {"retry", "error"}:
-            payload = _followup_input(payload, trigger_kind, trigger_ref, session=session)
+              parent_job_id: str | None = None, root_job_id: str | None = None,
+              session: Session | None, job_id: str | None = None,
+              trigger_input: dict[str, Any] | None = None):
+    if session is not None:
+        channel = session.get(ChannelRow, channel_id, with_for_update=True)
+        if channel is None:
+            raise ChannelNotFound()
+        if target == "draft":
+            if channel.draft_revision != draft_revision or channel.draft_graph != graph:
+                raise ChannelDraftConflict()
+        else:
+            query = select(ChannelVersionRow.number).where(ChannelVersionRow.channel_id == channel_id)
+            if version is not None:
+                query = query.where(ChannelVersionRow.number == version)
+            version = session.scalar(query.order_by(ChannelVersionRow.number.desc()).limit(1))
+            if version is None:
+                raise ChannelNotPublished()
+    if trigger_kind in {"retry", "error"}:
+        payload, trigger_input = _followup_input(payload, trigger_kind, trigger_ref, session=session)
+    job_id = job_id or new_job_id()
+    record = _channel_run_record(
+        job_id=job_id, channel_id=channel_id, target=target,
+        version=version if target == "published" else None,
+        draft_revision=draft_revision, graph=graph if target == "draft" else None,
+        trigger_node_id=trigger_node, ignore_checkpoints=ignore_checkpoints,
+        created_at=utc_now(), stop_at_node_id=stop_at_node_id,
+        parent_job_id=parent_job_id,
+        root_job_id=root_job_id, trigger_input=trigger_input,
+    )
+    get_run_store().insert_run(record, session=session)
+    try:
         job = create_queued_job(
-            kind="channel_run", input=payload, trigger_kind=trigger_kind,
+            job_id=job_id, kind="channel_run", input=payload, trigger_kind=trigger_kind,
             trigger_ref=trigger_ref, summary=f"channel_run {channel_name}",
             created_by=trigger_ref if trigger_kind == "user" else None, session=session,
         )
-        record = _channel_run_record(
-            job_id=job.id, channel_id=channel_id, target=target,
-            version=version if target == "published" else None,
-            draft_revision=draft_revision, graph=graph if target == "draft" else None,
-            trigger_node_id=trigger_node, ignore_checkpoints=ignore_checkpoints,
-            created_at=utc_now(), stop_at_node_id=stop_at_node_id,
-            parent_job_id=parent_job_id,
-            root_job_id=root_job_id or job.id,
-        )
-        get_run_store().insert_run(record, session=session)
+    except Exception:
+        if session is None:
+            get_run_store().delete_run(job_id)
+        raise
     return job, record
 
 
@@ -224,13 +238,17 @@ def _followup_input(payload, trigger_kind, trigger_ref, *, session):
         if (not isinstance(source, dict) or source.get("job_id") != trigger_ref
                 or source.get("channel_id") != parent.channel_id):
             raise ChannelRunNotFound()
-        return payload
+        return payload, None
+    if parent.channel_id != payload.get("channel_id"):
+        raise ChannelRunNotFound()
     source = parent_job.input.get("error_source")
-    return {**payload, "error_source": source} if isinstance(source, dict) else payload
+    if isinstance(source, dict):
+        payload = {**payload, "error_source": source}
+    return payload, parent.trigger_input
 
 
 @contextmanager
-def _mint_session():
+def _mint_session() -> Iterator[Session | None]:
     if get_settings().store_backend == "persistent":
         with session_scope() as session:
             yield session
@@ -249,13 +267,15 @@ def mint_followup_run(
     job_input: dict[str, Any],
 ) -> tuple[JobRecord, ChannelRunRecord]:
     """Queue a pinned retry or an error-workflow run. The caller dispatches it."""
-    return _mint_run(
-        channel_id=channel_id, channel_name=channel_name, target="published",
-        version=version, draft_revision=None, graph=None,
-        trigger_node=trigger_node, ignore_checkpoints=False,
-        stop_at_node_id=None, payload=job_input,
-        trigger_kind=trigger_kind, trigger_ref=trigger_ref,
-    )
+    with _mint_session() as session:
+        return _mint_run(
+            session=session,
+            channel_id=channel_id, channel_name=channel_name, target="published",
+            version=version, draft_revision=None, graph=None,
+            trigger_node=trigger_node, ignore_checkpoints=False,
+            stop_at_node_id=None, payload=job_input,
+            trigger_kind=trigger_kind, trigger_ref=trigger_ref,
+        )
 
 
 def mint_inbound_run(
@@ -265,6 +285,8 @@ def mint_inbound_run(
     path: str,
     trigger_node_id: str,
     request: dict[str, Any],
+    job_id: str,
+    session: Session | None,
 ) -> tuple[JobRecord, ChannelRunRecord]:
     """Queue one published run for an accepted inbound call. The caller dispatches it."""
     return _mint_run(
@@ -272,6 +294,7 @@ def mint_inbound_run(
         version=None, draft_revision=None, graph=None,
         trigger_node=trigger_node_id, ignore_checkpoints=False,
         stop_at_node_id=None, trigger_kind="inbound", trigger_ref=path,
+        trigger_input=request, session=session, job_id=job_id,
         payload={"channel_id": channel_id, "target": "published",
                  "ignore_checkpoints": False, "request": request},
     )
@@ -371,6 +394,7 @@ def _channel_run_record(
     stop_at_node_id: str | None = None,
     parent_job_id: str | None = None,
     root_job_id: str | None = None,
+    trigger_input: dict[str, Any] | None = None,
 ) -> ChannelRunRecord:
     return ChannelRunRecord(
         job_id=job_id,
@@ -387,7 +411,8 @@ def _channel_run_record(
         created_at=created_at,
         stop_at_node_id=stop_at_node_id,
         parent_job_id=parent_job_id,
-        root_job_id=root_job_id or job_id,
+        root_job_id=root_job_id,
+        trigger_input=copy.deepcopy(trigger_input),
     )
 
 
@@ -647,6 +672,7 @@ class _RunHooks:
         self._run_version = run_version
         self._pinned = pinned
         self._run = run
+        self.trigger_input = copy.deepcopy(run.trigger_input) if run is not None else None
         self._inputs: dict[int, InputCapture] = {}
         self.run_variables: dict[str, Any] = {}
         self.ignore_checkpoints = bool(getattr(run, "ignore_checkpoints", False))

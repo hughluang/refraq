@@ -123,6 +123,7 @@ def rerun_failed(
         stop_at_node_id=None,
         pin_version=True,
         extra_input=extra_input,
+        trigger_input=run.trigger_input,
     )
     dispatch(queued.id)
     persist_audit_event(

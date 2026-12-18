@@ -1,214 +1,190 @@
-"""Response slot for one inbound call, keyed by the Job id.
-
-The API process opens the slot and waits. The worker claims it from the first
-Respond. Memory tests share the in-process slot. A persistent store uses Redis
-so the API and the worker can be different processes.
-"""
+"""Arbitrate the original HTTP answer and its independent replay in one commit."""
 
 from __future__ import annotations
 
-import json
+import asyncio
+import copy
+import logging
 import threading
-import time
-from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timedelta
+from typing import AsyncIterator, Iterator
 
+import anyio
+import psycopg
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from backend.channel import inbound_dedup as events
+from backend.channel.inbound_dedup import Payload
+from backend.channel.models import InboundResponseRow
 from backend.core.config import get_settings
-from backend.core.redis_client import get_redis
+from backend.core.runtime import get_runtime_capacity
+from backend.core.time import utc_now
+from backend.jobs.store import get_job_store
 
-__all__ = [
-    "InboundResponseStore",
-    "get_inbound_response_store",
-    "reset_inbound_response_store",
-]
-
-_PREFIX = "refraq:channel:inbound-response:"
-
-_CLAIM = """
-local state = redis.call('GET', KEYS[1])
-if state ~= 'open' then
-  return 0
-end
-local ttl = redis.call('TTL', KEYS[1])
-if ttl < 1 then
-  ttl = 1
-end
-redis.call('SET', KEYS[1], 'answered', 'EX', ttl)
-redis.call('SET', KEYS[2], ARGV[1], 'EX', ttl)
-redis.call('LPUSH', KEYS[3], '1')
-redis.call('EXPIRE', KEYS[3], ttl)
-return 1
-"""
-
-_CLOSE = """
-local state = redis.call('GET', KEYS[1])
-if state ~= 'open' then
-  return 0
-end
-local ttl = redis.call('TTL', KEYS[1])
-if ttl < 1 then
-  ttl = 1
-end
-redis.call('SET', KEYS[1], 'closed', 'EX', ttl)
-redis.call('LPUSH', KEYS[2], '1')
-redis.call('EXPIRE', KEYS[2], ttl)
-return 1
-"""
-
-
-class InboundResponseStore(Protocol):
-    def open(self, job_id: str, *, ttl_sec: int) -> None: ...
-
-    def claim(self, job_id: str, response: Mapping[str, Any]) -> bool: ...
-
-    def read(self, job_id: str) -> dict[str, Any] | None: ...
-
-    def wait(self, job_id: str, timeout_sec: float) -> dict[str, Any] | None: ...
-
-    def close(self, job_id: str) -> None: ...
-
-
-@dataclass
-class _MemorySlot:
-    state: str
-    payload: dict[str, Any] | None
-    expires_at: float
-    event: threading.Event
-
-
-def _snapshot(response: Mapping[str, Any]) -> dict[str, Any]:
-    return json.loads(json.dumps(response, ensure_ascii=False))
-
-
-class MemoryInboundResponseStore:
-    def __init__(self) -> None:
-        self._slots: dict[str, _MemorySlot] = {}
-        self._lock = threading.Lock()
-
-    def open(self, job_id: str, *, ttl_sec: int) -> None:
-        with self._lock:
-            if self._current(job_id) is not None:
-                return
-            self._slots[job_id] = _MemorySlot(
-                state="open",
-                payload=None,
-                expires_at=time.monotonic() + ttl_sec,
-                event=threading.Event(),
-            )
-
-    def claim(self, job_id: str, response: Mapping[str, Any]) -> bool:
-        payload = _snapshot(response)
-        with self._lock:
-            slot = self._current(job_id)
-            if slot is None or slot.state != "open":
-                return False
-            slot.state = "answered"
-            slot.payload = payload
-            slot.event.set()
-            return True
-
-    def read(self, job_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            slot = self._current(job_id)
-            if slot is None or slot.state != "answered":
-                return None
-            return slot.payload
-
-    def wait(self, job_id: str, timeout_sec: float) -> dict[str, Any] | None:
-        with self._lock:
-            slot = self._current(job_id)
-            if slot is None:
-                return None
-            event = slot.event
-        if timeout_sec <= 0:
-            return self.read(job_id)
-        event.wait(timeout_sec)
-        return self.read(job_id)
-
-    def close(self, job_id: str) -> None:
-        with self._lock:
-            slot = self._current(job_id)
-            if slot is None or slot.state != "open":
-                return
-            slot.state = "closed"
-            slot.event.set()
-
-    def _current(self, job_id: str) -> _MemorySlot | None:
-        slot = self._slots.get(job_id)
-        if slot is None:
-            return None
-        if slot.expires_at <= time.monotonic():
-            self._slots.pop(job_id, None)
-            return None
-        return slot
-
-
-class RedisInboundResponseStore:
-    def open(self, job_id: str, *, ttl_sec: int) -> None:
-        get_redis().set(self._state(job_id), "open", nx=True, ex=ttl_sec)
-
-    def claim(self, job_id: str, response: Mapping[str, Any]) -> bool:
-        raw = json.dumps(_snapshot(response), ensure_ascii=False, separators=(",", ":"))
-        result = get_redis().eval(
-            _CLAIM,
-            3,
-            self._state(job_id),
-            self._body(job_id),
-            self._wake(job_id),
-            raw,
-        )
-        return int(result) == 1
-
-    def read(self, job_id: str) -> dict[str, Any] | None:
-        client = get_redis()
-        if client.get(self._state(job_id)) != "answered":
-            return None
-        raw = client.get(self._body(job_id))
-        if raw is None:
-            return None
-        return json.loads(raw)
-
-    def wait(self, job_id: str, timeout_sec: float) -> dict[str, Any] | None:
-        deadline = time.monotonic() + timeout_sec
-        found = self.read(job_id)
-        if found is not None or timeout_sec <= 0:
-            return found
-        # Redis socket reads can time out after one second. Keep each
-        # blocking pop shorter while preserving the caller's deadline.
-        client = get_redis()
-        while (remaining := deadline - time.monotonic()) > 0:
-            if client.blpop([self._wake(job_id)], timeout=min(remaining, 0.5)):
-                break
-        return self.read(job_id)
-
-    def close(self, job_id: str) -> None:
-        get_redis().eval(_CLOSE, 2, self._state(job_id), self._wake(job_id))
-
-    def _state(self, job_id: str) -> str:
-        return f"{_PREFIX}{job_id}"
-
-    def _body(self, job_id: str) -> str:
-        return f"{_PREFIX}{job_id}:body"
-
-    def _wake(self, job_id: str) -> str:
-        return f"{_PREFIX}{job_id}:wake"
-
-
-_memory: MemoryInboundResponseStore | None = None
+logger = logging.getLogger(__name__)
+_memory: dict[str, InboundResponseRow] = {}
+_waiters: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
 _lock = threading.Lock()
 
 
-def get_inbound_response_store() -> InboundResponseStore:
-    if get_settings().store_backend == "memory":
-        global _memory
-        with _lock:
-            if _memory is None:
-                _memory = MemoryInboundResponseStore()
-            return _memory
-    return RedisInboundResponseStore()
+def _now(session: Session | None) -> datetime:
+    return (
+        utc_now() if session is None else session.scalar(select(func.clock_timestamp()))
+    )
 
 
-def reset_inbound_response_store() -> None:
-    global _memory
+@contextmanager
+def prepare(session: Session | None, job_id: str, seconds: int) -> Iterator[None]:
+    row = InboundResponseRow(
+        job_id=job_id,
+        closed=False,
+        payload=None,
+        deadline=_now(session) + timedelta(seconds=seconds),
+    )
+    if session is None:
+        _memory[job_id] = row
+    else:
+        session.add(row)
+    try:
+        yield
+    except BaseException:
+        if session is None:
+            _memory.pop(job_id, None)
+        raise
+
+
+def _locked(session: Session | None, job_id: str) -> InboundResponseRow | None:
+    if session is None:
+        return _memory.get(job_id)
+    return session.get(InboundResponseRow, job_id, with_for_update=True)
+
+
+def respond(job_id: str, payload: Payload) -> bool:
+    """Only a running original Job can answer. Retries inherit data, never rights."""
+    with events.transaction() as session:
+        job = get_job_store().get(job_id, session=session, for_update=True)
+        if job is None or job.trigger_kind != "inbound" or job.status != "running":
+            return False
+        row = _locked(session, job_id)
+        if row is not None and row.payload is not None:
+            return False
+        event_id = job.input["request"].get("event_id")
+        if event_id and job.trigger_ref:
+            key = (job.input["channel_id"], job.trigger_ref, event_id)
+            events.remember(session, key, job_id, payload)
+        if row is None or row.closed or _now(session) >= row.deadline:
+            return False
+        row.payload = copy.deepcopy(payload)
+        if session is not None:
+            session.execute(
+                text("SELECT pg_notify('refraq_inbound', :id)"), {"id": job_id}
+            )
+    if session is None:
+        _wake(job_id)
+    return True
+
+
+def _read(job_id: str, close: bool = False) -> tuple[Payload | None, float]:
+    with events.transaction() as session:
+        row = _locked(session, job_id)
+        if row is None:
+            return None, 0
+        if row.payload is not None:
+            return row.payload, 0
+        remaining = (row.deadline - _now(session)).total_seconds()
+        if close or remaining <= 0:
+            row.closed = True
+        return None, 0 if row.closed else remaining
+
+
+def _wake(job_id: str | None = None) -> None:
     with _lock:
-        _memory = None
+        targets = list(_waiters.values()) if job_id is None else [_waiters.get(job_id)]
+        for target in targets:
+            if target:
+                loop, event = target
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(event.set)
+
+
+async def wait(job_id: str) -> Payload | None:
+    loop = asyncio.get_running_loop()
+    wake = asyncio.Event()
+    with _lock:
+        _waiters[job_id] = (loop, wake)
+    try:
+        while True:
+            wake.clear()
+            payload, remaining = await anyio.to_thread.run_sync(_read, job_id)
+            if remaining <= 0:
+                return payload
+            try:
+                await asyncio.wait_for(wake.wait(), remaining)
+            except TimeoutError:
+                # The database clock and the locked row decide even if a wake was lost.
+                payload, _ = await anyio.to_thread.run_sync(_read, job_id, True)
+                return payload
+    except BaseException:
+        with anyio.CancelScope(shield=True):
+            try:
+                await anyio.to_thread.run_sync(_read, job_id, True)
+            except Exception:
+                logger.exception("Cannot close inbound wait for %s", job_id)
+        raise
+    finally:
+        with _lock:
+            _waiters.pop(job_id, None)
+
+
+async def _listen(url: str) -> None:
+    dsn = (
+        make_url(url).set(drivername="postgresql").render_as_string(hide_password=False)
+    )
+    delay = 1
+    while True:
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                dsn,
+                autocommit=True,
+                connect_timeout=int(get_runtime_capacity().connect_timeout_sec),
+            ) as connection:
+                await connection.execute("LISTEN refraq_inbound")
+                _wake()
+                delay = 1
+                async for message in connection.notifies():
+                    _wake(message.payload)
+        except psycopg.Error:
+            logger.warning("Inbound notification connection lost; reconnecting")
+            await asyncio.sleep(delay)
+            delay = min(30, delay * 2)
+
+
+@asynccontextmanager
+async def listening() -> AsyncIterator[None]:
+    settings = get_settings()
+    if settings.store_backend == "memory":
+        yield
+        return
+    assert settings.database_url
+    async with asyncio.TaskGroup() as listeners:
+        task = listeners.create_task(_listen(settings.database_url))
+        try:
+            yield
+        finally:
+            task.cancel()
+
+
+def purge_responses(now: datetime) -> None:
+    # Keep a short margin for the last read. Replay has its own retention window.
+    cutoff = now - timedelta(seconds=120)
+    with events.transaction() as session:
+        if session is None:
+            for key in [k for k, v in _memory.items() if v.deadline <= cutoff]:
+                del _memory[key]
+        else:
+            session.execute(
+                delete(InboundResponseRow).where(InboundResponseRow.deadline <= cutoff)
+            )

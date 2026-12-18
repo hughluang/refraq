@@ -178,6 +178,7 @@ class ChannelRunRow(Base):
     version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     draft_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     graph: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    trigger_input: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     trigger_node_id: Mapped[str] = mapped_column(String(64), nullable=False)
     ignore_checkpoints: Mapped[bool] = mapped_column(Boolean, nullable=False)
     outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -578,3 +579,14 @@ class ChannelInboundStatsHourlyRow(Base):
     )
     outcome: Mapped[str] = mapped_column(String(64), primary_key=True)
     count: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class InboundResponseRow(Base):
+    """An HTTP wait can outlive a discarded run and its Job."""
+
+    __tablename__ = "channel_inbound_responses"
+
+    job_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    deadline: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False, index=True)
+    closed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))

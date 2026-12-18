@@ -188,7 +188,6 @@ def test_missing_pinned_version_cancels_the_run() -> None:
         },
     )
     job.input["version"] = 9
-    get_job_store().save(job)
     assert run_channel_job(job.id) == {"status": "cancelled"}
     followups, _total = get_job_store().list(kind="channel_run", trigger_ref=job.id)
     assert followups == []

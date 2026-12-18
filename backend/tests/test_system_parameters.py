@@ -511,7 +511,6 @@ def test_tighten_lost_detection_waits_old_renew_interval() -> None:
         stored = get_job_store().get(job.id)
         assert stored is not None
         stored.locked_at = clock.now() - timedelta(seconds=40)
-        get_job_store().save(stored)
 
         set_parameter("job_lost_detection_sec", 15, actor_user_id=None)
         assert reaper_lost_detection_sec() == 60
@@ -542,7 +541,6 @@ def test_widen_lost_detection_is_immediate() -> None:
         stored = get_job_store().get(job.id)
         assert stored is not None
         stored.locked_at = clock.now() - timedelta(seconds=90)
-        get_job_store().save(stored)
 
         set_parameter("job_lost_detection_sec", 120, actor_user_id=None)
         assert reaper_lost_detection_sec() == 120

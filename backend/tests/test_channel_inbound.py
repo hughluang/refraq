@@ -284,6 +284,7 @@ def _hook(client: TestClient, path: str):
 
 
 def _only_job(client: TestClient, channel_id: str) -> str:
+    _wait_finished(channel_id, 1)
     page = _runs(client, channel_id)
     assert page["total"] == 1
     return page["items"][0]["job_id"]
@@ -1140,7 +1141,7 @@ def test_rejection_retention_parameter_and_purge(client: TestClient) -> None:
 
     credential_id = _token(client)
     channel_id = _live(client, "Aged", "aged", credential_id)
-    start = datetime(2026, 1, 1, tzinfo=UTC)
+    start = row.next_run_at
     clock = FixedClock(start)
     set_clock(clock)
     try:
@@ -1153,7 +1154,7 @@ def test_rejection_retention_parameter_and_purge(client: TestClient) -> None:
         deleted = purge_inbound_rejections()
     finally:
         reset_clock()
-    assert deleted == {"deleted": 1}
+    assert deleted == {"status": "processed", "result": {"deleted": 1}}
     page = _rejections(client, channel_id)
     assert page["total"] == 1
     assert page["items"][0]["received_at"] == format_instant(start + timedelta(days=2))
@@ -1559,11 +1560,13 @@ def test_in_flight_cap_returns_busy_and_ignores_other_trigger_kinds(
     _raise_box(box)
     assert box["response"].status_code == 200, box["response"].text
     assert box["response"].text == "ok"
+    _wait_finished(channel_id, 1)
     freed = client.post("/hooks/capped", json={"id": "evt-2"}, headers=headers)
     assert freed.status_code == 200, freed.text
     assert freed.text == "ok"
     assert _runs(client, channel_id)["total"] == 2
 
+    _wait_finished(channel_id, 2)
     user_thread, user_box = _call_in_thread(
         lambda: _posted_run(channel_id)
     )
@@ -1602,6 +1605,7 @@ def test_a_replay_is_served_before_the_in_flight_cap(client: TestClient) -> None
     first = client.post("/hooks/replay-first", json={"id": "evt-a"}, headers=headers)
     assert first.status_code == 200, first.text
     assert first.text == "evt-a"
+    _wait_finished(channel_id, 1)
     thread, box = _call_in_thread(
         lambda: TestClient(app).post(
             "/hooks/replay-first", json={"id": "evt-b"}, headers=headers
@@ -1642,6 +1646,7 @@ def test_discarding_a_run_keeps_the_answered_dedup_record(client: TestClient) ->
     first = client.post("/hooks/kept-answer", json={"id": "evt-k"}, headers=headers)
     assert first.status_code == 200, first.text
     assert first.text == "kept"
+    _wait_finished(channel_id, 0)
     assert _runs(client, channel_id)["total"] == 0
     replay = client.post("/hooks/kept-answer", json={"id": "evt-k"}, headers=headers)
     assert replay.status_code == 200, replay.text
@@ -1681,7 +1686,7 @@ def test_expired_dedup_records_are_purged_without_clearing_the_hit_count(
         },
     )
     headers = {"X-Hook-Token": _SECRET}
-    clock = FixedClock(_WHEN)
+    clock = FixedClock(row.next_run_at)
     set_clock(clock)
     try:
         first = client.post("/hooks/window", json={"id": "evt-w"}, headers=headers)
@@ -1698,7 +1703,7 @@ def test_expired_dedup_records_are_purged_without_clearing_the_hit_count(
         renewed = client.post("/hooks/window", json={"id": "evt-w"}, headers=headers)
     finally:
         reset_clock()
-    assert deleted == {"deleted": 1}
+    assert deleted == {"status": "processed", "result": {"deleted": 1}}
     assert renewed.status_code == 200, renewed.text
     assert _runs(client, channel_id)["total"] == 2
     assert _rejections(client, channel_id)["hit_count"] == 1
@@ -1767,8 +1772,167 @@ def _posted_run(channel_id: str) -> object:
 
 
 def _trigger_output(client: TestClient, channel_id: str, job_id: str) -> dict:
-    response = client.get(
-        f"/channels/{channel_id}/runs/{job_id}/executions/1/output"
-    )
+    from backend.jobs.store import TERMINAL, get_job_store
+
+    deadline = time.monotonic() + 5
+    while get_job_store().get(job_id).status not in TERMINAL:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    response = client.get(f"/channels/{channel_id}/runs/{job_id}/executions/1/output")
     assert response.status_code == 200, response.text
     return response.json()["value"]
+
+
+def test_inbound_retries_and_reruns_inherit_request(client: TestClient) -> None:
+    from backend.jobs.store import get_job_store
+
+    graph = _late_graph(_token(client), "retry-check", {})
+    graph["nodes"][0]["config"].update(
+        sample_request={"body": {"src": "sample"}},
+        event_id={"from": "body", "key": "src"},
+    )
+    graph["nodes"][1].update(retry=None, on_error="stop")
+    graph["settings"]["run_retry_limit"] = 2
+    channel = _publish(client, "Retry Check", graph)
+    reply = client.post(
+        "/hooks/retry-check", json={"src": "live"}, headers={"X-Hook-Token": _SECRET}
+    )
+    assert reply.status_code == 503
+    original = get_job_store().list(trigger_kind="inbound")[0][0]
+    _wait_finished(channel, 3)
+    rerun = client.post(f"/channels/{channel}/runs/{original.id}/rerun")
+    assert rerun.status_code == 202
+    jobs = _wait_finished(channel, 6)
+    for job in jobs:
+        assert _outputs_for(client, channel, job.id, "nd_hook") == [
+            original.input["request"]
+        ]
+        if job.id != original.id:
+            assert "request" not in job.input
+
+
+def _wait_finished(channel_id: str, count: int):
+    from backend.jobs.store import TERMINAL, get_job_store
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        jobs = [
+            j
+            for j in get_job_store().list(kind="channel_run")[0]
+            if j.input.get("channel_id") == channel_id
+        ]
+        if len(jobs) == count and all(j.status in TERMINAL for j in jobs):
+            return jobs
+        time.sleep(0.01)
+    pytest.fail(f"Expected {count} completed runs for {channel_id}")
+
+
+def test_wait_does_not_block_same_loop_or_extend_for_dispatch(
+    client: TestClient,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    graph = _respond_graph(_token(client), "blocked")
+    graph["nodes"][0]["config"]["response"]["wait_sec"] = 1
+    _publish(client, "Block dispatch", graph)
+    started, release = threading.Event(), threading.Event()
+
+    def delayed(job_id):
+        started.set()
+        release.wait(5)
+
+    previous = set_dispatcher(delayed)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(_hook, client, "blocked")
+            assert started.wait(2)
+            assert (
+                pool.submit(client.get, "/readyz").result(timeout=1).status_code == 200
+            )
+            assert first.result(timeout=2).status_code == 503
+        finally:
+            release.set()
+            set_dispatcher(previous)
+
+
+def test_sweep_at_job_creation_sees_run_and_wait(client, monkeypatch):
+    from backend.channel import channel_run
+    from backend.jobs.admission import sweep_admitted_jobs
+
+    graph = _respond_graph(_token(client), "early")
+    graph["nodes"][0]["config"]["event_id"] = {"from": "body", "key": "key"}
+    channel = _publish(client, "Sweep", graph)
+    create = channel_run.create_queued_job
+
+    def create_then_sweep(**kwargs):
+        job = create(**kwargs)
+        assert sweep_admitted_jobs() == 1
+        return job
+
+    monkeypatch.setattr(channel_run, "create_queued_job", create_then_sweep)
+    for _ in range(2):
+        reply = client.post(
+            "/hooks/early", json={"key": "same"}, headers={"X-Hook-Token": _SECRET}
+        )
+        assert reply.status_code == 200
+    assert _runs(client, channel)["total"] == 1
+    assert _rejections(client, channel)["hit_count"] == 1
+
+
+def test_hour_and_path_are_checked_across_upload(client, monkeypatch):
+    from backend.channel import inbound_http
+    from backend.channel.inbound_paths import get_inbound_path_store
+    from backend.channel.stats_store import get_stats_store
+
+    channel = _live(client, "Arrival", "arrival", _token(client))
+    clock = FixedClock(_WHEN - timedelta(seconds=1))
+    set_clock(clock)
+    read = inbound_http._read_admitted
+
+    async def upload(request):
+        clock.advance(timedelta(seconds=2))
+        return await read(request)
+
+    monkeypatch.setattr(inbound_http, "_read_admitted", upload)
+    assert _hook(client, "arrival").status_code == 200
+    _wait_finished(channel, 1)
+    stats = get_stats_store()
+    assert not stats.read_slices(
+        channel_ids=frozenset({channel}), since=_WHEN, bucket="hour"
+    ).inbound
+    previous = stats.read_slices(
+        channel_ids=frozenset({channel}),
+        since=_WHEN - timedelta(hours=1),
+        bucket="hour",
+    )
+    assert [(row.key, row.count) for row in previous.inbound] == [("accepted", 1)]
+
+    async def withdraw(request):
+        get_inbound_path_store().withdraw_channel(channel)
+        return await read(request)
+
+    monkeypatch.setattr(inbound_http, "_read_admitted", withdraw)
+    assert _hook(client, "arrival").status_code == 404
+    assert _runs(client, channel)["total"] == 1
+
+
+def test_receive_error_is_not_a_disconnect(client, monkeypatch):
+    from backend.channel import inbound_http, inbound_response
+    from backend.jobs.store import claim_queued, get_job_store
+
+    async def broken_receive(request):
+        raise OSError("receive failed")
+
+    _publish(client, "Receive error", _respond_graph(_token(client), "receive-error"))
+    monkeypatch.setattr(inbound_http, "_disconnect", broken_receive)
+    previous = set_dispatcher(lambda job_id: None)
+    try:
+        with pytest.raises(OSError, match="receive failed"):
+            _hook(client, "receive-error")
+        job = get_job_store().list(trigger_kind="inbound")[0][0]
+        assert claim_queued(job.id)
+        assert not inbound_response.respond(
+            job.id, {"status": 200, "headers": {}, "body": "late"}
+        )
+    finally:
+        set_dispatcher(previous)

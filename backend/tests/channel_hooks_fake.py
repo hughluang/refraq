@@ -26,6 +26,7 @@ class FakeHooks:
         run_code: Callable[[str, float], Any] | None = None,
     ) -> None:
         self.run_id = run_id
+        self.trigger_input: Mapping[str, Any] | None = None
         self.run_target = run_target
         self.channel_id = channel_id
         self.actor = dict(actor) if actor is not None else dict(_ACTOR)

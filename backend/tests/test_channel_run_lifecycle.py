@@ -464,8 +464,6 @@ def test_postgres_recovery_atomicity_roundtrip_and_lock_clock(persistent_channel
         assert projected["is_delayed_recovery"] is True
         assert projected["scheduled_for"] == "2026-08-15T02:00:00Z"
         assert get_run_store().list_runs(channel_id, status=None, target=None, limit=10, offset=0)[1] == 1
-        job.summary = "Saved recovery"
-        get_job_store().save(job)
         set_clock(FixedClock(late + timedelta(minutes=2)))
         claimed = claim_queued(job.id, claimed_by="integration")
         assert claimed.started_at == late + timedelta(minutes=2)
@@ -660,6 +658,7 @@ def test_on_demand_run_persists_draft_and_published_records_and_dispatches_once(
             "keep_succeeded_runs": True,
             "keep_failed_runs": True,
             "keep_test_runs": True,
+            "concurrency": "allow",
         },
     }
     published_detail = client.get(
