@@ -167,9 +167,12 @@ export type NodeExecution = {
   node_id: string;
   container_seq: number | null;
   round: number | null;
-  status: string;
+  status: NodeStatusName;
   started_at: string | null;
   finished_at: string | null;
+  input_preview: Record<string, { value?: unknown; error?: SampleError }> | null;
+  input_truncated: boolean;
+  input_totals: Record<string, number> | null;
   output_bytes: number;
   output_preview: unknown;
   output_truncated: boolean;
@@ -332,8 +335,26 @@ export type NodeSampleNode = {
   input: Record<string, unknown> | null;
   input_totals: Record<string, number> | null;
   error: SampleError | null;
+  error_detail?: NodeExecution["error_detail"];
   /** True when this execution stored only a preview. */
   preview_only: boolean;
+};
+
+export type InspectionSelector = {
+  seq?: number;
+  container_seq?: number;
+  round?: number;
+  container_round?: number;
+};
+
+export type InspectionFocus = InspectionSelector & { nodeId: string; token: number };
+
+export type NodeInspection = {
+  execution: NodeExecution | null;
+  scope: NodeSampleScopeLevel[];
+  upstream: NodeSampleUpstream[];
+  round_input: Record<string, unknown> | null;
+  output_totals: Record<string, number>;
 };
 
 export type NodeSample = {

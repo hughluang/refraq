@@ -34,7 +34,7 @@ export function SqlSourceField({
   onChange: (value: SourceValue) => void;
 }) {
   const t = useTranslate();
-  const { options: sources, loadFailed, loaded } = useSourceOptions();
+  const { options: sources, loadFailed, loaded } = useSourceOptions(editable);
   const selected = selectedValue(value);
   const sourceId = selected !== null && selected !== ENTITY ? selected : null;
   const display = useSourceDisplay(sourceId);

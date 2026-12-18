@@ -5,7 +5,7 @@ import { useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState } from "react";
 
 import { StatusBadge } from "@/components/display/StatusBadge";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import { useLoadFailureNotice } from "./RunLoadFeedback";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { getExecutionOutput, getRun, listRounds } from "@/features/channels/definitions/api";
 import { BatchRoundRows } from "@/features/channels/definitions/BatchRoundRows";
@@ -21,49 +21,14 @@ import {
 import { RunErrorText } from "@/features/channels/definitions/RunErrorText";
 import type {
   ContainerRound,
-  Graph,
-  NodeExecution,
   OutputView,
 } from "@/features/channels/definitions/types";
-import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 import { pageCountOf } from "@/lib/pagination";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 
 const ROW_PAGE = 100;
 const ROUND_PAGE = 50;
-
-function useLoadFailureNotice(failure: unknown, titleKey: string, retry: () => void) {
-  const t = useTranslate();
-  const reported = useRef<unknown>(null);
-  const retryRef = useRef(retry);
-  retryRef.current = retry;
-  const tRef = useRef(t);
-  tRef.current = t;
-  useEffect(() => {
-    if (failure == null) {
-      reported.current = null;
-      return;
-    }
-    if (reported.current === failure) return;
-    reported.current = failure;
-    const onRetry = () => retryRef.current();
-    const translate = tRef.current;
-    if (failure instanceof ApiError) {
-      presentProblemNotification(translate, failure, { onRetry });
-      return;
-    }
-    presentConsoleNotification({
-      type: "error",
-      title: translate(titleKey),
-      message: (
-        <Button type="button" size="compact-xs" variant="subtle" onClick={onRetry}>
-          {translate("common.retry")}
-        </Button>
-      ),
-    });
-  }, [failure, titleKey]);
-}
 
 function UnloadedRow({ columns, onRetry }: { columns: number; onRetry: () => void }) {
   return (
@@ -82,41 +47,14 @@ export type OutputPick = (path: PathSegment[]) => void;
 
 type ShownError = { code: string | null; message: string | null } | null;
 
-export function RunExecutionOutput({
-  channelId,
-  jobId,
-  item,
-  nodeType = null,
-  value,
-  view = null,
-  error,
-  truncated,
-  totals,
-  previewOnly,
-  seq,
-  onPick,
-  rowProperties = [],
-  graph = null,
-  stepItem = null,
-  iterations = false,
-  last = false,
-  metricsOnly = false,
-  selectedRound = null,
-  onSelectRound,
-  onRoundsTotal,
-  batchChildId = null,
-  batchSize = null,
-  containerId,
-  recordedKey = "",
-}: {
+type BodyProps = {
   channelId: string;
   jobId: string;
-  /** Execution-browser row. The panel passes `value` instead. */
-  item?: NodeExecution;
   nodeType?: string | null;
-  value?: unknown;
+  value: unknown;
   view?: OutputView | null;
   error?: ShownError;
+  errorDetail?: Record<string, unknown> | null;
   truncated?: boolean;
   totals?: Record<string, number>;
   previewOnly?: boolean;
@@ -124,93 +62,16 @@ export function RunExecutionOutput({
   onPick?: OutputPick;
   /** Schema property names of the row element, in declaration order. */
   rowProperties?: readonly string[];
-  graph?: Graph | null;
   /** Round-step field named by the container view's item. */
   stepItem?: string | null;
-  /** For output read from `done`: `iterations` is one row per round. */
   iterations?: boolean;
-  /** Until output read from `done`: `last` is one round row. */
   last?: boolean;
-  /** Batch Read output read from `done`: metric badges, not the round table. */
   metricsOnly?: boolean;
   selectedRound?: number | null;
   onSelectRound?: (round: number) => void;
   onRoundsTotal?: (total: number) => void;
-  batchChildId?: string | null;
-  batchSize?: number | null;
-  /** Container whose direct child reconstructs an expanded batch. Defaults to `item.node_id`. */
-  containerId?: string | null;
-  /** Live-run summary key. A change reloads the round page. */
-  recordedKey?: string;
-}) {
-  const shownValue = value !== undefined ? value : item?.output_preview;
-  const shownError = error !== undefined ? error : errorOf(item);
-  const shownTruncated = truncated ?? item?.output_truncated ?? false;
-  const shownTotals = totals ?? item?.preview_totals ?? {};
-  const shownPreview = previewOnly ?? item?.preview_only ?? false;
-  const shownSeq = seq !== undefined ? seq : (item?.seq ?? null);
-  const shownContainer = containerId !== undefined ? containerId : (item?.node_id ?? null);
-  return (
-    <OutputBody
-      channelId={channelId}
-      jobId={jobId}
-      nodeType={nodeType}
-      value={shownValue}
-      view={view}
-      error={shownError}
-      errorDetail={item?.error_detail ?? null}
-      truncated={shownTruncated}
-      totals={shownTotals}
-      previewOnly={shownPreview}
-      seq={shownSeq}
-      onPick={onPick}
-      rowProperties={rowProperties}
-      graph={graph}
-      stepItem={stepItem}
-      iterations={iterations}
-      last={last}
-      metricsOnly={metricsOnly}
-      selectedRound={selectedRound}
-      onSelectRound={onSelectRound}
-      onRoundsTotal={onRoundsTotal}
-      batchChildId={batchChildId}
-      batchSize={batchSize}
-      containerId={shownContainer}
-      recordedKey={recordedKey}
-    />
-  );
-}
-
-function errorOf(item: NodeExecution | undefined): ShownError {
-  if (!item || (!item.error_code && !item.error_message)) return null;
-  return { code: item.error_code, message: item.error_message };
-}
-
-type BodyProps = {
-  channelId: string;
-  jobId: string;
-  nodeType: string | null;
-  value: unknown;
-  view: OutputView | null;
-  error: ShownError;
-  errorDetail?: Record<string, unknown> | null;
-  truncated: boolean;
-  totals: Record<string, number>;
-  previewOnly: boolean;
-  seq: number | null;
-  onPick?: OutputPick;
-  rowProperties: readonly string[];
-  graph: Graph | null;
-  stepItem: string | null;
-  iterations: boolean;
-  last: boolean;
-  metricsOnly: boolean;
-  selectedRound: number | null;
-  onSelectRound?: (round: number) => void;
-  onRoundsTotal?: (total: number) => void;
-  batchChildId: string | null;
-  batchSize: number | null;
-  containerId: string | null;
+  /** A Batch Read with a body can expand the full dataset window. */
+  batchId?: string;
   recordedKey?: string;
 };
 
@@ -269,9 +130,9 @@ function SubchannelRunLink({ channelId, jobId }: { channelId: string; jobId: str
   );
 }
 
-function OutputBody(props: BodyProps) {
+export function RunExecutionOutput(props: BodyProps) {
   const t = useTranslate();
-  const { error, errorDetail, nodeType, previewOnly, totals, value } = props;
+  const { error, errorDetail, nodeType = null, previewOnly, totals = {}, value } = props;
   const subRun = childRunLink(nodeType, value) ?? childRunLink(nodeType, errorDetail);
   return (
     <Stack gap={4}>
@@ -424,10 +285,10 @@ function RowsTable({
   listKey,
   path,
   embedded,
-  totals,
+  totals = {},
   truncated,
   previewOnly,
-  rowProperties,
+  rowProperties = [],
   onPick,
   objectPath,
 }: BodyProps & {
@@ -733,15 +594,10 @@ function LastRoundView(props: BodyProps) {
 }
 
 function ContainerView(props: BodyProps) {
-  const size = props.batchSize ?? readBatchOutput(props.value)?.batchSize ?? null;
-  const child =
-    props.batchChildId ??
-    props.graph?.nodes.find((node) => node.parent === props.containerId)?.id ??
-    null;
   return (
     <Stack gap={4}>
       <MetricBadges keys={props.view?.metrics ?? []} value={props.value} onPick={props.onPick} />
-      <RoundTable {...props} itemKey={props.view?.item ?? "current"} batchSize={size} batchChildId={child} />
+      <RoundTable {...props} itemKey={props.view?.item ?? "current"} />
     </Stack>
   );
 }
@@ -751,23 +607,26 @@ function RoundTable({
   jobId,
   seq,
   itemKey,
-  rowProperties,
-  graph,
+  rowProperties = [],
+  value,
   onPick,
   selectedRound,
   onSelectRound,
   onRoundsTotal,
-  batchChildId,
-  batchSize,
+  batchId,
   recordedKey = "",
 }: BodyProps & { itemKey: string }) {
   const t = useTranslate();
-  const [page, setPage] = useState(1);
+  const batchSize = readBatchOutput(value)?.batchSize ?? null;
+  const [page, setPage] = useState(() => Math.floor((selectedRound ?? 0) / ROUND_PAGE) + 1);
   const [items, setItems] = useState<ContainerRound[]>([]);
   const [total, setTotal] = useState(0);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState<number | null>(null);
+  useEffect(() => {
+    if (selectedRound != null) setPage(Math.floor(selectedRound / ROUND_PAGE) + 1);
+  }, [selectedRound, seq]);
   const onTotal = useRef(onRoundsTotal);
   onTotal.current = onRoundsTotal;
   const loadedPage = useRef<number | null>(null);
@@ -936,9 +795,8 @@ function RoundTable({
             channelId={channelId}
             jobId={jobId}
             seq={seq}
-            graph={graph}
             round={item}
-            batchChildId={batchChildId}
+            batchId={batchId}
             onPick={onPick}
           />
         ) : null,
@@ -983,57 +841,37 @@ function BatchExpansion({
   channelId,
   jobId,
   seq,
-  graph,
   round,
-  batchChildId,
+  batchId,
   onPick,
 }: {
   channelId: string;
   jobId: string;
   seq: number;
-  graph: Graph | null;
   round: ContainerRound;
-  batchChildId: string | null;
+  batchId?: string;
   onPick?: OutputPick;
 }) {
-  const rows = isRecord(round.step_preview) && Array.isArray(round.step_preview.rows) ? round.step_preview.rows : [];
-  if (batchChildId && graph) {
+  if (batchId) {
     return (
       <BatchRoundRows
         channelId={channelId}
         jobId={jobId}
-        graph={graph}
-        execution={{
-          node_id: batchChildId,
-          container_seq: seq,
-          round: round.round,
-        }}
+        parentId={batchId}
+        containerSeq={seq}
+        index={round.round}
       />
     );
   }
+  const rows = isRecord(round.step_preview) && Array.isArray(round.step_preview.rows) ? round.step_preview.rows : [];
   return (
     <RowsTable
       channelId={channelId}
       jobId={jobId}
-      nodeType={null}
       value={round.step_preview}
-      view={null}
-      error={null}
       truncated={round.step_truncated}
       totals={round.step_totals}
-      previewOnly={false}
-      seq={null}
       onPick={onPick}
-      rowProperties={[]}
-      graph={null}
-      stepItem={null}
-      iterations={false}
-      last={false}
-      metricsOnly={false}
-      selectedRound={null}
-      batchChildId={null}
-      batchSize={null}
-      containerId={null}
       listKey="rows"
       path={["rows"]}
       embedded={rows}

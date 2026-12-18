@@ -18,6 +18,7 @@ from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
 from backend.admin.user_store import get_user_store  # noqa: E402
+from backend.channel.nodes import list_node_types  # noqa: E402
 from backend.channel.run_store import ChannelRunRecord, get_run_store  # noqa: E402
 from backend.channel.runner import run_channel_job  # noqa: E402
 from backend.core.time import utc_now  # noqa: E402
@@ -324,6 +325,9 @@ def test_preview_requires_channel_write(client: TestClient) -> None:
     with TestClient(app) as reader:
         _login(reader, "reader")
         denied = _preview(reader, channel_id, job_id, _graph(), "nd_keep", ["value"])
+        inspected = reader.get(f"/channels/{channel_id}/runs/{job_id}/nodes/nd_trigger/inspection")
+        assert inspected.status_code == 200, inspected.text
+        assert inspected.json()["execution"]["seq"] == 1
         denied_sample = _sample(reader, channel_id, job_id, _graph(), "nd_keep")
     assert denied.status_code == 403
     assert denied_sample.status_code == 403
@@ -715,10 +719,14 @@ def test_sample_reads_legacy_positions_without_numeric_geometry(
     from backend.channel.template_preview import node_sample
 
     graph = _graph()
-    channel_id, job_id = _seed(client, graph, name="Legacy preview geometry")
+    _, job_id = _seed(client, graph, name="Legacy preview geometry")
     graph["nodes"][0]["position"] = position
+    store = get_run_store()
+    run = store.get_run(job_id)
+    assert run is not None
     sample = node_sample(
-        channel_id=channel_id, job_id=job_id, graph=graph, node_id="nd_read",
+        store=store, run=run, catalog=list_node_types(),
+        graph=graph, node_id="nd_read",
     )
     assert [item["node_id"] for item in sample["upstream"]] == ["nd_keep", "nd_trigger"]
 
@@ -898,6 +906,10 @@ def test_node_sample_folds_preview_totals_with_the_response_clip(client: TestCli
     assert long_body["node"]["output"]["rows"][-1] == 99
     assert long_body["node"]["output_truncated"] is True
     assert long_body["node"]["totals"] == {"rows": 150}
+    inspection = client.get(f"/channels/{channel_id}/runs/{job_id}/nodes/nd_wide/inspection").json()
+    assert inspection["execution"]["preview_only"] is True
+    assert inspection["execution"]["input_truncated"] is True
+    assert inspection["output_totals"] == {"rows": 1000000, "tags": 2}
     wide_body = _sample(client, channel_id, job_id, graph, "nd_wide").json()["node"]
     assert len(wide_body["output"]["rows"]) == 100
     assert wide_body["output"]["tags"] == ["a", "b"]
@@ -910,9 +922,7 @@ def test_node_sample_folds_preview_totals_with_the_response_clip(client: TestCli
 
 
 def test_node_sample_overlays_a_declared_round_template(client: TestClient) -> None:
-    from backend.channel.nodes import list_node_types
     from backend.channel.nodes.spec import ContainerSpec, NodeType, OutputView, PortSpec
-    from backend.channel.routers.runs import get_node_catalog
 
     def run(node: object, hooks: object, body: object) -> object:
         raise AssertionError("not executed")
@@ -933,7 +943,7 @@ def test_node_sample_overlays_a_declared_round_template(client: TestClient) -> N
         output_view=OutputView(kind="record"),
         container=ContainerSpec(run=run, round_templates=("flag",)),
     )
-    app.dependency_overrides[get_node_catalog] = lambda: [*list_node_types(), box_type]
+    app.dependency_overrides[list_node_types] = lambda: [*list_node_types(), box_type]
     try:
         graph = {
             "nodes": [
@@ -954,6 +964,9 @@ def test_node_sample_overlays_a_declared_round_template(client: TestClient) -> N
             step={"index": 0, "flag": {"value": True}, "spare": {"value": False}},
             step_totals={},
         )
+        inspection = client.get(f"/channels/{channel_id}/runs/{job_id}/nodes/nd_box/inspection").json()
+        assert inspection["round_input"] == {"flag": {"value": True}}
+        assert inspection["execution"]["input_preview"] == {"kept": {"n": 1}}
         shown = _sample(client, channel_id, job_id, graph, "nd_box", container_round=0)
         assert shown.status_code == 200, shown.text
         assert shown.json()["node"]["input"] == {"kept": {"n": 1}, "flag": {"value": True}}
@@ -977,7 +990,7 @@ def test_node_sample_overlays_a_declared_round_template(client: TestClient) -> N
         assert ignored.status_code == 200, ignored.text
         assert ignored.json()["node"]["input"] == {"kept": {"n": 2}}
     finally:
-        app.dependency_overrides.pop(get_node_catalog, None)
+        app.dependency_overrides.pop(list_node_types, None)
 
 
 def test_sample_selects_a_cancelled_execution_when_nothing_succeeded(
@@ -1015,3 +1028,67 @@ def test_sample_selects_a_cancelled_execution_when_nothing_succeeded(
     assert slot["value"] == {"n": 1}
     assert slot["error"] is None
     assert response.json()["node"]["state"] == "not_recorded"
+
+
+def test_inspection_preserves_attempt_and_round(client: TestClient) -> None:
+    channel, job = _run_saved(client, _for_graph(), name="Recorded attempts")
+    url = f"/channels/{channel}/runs/{job}/nodes/nd_tail/inspection"
+    parent = _execution_seq(client, channel, job, "nd_walk")
+    store = get_run_store()
+    for node, status in [("nd_tail", "failed"), ("nd_step", "succeeded"), ("nd_tail", "succeeded")]:
+        item = store.start_execution(job, node, container_seq=parent, round=1)
+        item.status = status
+        item.input = {"value": {"value": item.seq}}
+        item.output = {"attempt": item.seq}
+        if status == "failed":
+            failed = item.seq
+            item.error_message = "First attempt"
+        store.finish_execution(item)
+    result = client.get(url, params={"seq": failed}).json()
+    assert result["execution"]["error_message"] == "First attempt"
+    assert result["execution"]["input_preview"]["value"]["value"] == failed
+    assert result["execution"]["output_preview"]["attempt"] == failed
+    assert _upstream(result, "nd_step")["seq"] < failed
+    assert _upstream(result, "nd_walk")["value"]["current"] == 2
+    assert result["scope"][0]["container_seq"] == parent
+    frame = {"container_seq": parent, "round": 1}
+    assert client.get(url, params=frame).json()["execution"]["seq"] == item.seq
+    assert client.get(url).json()["execution"]["seq"] == item.seq
+    assert client.get(url, params={**frame, "seq": failed}).status_code == 422
+    assert client.get(url, params={"seq": parent}).status_code == 404
+    assert client.get(url.replace(channel, "other")).status_code == 404
+
+
+def test_inspection_keeps_nested_rounds_inside_the_selected_parent(client: TestClient) -> None:
+    graph = {
+        "nodes": [
+            _node("outer", "outer", "volume.for", 0, {}),
+            _node("inner", "inner", "volume.for", 1, {}, parent="outer"),
+            _node("body", "body", "transform.set_fields", 2, {}, parent="inner"),
+        ],
+        "edges": [_edge("outer", "inner", source_port="each"), _edge("inner", "body", source_port="each")],
+        "settings": _settings(),
+    }
+    channel, job = _seed(client, graph, name="Nested inspection")
+    store = get_run_store()
+    parents = []
+    for attempt in range(2):
+        outer = store.start_execution(job, "outer")
+        parents.append(outer.seq)
+        for index in range(2):
+            store.insert_round(job, container_seq=outer.seq, round=index, step={"index": index}, step_totals={})
+        inner = store.start_execution(job, "inner", container_seq=outer.seq, round=0)
+        store.insert_round(job, container_seq=inner.seq, round=0, step={"index": 0}, step_totals={})
+        body = store.start_execution(job, "body", container_seq=inner.seq, round=0)
+        _finish(body, output={"attempt": attempt})
+        _finish(inner)
+        _finish(outer)
+    url = f"/channels/{channel}/runs/{job}/nodes/body/inspection"
+    first = client.get(url, params={"container_seq": parents[0], "round": 0}).json()
+    assert first["execution"]["output_preview"] == {"attempt": 0}
+    assert first["scope"][0]["container_seq"] == parents[0]
+    assert first["scope"][1]["container_seq"] == first["execution"]["container_seq"]
+    empty = client.get(url, params={"container_seq": parents[0], "round": 1}).json()
+    assert empty["execution"] is None
+    assert empty["scope"][1]["container_seq"] is None
+    assert client.get(url, params={"container_seq": parents[0]}).status_code == 422

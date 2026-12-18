@@ -373,6 +373,13 @@ def test_template_preview_reads_the_recorded_run(channel_client: TestClient) -> 
         params={"node_id": "nd_trigger"},
     )
     assert listed.status_code == 200, listed.text
+    root = f"/channels/{channel_id}/runs/{run['job_id']}/nodes"
+    inspected = channel_client.get(f"{root}/nd_keep/inspection")
+    assert inspected.status_code == 200, inspected.text
+    assert inspected.json()["execution"] is None
+    assert inspected.json()["upstream"][0]["seq"] == listed.json()["items"][0]["seq"]
+    trigger = channel_client.get(f"{root}/nd_trigger/inspection", params={"seq": 1})
+    assert trigger.json()["execution"] == listed.json()["items"][0]
     assert body["bindings"] == [
         {
             "node_id": "nd_trigger",

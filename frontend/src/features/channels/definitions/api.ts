@@ -13,6 +13,8 @@ import type {
   DatasetRowsPage,
   ExecutionOutputPage,
   NodeExecution,
+  NodeInspection,
+  InspectionSelector,
   NodeSample,
   NodeSampleScopeInput,
   ContainerRound,
@@ -338,6 +340,14 @@ export function listDatasetRows(
   return apiClient<DatasetRowsPage>(
     `/channels/${id}/runs/${jobId}/datasets/${datasetId}/rows${querySuffix(params)}`,
     init,
+  );
+}
+
+export function inspectNode(
+  id: string, jobId: string, nodeId: string, selector: InspectionSelector,
+) {
+  return apiClient<NodeInspection>(
+    `/channels/${id}/runs/${jobId}/nodes/${encodeURIComponent(nodeId)}/inspection${querySuffix(selector)}`,
   );
 }
 

@@ -661,6 +661,7 @@ On `succeeded` only:
 | `GET` | `/channels/{id}/runs` | `channel:read` | List this channel's runs (**Offset Page**) |
 | `GET` | `/channels/{id}/runs/{job_id}` | `channel:read` | Read one run with its graph and node summaries |
 | `GET` | `/channels/{id}/runs/{job_id}/executions` | `channel:read` | List node executions (**Offset Page**) |
+| `GET` | `/channels/{id}/runs/{job_id}/nodes/{node_id}/inspection` | `channel:read` | Inspect a recorded node execution in its snapshot (§5.27) |
 | `GET` | `/channels/{id}/runs/{job_id}/executions/{seq}/output` | `channel:read` | Page one node execution's stored output |
 | `GET` | `/channels/{id}/runs/{job_id}/executions/{seq}/rounds` | `channel:read` | List container rounds of one execution (**Offset Page**) |
 | `GET` | `/channels/{id}/runs/{job_id}/datasets/{dataset_id}/rows` | `channel:read` | Page dataset rows by `_ord` |
@@ -1194,6 +1195,18 @@ The read does not create, drop, or change a dataset, and it does not raise `CHAN
 ### 5.26 Channel Monitoring
 
 The Console opens Channel monitoring at `/console/monitoring/channels` in Monitoring & jobs (`operations`), separately from the channel record. Fleet and single-channel monitoring use `GET /channels/monitoring` and `GET /channels/monitoring/{channel_id}` in `docs/api-contracts-channel-monitoring.md`. `ChannelOut.persistently_failing` is `channels.runs_unhealthy`, written when a published run settles.
+
+### 5.27 `GET /channels/{id}/runs/{job_id}/nodes/{node_id}/inspection`
+
+Requires `channel:read`. The server uses the run's own graph and retained records. It accepts no submitted graph or template and performs no expression evaluation or Source lookup.
+
+- A positive `seq` selects that execution of this node. With no selector, the latest execution of the node supplies its own container chain. When the node has never executed, the scope follows the latest containers and their last recorded rounds.
+- Alternatively, a positive `container_seq` and zero-based `round` select an enclosing container execution and round. Its outer chain stays fixed. Within that round each intervening container uses its latest execution and last recorded round. The innermost frame selects the node's latest attempt of any status.
+- Optional zero-based `container_round` selects the node's own Round Template entries, defaulting to the first round. It does not change which execution was selected.
+
+The `200` object contains `execution` (the §5.17 row, or null when the selected scope has no execution), `output_totals` (original lengths of shortened output lists combined with stored preview totals), `round_input` (the declared recorded entries for that round, or null), `scope` and `upstream`. The last two follow §5.19 ordering, clipping and status rules within the run snapshot. Enclosing containers contribute their recorded steps. Other upstream executions must precede the selected execution and match its frame. The execution's stored input remains authoritative. Use §5.14, §5.18 and §5.20 for further pages.
+
+An unknown run, missing snapshot node, missing execution or mismatched node and `seq` returns `404 CHANNEL_RUN_NOT_FOUND`. Conflicting or incomplete selectors, invalid numbers, a non-ancestor container or a missing enclosing round return `422 REQUEST_INVALID`.
 
 ## 6. Errors
 

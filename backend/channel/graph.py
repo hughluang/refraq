@@ -359,7 +359,7 @@ def _template_fields(
     schema: Mapping[str, Any],
     value: Any,
     entity_id: str | None,
-    resolver: ReferenceResolver,
+    resolver: ReferenceResolver | None,
     path: tuple[str | int, ...] = (),
     subchannel_id: str | None = None,
 ) -> list[tuple[str, dict[str, Any] | None, tuple[str | int, ...]]]:
@@ -492,11 +492,13 @@ def _declared_schema(
     marker: Mapping[str, Any],
     parent: Mapping[str, Any] | None,
     entity_id: str | None,
-    resolver: ReferenceResolver,
+    resolver: ReferenceResolver | None,
     *,
     subchannel_id: str | None = None,
     path: tuple[str | int, ...] = (),
 ) -> dict[str, Any] | None:
+    if resolver is None:  # Static template references need no live type resolution.
+        return None
     source = marker.get("from")
     if source == "subchannel_input":
         if (

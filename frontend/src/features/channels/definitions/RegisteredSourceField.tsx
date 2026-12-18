@@ -71,7 +71,7 @@ export function RegisteredSourceField({
   onChange: (value: string) => void;
 }) {
   const t = useTranslate();
-  const { options, loadFailed, loaded } = useSourceOptions();
+  const { options, loadFailed, loaded } = useSourceOptions(editable);
 
   const selected = typeof value === "string" && value !== "" ? value : null;
   const display = useSourceDisplay(selected);
@@ -103,7 +103,7 @@ export function RegisteredSourceField({
   );
 }
 
-export function useSourceOptions(): {
+export function useSourceOptions(enabled: boolean): {
   options: SourceOption[];
   loadFailed: boolean;
   loaded: boolean;
@@ -113,6 +113,12 @@ export function useSourceOptions(): {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    if (!enabled) {
+      setOptions([]);
+      setLoadFailed(false);
+      setLoaded(false);
+      return;
+    }
     let cancelled = false;
     listSources({ limit: 100 })
       .then((page) => {
@@ -129,7 +135,7 @@ export function useSourceOptions(): {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [enabled]);
 
-  return { options, loadFailed, loaded };
+  return enabled ? { options, loadFailed, loaded } : { options: [], loadFailed: false, loaded: false };
 }

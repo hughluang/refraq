@@ -4,89 +4,83 @@ import { Stack, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
-import { listExecutions, previewTemplate } from "@/features/channels/definitions/api";
+import { UnloadedStatus, useLoadFailureNotice } from "./RunLoadFeedback";
+import { inspectNode } from "@/features/channels/definitions/api";
 import { DatasetRowTable } from "@/features/channels/definitions/DatasetRows";
 import {
   batchOrdWindow,
-  batchReadRound,
   isDatasetReference,
   readBatchOutput,
   type DatasetReference,
 } from "@/features/channels/definitions/datasetView";
-import type { Graph, NodeExecution } from "@/features/channels/definitions/types";
 
 export function BatchRoundRows({
   channelId,
   jobId,
-  graph,
-  execution,
+  parentId,
+  containerSeq,
+  index,
 }: {
   channelId: string;
   jobId: string;
-  graph: Graph;
-  execution: Pick<NodeExecution, "node_id" | "round" | "container_seq">;
+  parentId: string;
+  containerSeq: number;
+  index: number;
 }) {
   const t = useTranslate();
-  const round = batchReadRound(graph, execution);
-  const [dataset, setDataset] = useState<DatasetReference | null>(null);
-  const [ordWindow, setOrdWindow] = useState<{ afterOrd: number; endOrd: number } | null>(null);
-  const [missing, setMissing] = useState(false);
+  const [result, setResult] = useState<{
+    dataset: DatasetReference;
+    afterOrd: number;
+    endOrd: number;
+  } | null | undefined>(undefined);
+  const [failure, setFailure] = useState<unknown>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((value) => value + 1);
+  useLoadFailureNotice(failure, "channels.run.outputFailed", retry);
 
   useEffect(() => {
-    if (!round) return;
     let cancelled = false;
-    setDataset(null);
-    setOrdWindow(null);
-    setMissing(false);
-    void Promise.all([
-      listExecutions(channelId, jobId, { node_id: round.parentId, limit: 200, offset: 0 }),
-      previewTemplate(channelId, jobId, {
-        graph,
-        node_id: round.parentId,
-        path: ["dataset"],
-      }),
-    ])
-      .then(([page, preview]) => {
+    setResult(undefined);
+    setFailure(null);
+    void inspectNode(channelId, jobId, parentId, { seq: containerSeq })
+      .then(({ execution }) => {
         if (cancelled) return;
-        const container = page.items.find((item) => item.seq === round.containerSeq);
-        const shape = readBatchOutput(container?.output_preview);
-        const value = preview.state === "ok" ? preview.value : null;
-        if (!shape || !isDatasetReference(value)) {
-          setMissing(true);
-          return;
-        }
-        setDataset(value);
-        setOrdWindow(batchOrdWindow(round.index, shape.batchSize, shape.total));
+        const shape = readBatchOutput(execution?.output_preview);
+        const dataset = execution?.input_preview?.dataset?.value;
+        setResult(shape && isDatasetReference(dataset)
+          ? { dataset, ...batchOrdWindow(index, shape.batchSize, shape.total) }
+          : null);
       })
-      .catch(() => {
-        if (!cancelled) setMissing(true);
+      .catch((reason: unknown) => {
+        if (!cancelled) setFailure(reason);
       });
     return () => {
       cancelled = true;
     };
-  }, [channelId, jobId, graph, round?.parentId, round?.index, round?.containerSeq]);
+  }, [channelId, jobId, parentId, index, containerSeq, attempt]);
 
-  if (!round) return null;
-  if (missing) {
+  if (failure != null) return <UnloadedStatus retry={retry} />;
+  if (result === undefined) return null;
+  if (result === null) {
     return (
       <Text size="xs" c="dimmed">
         {t("channels.run.dataset.roundMissing")}
       </Text>
     );
   }
-  if (!dataset || !ordWindow) return null;
+  const { dataset, afterOrd, endOrd } = result;
   return (
     <Stack gap={4}>
       <Text size="xs" fw={600}>
-        {t("channels.run.dataset.round", { index: round.index })}
+        {t("channels.run.dataset.round", { index })}
       </Text>
       <DatasetRowTable
-        key={`${dataset.dataset_id}:${ordWindow.afterOrd}:${ordWindow.endOrd}`}
+        key={`${dataset.dataset_id}:${afterOrd}:${endOrd}`}
         channelId={channelId}
         jobId={jobId}
         datasetId={dataset.dataset_id}
-        afterOrd={ordWindow.afterOrd}
-        endOrd={ordWindow.endOrd}
+        afterOrd={afterOrd}
+        endOrd={endOrd}
         columns={dataset.columns}
       />
     </Stack>

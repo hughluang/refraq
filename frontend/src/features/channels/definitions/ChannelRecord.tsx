@@ -506,7 +506,7 @@ function ChannelExisting({
 
   useEffect(() => {
     const current = graphRef.current;
-    if (canWrite?.can !== true || !current) return;
+    if (!writable || !current) return;
     if (loadedChannelRef.current !== channelId) return;
     const seq = ++validateSeq.current;
     const delay = scheduleRef.current.delay;
@@ -524,7 +524,7 @@ function ChannelExisting({
         });
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [canWrite?.can, channelId, contentKey, draftEpoch]);
+  }, [writable, channelId, contentKey, draftEpoch]);
 
   const reportBlockedGraph = (
     result: DraftValidation,
@@ -666,7 +666,7 @@ function ChannelExisting({
     setRunRequest({ stopAt });
   };
 
-  const templatePreview: ChannelTemplatePreview | null = canWrite?.can
+  const templatePreview: ChannelTemplatePreview | null = draftEditable
     ? {
         run: sessionRun
           ? {

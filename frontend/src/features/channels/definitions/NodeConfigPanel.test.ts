@@ -373,6 +373,23 @@ describe("NodeConfigPanel grids", () => {
     cleanup();
   });
 
+  it("keeps historical dataset mappings visible without a live write preview", async ({ onTestFinished }) => {
+    const fetchTarget = vi.spyOn(globalThis, "fetch");
+    onTestFinished(() => fetchTarget.mockRestore());
+    const dataset = { dataset_id: "dst_1", columns: [{ name: "sku", type: "string" }], count: 2 };
+    const config = {
+      source: JSON.stringify(dataset), source_id: "wh", table: "orders", target_fingerprint: "fp",
+      create_if_missing: true, primary_key: ["sku"],
+    };
+    await renderPanel(WRITE_SOURCE, node(config, "write.source"), vi.fn(), [], false, null, null, {
+      recordedInput: { source: { value: dataset } }, baselineConfig: config,
+    });
+    expect(screen.getByText("channels.writeSource.key · sku")).toBeTruthy();
+    expect(screen.queryByText("channels.writeSource.preview")).toBeNull();
+    expect(screen.queryByText("channels.writeSource.inspect")).toBeNull();
+    expect(fetchTarget).not.toHaveBeenCalled();
+  });
+
   it("shows recorded Write Source input and only the facts supplied by the catalog summary", async ({ onTestFinished }) => {
     const config = {
       source: "{{ self.query.output.rows }}", source_id: "wh", table: "orders", target_fingerprint: "fp",

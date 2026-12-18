@@ -1,25 +1,21 @@
 "use client";
 
-import { Button, Group, Stack, Text, UnstyledButton } from "@mantine/core";
+import { Button, Group, Stack, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
-import { StatusBadge } from "@/components/display/StatusBadge";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import { UnloadedStatus, useLoadFailureNotice } from "./RunLoadFeedback";
 import { listRounds, nodeSample } from "@/features/channels/definitions/api";
 import { BatchRoundRows } from "@/features/channels/definitions/BatchRoundRows";
-import { batchReadRound, listItemProperties, readBatchOutput } from "@/features/channels/definitions/datasetView";
+import { listItemProperties } from "@/features/channels/definitions/datasetView";
 import { NodeRegion } from "@/features/channels/definitions/NodeRegion";
 import { RunExecutionOutput, type OutputPick, type PathSegment } from "@/features/channels/definitions/RunExecutionOutput";
 import { roundControlIds } from "@/features/channels/definitions/runSession";
-import { ApiError } from "@/lib/api";
-import { presentConsoleNotification } from "@/providers/notification-provider";
 import type {
   ChannelRun,
   ChannelRunDetail,
   ContainerDeclaration,
   Graph,
-  NodeExecution,
   NodeSample,
   NodeSampleScopeInput,
   NodeSampleUpstream,
@@ -28,7 +24,6 @@ import type {
   RefinedPort,
 } from "@/features/channels/definitions/types";
 import { useShowInstant } from "@/hooks/useFormatInstant";
-import { problemMessage } from "@/lib/problem";
 
 const GRAPH_DEBOUNCE_MS = 400;
 
@@ -42,49 +37,6 @@ export type RunNodeInfo = {
 };
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
-
-let reportedOutputFailure: unknown;
-let sampleRetry: (() => void) | null = null;
-
-function UnloadedStatus() {
-  return (
-    <UnstyledButton type="button" onClick={() => sampleRetry?.()}>
-      <StatusBadge tone="danger" labelKey="status.unloaded" />
-    </UnstyledButton>
-  );
-}
-
-function showUnloaded(
-  failure: unknown,
-  sample: NodeSample | null,
-  sentence: string | null,
-  errorText: string | null,
-): boolean {
-  return failure != null && sample == null && errorText != null && sentence === errorText;
-}
-
-function reportOutputFailure(t: Translate, failure: unknown) {
-  if (failure == null) {
-    reportedOutputFailure = null;
-    return;
-  }
-  if (Object.is(reportedOutputFailure, failure)) return;
-  reportedOutputFailure = failure;
-  const onRetry = () => sampleRetry?.();
-  if (failure instanceof ApiError) {
-    presentProblemNotification(t, failure, { onRetry });
-    return;
-  }
-  presentConsoleNotification({
-    type: "error",
-    title: t("channels.run.outputFailed"),
-    message: (
-      <Button type="button" size="compact-xs" variant="subtle" onClick={onRetry}>
-        {t("common.retry")}
-      </Button>
-    ),
-  });
-}
 
 export function useNodeSample({
   channelId,
@@ -106,7 +58,7 @@ export function useNodeSample({
   /** Selected round of a Container that declares Round Templates. Projects that round into `node.input`. */
   containerRound?: number;
   enabled: boolean;
-}): { sample: NodeSample | null; loading: boolean; failure: unknown } {
+}): { sample: NodeSample | null; loading: boolean; failure: unknown; retry: () => void } {
   const [sample, setSample] = useState<NodeSample | null>(null);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<unknown>(null);
@@ -120,13 +72,6 @@ export function useNodeSample({
   const previous = useRef<{ graphKey: string; other: string } | null>(null);
   const seenIdentity = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    sampleRetry = () => setAttempt((value) => value + 1);
-    return () => {
-      sampleRetry = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (!enabled || !channelId || !jobId || !nodeId) {
@@ -179,7 +124,9 @@ export function useNodeSample({
     };
   }, [enabled, channelId, jobId, nodeId, graphKey, scopeKey, recordedKey, containerRound, attempt]);
 
-  return { sample, loading, failure };
+  const retry = () => setAttempt((value) => value + 1);
+  useLoadFailureNotice(failure, "channels.run.outputFailed", retry);
+  return { sample, loading, failure, retry };
 }
 
 /** The sample bar names the stop node. It does not say whether execution halted. */
@@ -233,7 +180,7 @@ export function SampleBar({
       ) : null}
       {controls.map((containerId) => (
         <RoundControl
-          key={containerId}
+          key={JSON.stringify([jobId, nodeId, containerId, sample?.node.seq])}
           containerId={containerId}
           name={nodes.find((node) => node.id === containerId)?.name || containerId}
           round={roundOf(containerId)}
@@ -269,6 +216,11 @@ function RoundControl({
 }) {
   const t = useTranslate();
   const [note, setNote] = useState<string | null>(null);
+  const lookup = useRef(0);
+  useEffect(() => {
+    setNote(null);
+    return () => { lookup.current += 1; };
+  }, [jobId, seq, round, containerId]);
   const go = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -318,13 +270,15 @@ function RoundControl({
         onClick={() => {
           if (seq == null || !channelId || !jobId) return;
           setNote(null);
+          const generation = ++lookup.current;
           void firstFailedRound(channelId, jobId, seq)
             .then((found) => {
+              if (generation !== lookup.current) return;
               if (found == null) setNote(t("channels.run.roundNoneFailed"));
               else onRound(containerId, found);
             })
             .catch(() => {
-              setNote(t("channels.run.roundLookupFailed"));
+              if (generation === lookup.current) setNote(t("channels.run.roundLookupFailed"));
             });
         }}
       >
@@ -365,6 +319,8 @@ export function UpstreamRegion({
   sample,
   loading,
   failure,
+  retry,
+  browsing = false,
   catalog,
   ports,
   roundOf,
@@ -380,6 +336,8 @@ export function UpstreamRegion({
   sample: NodeSample | null;
   loading: boolean;
   failure: unknown;
+  retry: () => void;
+  browsing?: boolean;
   catalog: readonly NodeTypeSpec[];
   ports: readonly RefinedPort[];
   roundOf: (containerId: string) => number;
@@ -391,12 +349,10 @@ export function UpstreamRegion({
   insertReady?: boolean;
 }) {
   const t = useTranslate();
-  const errorText = failure == null ? null : problemMessage(t, failure, t("channels.run.outputFailed"));
-  const sentence = upstreamSentence(t, hasUpstream, detail, channelId, jobId, sample, loading, errorText);
-  useEffect(() => {
-    reportOutputFailure(t, failure);
-  }, [failure, t]);
-  const unloaded = showUnloaded(failure, sample, sentence, errorText);
+  const sentence = browsing && !detail && hasUpstream
+    ? t("channels.run.noDraftRun")
+    : upstreamSentence(t, hasUpstream, detail, channelId, jobId, sample, loading);
+  const unloaded = hasUpstream && failure != null && !sample;
   return (
     <NodeRegion title={t("channels.run.upstream")} tone="run">
       {onInsert && !insertReady ? (
@@ -405,7 +361,7 @@ export function UpstreamRegion({
         </Text>
       ) : null}
       {unloaded ? (
-        <UnloadedStatus />
+        <UnloadedStatus retry={retry} />
       ) : sentence || !sample ? (
         <Text size="sm" c="dimmed">
           {sentence}
@@ -472,15 +428,12 @@ function upstreamSentence(
   jobId: string | null,
   sample: NodeSample | null,
   loading: boolean,
-  error: string | null,
 ): string | null {
   if (!hasUpstream) return t("channels.run.noUpstream");
   if (detail == null) return t("channels.run.idle");
   if (!channelId || !jobId) return t("channels.run.empty");
-  if (error && !sample) return error;
   if (loading && !sample) return t("channels.run.sampleLoading");
-  if (!sample) return t("channels.run.empty");
-  if (sample.upstream.length === 0) return t("channels.run.empty");
+  if (!sample?.upstream.length) return t("channels.run.empty");
   return null;
 }
 
@@ -514,7 +467,7 @@ function UpstreamList({
     <Stack gap="sm">
       {referenced.map((entry) => (
         <UpstreamEntry
-          key={entry.node_id}
+          key={JSON.stringify([jobId, entry.node_id, entry.seq, roundOf(entry.node_id)])}
           channelId={channelId}
           jobId={jobId}
           entry={entry}
@@ -533,7 +486,7 @@ function UpstreamList({
           <Stack gap="sm">
             {others.map((entry) => (
               <UpstreamEntry
-                key={entry.node_id}
+                key={JSON.stringify([jobId, entry.node_id, entry.seq, roundOf(entry.node_id)])}
                 channelId={channelId}
                 jobId={jobId}
                 entry={entry}
@@ -656,9 +609,10 @@ export function ResultRegion({
   sample,
   loading,
   failure,
+  retry,
+  browsing = false,
   catalog,
   ports,
-  graph,
   selectedRound,
   onRound,
   onRoundsTotal,
@@ -674,9 +628,10 @@ export function ResultRegion({
   sample: NodeSample | null;
   loading: boolean;
   failure: unknown;
+  retry: () => void;
+  browsing?: boolean;
   catalog: readonly NodeTypeSpec[];
   ports: readonly RefinedPort[];
-  graph: Graph | null;
   selectedRound: number | null;
   onRound: (containerId: string, round: number) => void;
   onRoundsTotal: (containerId: string, total: number) => void;
@@ -684,12 +639,10 @@ export function ResultRegion({
   recordedKey?: string;
 }) {
   const t = useTranslate();
-  const errorText = failure == null ? null : problemMessage(t, failure, t("channels.run.outputFailed"));
-  const sentence = resultSentence(t, detail, channelId, jobId, sample, loading, errorText);
-  useEffect(() => {
-    reportOutputFailure(t, failure);
-  }, [failure, t]);
-  const unloaded = showUnloaded(failure, sample, sentence, errorText);
+  const sentence = browsing && !detail
+    ? t("channels.run.noDraftRun")
+    : resultSentence(t, detail, channelId, jobId, sample, loading);
+  const unloaded = failure != null && !sample;
   const bodyStopId =
     sample?.node.error?.code === "CHANNEL_LOOP_BODY_STOPPED" ? detail?.run.failed_node_id : null;
   const bodyStopName = bodyStopId
@@ -697,12 +650,14 @@ export function ResultRegion({
     : null;
   const view = viewFor(catalog, nodeType);
   const output = sample?.node.output;
-  const batch = readBatchOutput(output);
-  const batchExecution = sample && graph ? batchChildExecution(nodeId, nodes, sample, graph) : null;
+  const parentId = nodes.find((node) => node.id === nodeId)?.parent;
+  const batch = parentId && nodes.some((node) => node.id === parentId && node.type === "volume.batch_read")
+    ? sample?.scope.find((level) => level.container_node_id === parentId)
+    : undefined;
   return (
     <NodeRegion title={t("channels.run.result")} tone="run">
       {unloaded ? (
-        <UnloadedStatus />
+        <UnloadedStatus retry={retry} />
       ) : sentence ? (
         <Text size="sm" c="dimmed">
           {sentence}
@@ -726,40 +681,42 @@ export function ResultRegion({
             <Text size="xs">{t("channels.run.bodyStoppedBy", { name: bodyStopName })}</Text>
           ) : null}
           <RunExecutionOutput
-          channelId={channelId}
-          jobId={jobId ?? ""}
-          nodeType={nodes.find((node) => node.id === nodeId)?.type ?? null}
-          value={output}
-          view={view}
-          error={
-            sample.node.state === "failed" || sample.node.state === "skipped" ? sample.node.error : null
-          }
-          truncated={sample.node.output_truncated}
-          totals={sample.node.totals}
-          seq={sample.node.seq}
-          previewOnly={sample.node.preview_only}
-          onPick={onPick}
-          rowProperties={
-            view?.kind === "container"
-              ? currentProperties(ports, nodeId)
-              : rowProperties(ports, nodeId, view)
-          }
-          graph={graph}
-          selectedRound={selectedRound}
-          onSelectRound={(round) => onRound(nodeId, round)}
-          onRoundsTotal={(total) => onRoundsTotal(nodeId, total)}
-          batchChildId={nodes.find((node) => node.parent === nodeId)?.id ?? null}
-          batchSize={batch?.batchSize ?? null}
-          recordedKey={recordedKey}
-        />
-        {batchExecution && jobId && graph ? (
-          <BatchRoundRows
             channelId={channelId}
-            jobId={jobId}
-            graph={graph}
-            execution={batchExecution}
+            jobId={jobId ?? ""}
+            nodeType={nodeType}
+            key={JSON.stringify([jobId, nodeId, sample.node.seq])}
+            errorDetail={sample.node.error_detail}
+            value={output}
+            view={view}
+            error={
+              sample.node.state === "failed" || sample.node.state === "skipped" ? sample.node.error : null
+            }
+            truncated={sample.node.output_truncated}
+            totals={sample.node.totals}
+            seq={sample.node.seq}
+            previewOnly={sample.node.preview_only}
+            onPick={onPick}
+            rowProperties={
+              view?.kind === "container"
+                ? currentProperties(ports, nodeId)
+                : rowProperties(ports, nodeId, view)
+            }
+            selectedRound={selectedRound}
+            onSelectRound={(round) => onRound(nodeId, round)}
+            onRoundsTotal={(total) => onRoundsTotal(nodeId, total)}
+            batchId={nodes.some((node) => node.parent === nodeId) ? nodeId : undefined}
+            recordedKey={recordedKey}
           />
-        ) : null}
+          {batch?.container_seq != null && jobId ? (
+            <BatchRoundRows
+              key={JSON.stringify([jobId, batch.container_seq, batch.round])}
+              channelId={channelId}
+              jobId={jobId}
+              parentId={batch.container_node_id}
+              containerSeq={batch.container_seq}
+              index={batch.round}
+            />
+          ) : null}
         </Stack>
       ) : null}
     </NodeRegion>
@@ -773,11 +730,9 @@ function resultSentence(
   jobId: string | null,
   sample: NodeSample | null,
   loading: boolean,
-  error: string | null,
 ): string | null {
   if (detail == null) return t("channels.run.idle");
   if (!channelId || !jobId) return t("channels.run.absent");
-  if (error && !sample) return error;
   if (loading && !sample) return t("channels.run.sampleLoading");
   if (!sample || sample.node.state === "not_recorded") return t("channels.run.absent");
   if (sample.node.state === "running") return t("channels.run.running");
@@ -831,25 +786,6 @@ function isUntilLast(entry: NodeSampleUpstream): boolean {
     isPlainRecord(entry.value) &&
     isPlainRecord(entry.value.last)
   );
-}
-
-function batchChildExecution(
-  nodeId: string,
-  nodes: readonly RunNodeInfo[],
-  sample: NodeSample,
-  graph: Graph,
-): Pick<NodeExecution, "node_id" | "round" | "container_seq"> | null {
-  const parentId = nodes.find((node) => node.id === nodeId)?.parent;
-  if (!parentId) return null;
-  const level = sample.scope.find((item) => item.container_node_id === parentId);
-  if (!level || level.container_seq == null) return null;
-  const execution = {
-    node_id: nodeId,
-    container_seq: level.container_seq,
-    round: level.round,
-  };
-  if (!batchReadRound(graph, execution)) return null;
-  return execution;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

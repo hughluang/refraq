@@ -116,7 +116,14 @@ export function RunExecutionBrowser({
   }, [channelId, jobId, page, reloadToken, retryToken]);
 
   useEffect(() => {
-    if (!selectionRequest) return;
+    if (!selectionRequest) {
+      if (appliedSelection.current != null) {
+        appliedSelection.current = null;
+        pendingScroll.current = null;
+        setSelected(null);
+      }
+      return;
+    }
     if (appliedSelection.current === selectionRequest.token) return;
     appliedSelection.current = selectionRequest.token;
     pendingScroll.current = selectionRequest.seq;

@@ -224,6 +224,11 @@ it("selects a requested execution on its page and scrolls that row into view", a
   expect(screen.queryByText(/early/)).toBeNull();
   const row = selectedButton.closest("tr");
   expect(scrollIntoView.mock.instances).toContain(row);
+
+  view.rerender(shell(createElement(RunExecutionBrowser, {
+    channelId: "chn_1", jobId: "job_1", graph, selectionRequest: null,
+  })));
+  expect(screen.getByRole("button", { name: "Write" }).getAttribute("aria-pressed")).toBe("false");
 });
 
 it("hides the table and keeps the selected row when the index is collapsed", async () => {

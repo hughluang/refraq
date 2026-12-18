@@ -21,8 +21,7 @@ import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { cancelJob } from "@/features/operations/jobs/api";
 import { JobStatusBadge } from "@/features/operations/jobs/JobStatusBadge";
-import { getRun, listExecutions, listNodeTypes, rerunRun } from "@/features/channels/definitions/api";
-import { latestExecutionQuery } from "@/features/channels/definitions/datasetView";
+import { getRun, listNodeTypes, rerunRun } from "@/features/channels/definitions/api";
 import { RunExecutionBrowser } from "@/features/channels/definitions/RunExecutionBrowser";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { inboundRunLabel } from "@/features/channels/definitions/ChannelRuns";
@@ -32,11 +31,11 @@ import {
   nodeDisplayName,
 } from "@/features/channels/definitions/formatRunSubject";
 import { formatRunError } from "@/features/channels/definitions/problemLabel";
-import { ChannelCanvas, type RunNodeOpen } from "@/features/channels/definitions/ChannelCanvas";
+import { ChannelCanvas } from "@/features/channels/definitions/ChannelCanvas";
 import { runDetailArrangement, type RunDetailArrangement } from "@/features/channels/definitions/runDetailArrangement";
 import "./ChannelRunDetail.css";
-import { containerRoundPins, isTerminalRun, recordedKey } from "@/features/channels/definitions/runSession";
-import type { NodeExecution, NodeTypeSpec } from "@/features/channels/definitions/types";
+import { isTerminalRun, recordedKey } from "@/features/channels/definitions/runSession";
+import type { InspectionFocus, NodeTypeSpec } from "@/features/channels/definitions/types";
 import { useShowInstant } from "@/hooks/useFormatInstant";
 import { useLiveStatus, type LiveRefreshResult } from "@/hooks/useLiveStatus";
 import { ApiError, isSessionExpiredError } from "@/lib/api";
@@ -89,15 +88,7 @@ export function ChannelRunDetail({
   });
   const detail = live.error instanceof ApiError && [403, 404].includes(live.error.status) ? null : live.data;
   const [executionReload, setExecutionReload] = useState(0);
-  const gesture = useRef(0);
-  const [selectionRequest, setSelectionRequest] = useState<{ seq: number; token: number } | null>(
-    null,
-  );
-  const [runNodeFocus, setRunNodeFocus] = useState<{
-    token: number;
-    nodeId: string;
-    pins: Record<string, number>;
-  } | null>(null);
+  const [runNodeFocus, setRunNodeFocus] = useState<InspectionFocus | null>(null);
   const recorded = useRef<string | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [arrangement, setArrangement] = useState<RunDetailArrangement>("band");
@@ -105,11 +96,8 @@ export function ChannelRunDetail({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorHost, setInspectorHost] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
-    gesture.current += 1;
-    setSelectionRequest(null);
     setRunNodeFocus(null);
     setRerunning(false);
-    return () => { gesture.current += 1; };
   }, [channelId, jobId]);
   const summaryKey = detail ? recordedKey(detail) : null;
   useEffect(() => {
@@ -263,41 +251,8 @@ export function ChannelRunDetail({
   const explanation =
     runError.detail && runError.detail !== runError.label ? runError.detail : null;
   const failedNode = formatFailedNode(graph?.nodes ?? [], detail.run.failed_node_id);
-  const chooseExecution = (seq: number) => {
-    setSelectionRequest((current) => ({ seq, token: (current?.token ?? 0) + 1 }));
-  };
-  const onRunNodeOpen = (open: RunNodeOpen) => {
-    const generation = ++gesture.current;
-    if (open.status === "none") return;
-    if (open.status === "ready") {
-      chooseExecution(open.execution.seq);
-      return;
-    }
-    const summary = detail.node_summaries.find((item) => item.node_id === open.nodeId);
-    const query = summary ? latestExecutionQuery(summary) : null;
-    if (!query) return;
-    void listExecutions(channelId, jobId, query).then((page) => {
-      if (gesture.current !== generation) return;
-      const execution = page.items.find((item) => item.node_id === open.nodeId);
-      if (!execution) return;
-      chooseExecution(execution.seq);
-    });
-  };
-  const onExecutionSelect = (execution: NodeExecution) => {
-    const generation = ++gesture.current;
-    void containerRoundPins(execution, async (seq) => {
-      const page = await listExecutions(channelId, jobId, { limit: 1, offset: seq - 1 });
-      const item = page.items[0];
-      if (!item || item.seq !== seq) return null;
-      return item;
-    }).then((pins) => {
-      if (gesture.current !== generation) return;
-      setRunNodeFocus((current) => ({
-        token: (current?.token ?? 0) + 1,
-        nodeId: execution.node_id,
-        pins,
-      }));
-    });
+  const focus = (next: Omit<InspectionFocus, "token">) => {
+    setRunNodeFocus((current) => ({ ...next, token: (current?.token ?? 0) + 1 }));
   };
   return (
     <PageChrome
@@ -385,8 +340,10 @@ export function ChannelRunDetail({
             jobId={jobId}
             graph={graph}
             reloadToken={executionReload}
-            selectionRequest={selectionRequest}
-            onExecutionSelect={onExecutionSelect}
+            selectionRequest={runNodeFocus?.seq != null
+              ? { seq: runNodeFocus.seq, token: runNodeFocus.token }
+              : null}
+            onExecutionSelect={({ node_id, seq }) => focus({ nodeId: node_id, seq })}
             collapsed={!indexOpen}
             onToggleCollapsed={() => setIndexOpen((open) => !open)}
           />
@@ -399,11 +356,16 @@ export function ChannelRunDetail({
             appearance="browse"
             mutable={false}
             sessionRun={detail}
-            focusNodeId={detail.run.failed_node_id}
+            focusNodeId={runNodeFocus ? null : detail.run.failed_node_id}
             problems={[]}
             onChange={() => undefined}
-            onRunNodeOpen={onRunNodeOpen}
             runNodeFocus={runNodeFocus}
+            onInspect={focus}
+            onResolved={(token, seq) => {
+              setRunNodeFocus((current) => current?.token === token && current.seq == null
+                ? { nodeId: current.nodeId, token, seq }
+                : current);
+            }}
             inspectorHost={inspectorHost}
             onInspectorOpenChange={setInspectorOpen}
           />

@@ -100,6 +100,7 @@ import {
   type FlowNoteShape,
 } from "@/features/channels/definitions/graphValidation";
 import { publishedInboundPath } from "@/features/channels/definitions/inboundPath";
+import { useNodeInspection } from "./useNodeInspection";
 import { NodeConfigPanel } from "@/features/channels/definitions/NodeConfigPanel";
 import { respondNodeOffered, returnNodeOffered } from "@/features/channels/definitions/paletteOffer";
 import { familyTint, nodeTypeIcon } from "@/features/channels/definitions/nodeVisual";
@@ -185,6 +186,7 @@ import type {
   ExpressionContext,
   Graph,
   GraphProblem,
+  InspectionFocus,
   NodeExecution,
   NodeSampleScopeLevel,
   NodeTypeSpec,
@@ -482,15 +484,12 @@ type Props = {
   /** Selects this node once when the canvas opens. */
   focusNodeId?: string | null;
   /**
-   * Run detail only. One click, Enter, context-menu Settings, and failed-node
-   * focus open the panel and report the node for the execution table.
-   */
-  onRunNodeOpen?: (open: RunNodeOpen) => void;
-  /**
-   * Run detail row selection. Opens `nodeId` and replaces pinned rounds.
+   * Run detail row selection. Opens `nodeId` at the selected execution.
    * `token` applies the request again for the same node.
    */
-  runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+  runNodeFocus?: InspectionFocus | null;
+  onInspect?: (focus: Omit<InspectionFocus, "token">) => void;
+  onResolved?: (token: number, seq: number) => void;
   /**
    * Run detail. When set, including `null` before the host mounts, the node
    * panel is portaled into this element instead of covering the canvas.
@@ -500,11 +499,6 @@ type Props = {
   /** Run detail. True while the node panel is mounted, including its leave. */
   onInspectorOpenChange?: (open: boolean) => void;
 };
-
-export type RunNodeOpen =
-  | { nodeId: string; status: "none" }
-  | { nodeId: string; status: "ready"; execution: NodeExecution }
-  | { nodeId: string; status: "unfetched" };
 
 function InspectorFrame({
   external,
@@ -544,8 +538,9 @@ function ChannelCanvasBody({
   channelId,
   focusNodeId = null,
   publishedGraph = null,
-  onRunNodeOpen,
   runNodeFocus = null,
+  onInspect,
+  onResolved,
   inspectorHost,
   onInspectorOpenChange,
 }: Props) {
@@ -1081,6 +1076,7 @@ function ChannelCanvasBody({
     if (!focusNodeId || focusedNode.current === focusNodeId) return;
     if (!nodesRef.current.some((node) => node.id === focusNodeId)) return;
     focusedNode.current = focusNodeId;
+    inspectLatest(focusNodeId);
     focusProblem({
       code: "focus",
       node_id: focusNodeId,
@@ -1799,28 +1795,13 @@ function ChannelCanvasBody({
     [sessionRun],
   );
   const [pinnedRounds, setPinnedRounds] = useState<Record<string, number>>({});
-  const describeRunNode = (nodeId: string): RunNodeOpen => {
-    const summary = sessionRun?.node_summaries.find((item) => item.node_id === nodeId);
-    if (!summary || latestExecutionQuery(summary) == null) return { nodeId, status: "none" };
-    if (latestExecutionKey.current === summaryKey) {
-      const cached = latestExecutions.find((item) => item.node_id === nodeId);
-      if (cached) return { nodeId, status: "ready", execution: cached };
-    }
-    return { nodeId, status: "unfetched" };
+  const inspectLatest = (nodeId: string) => {
+    if (!onInspect) return;
+    const cached = latestExecutionKey.current === summaryKey
+      ? latestExecutions.find((item) => item.node_id === nodeId)
+      : undefined;
+    onInspect(cached ? { nodeId, seq: cached.seq } : { nodeId });
   };
-  const publishRunNode = (nodeId: string) => {
-    if (!onRunNodeOpen) return;
-    setPinnedRounds((current) => (Object.keys(current).length === 0 ? current : {}));
-    onRunNodeOpen(describeRunNode(nodeId));
-  };
-  const reportedFocus = useRef<string | null>(null);
-  useEffect(() => {
-    if (!onRunNodeOpen || !focusNodeId) return;
-    if (reportedFocus.current === focusNodeId) return;
-    if (focusedNode.current !== focusNodeId) return;
-    reportedFocus.current = focusNodeId;
-    publishRunNode(focusNodeId);
-  }, [focusNodeId]);
   const [adoptedRounds, setAdoptedRounds] = useState<Record<string, number>>({});
   const [roundTotals, setRoundTotals] = useState<Record<string, number>>({});
   const resolvedScope = useRef<NodeSampleScopeLevel[]>([]);
@@ -1840,7 +1821,34 @@ function ChannelCanvasBody({
         : undefined,
     [catalog, graph.nodes, pinnedRounds, selected],
   );
-  const sampleState = useNodeSample({
+  const browsing = appearance === "browse";
+  const [showFocus, setShowFocus] = useState<InspectionFocus | null>(null);
+  useEffect(() => {
+    setShowFocus(null);
+    setPinnedRounds({});
+    setRoundTotals({});
+    setAdoptedRounds({});
+    resolvedScope.current = [];
+  }, [sessionRun?.run.job_id, browsing]);
+  const snapshot = sessionRun?.graph?.nodes.find((node) => node.id === selected?.id);
+  const focus = runNodeFocus ?? showFocus;
+  const activeFocus = selected && focus?.nodeId === selected.id ? focus : null;
+  const inspect = (next: Omit<InspectionFocus, "token">) => {
+    if (onInspect) onInspect(next);
+    else setShowFocus((prior) => ({ ...next, token: (prior?.token ?? 0) + 1 }));
+  };
+  const matchesSnapshot = snapshot && snapshot.type === selected?.data.nodeType;
+  const defaultFocus = !onInspect && selected ? { nodeId: selected.id, token: 0 } : null;
+  const hasRoundInput = (selectedSpec?.container?.round_templates.length ?? 0) > 0;
+  const history = useNodeInspection(
+    channelId,
+    sessionRun?.run.job_id,
+    browsing && matchesSnapshot ? activeFocus ?? defaultFocus : null,
+    summaryKey,
+    Boolean(!onInspect && snapshot && JSON.stringify(snapshot.config) !== JSON.stringify(selected?.data.config)),
+    onResolved,
+  );
+  const draft = useNodeSample({
     channelId: channelId ?? "",
     jobId: sessionRun?.run.job_id ?? null,
     nodeId: selected?.id ?? null,
@@ -1848,13 +1856,14 @@ function ChannelCanvasBody({
     scope: sampleScope,
     recordedKey: summaryKey,
     containerRound:
-      selected != null && (declaredContainer(selected.data.nodeType)?.round_templates.length ?? 0) > 0
+      selected && hasRoundInput
         ? (pinnedRounds[selected.id] ?? adoptedRounds[selected.id] ?? 0)
         : undefined,
-    enabled: Boolean(channelId && sessionRun && selected),
+    enabled: Boolean(!browsing && channelId && sessionRun && selected),
   });
+  const sampleState = browsing ? history : draft;
   useEffect(() => {
-    const next = sampleState.sample;
+    const next = draft.sample;
     if (!next) return;
     resolvedScope.current = next.scope;
     setAdoptedRounds((current) => {
@@ -1880,8 +1889,8 @@ function ChannelCanvasBody({
       }
       return changed ? totals : current;
     });
-  }, [pinnedRounds, sampleState.sample]);
-  const roundOf = useCallback(
+  }, [pinnedRounds, draft.sample]);
+  const draftRoundOf = useCallback(
     (containerId: string) =>
       pinnedRounds[containerId] ??
       adoptedRounds[containerId] ??
@@ -1889,7 +1898,7 @@ function ChannelCanvasBody({
       0,
     [adoptedRounds, pinnedRounds, sampleState.sample],
   );
-  const totalOf = useCallback(
+  const draftTotalOf = useCallback(
     (containerId: string) =>
       roundTotals[containerId] ??
       sampleState.sample?.scope.find((level) => level.container_node_id === containerId)
@@ -1897,7 +1906,7 @@ function ChannelCanvasBody({
       0,
     [roundTotals, sampleState.sample],
   );
-  const setRound = useCallback((containerId: string, round: number) => {
+  const setDraftRound = useCallback((containerId: string, round: number) => {
     setPinnedRounds((current) =>
       current[containerId] === round ? current : { ...current, [containerId]: round },
     );
@@ -1907,6 +1916,34 @@ function ChannelCanvasBody({
       current[containerId] === total ? current : { ...current, [containerId]: total },
     );
   }, []);
+  const scope = history.sample?.scope;
+  const roundKey = JSON.stringify([sessionRun?.run.job_id, selected?.id, history.sample?.node.seq]);
+  const roundOf = browsing ? (id: string) => id === selected?.id
+    ? pinnedRounds[roundKey] ?? activeFocus?.container_round ?? 0
+    : scope?.find((level) => level.container_node_id === id)?.round ?? 0
+    : draftRoundOf;
+  const totalOf = browsing ? (id: string) => id === selected?.id
+    ? roundTotals[roundKey] ?? 0
+    : scope?.find((level) => level.container_node_id === id)?.rounds_total ?? 0
+    : draftTotalOf;
+  const setRound = (id: string, round: number) => {
+    if (!browsing) return setDraftRound(id, round);
+    if (!selected) return;
+    if (id === selected.id) {
+      const seq = history.sample?.node.seq;
+      if (seq == null) return;
+      if (hasRoundInput) inspect({ nodeId: id, seq, container_round: round });
+      else setDraftRound(roundKey, round);
+    } else {
+      const parent = scope?.find((level) => level.container_node_id === id);
+      if (parent?.container_seq != null) {
+        inspect({ nodeId: selected.id, container_seq: parent.container_seq, round });
+      }
+    }
+  };
+  const rememberHistoryRounds = useCallback((_id: string, total: number) => {
+    rememberRounds(roundKey, total);
+  }, [rememberRounds, roundKey]);
   const caretRef = useRef<TemplateCaret | null>(null);
   const [insertReady, setInsertReady] = useState(false);
   const onTemplateCaret = useCallback((caret: TemplateCaret | null) => {
@@ -1923,7 +1960,7 @@ function ChannelCanvasBody({
     () => completionSamples(sampleState.sample?.upstream ?? []),
     [sampleState.sample],
   );
-  const runNodes: RunNodeInfo[] = nodes.flatMap((node) =>
+  const canvasNodes: RunNodeInfo[] = nodes.flatMap((node) =>
     isChannelNode(node)
       ? [
           {
@@ -1937,6 +1974,12 @@ function ChannelCanvasBody({
         ]
       : [],
   );
+  const runNodes = browsing && matchesSnapshot && sessionRun?.graph
+    ? sessionRun.graph.nodes.map((node) => ({
+        id: node.id, ref: node.ref, name: node.name, type: node.type,
+        parent: node.parent ?? undefined, container: declaredContainer(node.type),
+      }))
+    : canvasNodes;
   const overlayKey = selected?.id ?? null;
   const pickerKey = picker?.key ?? null;
   const externalInspector = inspectorHost !== undefined;
@@ -2359,17 +2402,17 @@ function ChannelCanvasBody({
     const marked = highlightRef.current;
     if (marked && marked.nodeId !== nodeId) clearHighlight();
   };
-  const openRunDetailNode = (nodeId: string) => {
+  const openNode = (nodeId: string) => {
     openNodeConfig(nodeId);
-    publishRunNode(nodeId);
+    inspectLatest(nodeId);
   };
   const appliedRunFocus = useRef<number | null>(null);
   useEffect(() => {
-    if (!runNodeFocus) return;
+    if (!runNodeFocus) { appliedRunFocus.current = null; return; }
     if (appliedRunFocus.current === runNodeFocus.token) return;
     appliedRunFocus.current = runNodeFocus.token;
+    setPinnedRounds({});
     openNodeConfig(runNodeFocus.nodeId);
-    setPinnedRounds(runNodeFocus.pins);
     selectOnly(runNodeFocus.nodeId);
   }, [runNodeFocus]);
 
@@ -2394,8 +2437,7 @@ function ChannelCanvasBody({
     const focused = nodesRef.current.find((node) => node.id === nodeId);
     if (!focused || isNoteNode(focused)) return;
     if (nodesRef.current.filter((node) => node.selected).length > 1) return;
-    if (onRunNodeOpen) openRunDetailNode(nodeId);
-    else openNodeConfig(nodeId);
+    openNode(nodeId);
   };
 
   const selectedNodes = nodes.filter((node) => node.selected);
@@ -2415,7 +2457,7 @@ function ChannelCanvasBody({
           value={{
             editing: appearance === "edit",
             mutable,
-            openNode: openNodeConfig,
+            openNode,
             openPickerAt,
             duplicateNode: (nodeId) => duplicateIds([nodeId]),
             busyOutputs,
@@ -2490,12 +2532,7 @@ function ChannelCanvasBody({
             onNodeClick={(event, node) => {
               if (isNoteNode(node)) return;
               if (event.shiftKey) return;
-              if (onRunNodeOpen) {
-                openRunDetailNode(node.id);
-                return;
-              }
-              if (configNodeId == null) return;
-              openNodeConfig(node.id);
+              if (onInspect || configNodeId != null) openNode(node.id);
             }}
             onNodeDoubleClick={(_, node) => {
               if (isNoteNode(node)) {
@@ -2508,7 +2545,7 @@ function ChannelCanvasBody({
                 return;
               }
               if (nodesRef.current.filter((item) => item.selected).length > 1) return;
-              openNodeConfig(node.id);
+              openNode(node.id);
             }}
             onConnect={onConnect}
             onConnectEnd={onConnectEnd}
@@ -2619,8 +2656,7 @@ function ChannelCanvasBody({
               onClose={closeMenu}
               onSettings={(nodeId) => {
                 closeMenu();
-                if (onRunNodeOpen) openRunDetailNode(nodeId);
-                else openNodeConfig(nodeId);
+                openNode(nodeId);
               }}
               onRun={(nodeId) => {
                 closeMenu();
@@ -2771,22 +2807,18 @@ function ChannelCanvasBody({
                       platform: context?.platform ?? null,
                     },
                   }}
-                  templatePreview={templatePreview}
+                  templatePreview={browsing ? null : templatePreview}
                   recordedInput={sampleState.sample ? sampleState.sample.node.input : undefined}
-                  baselineConfig={
-                    sessionRun?.graph
-                      ? (sessionRun.graph.nodes.find((node) => node.id === selected.id)?.config ?? {})
-                      : null
-                  }
+                  baselineConfig={sessionRun?.graph ? snapshot?.config ?? {} : null}
                   sampleScope={sampleScope}
                   runTime={
                     sessionRun?.run.started_at ? showInstant(sessionRun.run.started_at) : null
                   }
                   publishedHookPath={publishedInboundPath(publishedGraph, selected.id)}
                   onTemplateCaret={mutable ? onTemplateCaret : undefined}
-                  phase={phases.get(selected.id) ?? null}
+                  phase={browsing ? history.sample?.node.status ?? null : phases.get(selected.id) ?? null}
                   sampleBar={
-                    sessionRun ? (
+                    sessionRun && (!browsing || matchesSnapshot) ? (
                       <SampleBar
                         run={sessionRun.run}
                         nodeId={selected.id}
@@ -2805,15 +2837,28 @@ function ChannelCanvasBody({
                     <UpstreamRegion
                       channelId={channelId ?? ""}
                       jobId={sessionRun?.run.job_id ?? null}
-                      hasUpstream={edges.some((edge) => edge.target === selected.id)}
+                      hasUpstream={browsing && snapshot
+                        ? Boolean(sessionRun?.graph?.edges.some((edge) => edge.target.node_id === selected.id))
+                        : edges.some((edge) => edge.target === selected.id)}
                       detail={sessionRun}
                       sample={sampleState.sample}
                       loading={sampleState.loading}
                       failure={sampleState.failure}
+                      retry={sampleState.retry}
+                      browsing={browsing}
                       catalog={catalog}
                       ports={ports}
                       roundOf={roundOf}
-                      onOpenNode={openNodeConfig}
+                      onOpenNode={(nodeId) => {
+                        if (browsing) setPinnedRounds({});
+                        const level = scope?.find((item) => item.container_node_id === nodeId);
+                        if (browsing && level?.container_seq != null) {
+                          inspect({ nodeId, seq: level.container_seq, container_round: level.round });
+                          openNodeConfig(nodeId);
+                        } else {
+                          openNode(nodeId);
+                        }
+                      }}
                       onInsert={mutable ? onInsert : undefined}
                       insertReady={insertReady}
                     />
@@ -2829,12 +2874,13 @@ function ChannelCanvasBody({
                       sample={sampleState.sample}
                       loading={sampleState.loading}
                       failure={sampleState.failure}
+                      retry={sampleState.retry}
+                      browsing={browsing}
                       catalog={catalog}
                       ports={ports}
-                      graph={graph}
                       selectedRound={roundOf(selected.id)}
                       onRound={setRound}
-                      onRoundsTotal={rememberRounds}
+                      onRoundsTotal={browsing ? rememberHistoryRounds : rememberRounds}
                       recordedKey={summaryKey}
                     />
                   }

@@ -2979,6 +2979,7 @@
   "channels.run.stop.confirmTitle": "停止「{{name}}」？",
   "channels.run.stop.consequence": "这次运行会被取消。",
   "channels.run.stop.outcome": "已停止",
+  "channels.run.noDraftRun": "暂无可查看的草稿运行记录",
   "channels.run.idle": "运行后，这里显示结果",
   "channels.run.noUpstream": "没有上游节点",
   "channels.run.running": "节点正在执行",

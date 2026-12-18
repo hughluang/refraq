@@ -1,6 +1,6 @@
-"""Template Preview and Node Sample against one recorded Channel Run.
+"""Read execution history and bind author previews against one Channel Run.
 
-Both read through one binder. Ancestors come from the submitted graph.
+History uses the snapshot and the selected attempt. Author previews use a submitted graph.
 Executions match by node id. A container the node sits in contributes that
 round's step, not the container's stored output. No node executes, no Source
 is read, and nothing is written.
@@ -19,19 +19,19 @@ from backend.channel.graph import (
     execution_sort_key,
     template_site,
 )
-from backend.channel.nodes import list_node_types
 from backend.channel.nodes.spec import NodeType
 from backend.channel.references import ChannelReferenceResolver
 from backend.channel.run_store import (
     PREVIEW_LIST_CAP,
+    ChannelRunRecord,
     NodeExecutionRecord,
-    get_run_store,
+    RunStore,
     output_preview_with_truncated,
 )
 from backend.channel.sandbox import ExpressionError, SandboxFailed, SandboxSession
 from backend.channel.template import TemplateSyntaxError, TemplateTypeError, parse, render
 
-__all__ = ["node_sample", "preview_template"]
+__all__ = ["inspect_node", "node_sample", "preview_template"]
 
 _OK_STATUSES = ("succeeded", "skipped")
 
@@ -62,15 +62,16 @@ class _Sample:
 
 def preview_template(
     *,
-    channel_id: str,
-    job_id: str,
+    store: RunStore,
+    run: ChannelRunRecord,
+    catalog: Sequence[NodeType],
     graph: Mapping[str, Any],
     node_id: str,
     path: Sequence[str | int],
     scope: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    run, sample = _load(channel_id, job_id, graph, node_id, scope)
-    site = template_site(graph, node_id, path, ChannelReferenceResolver(channel_id))
+    sample = _bind(store, run, graph, node_id, scope, None, catalog)
+    site = template_site(graph, node_id, path, ChannelReferenceResolver(run.channel_id), catalog)
     if site is None:
         raise ChannelRequestInvalid("node_id and path do not name a template field")
     bindings = _bindings(sample.upstream)
@@ -144,17 +145,15 @@ def preview_template(
 
 def node_sample(
     *,
-    channel_id: str,
-    job_id: str,
+    store: RunStore,
+    run: ChannelRunRecord,
+    catalog: Sequence[NodeType],
     graph: Mapping[str, Any],
     node_id: str,
     scope: Sequence[Mapping[str, Any]] | None = None,
     container_round: int | None = None,
-    catalog: Sequence[NodeType] | None = None,
 ) -> dict[str, Any]:
-    _run, sample = _load(
-        channel_id, job_id, graph, node_id, scope, container_round, catalog
-    )
+    sample = _bind(store, run, graph, node_id, scope, container_round, catalog)
     return {
         "scope": sample.scope,
         "config_changed": sample.config_changed,
@@ -163,26 +162,9 @@ def node_sample(
     }
 
 
-def _load(
-    channel_id: str,
-    job_id: str,
-    graph: Mapping[str, Any],
-    node_id: str,
-    scope: Sequence[Mapping[str, Any]] | None,
-    container_round: int | None = None,
-    catalog: Sequence[NodeType] | None = None,
-) -> tuple[Any, _Sample]:
-    store = get_run_store()
-    run = store.get_run(job_id)
-    if run is None or run.channel_id != channel_id:
-        raise ChannelRunNotFound()
-    types = list(catalog) if catalog is not None else list_node_types()
-    return run, _bind(store, run, graph, node_id, scope, container_round, types)
-
-
 def _bind(
-    store: Any,
-    run: Any,
+    store: RunStore,
+    run: ChannelRunRecord,
     graph: Mapping[str, Any],
     node_id: str,
     scope: Sequence[Mapping[str, Any]] | None,
@@ -192,54 +174,122 @@ def _bind(
     frames = _frames(graph, node_id, catalog)
     if frames is None:
         raise ChannelRequestInvalid("node_id is not a node of the graph")
-    requested = _requested_scope(scope, frames)
-    if requested is None:
-        latest = _latest_execution(store, run.job_id, node_id=node_id)
+    if scope is None:
+        selected = store.latest_execution(run.job_id, node_id=node_id)
         resolved = (
-            _scope_from_execution(store, run.job_id, latest)
-            if latest is not None
+            _scope_from_execution(store, run.job_id, selected)
+            if selected is not None
             else _scope_from_frames(store, run.job_id, frames)
         )
     else:
-        resolved = _scope_for_request(store, run.job_id, requested)
-    by_id = _nodes(graph)
-    node = by_id[node_id]
-    referenced = _referenced_ids(graph, node, run.channel_id, catalog)
-    ancestors = ancestor_closure(graph, node_id) or set()
-    ancestors.discard(node_id)
-    ordered = _ordered_ancestors(graph, ancestors)
-    ranked = [item for item in ordered if item in referenced]
-    ranked.extend(item for item in ordered if item not in referenced)
-    levels = {level["container_node_id"]: level for level in resolved}
-    upstream = [
-        _ancestor_slot(
-            store,
-            run.job_id,
-            by_id[item],
-            levels,
-            referenced=item in referenced,
-        )
-        for item in ranked
-        if item in by_id
-    ]
-    selected = _select_node(store, run.job_id, node_id, resolved)
+        requested = _requested_scope(scope, frames)
+        resolved = _scope_from_frames(store, run.job_id, frames, requested=requested)
+        selected = _select_node(store, run.job_id, node_id, resolved)
+    node = _nodes(graph)[node_id]
+    upstream = _upstream(store, run.job_id, graph, node_id, resolved, catalog)
     presented = _present_node(selected)
     if container_round is not None and selected is not None:
-        presented = _overlay_round_templates(
-            store,
-            run.job_id,
-            node,
-            selected.seq,
-            container_round,
-            presented,
-            catalog,
-        )
+        entries = _round_input(store, run.job_id, node, selected.seq, container_round, catalog)
+        if entries:
+            presented["input"] = {**(presented["input"] or {}), **entries}
     return _Sample(
         scope=resolved,
         config_changed=_config_changed(run.graph, node_id, node.get("config")),
         upstream=upstream,
         node=presented,
     )
+
+
+def inspect_node(
+    store: RunStore,
+    run: ChannelRunRecord,
+    node_id: str,
+    *,
+    seq: int | None,
+    container_seq: int | None,
+    round_index: int | None,
+    container_round: int | None,
+    catalog: Sequence[NodeType],
+) -> tuple[NodeExecutionRecord | None, dict[str, Any]]:
+    """Resolve an immutable run selection without a submitted graph or live references."""
+    graph = run.graph
+    job_id = run.job_id
+    if graph is None:
+        raise ChannelRunNotFound()
+    frames = _frames(graph, node_id, catalog)
+    if frames is None:
+        raise ChannelRunNotFound()
+    if (container_seq is None) != (round_index is None) or (
+        seq is not None and container_seq is not None
+    ):
+        raise ChannelRequestInvalid("Choose an execution or a container execution and round")
+    if container_seq is not None and round_index is not None:
+        parent = store.get_execution(job_id, container_seq)
+        if parent is None:
+            raise ChannelRunNotFound()
+        if parent.node_id not in frames or store.get_round(job_id, container_seq, round_index) is None:
+            raise ChannelRequestInvalid("Unknown container frame or round")
+        prefix = _scope_from_execution(store, job_id, parent)
+        prefix.append(_level(store, job_id, parent.node_id, container_seq, round_index))
+        scope = _scope_from_frames(store, job_id, frames, prefix=prefix)
+        selected = _select_node(store, job_id, node_id, scope)
+    else:
+        if seq is None:
+            selected = store.latest_execution(job_id, node_id=node_id)
+        else:
+            selected = store.get_execution(job_id, seq)
+            if selected is None or selected.node_id != node_id:
+                raise ChannelRunNotFound()
+        scope = (
+            _scope_from_execution(store, job_id, selected)
+            if selected is not None
+            else _scope_from_frames(store, job_id, frames)
+        )
+    if [level["container_node_id"] for level in scope] != frames:
+        raise ChannelRunNotFound()
+    upstream = _upstream(
+        store, job_id, graph, node_id, scope, catalog,
+        before=selected.seq if selected is not None else None,
+    )
+    round_input = None
+    if selected is not None:
+        round_input = _round_input(
+            store, job_id, _nodes(graph)[node_id], selected.seq, container_round or 0, catalog,
+        )
+    return selected, {
+        "scope": scope,
+        "upstream": [_present_upstream(slot) for slot in upstream],
+        "round_input": round_input,
+        "output_totals": _output_totals(selected.output, selected.preview_totals) if selected else {},
+    }
+
+
+def _upstream(
+    store: RunStore, job_id: str, graph: Mapping[str, Any], node_id: str,
+    resolved: list[dict[str, Any]], catalog: Sequence[NodeType],
+    *, before: int | None = None,
+) -> list[_Slot]:
+    by_id = _nodes(graph)
+    node = by_id[node_id]
+    referenced = _referenced_ids(graph, node, catalog)
+    ancestors = ancestor_closure(graph, node_id)
+    assert ancestors is not None  # _frames verified membership in this graph.
+    ancestors.discard(node_id)
+    ordered = _ordered_ancestors(graph, ancestors)
+    ranked = [item for item in ordered if item in referenced]
+    ranked.extend(item for item in ordered if item not in referenced)
+    levels = {level["container_node_id"]: level for level in resolved}
+    return [
+        _ancestor_slot(
+            store,
+            job_id,
+            by_id[item],
+            levels,
+            referenced=item in referenced,
+            before=before,
+        )
+        for item in ranked
+    ]
 
 
 def _frames(
@@ -265,25 +315,23 @@ def _frames(
 
 
 def _requested_scope(
-    raw: Sequence[Mapping[str, Any]] | None,
+    raw: Sequence[Mapping[str, Any]],
     frames: list[str],
-) -> list[tuple[str, int]] | None:
-    if raw is None:
-        return None
+) -> dict[str, int]:
     if len(raw) != len(frames):
         raise ChannelRequestInvalid("scope does not match the node's container frames")
-    parsed: list[tuple[str, int]] = []
+    parsed: dict[str, int] = {}
     for item, expected in zip(raw, frames, strict=True):
         if not isinstance(item, Mapping) or item.get("container_node_id") != expected:
             raise ChannelRequestInvalid("scope does not match the node's container frames")
         round_index = item.get("round")
         if isinstance(round_index, bool) or not isinstance(round_index, int) or round_index < 0:
             raise ChannelRequestInvalid("round must be an integer greater than or equal to 0")
-        parsed.append((expected, round_index))
+        parsed[expected] = round_index
     return parsed
 
 
-def _scope_from_execution(store: Any, job_id: str, execution: NodeExecutionRecord) -> list[dict[str, Any]]:
+def _scope_from_execution(store: RunStore, job_id: str, execution: NodeExecutionRecord) -> list[dict[str, Any]]:
     chain: list[tuple[str, int, int]] = []
     seen: set[int] = set()
     container_seq = execution.container_seq
@@ -305,173 +353,97 @@ def _scope_from_execution(store: Any, job_id: str, execution: NodeExecutionRecor
     ]
 
 
-def _scope_from_frames(store: Any, job_id: str, frames: list[str]) -> list[dict[str, Any]]:
-    levels: list[dict[str, Any]] = []
-    outer_seq: int | None = None
-    outer_round: int | None = None
-    for index, container_node_id in enumerate(frames):
-        if index > 0 and outer_seq is None:
-            levels.append(_level(store, job_id, container_node_id, None, 0))
-            continue
-        chosen = _latest_execution(
-            store,
-            job_id,
-            node_id=container_node_id,
-            container_seq=None if index == 0 else outer_seq,
-            round_index=None if index == 0 else outer_round,
-        )
-        last = None if chosen is None else _last_round_index(store, job_id, chosen.seq)
-        if chosen is None or last is None:
-            levels.append(_level(store, job_id, container_node_id, None, 0))
-            outer_seq = None
-            continue
-        levels.append(_level(store, job_id, container_node_id, chosen.seq, last))
-        outer_seq = chosen.seq
-        outer_round = last
-    return levels
-
-
-def _scope_for_request(
-    store: Any,
+def _scope_from_frames(
+    store: RunStore,
     job_id: str,
-    requested: list[tuple[str, int]],
+    frames: list[str],
+    *,
+    prefix: Sequence[dict[str, Any]] = (),
+    requested: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    levels: list[dict[str, Any]] = []
-    outer_seq: int | None = None
-    outer_round: int | None = None
-    for index, (container_node_id, round_index) in enumerate(requested):
-        if index > 0 and outer_seq is None:
-            levels.append(_level(store, job_id, container_node_id, None, round_index))
-            continue
-        chosen = _latest_execution(
-            store,
-            job_id,
-            node_id=container_node_id,
-            container_seq=None if index == 0 else outer_seq,
-            round_index=None if index == 0 else outer_round,
-        )
-        seq = chosen.seq if chosen is not None and _rounds_total(store, job_id, chosen.seq) else None
-        levels.append(_level(store, job_id, container_node_id, seq, round_index))
-        if seq is None:
-            outer_seq = None
-        else:
-            outer_seq = seq
-            outer_round = round_index
+    """Keep the selected outer chain and resolve each remaining frame within its parent."""
+    levels = list(prefix)
+    for node_id in frames[len(levels):]:
+        parent = levels[-1] if levels else None
+        chosen = None
+        if parent is None or parent["container_seq"] is not None:
+            chosen = store.latest_execution(
+                job_id,
+                node_id=node_id,
+                container_seq=parent["container_seq"] if parent else None,
+                round_index=parent["round"] if parent else None,
+            )
+        seq = chosen.seq if chosen else None
+        index = requested[node_id] if requested is not None else None
+        levels.append(_level(store, job_id, node_id, seq, index))
     return levels
 
 
 def _level(
-    store: Any,
+    store: RunStore,
     job_id: str,
     container_node_id: str,
     container_seq: int | None,
-    round_index: int,
+    round_index: int | None,
 ) -> dict[str, Any]:
-    total = _rounds_total(store, job_id, container_seq) if container_seq is not None else 0
-    if container_seq is None or total == 0:
-        return {
-            "container_node_id": container_node_id,
-            "container_seq": None,
-            "round": round_index,
-            "rounds_total": 0,
-        }
+    total = 0
+    if container_seq is not None:
+        items, total = store.query_rounds(job_id, container_seq, limit=1, offset=0)
+        if round_index is None and total:
+            if total > 1:
+                items, _ = store.query_rounds(job_id, container_seq, limit=1, offset=total - 1)
+            if not items:
+                raise ChannelRunNotFound()
+            round_index = items[0].round
     return {
         "container_node_id": container_node_id,
-        "container_seq": container_seq,
-        "round": round_index,
+        "container_seq": container_seq if total else None,
+        "round": round_index if round_index is not None else 0,
         "rounds_total": total,
     }
 
 
-def _rounds_total(store: Any, job_id: str, container_seq: int) -> int:
-    _items, total = store.query_rounds(job_id, container_seq, limit=1, offset=0)
-    return int(total)
-
-
-def _last_round_index(store: Any, job_id: str, container_seq: int) -> int | None:
-    total = _rounds_total(store, job_id, container_seq)
-    if total <= 0:
-        return None
-    items, _total = store.query_rounds(job_id, container_seq, limit=1, offset=total - 1)
-    if not items:
-        return None
-    return int(items[-1].round)
-
-
-def _latest_execution(
-    store: Any,
-    job_id: str,
-    *,
-    node_id: str,
-    container_seq: int | None = None,
-    round_index: int | None = None,
-    status: str | None = None,
-) -> NodeExecutionRecord | None:
-    _page, total = store.query_executions(
-        job_id,
-        node_id=node_id,
-        container_seq=container_seq,
-        round_index=round_index,
-        status=status,
-        limit=1,
-        offset=0,
-    )
-    if total <= 0:
-        return None
-    page, _total = store.query_executions(
-        job_id,
-        node_id=node_id,
-        container_seq=container_seq,
-        round_index=round_index,
-        status=status,
-        limit=1,
-        offset=total - 1,
-    )
-    return page[-1] if page else None
-
-
 def _preferred(
-    store: Any,
+    store: RunStore,
     job_id: str,
     *,
     node_id: str,
-    container_seq: int | None,
-    round_index: int | None,
-    constrained: bool,
+    level: Mapping[str, Any] | None,
+    before: int | None,
 ) -> tuple[NodeExecutionRecord | None, str]:
-    filters: dict[str, Any] = {}
-    if constrained:
-        filters["container_seq"] = container_seq
-        filters["round_index"] = round_index
+    filters: dict[str, Any] = {"before": before}
+    if level is not None:
+        if level["container_seq"] is None:
+            return None, "not_recorded"
+        filters.update(container_seq=level["container_seq"], round_index=level["round"])
     best: NodeExecutionRecord | None = None
     for status in _OK_STATUSES:
-        found = _latest_execution(store, job_id, node_id=node_id, status=status, **filters)
+        found = store.latest_execution(job_id, node_id=node_id, status=status, **filters)
         if found is not None and (best is None or found.seq > best.seq):
             best = found
     if best is not None:
         return best, "ok"
-    failed = _latest_execution(store, job_id, node_id=node_id, status="failed", **filters)
+    failed = store.latest_execution(job_id, node_id=node_id, status="failed", **filters)
     if failed is not None:
         return failed, "failed"
-    cancelled = _latest_execution(store, job_id, node_id=node_id, status="cancelled", **filters)
+    cancelled = store.latest_execution(job_id, node_id=node_id, status="cancelled", **filters)
     if cancelled is not None:
         return cancelled, "cancelled"
     return None, "not_recorded"
 
 
 def _select_node(
-    store: Any,
+    store: RunStore,
     job_id: str,
     node_id: str,
     scope: list[dict[str, Any]],
 ) -> NodeExecutionRecord | None:
     if not scope:
-        return _latest_execution(store, job_id, node_id=node_id)
+        return store.latest_execution(job_id, node_id=node_id)
     inner = scope[-1]
     if inner["container_seq"] is None:
         return None
-    return _latest_execution(
-        store,
+    return store.latest_execution(
         job_id,
         node_id=node_id,
         container_seq=inner["container_seq"],
@@ -480,41 +452,50 @@ def _select_node(
 
 
 def _ancestor_slot(
-    store: Any,
+    store: RunStore,
     job_id: str,
     node: Mapping[str, Any],
     levels: Mapping[str, Mapping[str, Any]],
     *,
     referenced: bool,
+    before: int | None,
 ) -> _Slot:
     node_id = str(node["id"])
     if node_id in levels:
         return _round_slot(store, job_id, node, levels[node_id], referenced=referenced)
     parent = node.get("parent")
-    if isinstance(parent, str) and parent in levels:
-        level = levels[parent]
-        return _execution_slot(
-            store,
-            job_id,
+    record, state = _preferred(
+        store, job_id, node_id=node_id,
+        level=levels.get(parent) if isinstance(parent, str) else None,
+        before=before,
+    )
+    if record is None:
+        return _filled_slot(
             node,
+            source="execution",
+            state="not_recorded",
+            seq=None,
+            stored=None,
+            totals={},
+            error=None,
             referenced=referenced,
-            container_seq=level["container_seq"],
-            round_index=level["round"],
-            constrained=True,
+            preview_only=False,
         )
-    return _execution_slot(
-        store,
-        job_id,
+    return _filled_slot(
         node,
+        source="execution",
+        state=state,
+        seq=record.seq,
+        stored=record.output,
+        totals=dict(record.preview_totals or {}),
+        error=_error(record),
         referenced=referenced,
-        container_seq=None,
-        round_index=None,
-        constrained=False,
+        preview_only=bool(record.preview_only),
     )
 
 
 def _round_slot(
-    store: Any,
+    store: RunStore,
     job_id: str,
     node: Mapping[str, Any],
     level: Mapping[str, Any],
@@ -545,61 +526,6 @@ def _round_slot(
         error=None,
         referenced=referenced,
         preview_only=False,
-    )
-
-
-def _execution_slot(
-    store: Any,
-    job_id: str,
-    node: Mapping[str, Any],
-    *,
-    referenced: bool,
-    container_seq: int | None,
-    round_index: int | None,
-    constrained: bool,
-) -> _Slot:
-    if constrained and container_seq is None:
-        return _filled_slot(
-            node,
-            source="execution",
-            state="not_recorded",
-            seq=None,
-            stored=None,
-            totals={},
-            error=None,
-            referenced=referenced,
-            preview_only=False,
-        )
-    record, state = _preferred(
-        store,
-        job_id,
-        node_id=str(node["id"]),
-        container_seq=container_seq,
-        round_index=round_index,
-        constrained=constrained,
-    )
-    if record is None:
-        return _filled_slot(
-            node,
-            source="execution",
-            state="not_recorded",
-            seq=None,
-            stored=None,
-            totals={},
-            error=None,
-            referenced=referenced,
-            preview_only=False,
-        )
-    return _filled_slot(
-        node,
-        source="execution",
-        state=state,
-        seq=record.seq,
-        stored=record.output,
-        totals=dict(record.preview_totals or {}),
-        error=_error(record),
-        referenced=referenced,
-        preview_only=bool(record.preview_only),
     )
 
 
@@ -650,39 +576,30 @@ def _present_upstream(slot: _Slot) -> dict[str, Any]:
     }
 
 
-def _overlay_round_templates(
-    store: Any,
+def _round_input(
+    store: RunStore,
     job_id: str,
     node: Mapping[str, Any],
     seq: int,
     round_index: int,
-    presented: dict[str, Any],
     catalog: Sequence[NodeType],
-) -> dict[str, Any]:
-    """Merge one round's Round Template entries into the sample input.
-
-    The execution's stored input stays as recorded. This copy exists only on
-    the response. A node with no Round Templates keeps that input.
-    """
+) -> dict[str, Any] | None:
+    """Read only declared Round Templates present on this recorded step."""
     spec = next(
         (item for item in catalog if item.type_id == str(node.get("type"))),
         None,
     )
     if spec is None or spec.container is None or not spec.container.round_templates:
-        return presented
+        return None
     found = store.get_round(job_id, seq, round_index)
     if found is None:
-        return presented
+        return None
     entries = {
         path: found.step[path]
         for path in spec.container.round_templates
         if path in found.step
     }
-    if not entries:
-        return presented
-    current = presented.get("input")
-    base = dict(current) if isinstance(current, Mapping) else {}
-    return {**presented, "input": {**base, **entries}}
+    return entries or None
 
 
 def _present_node(record: NodeExecutionRecord | None) -> dict[str, Any]:
@@ -729,13 +646,18 @@ def _clip(value: Any, stored: Mapping[str, int] | None) -> tuple[Any, bool, dict
     clipper walked, including lists that were not shortened. Those keys stay.
     A non-preview output stores an empty map, so an unshortened list adds nothing.
     """
+    totals = _output_totals(value, stored)
+    preview, truncated = output_preview_with_truncated(value, totals=stored)
+    return preview, truncated, totals
+
+
+def _output_totals(value: Any, stored: Mapping[str, int] | None) -> dict[str, int]:
     totals = {str(key): int(length) for key, length in (stored or {}).items()}
     for path, length in _shortened(value).items():
         current = totals.get(path)
         if current is None or length > current:
             totals[path] = length
-    preview, truncated = output_preview_with_truncated(value, totals=stored)
-    return preview, truncated, totals
+    return totals
 
 
 def _shortened(value: Any, path: str = "") -> dict[str, int]:
@@ -772,7 +694,6 @@ def _config_changed(snapshot: Any, node_id: str, submitted: Any) -> bool:
 def _referenced_ids(
     graph: Mapping[str, Any],
     node: Mapping[str, Any],
-    channel_id: str,
     catalog: Sequence[NodeType],
 ) -> set[str]:
     spec = next(
@@ -783,8 +704,7 @@ def _referenced_ids(
     if spec is None or not isinstance(config, dict):
         return set()
     found: set[str] = set()
-    resolver = ChannelReferenceResolver(channel_id)
-    for text, _schema, _path in _template_fields(spec.config_schema, config, None, resolver):
+    for text, _schema, _path in _template_fields(spec.config_schema, config, None, None):
         try:
             template = parse(text)
         except TemplateSyntaxError:

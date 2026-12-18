@@ -6,9 +6,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { getExecutionOutput, listDatasetRows, listExecutions, listRounds, previewTemplate } from "@/features/channels/definitions/api";
+import { getExecutionOutput, listDatasetRows, inspectNode, listRounds, previewTemplate } from "@/features/channels/definitions/api";
 import { RunExecutionOutput } from "@/features/channels/definitions/RunExecutionOutput";
-import { EMPTY_GRAPH, type Graph, type NodeExecution, type OutputView } from "@/features/channels/definitions/types";
+import { type NodeExecution, type OutputView } from "@/features/channels/definitions/types";
 import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 import { ConsoleNotifications } from "@/providers/notification-provider";
@@ -59,7 +59,7 @@ vi.mock("@/features/channels/definitions/api", () => ({
   getExecutionOutput: vi.fn(),
   listDatasetRows: vi.fn(),
   listRounds: vi.fn(),
-  listExecutions: vi.fn(),
+  inspectNode: vi.fn(),
   previewTemplate: vi.fn(),
 }));
 
@@ -466,21 +466,12 @@ it("keeps recorded steps when a later load fails", async () => {
 
 it("renders counts as labeled metrics and keeps a failed output beside its error", () => {
   const onPick = vi.fn();
-  const item = {
-    seq: 3,
-    status: "failed",
-    error_code: "CHANNEL_NODE_FAILED",
-    error_message: "write refused",
-    output_preview: { inserted: 1, updated: 0, unchanged: 0, deleted: 0, unmatched: 2 },
-    output_truncated: false,
-    preview_only: false,
-    preview_totals: {},
-  } as NodeExecution;
   mount(
     createElement(RunExecutionOutput, {
       channelId: "chn_1",
       jobId: "job_1",
-      item,
+      value: { inserted: 1, updated: 0, unchanged: 0, deleted: 0, unmatched: 2 },
+      error: { code: "CHANNEL_NODE_FAILED", message: "write refused" },
       view: countsView,
       onPick,
     }),
@@ -685,32 +676,6 @@ it("localizes an Until condition failure by problem code and leaves values as te
 });
 
 it("shows a batch round's ordinal range and expands that batch through the row window", async () => {
-  const graph: Graph = {
-    ...EMPTY_GRAPH,
-    nodes: [
-      {
-        id: "batch",
-        ref: "batches",
-        type: "volume.batch_read",
-        name: "Batches",
-        position: { x: 0, y: 0 },
-        config: {},
-        on_error: "stop",
-        retry: null,
-      },
-      {
-        id: "write",
-        ref: "write",
-        type: "write.entity",
-        name: "Write",
-        position: { x: 40, y: 40 },
-        parent: "batch",
-        config: {},
-        on_error: "stop",
-        retry: null,
-      },
-    ],
-  };
   vi.mocked(listRounds).mockResolvedValue({
     items: [
       {
@@ -725,26 +690,15 @@ it("shows a batch round's ordinal range and expands that batch through the row w
     limit: 50,
     offset: 0,
   });
-  vi.mocked(listExecutions).mockResolvedValue({
-    items: [
-      {
-        seq: 4,
-        node_id: "batch",
-        output_preview: { count: 3, total: 2500, batch_size: 1000 },
-      } as NodeExecution,
-    ],
-    total: 1,
-    limit: 200,
-    offset: 0,
-  });
-  vi.mocked(previewTemplate).mockResolvedValue({
-    state: "ok",
-    value: {
-      dataset_id: "dst_1",
-      columns: [{ name: "code", type: "string" }],
-      count: 2500,
-    },
-    truncated: false,
+  vi.mocked(inspectNode).mockRejectedValueOnce(new Error("offline")).mockResolvedValue({
+    scope: [], upstream: [], output_totals: {}, round_input: null,
+    execution: {
+      seq: 4, node_id: "batch",
+      input_preview: { dataset: { value: {
+        dataset_id: "dst_1", columns: [{ name: "code", type: "string" }], count: 2500,
+      } } },
+      output_preview: { count: 3, total: 2500, batch_size: 1000 },
+    } as NodeExecution,
   });
   vi.mocked(listDatasetRows).mockResolvedValue({
     items: [{ _ord: 1001, code: "S-01" }],
@@ -758,20 +712,18 @@ it("shows a batch round's ordinal range and expands that batch through the row w
       view: batchView,
       value: { count: 3, total: 2500, batch_size: 1000 },
       seq: 4,
-      graph,
-      containerId: "batch",
+      batchId: "batch",
     }),
   );
   expect(await screen.findByText("1001–2000")).toBeTruthy();
   expect(screen.getByRole("button", { name: "1000 rows" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "1000 rows" }));
+  fireEvent.click(await screen.findByRole("button", { name: "status.unloaded" }));
   expect(await screen.findByText("S-01")).toBeTruthy();
   expect(screen.queryByText("preview")).toBeNull();
-  expect(previewTemplate).toHaveBeenCalledWith("chn_1", "job_1", {
-    graph,
-    node_id: "batch",
-    path: ["dataset"],
-  });
+  expect(previewTemplate).not.toHaveBeenCalled();
+  expect(inspectNode).toHaveBeenCalledTimes(2);
+  expect(inspectNode).toHaveBeenCalledWith("chn_1", "job_1", "batch", { seq: 4 });
 });
 
 it("leaves the ordinal blank when the batch size or the step total is missing", async () => {
@@ -796,8 +748,7 @@ it("leaves the ordinal blank when the batch size or the step total is missing", 
       view: batchView,
       value: { count: 3 },
       seq: 4,
-      graph: EMPTY_GRAPH,
-      containerId: "batch",
+      batchId: "batch",
     }),
   );
   expect(await screen.findByRole("button", { name: "1000 rows" })).toBeTruthy();
@@ -825,8 +776,7 @@ it("leaves the ordinal blank when the batch size or the step total is missing", 
       view: batchView,
       value: { count: 3, total: 2500, batch_size: 1000 },
       seq: 4,
-      graph: EMPTY_GRAPH,
-      containerId: "batch",
+      batchId: "batch",
     }),
   );
   expect(await screen.findByRole("button", { name: "1000 rows" })).toBeTruthy();

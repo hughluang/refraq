@@ -1,5 +1,5 @@
 import type { SchemaObject } from "@/features/channels/definitions/configSchemaForm";
-import type { Graph, NodeExecution, NodeSummary } from "@/features/channels/definitions/types";
+import type { NodeSummary } from "@/features/channels/definitions/types";
 
 export type DatasetColumn = { name: string; type: string };
 
@@ -96,20 +96,6 @@ export function soleStatus(counts: NodeSummary["status_counts"]): string | null 
     only = name;
   }
   return only;
-}
-
-/** A direct child execution of a Batch Read, addressed by its round index. */
-export function batchReadRound(
-  graph: Graph,
-  execution: Pick<NodeExecution, "node_id" | "round" | "container_seq">,
-): { parentId: string; index: number; containerSeq: number } | null {
-  if (execution.round == null || execution.container_seq == null) return null;
-  const node = graph.nodes.find((item) => item.id === execution.node_id);
-  const parentId = node?.parent;
-  if (!parentId) return null;
-  const parent = graph.nodes.find((item) => item.id === parentId);
-  if (!parent || parent.type !== "volume.batch_read") return null;
-  return { parentId, index: execution.round, containerSeq: execution.container_seq };
 }
 
 /**

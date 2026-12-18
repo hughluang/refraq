@@ -30,6 +30,7 @@ __all__ = [
     "ContainerRoundRecord",
     "NodeExecutionRecord",
     "NodeExecutionSummary",
+    "RunStore",
     "get_run_store",
     "note_killed_run",
 ]
@@ -393,6 +394,19 @@ class MemoryRunStore:
         matched.sort(key=lambda item: item.seq)
         return matched[offset : offset + limit], len(matched)
 
+    def latest_execution(
+        self, job_id: str, *, node_id: str, container_seq: int | None = None,
+        round_index: int | None = None, status: str | None = None, before: int | None = None,
+    ) -> NodeExecutionRecord | None:
+        with self._lock:
+            return max(
+                (item for item in self._execs.values()
+                 if item.job_id == job_id and (before is None or item.seq < before)
+                 and _execution_matches(item, node_id=node_id, container_seq=container_seq,
+                                        round_index=round_index, status=status)),
+                key=lambda item: item.seq, default=None,
+            )
+
     def get_execution(self, job_id: str, seq: int) -> NodeExecutionRecord | None:
         for item in self.list_executions(job_id):
             if item.seq == seq:
@@ -723,6 +737,23 @@ class SqlRunStore:
                 .offset(offset)
             ).all()
             return [_exec_record(row) for row in rows], total
+
+    def latest_execution(
+        self, job_id: str, *, node_id: str, container_seq: int | None = None,
+        round_index: int | None = None, status: str | None = None, before: int | None = None,
+    ) -> NodeExecutionRecord | None:
+        clauses = _execution_clauses(
+            job_id, node_id=node_id, container_seq=container_seq,
+            round_index=round_index, status=status,
+        )
+        if before is not None:
+            clauses.append(ChannelNodeExecutionRow.seq < before)
+        with session_scope() as session:
+            row = session.scalar(
+                select(ChannelNodeExecutionRow).where(*clauses)
+                .order_by(ChannelNodeExecutionRow.seq.desc()).limit(1)
+            )
+            return _exec_record(row) if row is not None else None
 
     def get_execution(self, job_id: str, seq: int) -> NodeExecutionRecord | None:
         with session_scope() as session:
@@ -1144,11 +1175,13 @@ def output_size(output: Any) -> int:
         return 0
 
 
+RunStore = MemoryRunStore | SqlRunStore
+
 _memory: MemoryRunStore | None = None
 _lock = threading.Lock()
 
 
-def get_run_store() -> MemoryRunStore | SqlRunStore:
+def get_run_store() -> RunStore:
     settings = get_settings()
     if settings.store_backend == "memory":
         global _memory

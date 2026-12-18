@@ -98,6 +98,24 @@ describe("registered and SQL source fields", () => {
 
   afterEach(cleanup);
 
+  it("uses recorded display labels without listing sources in display mode", () => {
+    vi.mocked(listSources).mockClear();
+    const props = { label: "Source", description: "", editable: false, onChange: vi.fn() };
+    renderField(
+      createElement(SourceDisplaysProvider, {
+        displays: [{ source_id: "src_wh", key: "wh", name: "Warehouse" }],
+        children: createElement(
+          "div",
+          null,
+          createElement(RegisteredSourceField, { ...props, value: "src_wh" }),
+          createElement(SqlSourceField, { ...props, value: { kind: "source", source_id: "src_wh" } }),
+        ),
+      }),
+    );
+    expect(screen.getAllByText("Warehouse")).toHaveLength(2);
+    expect(listSources).not.toHaveBeenCalled();
+  });
+
   it("renders an inaccessible Source as the marker, not its name or id", async () => {
     vi.mocked(listSources).mockResolvedValue({
       items: [listed("src_hidden", "Warehouse secret", "wh-secret")],

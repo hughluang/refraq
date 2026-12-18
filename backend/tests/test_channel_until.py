@@ -620,6 +620,7 @@ def test_a_stored_until_round_keeps_index_and_records_the_condition() -> None:
 
     from backend.admin.user_store import UserRecord
     from backend.channel.channel_run import _RunHooks
+    from backend.channel.nodes import list_node_types
     from backend.channel.run_store import ChannelRunRecord, get_run_store
     from backend.channel.sandbox import SandboxSession
     from backend.channel.template_preview import node_sample
@@ -717,16 +718,20 @@ def test_a_stored_until_round_keeps_index_and_records_the_condition() -> None:
         {"index": 1, "until": {"value": True}},
     ]
     assert "previous" not in rounds[0].step
+    run = store.get_run(job_id)
+    assert run is not None
     first = node_sample(
-        channel_id="chn_until",
-        job_id=job_id,
+        store=store,
+        run=run,
+        catalog=list_node_types(),
         graph=graph,
         node_id="hold",
         container_round=0,
     )
     second = node_sample(
-        channel_id="chn_until",
-        job_id=job_id,
+        store=store,
+        run=run,
+        catalog=list_node_types(),
         graph=graph,
         node_id="hold",
         container_round=1,

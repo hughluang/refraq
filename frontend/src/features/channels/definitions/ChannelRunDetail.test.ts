@@ -30,12 +30,9 @@ const api = vi.hoisted(() => ({
 const bridges = vi.hoisted(() => ({
   canvas: null as null | {
     focusNodeId?: string | null;
-    onRunNodeOpen?: (open: {
-      nodeId: string;
-      status: "none" | "ready" | "unfetched";
-      execution?: { seq: number; node_id: string };
-    }) => void;
-    runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+    onInspect?: (focus: { nodeId: string; seq?: number }) => void;
+    onResolved?: (token: number, seq: number) => void;
+    runNodeFocus?: { token: number; nodeId: string; seq?: number } | null;
     onInspectorOpenChange?: (open: boolean) => void;
   },
   browser: null as null | {
@@ -83,12 +80,9 @@ vi.mock("@/features/operations/jobs/api", () => ({
 vi.mock("@/features/channels/definitions/ChannelCanvas", () => ({
   ChannelCanvas: (props: {
     focusNodeId?: string | null;
-    onRunNodeOpen?: (open: {
-      nodeId: string;
-      status: "none" | "ready" | "unfetched";
-      execution?: { seq: number; node_id: string };
-    }) => void;
-    runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+    onInspect?: (focus: { nodeId: string; seq?: number }) => void;
+    onResolved?: (token: number, seq: number) => void;
+    runNodeFocus?: { token: number; nodeId: string; seq?: number } | null;
     onInspectorOpenChange?: (open: boolean) => void;
   }) => {
     bridges.canvas = props;
@@ -801,50 +795,20 @@ describe("ChannelRunDetail load feedback", () => {
     expect(jobs.cancelJob).not.toHaveBeenCalled();
   });
 
-  it("selects the latest execution when a run-detail node opens and leaves the table when that node has none", async () => {
-    const body = detail("failed", [
-      { node_id: "write", execution_count: 3, status_counts: { failed: 1 } },
-    ]);
-    body.run.failed_node_id = "write";
-    api.getRun.mockResolvedValue(body);
-    api.listExecutions.mockResolvedValue({
-      items: [{ seq: 80, node_id: "write" }],
-      total: 80,
-      limit: 1,
-      offset: 2,
-    });
+  it("clears the previous highlight until the latest execution resolves", async () => {
+    api.getRun.mockResolvedValue(detail("failed"));
     renderDetail();
     await advance(0);
-
-    expect(bridges.canvas?.focusNodeId).toBe("write");
-    await act(async () => {
-      bridges.canvas?.onRunNodeOpen?.({ nodeId: "write", status: "unfetched" });
-    });
-    await advance(0);
-
-    expect(api.listExecutions).toHaveBeenCalledWith("chn_1", "job_1", {
-      node_id: "write",
-      limit: 1,
-      offset: 2,
-    });
-    const table = screen.getByTestId("execution-table");
-    expect(table.getAttribute("data-selection-seq")).toBe("80");
-    expect(table.getAttribute("data-selection-token")).toBe("1");
-
-    await act(async () => {
-      bridges.canvas?.onRunNodeOpen?.({
-        nodeId: "idle",
-        status: "ready",
-        execution: { seq: 4, node_id: "idle" },
-      });
-    });
-    expect(table.getAttribute("data-selection-seq")).toBe("4");
-
-    await act(async () => {
-      bridges.canvas?.onRunNodeOpen?.({ nodeId: "idle", status: "none" });
-    });
-    expect(table.getAttribute("data-selection-seq")).toBe("4");
-    expect(table.getAttribute("data-selection-token")).toBe("2");
+    await act(async () => bridges.canvas?.onInspect?.({
+      nodeId: "write", seq: 80,
+    }));
+    expect(bridges.browser?.selectionRequest?.seq).toBe(80);
+    await act(async () => bridges.canvas?.onInspect?.({ nodeId: "idle" }));
+    expect(bridges.browser?.selectionRequest).toBeNull();
+    const token = bridges.canvas!.runNodeFocus!.token;
+    await act(async () => bridges.canvas?.onResolved?.(token, 81));
+    expect(bridges.browser?.selectionRequest).toEqual({ seq: 81, token });
+    expect(bridges.canvas?.runNodeFocus).toEqual({ nodeId: "idle", seq: 81, token });
   });
 
   it("does not move the selected execution when a later poll changes the summary", async () => {
@@ -862,10 +826,9 @@ describe("ChannelRunDetail load feedback", () => {
     renderDetail();
     await advance(0);
     await act(async () => {
-      bridges.canvas?.onRunNodeOpen?.({
+      bridges.canvas?.onInspect?.({
         nodeId: "write",
-        status: "ready",
-        execution: { seq: 80, node_id: "write" },
+        seq: 80,
       });
     });
     expect(screen.getByTestId("execution-table").getAttribute("data-selection-seq")).toBe("80");
@@ -879,113 +842,18 @@ describe("ChannelRunDetail load feedback", () => {
     expect(api.listExecutions).not.toHaveBeenCalled();
   });
 
-  it("opens the clicked execution's node and pins rounds from its container chain", async () => {
+  it("keeps the exact row identity when a stale node lookup resolves", async () => {
     api.getRun.mockResolvedValue(detail("succeeded"));
-    api.listExecutions.mockImplementation(async (_channelId, _jobId, params) => {
-      if (params?.offset === 9) {
-        return {
-          items: [{ seq: 10, node_id: "for_1", container_seq: 3, round: 1 }],
-          total: 12,
-          limit: 1,
-          offset: 9,
-        };
-      }
-      if (params?.offset === 2) {
-        return {
-          items: [{ seq: 3, node_id: "batch_1", container_seq: null, round: null }],
-          total: 12,
-          limit: 1,
-          offset: 2,
-        };
-      }
-      return { items: [], total: 0, limit: 1, offset: params?.offset ?? 0 };
-    });
     renderDetail();
     await advance(0);
-
-    await act(async () => {
-      bridges.browser?.onExecutionSelect?.({
-        seq: 12,
-        node_id: "step",
-        container_seq: 10,
-        round: 2,
-      });
-    });
-    await advance(0);
-
-    expect(api.listExecutions).toHaveBeenCalledWith("chn_1", "job_1", { limit: 1, offset: 9 });
-    expect(api.listExecutions).toHaveBeenCalledWith("chn_1", "job_1", { limit: 1, offset: 2 });
-    expect(bridges.canvas?.runNodeFocus).toEqual({
-      token: 1,
-      nodeId: "step",
-      pins: { batch_1: 1, for_1: 2 },
-    });
-  });
-
-  it("stops the container walk when the execution at that offset is a different seq", async () => {
-    api.getRun.mockResolvedValue(detail("succeeded"));
-    api.listExecutions.mockResolvedValue({
-      items: [{ seq: 99, node_id: "other", container_seq: 3, round: 1 }],
-      total: 99,
-      limit: 1,
-      offset: 9,
-    });
-    renderDetail();
-    await advance(0);
-
-    await act(async () => {
-      bridges.browser?.onExecutionSelect?.({
-        seq: 12,
-        node_id: "step",
-        container_seq: 10,
-        round: 2,
-      });
-    });
-    await advance(0);
-
-    expect(api.listExecutions).toHaveBeenCalledTimes(1);
-    expect(api.listExecutions).toHaveBeenCalledWith("chn_1", "job_1", { limit: 1, offset: 9 });
-    expect(bridges.canvas?.runNodeFocus).toEqual({ token: 1, nodeId: "step", pins: {} });
-  });
-
-  it("keeps a clicked execution when a slower latest-execution read returns", async () => {
-    api.getRun.mockResolvedValue(
-      detail("running", [{ node_id: "write", execution_count: 2, status_counts: { running: 1 } }]),
-    );
-    let resolveLatest: (value: unknown) => void = () => {};
-    api.listExecutions.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveLatest = resolve;
-        }),
-    );
-    renderDetail();
-    await advance(0);
-
-    await act(async () => {
-      bridges.canvas?.onRunNodeOpen?.({ nodeId: "write", status: "unfetched" });
-    });
-    await act(async () => {
-      bridges.browser?.onExecutionSelect?.({
-        seq: 4,
-        node_id: "step",
-        container_seq: null,
-        round: null,
-      });
-    });
-    await advance(0);
-    expect(bridges.canvas?.runNodeFocus).toEqual({ token: 1, nodeId: "step", pins: {} });
-
-    await act(async () => {
-      resolveLatest({
-        items: [{ seq: 99, node_id: "write" }],
-        total: 2,
-        limit: 1,
-        offset: 1,
-      });
-    });
-    await advance(0);
-    expect(screen.getByTestId("execution-table").getAttribute("data-selection-seq")).toBe("");
-    expect(bridges.canvas?.runNodeFocus).toEqual({ token: 1, nodeId: "step", pins: {} });
+    await act(async () => bridges.canvas?.onInspect?.({ nodeId: "write" }));
+    const token = bridges.canvas?.runNodeFocus?.token;
+    await act(async () => bridges.browser?.onExecutionSelect?.({
+      seq: 12, node_id: "step", container_seq: 10, round: 2,
+    }));
+    await act(async () => bridges.canvas?.onResolved?.(token!, 80));
+    expect(bridges.canvas?.runNodeFocus).toEqual({ token: 2, nodeId: "step", seq: 12 });
+    expect(bridges.browser?.selectionRequest?.seq).toBe(12);
+    expect(api.listExecutions).not.toHaveBeenCalled();
   });
 });

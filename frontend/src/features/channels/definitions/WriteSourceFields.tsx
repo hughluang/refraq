@@ -99,14 +99,12 @@ function CreationPreview({
   fingerprint,
   columns,
   keys,
-  editable,
   change,
 }: {
   id: string;
   fingerprint: string;
   columns: Column[] | null;
   keys: string[];
-  editable: boolean;
   change: (keys: string[]) => void;
 }) {
   const tr = useTranslate();
@@ -127,7 +125,7 @@ function CreationPreview({
       <TagsField
         label={t("key")}
         value={keys}
-        editable={editable}
+        editable
         data={[...new Set(columns?.map((c) => c.name))]}
         onChange={change}
         placeholder={t("keyHint")}
@@ -137,20 +135,18 @@ function CreationPreview({
           {data.columns.map((c) => (
             <Group key={c.name} justify="space-between">
               <Group wrap="nowrap">
-                {editable ? (
-                  <Checkbox
-                    size="xs"
-                    aria-label={t("key") + " " + c.name}
-                    checked={keys.includes(c.name)}
-                    onChange={(event) =>
-                      change(
-                        event.currentTarget.checked
-                          ? [...keys, c.name]
-                          : keys.filter((k) => k !== c.name),
-                      )
-                    }
-                  />
-                ) : null}
+                <Checkbox
+                  size="xs"
+                  aria-label={t("key") + " " + c.name}
+                  checked={keys.includes(c.name)}
+                  onChange={(event) =>
+                    change(
+                      event.currentTarget.checked
+                        ? [...keys, c.name]
+                        : keys.filter((k) => k !== c.name),
+                    )
+                  }
+                />
                 <Text size="sm">{c.name}</Text>
               </Group>
               <Text size="xs" c="dimmed">
@@ -198,8 +194,8 @@ export function WriteSourceFields({ config: c, scope, editable, input, onChange 
   const [query, setQuery] = useState("");
   const display = useSourceDisplay(id);
   const { data, failed: loadFailed } = useLookup(useCallback(
-    (signal) => id && !display?.inaccessible ? getSource(id, { signal }) : undefined,
-    [id, display?.inaccessible],
+    (signal) => editable && id && !display?.inaccessible ? getSource(id, { signal }) : undefined,
+    [editable, id, display?.inaccessible],
   ));
   const current = data?.source.id === id ? data.source : undefined;
   const access = current?.access;
@@ -282,12 +278,14 @@ export function WriteSourceFields({ config: c, scope, editable, input, onChange 
       ) : null}
 
       <Heading>{t("target")}</Heading>
-      {display?.inaccessible && !editable ? (
-        <Text size="sm">{tr("channels.config.source.inaccessible")}</Text>
+      {!editable ? (
+        <Text size="sm">
+          {display?.inaccessible ? tr("channels.config.source.inaccessible") : display?.name ?? id}
+        </Text>
       ) : (
         <RecordPicker
           adapter={targetAdapter}
-          editable={editable}
+          editable
           label={t("database")}
           value={id || null}
           onChange={(source_id, option) => {
@@ -569,14 +567,15 @@ export function WriteSourceFields({ config: c, scope, editable, input, onChange 
           {t("required")} · {missingRequired.map((c) => c.name).join(", ")}
         </Text>
       ) : null}
-      {create ? (
+      {create && !editable ? (
+        <Text size="sm">{t("key")} · {keys.join(", ") || "—"}</Text>
+      ) : create ? (
         <>
           <CreationPreview
             id={id}
             fingerprint={fp}
             columns={isDatasetReference(sample) ? projected : null}
             keys={keys}
-            editable={editable}
             change={(primary_key) => patch({ primary_key })}
           />
           {!replace && !keys.length ? (

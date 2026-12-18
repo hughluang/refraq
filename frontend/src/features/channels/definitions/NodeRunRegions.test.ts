@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getExecutionOutput, listDatasetRows, listExecutions, listRounds, nodeSample, previewTemplate } from "@/features/channels/definitions/api";
+import { getExecutionOutput, listDatasetRows, inspectNode, listRounds, nodeSample, previewTemplate } from "@/features/channels/definitions/api";
 import { ResultRegion, SampleBar, UpstreamRegion, useNodeSample } from "@/features/channels/definitions/NodeRunRegions";
 import { ApiError } from "@/lib/api";
 import { ConsoleNotifications } from "@/providers/notification-provider";
@@ -14,6 +14,7 @@ import {
   EMPTY_GRAPH,
   type ChannelRunDetail,
   type Graph,
+  type NodeExecution,
   type NodeSample,
   type NodeSampleUpstream,
   type NodeTypeSpec,
@@ -23,7 +24,7 @@ import {
 vi.mock("@/features/channels/definitions/api", () => ({
   nodeSample: vi.fn(),
   listRounds: vi.fn(() => Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 })),
-  listExecutions: vi.fn(),
+  inspectNode: vi.fn(),
   getExecutionOutput: vi.fn(),
   listDatasetRows: vi.fn(),
   previewTemplate: vi.fn(),
@@ -269,9 +270,9 @@ describe("node run regions", () => {
         sample: null,
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -292,9 +293,9 @@ describe("node run regions", () => {
         sample: sample({ node: { ...sample().node, state: "not_recorded", output: null } }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -317,9 +318,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -342,9 +343,9 @@ describe("node run regions", () => {
         sample: sample({ node: { ...sample().node, state: "running", output: null } }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -373,9 +374,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -412,9 +413,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -435,6 +436,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: (id) => (id === "loop" ? 2 : 0),
@@ -494,6 +496,7 @@ describe("node run regions", () => {
       detail: detail("succeeded"),
       loading: false,
       failure: null,
+      retry: vi.fn(),
       catalog,
       ports: [],
       roundOf: () => 0,
@@ -524,6 +527,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -562,6 +566,7 @@ describe("node run regions", () => {
       detail: detail("succeeded"),
       loading: false,
       failure: null,
+      retry: vi.fn(),
       // Execution volume.batch_read is metrics only, so it never mounts this round table.
       catalog: [{ ...batch, type: "volume.batch_rounds" }],
       ports: [],
@@ -618,6 +623,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -672,6 +678,7 @@ describe("node run regions", () => {
         sample: null,
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -691,6 +698,7 @@ describe("node run regions", () => {
         sample: null,
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -711,9 +719,9 @@ describe("node run regions", () => {
         sample: null,
         loading: false,
         failure: new Error("down"),
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -723,9 +731,6 @@ describe("node run regions", () => {
     expect(within(region).getByRole("button", { name: "status.unloaded" })).toBeTruthy();
     expect(within(region).queryByText("Output failed")).toBeNull();
     expect(within(region).queryByText("Absent")).toBeNull();
-    const alert = await screen.findByRole("alert");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(alert.textContent).toContain("Output failed");
   });
 
   it("shows unloaded when upstream failed and there is nothing to show", async () => {
@@ -738,6 +743,7 @@ describe("node run regions", () => {
         sample: null,
         loading: false,
         failure: new Error("down"),
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -772,9 +778,9 @@ describe("node run regions", () => {
           sample: state.sample,
           loading: state.loading,
           failure: state.failure,
+          retry: state.retry,
           catalog,
           ports: [],
-          graph: null,
           selectedRound: null,
           onRound: vi.fn(),
           onRoundsTotal: vi.fn(),
@@ -785,6 +791,8 @@ describe("node run regions", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(nodeSample).toHaveBeenCalledTimes(1);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("alert").textContent).toContain("Output failed");
       const region = screen.getByRole("region", { name: "This node's result" });
       fireEvent.click(within(region).getByRole("button", { name: "status.unloaded" }));
       await act(async () => {
@@ -810,9 +818,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: new Error("down"),
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -822,71 +830,18 @@ describe("node run regions", () => {
     expect(within(region).queryByRole("alert")).toBeNull();
     expect(within(region).queryByText("Output failed")).toBeNull();
     expect(within(region).getByText("kept")).toBeTruthy();
-    const alert = await screen.findByRole("alert");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(alert.textContent).toContain("Output failed");
-    expect(alert.textContent).not.toContain("feedback.repeated");
   });
 
   it("shows the batch round's dataset rows for a direct child", async () => {
-    const batchGraph: Graph = {
-      ...EMPTY_GRAPH,
-      nodes: [
-        {
-          id: "batch",
-          ref: "batches",
-          type: "volume.batch_read",
-          name: "Batches",
-          position: { x: 0, y: 0 },
-          config: {},
-          on_error: "stop",
-          retry: null,
-        },
-        {
-          id: "write",
-          ref: "write",
-          type: "write.entity",
-          name: "Write",
-          position: { x: 40, y: 40 },
-          parent: "batch",
-          config: {},
-          on_error: "stop",
-          retry: null,
-        },
-      ],
-    };
-    vi.mocked(listExecutions).mockResolvedValue({
-      items: [
-        {
-          seq: 4,
-          node_id: "batch",
-          container_seq: null,
-          round: null,
-          status: "succeeded",
-          started_at: null,
-          finished_at: null,
-          output_bytes: 0,
-          output_preview: { count: 3, total: 2500, batch_size: 1000 },
-          output_truncated: false,
-          preview_only: false,
-          preview_totals: {},
-          error_code: null,
-          error_message: null,
-          error_detail: null,
-        },
-      ],
-      total: 1,
-      limit: 200,
-      offset: 0,
-    });
-    vi.mocked(previewTemplate).mockResolvedValue({
-      state: "ok",
-      value: {
-        dataset_id: "dst_1",
-        columns: [{ name: "code", type: "string" }],
-        count: 2500,
-      },
-      truncated: false,
+    vi.mocked(inspectNode).mockResolvedValue({
+      scope: [], upstream: [], output_totals: {}, round_input: null,
+      execution: {
+        seq: 4, node_id: "batch",
+        input_preview: { dataset: { value: {
+          dataset_id: "dst_1", columns: [{ name: "code", type: "string" }], count: 2500,
+        } } },
+        output_preview: { count: 3, total: 2500, batch_size: 1000 },
+      } as NodeExecution,
     });
     vi.mocked(listDatasetRows).mockResolvedValue({
       items: [
@@ -903,6 +858,7 @@ describe("node run regions", () => {
         nodeId: "write",
         nodeType: "write.entity",
         nodes: [
+          { id: "batch", name: "Batches", ref: "batches", type: "volume.batch_read", container: null },
           {
             id: "write",
             name: "Write",
@@ -919,9 +875,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: batchGraph,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -934,11 +890,8 @@ describe("node run regions", () => {
       after_ord: 1000,
       limit: 200,
     });
-    expect(previewTemplate).toHaveBeenCalledWith("chn_1", "job_1", {
-      graph: batchGraph,
-      node_id: "batch",
-      path: ["dataset"],
-    });
+    expect(previewTemplate).not.toHaveBeenCalled();
+    expect(inspectNode).toHaveBeenCalledWith("chn_1", "job_1", "batch", { seq: 4 });
   });
 
   it("does not add dataset rows on the batch node itself", async () => {
@@ -968,9 +921,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: EMPTY_GRAPH,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -990,6 +943,7 @@ describe("node run regions", () => {
         sample: sample({ upstream: [upstream()] }),
         loading: false,
         failure: new Error("down"),
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -999,10 +953,6 @@ describe("node run regions", () => {
     expect(within(region).queryByRole("alert")).toBeNull();
     expect(within(region).queryByText("Output failed")).toBeNull();
     expect(within(region).getByText("S-01")).toBeTruthy();
-    const alert = await screen.findByRole("alert");
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(alert.textContent).toContain("Output failed");
-    expect(alert.textContent).not.toContain("feedback.repeated");
   });
 
   it("notifies once when upstream and result share one sample failure", async () => {
@@ -1011,41 +961,38 @@ describe("node run regions", () => {
       node: { ...sample().node, state: "ok", output: { code: "kept" } },
       upstream: [upstream()],
     });
-    mount(
-      createElement(
+    vi.mocked(nodeSample).mockResolvedValueOnce(kept).mockRejectedValueOnce(failure);
+    function Probe() {
+      const state = useNodeSample({
+        channelId: "chn_1",
+        jobId: "job_1",
+        nodeId: "b",
+        graph: EMPTY_GRAPH,
+        scope: undefined,
+        enabled: true,
+      });
+      const shared = {
+        ...state, channelId: "chn_1", jobId: "job_1", detail: detail("succeeded"), catalog, ports: [],
+      };
+      return createElement(
         "div",
         null,
-        createElement(UpstreamRegion, {
-          channelId: "chn_1",
-          jobId: "job_1",
-          hasUpstream: true,
-          detail: detail("succeeded"),
-          sample: kept,
-          loading: false,
-          failure,
-          catalog,
-          ports: [],
-          roundOf: () => 0,
-        }),
+        createElement("button", { onClick: state.retry }, "Refresh"),
+        createElement(UpstreamRegion, { ...shared, hasUpstream: true, roundOf: () => 0 }),
         createElement(ResultRegion, {
-          channelId: "chn_1",
-          jobId: "job_1",
+          ...shared,
           nodeId: "b",
           nodeType: "transform.set_fields",
           nodes: [],
-          detail: detail("succeeded"),
-          sample: kept,
-          loading: false,
-          failure,
-          catalog,
-          ports: [],
-          graph: null,
           selectedRound: null,
           onRound: vi.fn(),
           onRoundsTotal: vi.fn(),
         }),
-      ),
-    );
+      );
+    }
+    mount(createElement(Probe));
+    await screen.findByText("kept");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     const alert = await screen.findByRole("alert");
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(alert.textContent).not.toContain("feedback.repeated");
@@ -1079,9 +1026,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -1103,6 +1050,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -1141,9 +1089,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -1163,6 +1111,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -1212,6 +1161,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -1256,6 +1206,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,
@@ -1311,9 +1262,9 @@ describe("node run regions", () => {
         }),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
-        graph: null,
         selectedRound: null,
         onRound: vi.fn(),
         onRoundsTotal: vi.fn(),
@@ -1334,6 +1285,7 @@ describe("node run regions", () => {
         detail: detail("succeeded"),
         loading: false,
         failure: null,
+        retry: vi.fn(),
         catalog,
         ports: [],
         roundOf: () => 0,

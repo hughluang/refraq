@@ -23,6 +23,7 @@ from backend.channel.run_store import (
     ChannelRunRecord,
     ContainerRoundRecord,
     NodeExecutionRecord,
+    RunStore,
     get_run_store,
     output_page,
     output_preview_with_truncated,
@@ -32,7 +33,7 @@ from backend.channel.sql_read import jsonable_cell
 from backend.channel.store import get_channel_store
 from backend.channel.values import temporal_kinds_by_name
 from backend.channel.schemas.channels import GraphIn
-from backend.channel.template_preview import node_sample, preview_template
+from backend.channel.template_preview import inspect_node, node_sample, preview_template
 from backend.core.pagination import PageParams, page_params
 from backend.core.time import Instant, format_instant
 from backend.jobs.api import get_schedule_name_store, present_jobs
@@ -240,7 +241,8 @@ def http_get_run(
     job_id: str,
     _actor: UserRecord = Depends(require_permission("channel:read")),
 ) -> dict[str, Any]:
-    record = _owned(channel_id, job_id)
+    store = get_run_store()
+    record = _owned(store, channel_id, job_id)
     job = get_job_store().get(job_id)
     if job is None:
         raise ChannelRunNotFound()
@@ -250,7 +252,7 @@ def http_get_run(
             "execution_count": item.execution_count,
             "status_counts": item.status_counts,
         }
-        for item in get_run_store().execution_summaries(job_id)
+        for item in store.execution_summaries(job_id)
     ]
     return {
         "run": _present(job, record, _trigger_names([job]), include_detail=True),
@@ -273,8 +275,9 @@ def http_list_executions(
     status: Literal["running", "succeeded", "failed", "skipped", "cancelled"] | None = None,
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
 ) -> dict[str, Any]:
-    _require_run_payload(channel_id, job_id)
-    items, total = get_run_store().query_executions(
+    store = get_run_store()
+    _require_run_payload(store, channel_id, job_id)
+    items, total = store.query_executions(
         job_id,
         node_id=node_id,
         container_seq=container_seq,
@@ -291,6 +294,27 @@ def http_list_executions(
     }
 
 
+@router.get("/channels/{channel_id}/runs/{job_id}/nodes/{node_id}/inspection")
+def http_inspect_node(
+    channel_id: str,
+    job_id: str,
+    node_id: str,
+    _actor: UserRecord = Depends(require_permission("channel:read")),
+    seq: int | None = Query(default=None, ge=1),
+    container_seq: int | None = Query(default=None, ge=1),
+    round_index: int | None = Query(default=None, ge=0, alias="round"),
+    container_round: int | None = Query(default=None, ge=0),
+    catalog: Sequence[NodeType] = Depends(list_node_types),
+) -> dict[str, Any]:
+    store = get_run_store()
+    run = _require_run_payload(store, channel_id, job_id)
+    selected, inspection = inspect_node(
+        store, run, node_id, seq=seq, container_seq=container_seq,
+        round_index=round_index, container_round=container_round, catalog=catalog,
+    )
+    return {**inspection, "execution": _execution_body(selected) if selected else None}
+
+
 @router.get("/channels/{channel_id}/runs/{job_id}/executions/{seq}/output")
 def http_execution_output(
     channel_id: str,
@@ -301,8 +325,9 @@ def http_execution_output(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    _require_run_payload(channel_id, job_id)
-    record = get_run_store().get_execution(job_id, seq)
+    store = get_run_store()
+    _require_run_payload(store, channel_id, job_id)
+    record = store.get_execution(job_id, seq)
     if record is None:
         raise ChannelRunNotFound()
     return output_page(record.output, path, limit=limit, offset=offset)
@@ -319,16 +344,17 @@ def http_execution_rounds(
     _actor: UserRecord = Depends(require_permission("channel:read")),
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
 ) -> dict[str, Any]:
-    run = _require_run_payload(channel_id, job_id)
-    record = get_run_store().get_execution(job_id, seq)
+    store = get_run_store()
+    run = _require_run_payload(store, channel_id, job_id)
+    record = store.get_execution(job_id, seq)
     if record is None:
         raise ChannelRunNotFound()
     if not _is_container(run, record):
         raise ChannelRequestInvalid("Execution is not a container")
-    items, total = get_run_store().query_rounds(
+    items, total = store.query_rounds(
         job_id, seq, limit=page.limit, offset=page.offset
     )
-    counts = get_run_store().round_status_counts(job_id, seq)
+    counts = store.round_status_counts(job_id, seq)
     return {
         "items": [_round_body(item, counts.get(item.round, {})) for item in items],
         "total": total,
@@ -347,7 +373,7 @@ def http_dataset_rows(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> dict[str, Any]:
     """Page dataset rows. This read does not consult the capacity ceiling."""
-    _require_run_payload(channel_id, job_id)
+    _require_run_payload(get_run_store(), channel_id, job_id)
     registry = DatasetRegistry(get_dataset_store())
     record, reason = registry.resolve_available(dataset_id, run_id=job_id)
     if reason is not None or record is None:
@@ -375,20 +401,19 @@ def http_preview_template(
     job_id: str,
     body: TemplatePreviewRequest,
     _actor: UserRecord = Depends(require_permission("channel:write")),
+    catalog: Sequence[NodeType] = Depends(list_node_types),
 ) -> dict[str, Any]:
-    _require_run_payload(channel_id, job_id)
+    store = get_run_store()
+    run = _require_run_payload(store, channel_id, job_id)
     return preview_template(
-        channel_id=channel_id,
-        job_id=job_id,
+        store=store,
+        run=run,
         graph=body.graph.model_dump(mode="json"),
         node_id=body.node_id,
         path=body.path,
+        catalog=catalog,
         scope=_scope_arg(body.scope),
     )
-
-
-def get_node_catalog() -> list[NodeType]:
-    return list_node_types()
 
 
 @router.post("/channels/{channel_id}/runs/{job_id}/node-sample")
@@ -397,13 +422,14 @@ def http_node_sample(
     job_id: str,
     body: NodeSampleRequest,
     _actor: UserRecord = Depends(require_permission("channel:write")),
-    catalog: Sequence[NodeType] = Depends(get_node_catalog),
+    catalog: Sequence[NodeType] = Depends(list_node_types),
 ) -> dict[str, Any]:
     """Read a Node Sample. The request executes no node and writes nothing."""
-    _require_run_payload(channel_id, job_id)
+    store = get_run_store()
+    run = _require_run_payload(store, channel_id, job_id)
     return node_sample(
-        channel_id=channel_id,
-        job_id=job_id,
+        store=store,
+        run=run,
         graph=body.graph.model_dump(mode="json"),
         node_id=body.node_id,
         scope=_scope_arg(body.scope),
@@ -472,15 +498,15 @@ def _scope_arg(scope: list[ScopeLevelIn] | None) -> list[dict[str, Any]] | None:
     return [item.model_dump() for item in scope]
 
 
-def _owned(channel_id: str, job_id: str) -> ChannelRunRecord:
-    record = get_run_store().get_run(job_id)
+def _owned(store: RunStore, channel_id: str, job_id: str) -> ChannelRunRecord:
+    record = store.get_run(job_id)
     if record is None or record.channel_id != channel_id:
         raise ChannelRunNotFound()
     return record
 
 
-def _require_run_payload(channel_id: str, job_id: str) -> ChannelRunRecord:
-    run = _owned(channel_id, job_id)
+def _require_run_payload(store: RunStore, channel_id: str, job_id: str) -> ChannelRunRecord:
+    run = _owned(store, channel_id, job_id)
     if get_job_store().get(job_id) is None:
         raise AuthForbidden()
     return run

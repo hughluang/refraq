@@ -2979,6 +2979,7 @@
   "channels.run.stop.confirmTitle": "Stop {{name}}?",
   "channels.run.stop.consequence": "This run will be cancelled.",
   "channels.run.stop.outcome": "Stopped",
+  "channels.run.noDraftRun": "No draft run is available",
   "channels.run.idle": "Run to see the result here",
   "channels.run.noUpstream": "No upstream nodes",
   "channels.run.running": "This node is executing",

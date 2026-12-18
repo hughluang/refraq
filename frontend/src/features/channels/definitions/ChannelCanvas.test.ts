@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { listExecutions, nodeSample } from "@/features/channels/definitions/api";
+import { inspectNode, listExecutions, nodeSample } from "@/features/channels/definitions/api";
 import { CANVAS_PLUS_PATH } from "@/features/channels/definitions/CanvasPlusIcon";
 import * as layoutEngine from "./graphLayout";
 import { EACH_INSET } from "@/features/channels/definitions/portLayout";
@@ -38,6 +38,7 @@ vi.mock("@/features/channels/definitions/api", () => ({
   listDatasetRows: vi.fn(),
   listRounds: vi.fn(() => Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 })),
   previewTemplate: vi.fn(),
+  inspectNode: vi.fn(async () => ({ scope: [], upstream: [], output_totals: {}, round_input: null, execution: null })),
   nodeSample: vi.fn(() =>
     Promise.resolve({
       scope: [],
@@ -351,13 +352,9 @@ function renderCanvas(
     onChange?: (graph: Graph) => void;
     channelId?: string;
     colorScheme?: "light" | "dark";
-    onRunNodeOpen?: (open: {
-      nodeId: string;
-      status: "none" | "ready" | "unfetched";
-      execution?: NodeExecution;
-    }) => void;
+    onInspect?: (focus: { nodeId: string; seq?: number }) => void;
     focusNodeId?: string | null;
-    runNodeFocus?: { token: number; nodeId: string; pins: Record<string, number> } | null;
+    runNodeFocus?: { token: number; nodeId: string; seq?: number } | null;
   } = {},
 ) {
   const appearance = options.appearance ?? "edit";
@@ -370,7 +367,7 @@ function renderCanvas(
     const element = (
       next: GraphProblem[],
       nextRun: ChannelRunDetail | null | undefined = sessionRun,
-      nextFocus: { token: number; nodeId: string; pins: Record<string, number> } | null | undefined = runNodeFocus,
+      nextFocus: { token: number; nodeId: string; seq?: number } | null | undefined = runNodeFocus,
     ) =>
         createElement(
           MantineProvider,
@@ -389,7 +386,7 @@ function renderCanvas(
           sessionRun: nextRun,
           onRun: options.onRun,
           channelId: options.channelId,
-          onRunNodeOpen: options.onRunNodeOpen,
+          onInspect: options.onInspect,
           focusNodeId: options.focusNodeId,
           runNodeFocus: nextFocus,
         }),
@@ -412,7 +409,7 @@ function renderCanvas(
         sessionRun = next;
         view.rerender(element(problems, next));
       },
-      rerenderFocus(next: { token: number; nodeId: string; pins: Record<string, number> } | null) {
+      rerenderFocus(next: { token: number; nodeId: string; seq?: number } | null) {
         runNodeFocus = next;
         view.rerender(element(problems, sessionRun, next));
       },
@@ -1662,23 +1659,35 @@ describe("canvas selection", () => {
   });
 
   it("opens the panel on one run-detail click and leaves a node with no execution unselected in the table", async () => {
-    const onRunNodeOpen = vi.fn();
+    const onInspect = vi.fn();
     await renderCanvas([], nodeGraph, {
       appearance: "browse",
       mutable: false,
-      onRunNodeOpen,
+      onInspect,
     });
     const node = document.querySelector(".react-flow__node");
     if (!(node instanceof HTMLElement)) throw new Error("missing node");
 
     fireEvent.click(node, { shiftKey: true });
     expect(document.querySelector(".channel-node-config")).toBeNull();
-    expect(onRunNodeOpen).not.toHaveBeenCalled();
+    expect(onInspect).not.toHaveBeenCalled();
 
     fireEvent.click(node);
     expect(document.querySelector(".channel-node-config")).not.toBeNull();
-    expect(onRunNodeOpen).toHaveBeenCalledTimes(1);
-    expect(onRunNodeOpen).toHaveBeenCalledWith({ nodeId: "nd_1", status: "none" });
+    expect(onInspect).toHaveBeenCalledTimes(1);
+    expect(onInspect).toHaveBeenCalledWith({ nodeId: "nd_1" });
+  });
+
+  it("applies a row selection without asking for the latest attempt again", async () => {
+    const onInspect = vi.fn();
+    const view = await renderCanvas([], nodeGraph, {
+      appearance: "browse",
+      onInspect,
+      runNodeFocus: { nodeId: "nd_1", token: 1, seq: 2 },
+    });
+    view.rerenderFocus({ nodeId: "nd_1", token: 2, seq: 4 });
+    expect(document.querySelector(".channel-node-config")).not.toBeNull();
+    expect(onInspect).not.toHaveBeenCalled();
   });
 
   it("reuses a settled latest execution and does not reuse it after the summary moves on", async () => {
@@ -1689,7 +1698,7 @@ describe("canvas selection", () => {
           resolvers.push(resolve);
         }),
     );
-    const onRunNodeOpen = vi.fn();
+    const onInspect = vi.fn();
     const first = runDetail(nodeGraph, "running", [
       { seq: 5, node_id: "nd_1", status: "succeeded" },
     ]);
@@ -1701,7 +1710,7 @@ describe("canvas selection", () => {
       appearance: "browse",
       mutable: false,
       channelId: "chn_1",
-      onRunNodeOpen,
+      onInspect,
       sessionRun: first,
     });
     await waitFor(() => expect(resolvers.length).toBeGreaterThan(0));
@@ -1726,24 +1735,23 @@ describe("canvas selection", () => {
     const node = document.querySelector(".react-flow__node");
     if (!(node instanceof HTMLElement)) throw new Error("missing node");
     fireEvent.click(node);
-    expect(onRunNodeOpen).toHaveBeenCalledWith({
+    expect(onInspect).toHaveBeenCalledWith({
       nodeId: "nd_1",
-      status: "ready",
-      execution: expect.objectContaining({ seq: 5, node_id: "nd_1" }),
+      seq: 5,
     });
 
     const callsBeforeMove = vi.mocked(listExecutions).mock.calls.length;
     view.rerenderRun(second);
     await waitFor(() => expect(listExecutions.mock.calls.length).toBeGreaterThan(callsBeforeMove));
     fireEvent.click(node);
-    expect(onRunNodeOpen).toHaveBeenCalledTimes(2);
-    expect(onRunNodeOpen.mock.calls[1]?.[0]).toEqual({ nodeId: "nd_1", status: "unfetched" });
+    expect(onInspect).toHaveBeenCalledTimes(2);
+    expect(onInspect.mock.calls[1]?.[0]).toEqual({ nodeId: "nd_1" });
     vi.mocked(listExecutions).mockImplementation(() =>
       Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 }),
     );
   });
 
-  it("asks the table to fetch when the latest-execution read failed", async () => {
+  it("requests the latest attempt when the cached execution read failed", async () => {
     let rejectExec: (reason: unknown) => void = () => {};
     vi.mocked(listExecutions).mockImplementation(
       () =>
@@ -1751,12 +1759,12 @@ describe("canvas selection", () => {
           rejectExec = reject;
         }),
     );
-    const onRunNodeOpen = vi.fn();
+    const onInspect = vi.fn();
     await renderCanvas([], nodeGraph, {
       appearance: "browse",
       mutable: false,
       channelId: "chn_1",
-      onRunNodeOpen,
+      onInspect,
       sessionRun: runDetail(nodeGraph, "failed", [
         { seq: 1, node_id: "nd_1", status: "succeeded" },
         { seq: 2, node_id: "nd_1", status: "failed" },
@@ -1769,18 +1777,18 @@ describe("canvas selection", () => {
     const node = document.querySelector(".react-flow__node");
     if (!(node instanceof HTMLElement)) throw new Error("missing node");
     fireEvent.click(node);
-    expect(onRunNodeOpen).toHaveBeenCalledWith({ nodeId: "nd_1", status: "unfetched" });
+    expect(onInspect).toHaveBeenCalledWith({ nodeId: "nd_1" });
     vi.mocked(listExecutions).mockImplementation(() =>
       Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 }),
     );
   });
 
   it("reports Enter and context-menu Settings on run detail the same way as a click", async () => {
-    const onRunNodeOpen = vi.fn();
+    const onInspect = vi.fn();
     await renderCanvas([], nodeGraph, {
       appearance: "browse",
       mutable: false,
-      onRunNodeOpen,
+      onInspect,
     });
     const node = () => {
       const found = document.querySelector(".react-flow__node");
@@ -1791,7 +1799,7 @@ describe("canvas selection", () => {
     node().focus();
     fireEvent.keyDown(node(), { key: "Enter" });
     expect(document.querySelector(".channel-node-config")).not.toBeNull();
-    expect(onRunNodeOpen).toHaveBeenCalledWith({ nodeId: "nd_1", status: "none" });
+    expect(onInspect).toHaveBeenCalledWith({ nodeId: "nd_1" });
 
     fireEvent.click(screen.getByRole("button", { name: "channels.node.close" }));
     await waitFor(() => {
@@ -1801,8 +1809,8 @@ describe("canvas selection", () => {
     fireEvent.contextMenu(node());
     fireEvent.click(await screen.findByRole("menuitem", { name: /Settings/ }));
     expect(document.querySelector(".channel-node-config")).not.toBeNull();
-    expect(onRunNodeOpen).toHaveBeenCalledTimes(2);
-    expect(onRunNodeOpen.mock.calls[1]?.[0]).toEqual({ nodeId: "nd_1", status: "none" });
+    expect(onInspect).toHaveBeenCalledTimes(2);
+    expect(onInspect.mock.calls[1]?.[0]).toEqual({ nodeId: "nd_1" });
   });
 
   it("reports a failed node once when the run detail opens it", async () => {
@@ -1813,12 +1821,12 @@ describe("canvas selection", () => {
           resolveExec = resolve;
         }),
     );
-    const onRunNodeOpen = vi.fn();
+    const onInspect = vi.fn();
     await renderCanvas([], nodeGraph, {
       appearance: "browse",
       mutable: false,
       channelId: "chn_1",
-      onRunNodeOpen,
+      onInspect,
       focusNodeId: "nd_1",
       sessionRun: runDetail(nodeGraph, "failed", [
         { seq: 1, node_id: "nd_1", status: "succeeded" },
@@ -1828,8 +1836,8 @@ describe("canvas selection", () => {
     await waitFor(() => {
       expect(document.querySelector(".channel-node-config")).not.toBeNull();
     });
-    expect(onRunNodeOpen).toHaveBeenCalledTimes(1);
-    expect(onRunNodeOpen.mock.calls[0]?.[0]).toEqual({ nodeId: "nd_1", status: "unfetched" });
+    expect(onInspect).toHaveBeenCalledTimes(1);
+    expect(onInspect.mock.calls[0]?.[0]).toEqual({ nodeId: "nd_1" });
     await act(async () => {
       resolveExec({
         items: [
@@ -1848,58 +1856,45 @@ describe("canvas selection", () => {
         offset: 1,
       });
     });
-    expect(onRunNodeOpen).toHaveBeenCalledTimes(1);
+    expect(onInspect).toHaveBeenCalledTimes(1);
     vi.mocked(listExecutions).mockImplementation(() =>
       Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 }),
     );
   });
 
-  it("pins the execution chain for a row and clears those pins when the node is opened for its latest execution", async () => {
-    const graph: Graph = {
-      ...EMPTY_GRAPH,
-      nodes: [
-        placed("batch", "volume.batch_read", "Batches", 0),
-        { ...placed("step", "read.sql", "Step", 200), parent: "batch" },
-      ],
-    };
-    const onRunNodeOpen = vi.fn();
-    await renderCanvas([], graph, {
-      appearance: "browse",
-      mutable: false,
-      catalog: [BATCH_SPEC, READ_SPEC],
-      channelId: "chn_1",
-      onRunNodeOpen,
-      sessionRun: runDetail(graph, "succeeded", [
-        { seq: 4, node_id: "step", status: "succeeded" },
-      ]),
-      runNodeFocus: { token: 1, nodeId: "step", pins: { batch: 4 } },
-    });
-
-    await waitFor(() => {
-      expect(nodeSample).toHaveBeenCalledWith(
-        "chn_1",
-        "job_1",
-        expect.objectContaining({
-          node_id: "step",
-          scope: [{ container_node_id: "batch", round: 4 }],
-        }),
-      );
-    });
-    expect(document.querySelector(".channel-node-config")).not.toBeNull();
-    const step = document.querySelector('.react-flow__node[data-id="step"]');
-    if (!(step instanceof HTMLElement)) throw new Error("missing step");
-    expect(step.classList.contains("selected")).toBe(true);
-
-    fireEvent.click(step);
-    await waitFor(() => {
-      const body = vi.mocked(nodeSample).mock.calls.at(-1)?.[2];
-      expect(body?.node_id).toBe("step");
-      expect(body?.scope).toBeUndefined();
-    });
-    expect(onRunNodeOpen).toHaveBeenCalledWith(
-      expect.objectContaining({ nodeId: "step", status: "unfetched" }),
-    );
-  });
+  it.each([[], ["channel:write"]].map((grants) => ({ grants })))(
+    "reads each selected attempt without sampling the draft ($grants)", async ({ grants }) => {
+      vi.mocked(nodeSample).mockClear();
+      sessionPermissions.current = grants;
+      const graph = { ...EMPTY_GRAPH, nodes: [placed("step", "read.sql", "Step", 200)] };
+      const attempts = [
+        { seq: 2, node_id: "step", status: "failed" },
+        { seq: 3, node_id: "step", status: "succeeded" },
+      ];
+      vi.mocked(inspectNode).mockImplementation(async (_id, _job, _node, { seq }) => ({
+        scope: [], upstream: [], output_totals: {}, round_input: null,
+        execution: {
+          ...attempts.find((item) => item.seq === seq),
+          output_preview: { rows: [{ code: seq === 2 ? "first-attempt" : "last-attempt" }] },
+          error_message: seq === 2 ? "first failure" : null,
+        } as NodeExecution,
+      }));
+      const changed = { ...graph, nodes: [{ ...graph.nodes[0], config: { sql: "new query" } }] };
+      const view = await renderCanvas([], changed, {
+        appearance: "browse", mutable: false, catalog: [READ_SPEC], channelId: "chn_1",
+        sessionRun: runDetail(graph, "succeeded", attempts),
+        runNodeFocus: { token: 1, nodeId: "step", seq: 2 },
+      });
+      await waitFor(() => expect(document.body.textContent).toContain("first failure"));
+      expect(document.body.textContent).toContain("channels.run.configChanged");
+      view.rerenderFocus({ token: 2, nodeId: "step", seq: 3 });
+      await waitFor(() => expect(document.body.textContent).toContain("last-attempt"));
+      expect(document.body.textContent).not.toContain("first failure");
+      view.rerenderFocus({ token: 3, nodeId: "step", seq: 2 });
+      await waitFor(() => expect(document.body.textContent).toContain("first failure"));
+      expect(nodeSample).not.toHaveBeenCalled();
+    },
+  );
 
   it("opens settings from a double-click, Enter, or the toolbar settings button", async () => {
     await renderCanvas([], nodeGraph);
