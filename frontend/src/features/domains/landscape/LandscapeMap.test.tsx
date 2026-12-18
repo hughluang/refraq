@@ -118,6 +118,14 @@ const sampleData: LandscapeData = {
   ],
 };
 
+const mapProps = {
+  ...sampleData,
+  layoutAssets: sampleData.assets,
+  activityPending: false,
+  gpuMessage: "GPU unavailable",
+  renderAction: () => null,
+};
+
 function wrap(ui: ReactNode) {
   return <MantineProvider>{ui}</MantineProvider>;
 }
@@ -136,7 +144,7 @@ describe("LandscapeMap GPU Atlas", () => {
     const { container, rerender } = render(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -163,9 +171,9 @@ describe("LandscapeMap GPU Atlas", () => {
     fireEvent.pointerLeave(canvas.parentElement!);
     expect(container.querySelector("text[data-asset-id='ent-invoice']")).toBeNull();
 
-    // Clicking root domain title in overlay does not navigate into domain
+    // Clicking root domain title in overlay opens the matching domain
     fireEvent.click(container.querySelector("[data-domain-label='dom-sales']")!);
-    expect(onOpenDomain).not.toHaveBeenCalled();
+    expect(onOpenDomain).toHaveBeenCalledWith("dom-sales");
 
     // Click Order asset node on canvas
     const orderPt = expectedLayout.points.get("ent-order")!;
@@ -176,7 +184,7 @@ describe("LandscapeMap GPU Atlas", () => {
     rerender(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -206,7 +214,7 @@ describe("LandscapeMap GPU Atlas", () => {
     rerender(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -228,7 +236,7 @@ describe("LandscapeMap GPU Atlas", () => {
     const { rerender } = render(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -246,7 +254,7 @@ describe("LandscapeMap GPU Atlas", () => {
     rerender(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="heat"
           relationFilter="all"
@@ -268,7 +276,7 @@ describe("LandscapeMap GPU Atlas", () => {
     const { container } = render(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -312,7 +320,7 @@ describe("LandscapeMap GPU Atlas", () => {
     render(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="all"
@@ -347,7 +355,7 @@ describe("LandscapeMap GPU Atlas", () => {
     const { container } = render(
       wrap(
         <LandscapeMap
-          {...sampleData}
+          {...mapProps}
           copy={copy}
           lens="lineage"
           relationFilter="write"

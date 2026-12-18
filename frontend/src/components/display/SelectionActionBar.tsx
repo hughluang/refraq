@@ -8,8 +8,8 @@ import { DomainIcon } from "@/features/domains/DomainIcon";
 
 type Props = {
   selectedCount: number;
+  moveLabel?: string;
   onMoveDomain?: () => void;
-  onRemoveDomain?: () => void;
   onAddTags?: () => void;
   onRemoveTags?: () => void;
   onClear: () => void;
@@ -17,8 +17,8 @@ type Props = {
 
 export function SelectionActionBar({
   selectedCount,
+  moveLabel,
   onMoveDomain,
-  onRemoveDomain,
   onAddTags,
   onRemoveTags,
   onClear,
@@ -41,17 +41,7 @@ export function SelectionActionBar({
               leftSection={<DomainIcon size={14} />}
               onClick={onMoveDomain}
             >
-              {t("domains.moveToDomain")}
-            </Button>
-          )}
-          {onRemoveDomain && (
-            <Button
-              size="xs"
-              variant="light"
-              color="gray"
-              onClick={onRemoveDomain}
-            >
-              {t("domains.removeFromDomain")}
+              {moveLabel ?? t("domains.moveToDomain")}
             </Button>
           )}
           {onAddTags && (

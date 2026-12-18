@@ -4,7 +4,6 @@ import {
   ActionIcon,
   Badge,
   Box,
-  Button,
   Divider,
   Group,
   Menu,
@@ -49,6 +48,8 @@ import type { DomainTreeNode } from "@/features/domains/types";
 export type DomainTreeRailProps = {
   tree: DomainTreeNode[];
   activeDomainId: string | null;
+  assetId?: string | null;
+  inDrawer?: boolean;
   isUncategorized: boolean;
   uncategorizedCount: number;
   canWrite: boolean;
@@ -68,6 +69,8 @@ export type DomainTreeRailProps = {
 export function DomainTreeRail({
   tree,
   activeDomainId,
+  assetId,
+  inDrawer,
   isUncategorized,
   uncategorizedCount,
   canWrite,
@@ -76,12 +79,7 @@ export function DomainTreeRail({
   onSelectOverview,
   onSelectUncategorized,
   onSelectDomain,
-  onCreateSubdomain,
-  onEditDomain,
-  onMoveDomain,
-  onReorderDomain,
-  onTransferDomain,
-  onDeleteDomain,
+  ...actions
 }: DomainTreeRailProps) {
   const t = useTranslate();
   const [query, setQuery] = useState("");
@@ -116,6 +114,7 @@ export function DomainTreeRail({
 
   useEffect(() => {
     if (activeDomainId) {
+      setQuery("");
       treeController.setSelectedState([activeDomainId]);
       const active = findDomainInTree(tree, activeDomainId);
       if (active) {
@@ -133,7 +132,7 @@ export function DomainTreeRail({
       treeController.clearSelected();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDomainId, tree]);
+  }, [activeDomainId, assetId, tree]);
 
   useEffect(() => {
     if (query.trim().length === 0) return;
@@ -143,17 +142,29 @@ export function DomainTreeRail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, matchedAncestorIds]);
 
+  useEffect(() => {
+    if (!activeDomainId || !open) return;
+    const frame = requestAnimationFrame(() => {
+      document
+        .querySelector('[data-domain-rail-node] [aria-current="page"]')
+        ?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeDomainId, assetId, open, tree]);
+
   if (!open) {
     return (
-      <Button
-        size="xs"
-        variant="default"
-        leftSection={<NavExpandIcon size={14} />}
-        onClick={onToggleOpen}
-        aria-label={t("domains.actions.expandRail")}
-      >
-        {t("domains.actions.expandRail")}
-      </Button>
+      <Tooltip label={t("domains.actions.expandRail")} withinPortal>
+        <ActionIcon
+          size="lg"
+          variant="default"
+          onClick={onToggleOpen}
+          aria-expanded={false}
+          aria-label={t("domains.actions.expandRail")}
+        >
+          <NavExpandIcon size={16} />
+        </ActionIcon>
+      </Tooltip>
     );
   }
 
@@ -161,9 +172,9 @@ export function DomainTreeRail({
 
   return (
     <Paper
-      withBorder
+      withBorder={!inDrawer}
       radius="md"
-      p="xs"
+      p={inDrawer ? 0 : "xs"}
       style={{
         display: "flex",
         flexDirection: "column",
@@ -173,22 +184,24 @@ export function DomainTreeRail({
       }}
       data-testid="domain-tree-rail"
     >
-      <Group justify="space-between" mb="xs" px={4} wrap="nowrap">
-        <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-          {t("domains.title")}
-        </Text>
-        <Tooltip label={t("domains.actions.collapseRail")} withinPortal>
-          <ActionIcon
-            size="xs"
-            variant="subtle"
-            color="gray"
-            aria-label={t("domains.actions.collapseRail")}
-            onClick={onToggleOpen}
-          >
-            <NavCollapseIcon size={14} />
-          </ActionIcon>
-        </Tooltip>
-      </Group>
+      {!inDrawer && (
+        <Group justify="space-between" mb="xs" px={4} wrap="nowrap">
+          <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+            {t("domains.title")}
+          </Text>
+          <Tooltip label={t("domains.actions.collapseRail")} withinPortal>
+            <ActionIcon
+              size="xs"
+              variant="subtle"
+              color="gray"
+              aria-label={t("domains.actions.collapseRail")}
+              onClick={onToggleOpen}
+            >
+              <NavCollapseIcon size={14} />
+            </ActionIcon>
+          </Tooltip>
+        </Group>
+      )}
 
       <Stack gap={2} mb="xs">
         <UnstyledButton
@@ -198,9 +211,7 @@ export function DomainTreeRail({
           aria-current={overviewActive ? "page" : undefined}
           style={{
             borderRadius: "var(--mantine-radius-sm)",
-            backgroundColor: overviewActive
-              ? "var(--mantine-color-blue-light)"
-              : undefined,
+            backgroundColor: overviewActive ? "var(--mantine-color-blue-light)" : undefined,
           }}
         >
           <Group gap="xs" wrap="nowrap">
@@ -218,9 +229,7 @@ export function DomainTreeRail({
           aria-current={isUncategorized ? "page" : undefined}
           style={{
             borderRadius: "var(--mantine-radius-sm)",
-            backgroundColor: isUncategorized
-              ? "var(--mantine-color-blue-light)"
-              : undefined,
+            backgroundColor: isUncategorized ? "var(--mantine-color-blue-light)" : undefined,
           }}
         >
           <Group justify="space-between" wrap="nowrap">
@@ -266,22 +275,11 @@ export function DomainTreeRail({
             levelOffset={0}
             expandOnClick={false}
             selectOnClick={false}
-            renderNode={({
-              node,
-              level,
-              expanded,
-              hasChildren,
-              elementProps,
-            }) => {
+            renderNode={({ node, level, expanded, hasChildren, elementProps }) => {
               const domain = nodeIndex.get(node.value);
               if (!domain) return null;
               const isSelected = activeDomainId === domain.id;
               const assetCount = domain.entity_count + domain.channel_count;
-              const siblings = findSiblingsInTree(tree, domain.parent_id);
-              const siblingIndex = siblings.findIndex((s) => s.id === domain.id);
-              const canMoveUp = siblingIndex > 0;
-              const canMoveDown =
-                siblingIndex !== -1 && siblingIndex < siblings.length - 1;
               const indentPx = cappedTreeIndentPx(level);
 
               return (
@@ -295,9 +293,7 @@ export function DomainTreeRail({
                     paddingTop: 3,
                     paddingBottom: 3,
                     borderRadius: "var(--mantine-radius-sm)",
-                    backgroundColor: isSelected
-                      ? "var(--mantine-color-blue-light)"
-                      : undefined,
+                    backgroundColor: isSelected ? "var(--mantine-color-blue-light)" : undefined,
                   }}
                 >
                   <Group justify="space-between" wrap="nowrap" gap={4}>
@@ -313,11 +309,7 @@ export function DomainTreeRail({
                             treeController.toggleExpanded(domain.id);
                           }}
                         >
-                          {expanded ? (
-                            <ChevronDownIcon size={12} />
-                          ) : (
-                            <NavExpandIcon size={12} />
-                          )}
+                          {expanded ? <ChevronDownIcon size={12} /> : <NavExpandIcon size={12} />}
                         </ActionIcon>
                       ) : (
                         <Box w={18} style={{ flexShrink: 0 }} />
@@ -329,11 +321,7 @@ export function DomainTreeRail({
                       >
                         <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
                           <DomainIcon size={13} style={{ flexShrink: 0 }} />
-                          <Text
-                            size="xs"
-                            fw={isSelected ? 600 : 400}
-                            truncate="end"
-                          >
+                          <Text size="xs" fw={isSelected ? 600 : 400} truncate="end">
                             {domain.name}
                           </Text>
                         </Group>
@@ -344,84 +332,7 @@ export function DomainTreeRail({
                       <Badge size="xs" variant="light" color="gray">
                         {assetCount}
                       </Badge>
-                      {canWrite && (
-                        <>
-                          <Tooltip
-                            label={t("domains.actions.addSubdomain")}
-                            withinPortal
-                          >
-                            <ActionIcon
-                              size="xs"
-                              variant="subtle"
-                              color="gray"
-                              aria-label={`${t("domains.actions.addSubdomain")}: ${domain.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCreateSubdomain(domain);
-                              }}
-                            >
-                              <PlusIcon size={12} />
-                            </ActionIcon>
-                          </Tooltip>
-                          <Menu position="bottom-end" withinPortal>
-                            <Menu.Target>
-                              <ActionIcon
-                                size="xs"
-                                variant="subtle"
-                                color="gray"
-                                aria-label={t("domains.actions.moreFor", {
-                                  name: domain.name,
-                                })}
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <DotsIcon size={12} />
-                              </ActionIcon>
-                            </Menu.Target>
-                            <Menu.Dropdown>
-                              <Menu.Item
-                                leftSection={<PencilIcon size={14} />}
-                                onClick={() => onEditDomain(domain)}
-                              >
-                                {t("domains.actions.edit")}
-                              </Menu.Item>
-                              <Menu.Item
-                                leftSection={<RouteIcon size={14} />}
-                                onClick={() => onMoveDomain(domain)}
-                              >
-                                {t("domains.actions.move")}
-                              </Menu.Item>
-                              <Menu.Item
-                                leftSection={<SortAscIcon size={14} />}
-                                disabled={!canMoveUp}
-                                onClick={() => onReorderDomain(domain, "up")}
-                              >
-                                {t("domains.actions.moveUp")}
-                              </Menu.Item>
-                              <Menu.Item
-                                leftSection={<SortDescIcon size={14} />}
-                                disabled={!canMoveDown}
-                                onClick={() => onReorderDomain(domain, "down")}
-                              >
-                                {t("domains.actions.moveDown")}
-                              </Menu.Item>
-                              <Menu.Item
-                                leftSection={<DomainIcon size={14} />}
-                                onClick={() => onTransferDomain(domain)}
-                              >
-                                {t("domains.actions.transfer")}
-                              </Menu.Item>
-                              <Menu.Divider />
-                              <Menu.Item
-                                color="red"
-                                leftSection={<TrashIcon size={14} />}
-                                onClick={() => onDeleteDomain(domain)}
-                              >
-                                {t("domains.actions.delete")}
-                              </Menu.Item>
-                            </Menu.Dropdown>
-                          </Menu>
-                        </>
-                      )}
+                      {canWrite && <DomainMenu domain={domain} tree={tree} {...actions} />}
                     </Group>
                   </Group>
                 </Box>
@@ -431,5 +342,91 @@ export function DomainTreeRail({
         )}
       </ScrollArea>
     </Paper>
+  );
+}
+
+type DomainMenuProps = Pick<
+  DomainTreeRailProps,
+  | "tree"
+  | "onCreateSubdomain"
+  | "onEditDomain"
+  | "onMoveDomain"
+  | "onReorderDomain"
+  | "onTransferDomain"
+  | "onDeleteDomain"
+> & { domain: DomainTreeNode };
+
+export function DomainMenu({
+  tree,
+  domain,
+  onCreateSubdomain,
+  onEditDomain,
+  onMoveDomain,
+  onReorderDomain,
+  onTransferDomain,
+  onDeleteDomain,
+}: DomainMenuProps) {
+  const t = useTranslate();
+  const siblings = findSiblingsInTree(tree, domain.parent_id);
+  const siblingIndex = siblings.findIndex((s) => s.id === domain.id);
+  const canMoveUp = siblingIndex > 0;
+  const canMoveDown = siblingIndex !== -1 && siblingIndex < siblings.length - 1;
+  return (
+    <Menu position="bottom-end" withinPortal>
+      <Menu.Target>
+        <ActionIcon
+          size="sm"
+          variant="subtle"
+          color="gray"
+          aria-label={t("domains.actions.moreFor", {
+            name: domain.name,
+          })}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <DotsIcon size={15} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown>
+        <Menu.Item leftSection={<PlusIcon size={14} />} onClick={() => onCreateSubdomain(domain)}>
+          {t("domains.actions.addSubdomain")}
+        </Menu.Item>
+        <Menu.Item leftSection={<PencilIcon size={14} />} onClick={() => onEditDomain(domain)}>
+          {t("domains.actions.edit")}
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item leftSection={<RouteIcon size={14} />} onClick={() => onMoveDomain(domain)}>
+          {t("domains.actions.move")}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<SortAscIcon size={14} />}
+          disabled={!canMoveUp}
+          onClick={() => onReorderDomain(domain, "up")}
+        >
+          {t("domains.actions.moveUp")}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<SortDescIcon size={14} />}
+          disabled={!canMoveDown}
+          onClick={() => onReorderDomain(domain, "down")}
+        >
+          {t("domains.actions.moveDown")}
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item leftSection={<DomainIcon size={14} />} onClick={() => onTransferDomain(domain)}>
+          {t("domains.actions.transfer")}
+        </Menu.Item>
+        <Menu.Divider />
+        <Menu.Item
+          color="red"
+          disabled={Boolean(
+            domain.children.length || domain.direct_entity_count || domain.direct_channel_count,
+          )}
+          leftSection={<TrashIcon size={14} />}
+          onClick={() => onDeleteDomain(domain)}
+        >
+          {t("domains.actions.delete")}
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
   );
 }

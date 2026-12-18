@@ -23,7 +23,8 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-inline-size: 0;
-  min-block-size: min(22rem, 52vh);
+  min-block-size: 0;
+  container-type: inline-size;
   background: var(--atlas-ground);
   color: var(--atlas-ink);
   border: 1px solid var(--atlas-edge-ui);
@@ -233,9 +234,43 @@
   overflow-y: auto;
 }
 
-.readout.atLeft {
-  right: auto;
-  left: 12px;
+.overviewDetail [data-domain-label] {
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.atlasRoot[data-inspecting="true"] .stage {
+  width: calc(100% - 268px);
+}
+
+.gpuNotice {
+  position: absolute;
+  z-index: 2;
+  inset: 8px 8px auto;
+  background: var(--atlas-panel);
+  text-align: center;
+  pointer-events: none;
+}
+
+@container (max-width: 42rem) {
+  .atlasRoot[data-inspecting="true"] .stage {
+    width: 100%;
+  }
+
+  .readout {
+    position: static;
+    width: 100%;
+    max-height: 43%;
+    flex: none;
+    padding: 8px 12px;
+    box-shadow: none;
+    border-radius: 0;
+    border-width: 1px 0 0;
+  }
+
+  .bottomBar .mapHint {
+    display: none;
+  }
 }
 
 .inspectHead {
@@ -384,17 +419,40 @@
   border-color: var(--atlas-active);
 }
 
-@media (max-width: 700px) {
-  .readout,
-  .readout.atLeft {
-    top: auto;
-    right: 0;
-    left: 0;
-    bottom: 42px;
-    width: 100%;
-    max-height: 44%;
-    border-radius: 12px 12px 0 0;
-    border-inline: 0;
+.inspectActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@container (max-width: 30rem) {
+  .bottomBar {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .bottomBar .legendGroup {
+    gap: 4px 8px;
+  }
+
+  .bottomBar .legendItem:nth-child(n+3) {
+    display: none;
+  }
+
+  .readout .inspectActions {
+    order: -1;
+    margin-bottom: 4px;
+  }
+
+  .readout .inspectHead {
+    order: -2;
+  }
+
+  .readout .metricStrip span {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
   }
 }
 

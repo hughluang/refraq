@@ -21,7 +21,7 @@ const COPY_KEYS = [
   "domains.assignSaved",
   "domains.tabs.entities",
   "domains.tabs.channels",
-  "domains.tabs.relations",
+  "domains.actions.manageAssets",
   "domains.actions.transfer",
   "problems.DOMAIN_NOT_FOUND",
   "problems.DOMAIN_PARENT_NOT_FOUND",

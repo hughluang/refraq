@@ -10,6 +10,8 @@ import type { DomainTreeNode } from "@/features/domains/types";
 type Props = {
   opened: boolean;
   count: number;
+  assetName?: string;
+  assigning?: boolean;
   tree: DomainTreeNode[];
   initialDomainId?: string | null;
   countKind?: "entity" | "channel";
@@ -21,6 +23,8 @@ type Props = {
 export function DomainAssignModal({
   opened,
   count,
+  assetName,
+  assigning,
   tree,
   initialDomainId,
   countKind = "entity",
@@ -29,45 +33,44 @@ export function DomainAssignModal({
   onConfirm,
 }: Props) {
   const t = useTranslate();
-  const [selectedId, setSelectedId] = useState<string | null>(
-    initialDomainId ?? null,
-  );
-  const [uncategorized, setUncategorized] = useState(initialDomainId === null);
-  const [hasChoice, setHasChoice] = useState(initialDomainId !== undefined);
+  const [selectedId, setSelectedId] = useState(initialDomainId);
 
   useEffect(() => {
-    if (opened) {
-      setSelectedId(initialDomainId ?? null);
-      setUncategorized(initialDomainId === null);
-      setHasChoice(initialDomainId !== undefined);
-    }
+    if (opened) setSelectedId(initialDomainId);
   }, [opened, initialDomainId]);
 
+  const requireDomain = assigning || initialDomainId === null;
   return (
     <Modal
       opened={opened}
       onClose={onClose}
-      title={t("domains.assignModalTitle")}
+      title={
+        assetName
+          ? `${t(initialDomainId ? "domains.actions.reassign" : "domains.actions.assign")} · ${assetName}`
+          : t(
+              assigning === undefined
+                ? "domains.assignModalTitle"
+                : assigning
+                  ? "domains.actions.assign"
+                  : "domains.actions.reassign",
+            )
+      }
       size="sm"
     >
       <Stack gap="md">
         <Text size="sm" c="dimmed">
-          {t("domains.assignModalHint", { count })}
+          {t(requireDomain ? "domains.assignOnlyHint" : "domains.assignModalHint", { count })}
         </Text>
         <DomainTreeSelect
           tree={tree}
-          value={hasChoice ? selectedId : null}
-          uncategorized={hasChoice && uncategorized}
+          value={selectedId ?? null}
+          uncategorized={!requireDomain && selectedId === null}
           countKind={countKind}
           allowAll={false}
-          allowUncategorized
+          allowUncategorized={!requireDomain}
           placeholder={t("domains.selectPlaceholder")}
           size="sm"
-          onChange={(next) => {
-            setSelectedId(next.domainId);
-            setUncategorized(next.uncategorized);
-            setHasChoice(true);
-          }}
+          onChange={({ domainId }) => setSelectedId(domainId)}
         />
         <Group justify="flex-end" gap="xs">
           <Button variant="default" size="xs" onClick={onClose}>
@@ -76,10 +79,9 @@ export function DomainAssignModal({
           <Button
             size="xs"
             loading={saving}
-            disabled={!hasChoice}
+            disabled={selectedId === undefined || initialDomainId === selectedId}
             onClick={() => {
-              if (!hasChoice) return;
-              void onConfirm(uncategorized ? null : selectedId);
+              if (selectedId !== undefined) void onConfirm(selectedId);
             }}
           >
             {t("actions.save")}

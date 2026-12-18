@@ -1,61 +1,31 @@
 "use client";
 
-import {
-  Anchor,
-  Breadcrumbs,
-  Button,
-  Menu,
-  Stack,
-  Text,
-} from "@mantine/core";
-import { useCan, useTranslate } from "@refinedev/core";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Anchor, Breadcrumbs, Button, Drawer, Text } from "@mantine/core";
+import { useCan, usePermissions, useTranslate } from "@refinedev/core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { useConsoleMutation } from "@/components/feedback/useConsoleMutation";
-import {
-  ChevronDownIcon,
-  PencilIcon,
-  PlusIcon,
-  RouteIcon,
-  TrashIcon,
-} from "@/components/icons";
-import {
-  HeaderAction,
-  HeaderActions,
-} from "@/components/layout/HeaderActions";
+import { PlusIcon } from "@/components/icons";
+import { HeaderAction, HeaderActions } from "@/components/layout/HeaderActions";
 import { PageChrome } from "@/components/layout/PageChrome";
-import { PageTabs, useConsoleTab } from "@/components/layout/consoleTabs";
-import { ConsoleLink } from "@/components/navigation/ConsoleLink";
-import { useConsoleLocation, useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
+import { confirmLeave, navigationNeedsConfirm } from "@/components/navigation/leaveGuard";
+import { useConsoleLocation } from "@/components/navigation/useConsoleNavigation";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
-import {
-  deleteDomain,
-  fetchDomainTree,
-  reorderDomains,
-} from "@/features/domains/api";
+import { deleteDomain, fetchDomainTree, reorderDomains } from "@/features/domains/api";
 import {
   DomainFormDialog,
   MoveDomainDialog,
   TransferDomainDialog,
   type DomainDialogMode,
 } from "@/features/domains/DomainDialogs";
-import { DomainIcon } from "@/features/domains/DomainIcon";
-import {
-  DomainChannelsTab,
-  DomainEntitiesTab,
-  UncategorizedAssetsView,
-} from "@/features/domains/DomainAssetTabs";
+import { AssetTabs } from "./DomainAssetTabs";
+import { DomainAssignModal } from "./DomainAssignModal";
+import { setEntityDomain } from "@/features/entities/definitions/api";
+import { setChannelDomain } from "@/features/channels/definitions/api";
+import type { Asset } from "./landscape/types";
 import { DomainLandscape } from "@/features/domains/DomainLandscape";
-import { DomainRelationsTab } from "@/features/domains/DomainRelationGraph";
-import { DomainTreeRail } from "@/features/domains/DomainTreeRail";
+import { DomainMenu, DomainTreeRail } from "./DomainTreeRail";
 import {
   domainWorkbenchArrangement,
   type DomainWorkbenchArrangement,
@@ -66,26 +36,40 @@ import {
   findSiblingsInTree,
   reorderSiblingIds,
 } from "@/features/domains/treeUtils";
-import type {
-  DomainTreeNode,
-  DomainTreeResponse,
-} from "@/features/domains/types";
+import type { DomainTreeNode, DomainTreeResponse } from "@/features/domains/types";
 
-export function DomainWorkbench({ domainId }: { domainId?: string }) {
+function domainUrl(scope?: string | null, asset?: string) {
+  const params = new URLSearchParams();
+  if (scope === null) params.set("view", "uncategorized");
+  if (asset) params.set("asset", asset);
+  const base = scope ? `/console/domains/${scope}` : "/console/domains";
+  return params.size ? `${base}?${params}` : base;
+}
+
+// Both routes host the same client-side map. Next synchronizes pathname and
+// search params for native history entries without fetching a new route.
+async function selectLocation(url: string, replace = false) {
+  if (navigationNeedsConfirm(url) && !(await confirmLeave())) return;
+  if (url === window.location.pathname + window.location.search) return;
+  if (replace) window.history.replaceState(null, "", url);
+  else window.history.pushState(null, "", url);
+}
+
+export function DomainWorkbench() {
   const t = useTranslate();
-  const { push } = useConsoleNavigation();
-  const { search } = useConsoleLocation();
-  const isUncategorized =
-    !domainId && search.get("view") === "uncategorized";
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const { pathname, search } = useConsoleLocation();
+  const domainId = pathname.split("/")[3] || undefined;
+  const isUncategorized = !domainId && search.get("view") === "uncategorized";
 
   const { data: canWriteDomain } = useCan({
     resource: ModuleId.domains,
     action: ModuleAction.create,
   });
-  const { data: canReadEntities } = useCan({
-    resource: ModuleId.entities,
-    action: ModuleAction.list,
-  });
+  // The entity catalogue also admits data-only readers. This drawer lists definitions.
+  const { data: permissions } = usePermissions<string[]>({});
+  const canReadEntities = permissions?.includes("entity:read") ?? false;
   const { data: canWriteEntities } = useCan({
     resource: ModuleId.entities,
     action: ModuleAction.edit,
@@ -102,6 +86,8 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
   const canWrite = Boolean(canWriteDomain?.can);
   const mutation = useConsoleMutation();
 
+  const [scopeRevision, setScopeRevision] = useState(0);
+  const [assign, setAssign] = useState<Asset | null>(null);
   const [treeData, setTreeData] = useState<DomainTreeResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -110,21 +96,21 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
   });
   const [railOpen, setRailOpen] = useState(true);
 
-  const workbenchRef = useRef<HTMLDivElement>(null);
-  const [arrangement, setArrangement] =
-    useState<DomainWorkbenchArrangement>("columns");
+  const [workbench, setWorkbench] = useState<HTMLDivElement | null>(null);
+  const [arrangement, setArrangement] = useState<DomainWorkbenchArrangement>("columns");
   const prevArrangementRef = useRef<DomainWorkbenchArrangement>("columns");
 
   useLayoutEffect(() => {
-    const el = workbenchRef.current;
+    const el = workbench;
     if (!el || typeof ResizeObserver === "undefined") return;
     const measure = () => {
+      if (!el.clientWidth) return;
       const rootFont = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize || "16",
       );
       const next = domainWorkbenchArrangement(el.clientWidth, rootFont);
       setArrangement(next);
-      if (el.clientWidth > 0 && prevArrangementRef.current !== next) {
+      if (prevArrangementRef.current !== next) {
         prevArrangementRef.current = next;
         setRailOpen(next === "columns");
       }
@@ -133,7 +119,7 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [workbench]);
 
   const loadTree = useCallback(
     async (signal?: AbortSignal) => {
@@ -147,7 +133,7 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
       } catch (err) {
         if (!signal?.aborted) {
           setFailed(true);
-          presentProblemNotification(t, err, {
+          presentProblemNotification(translateRef.current, err, {
             onRetry: () => {
               void loadTree();
             },
@@ -159,7 +145,7 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
         }
       }
     },
-    [t],
+    [],
   );
 
   useEffect(() => {
@@ -171,18 +157,14 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
   const tree = treeData?.domains ?? [];
   const uncategorizedEntityCount = treeData?.uncategorized_entity_count ?? 0;
   const uncategorizedChannelCount = treeData?.uncategorized_channel_count ?? 0;
-  const uncategorizedTotal =
-    uncategorizedEntityCount + uncategorizedChannelCount;
+  const uncategorizedTotal = uncategorizedEntityCount + uncategorizedChannelCount;
 
   const activeDomain = useMemo(
     () => (domainId ? findDomainInTree(tree, domainId) : null),
     [tree, domainId],
   );
 
-  const handleReorder = (
-    domain: DomainTreeNode,
-    direction: "up" | "down",
-  ) => {
+  const handleReorder = (domain: DomainTreeNode, direction: "up" | "down") => {
     const siblings = findSiblingsInTree(tree, domain.parent_id);
     const orderedIds = reorderSiblingIds(siblings, domain.id, direction);
     if (!orderedIds) return;
@@ -217,67 +199,47 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
       onSuccess: async () => {
         await loadTree();
         if (domainId === domain.id) {
-          push("/console/domains");
+          void selectLocation(domainUrl(domain.parent_id ?? undefined), true);
         }
       },
     });
   };
 
-  const tabItems = useMemo(() => {
-    if (!activeDomain) return [];
-    return [
-      {
-        value: "entities",
-        label: `${t("domains.tabs.entities")} (${activeDomain.entity_count})`,
-        panel: (
-          <DomainEntitiesTab
-            domainId={activeDomain.id}
-            domain={activeDomain}
-            tree={tree}
-            canWriteEntities={Boolean(canWriteEntities?.can)}
-            onRefreshTree={() => void loadTree()}
-          />
-        ),
-      },
-      {
-        value: "channels",
-        label: `${t("domains.tabs.channels")} (${activeDomain.channel_count})`,
-        panel: (
-          <DomainChannelsTab
-            domainId={activeDomain.id}
-            domain={activeDomain}
-            tree={tree}
-            canWriteChannels={Boolean(canWriteChannels?.can)}
-            onRefreshTree={() => void loadTree()}
-          />
-        ),
-      },
-      {
-        value: "relations",
-        label: t("domains.tabs.relations"),
-        panel: (
-          <DomainRelationsTab
-            domainId={activeDomain.id}
-            domain={activeDomain}
-            tree={tree}
-            canReadEntities={Boolean(canReadEntities?.can)}
-            canReadChannels={Boolean(canReadChannels?.can)}
-          />
-        ),
-      },
-    ];
-  }, [
-    activeDomain,
-    tree,
-    canWriteEntities?.can,
-    canWriteChannels?.can,
-    canReadEntities?.can,
-    canReadChannels?.can,
-    loadTree,
-    t,
-  ]);
-
-  const tabState = useConsoleTab(tabItems);
+  const scope = isUncategorized ? null : domainId;
+  const assetId = search.get("asset");
+  const tab = search.get("tab");
+  const firstTab = canReadEntities ? "entities" : canReadChannels?.can ? "channels" : null;
+  const drawerOpen = Boolean(
+    (activeDomain || isUncategorized) && firstTab && (tab === "entities" || tab === "channels"),
+  );
+  const canManage =
+    (canReadEntities && canWriteEntities?.can) || (canReadChannels?.can && canWriteChannels?.can);
+  const manageLabel = t(
+    !canManage
+      ? "domains.actions.viewAssets"
+      : isUncategorized
+        ? "domains.actions.classify"
+        : "domains.actions.manageAssets",
+  );
+  const changeTab = (value: string) => {
+    const params = new URLSearchParams(search.toString());
+    params.delete("asset");
+    params.set("tab", value);
+    void selectLocation(`${domainUrl(domainId)}?${params}`, true);
+  };
+  const selectScope = (id?: string | null) => {
+    if (arrangement === "band") setRailOpen(false);
+    if (id === scope && !assetId) setScopeRevision((n) => n + 1);
+    else void selectLocation(domainUrl(id));
+  };
+  const menuActions = {
+    onCreateSubdomain: (parent: DomainTreeNode) => setDialogMode({ kind: "create", parent }),
+    onEditDomain: (domain: DomainTreeNode) => setDialogMode({ kind: "edit", domain }),
+    onMoveDomain: (domain: DomainTreeNode) => setDialogMode({ kind: "move", domain }),
+    onTransferDomain: (domain: DomainTreeNode) => setDialogMode({ kind: "transfer", domain }),
+    onReorderDomain: handleReorder,
+    onDeleteDomain: handleDelete,
+  };
 
   let pageStatus: "ready" | "loading" | "unloaded" | "notFound" = "ready";
   if (loading && !treeData) {
@@ -288,253 +250,221 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
     pageStatus = "notFound";
   }
 
-  let pageTitle = t("domains.title");
-  let recordTitle: string | undefined;
-  let breadcrumbLabel: string | undefined;
-  let pageDescription: string | undefined;
-  let headerActions: React.ReactNode = null;
+  const rail = (
+    <DomainTreeRail
+      tree={tree}
+      activeDomainId={domainId ?? null}
+      isUncategorized={isUncategorized}
+      uncategorizedCount={uncategorizedTotal}
+      canWrite={canWrite}
+      open={railOpen}
+      inDrawer={arrangement === "band"}
+      assetId={assetId}
+      onToggleOpen={() => setRailOpen((prev) => !prev)}
+      onSelectOverview={() => selectScope()}
+      onSelectUncategorized={() => selectScope(null)}
+      onSelectDomain={selectScope}
+      {...menuActions}
+    />
+  );
 
-  if (isUncategorized) {
-    pageTitle = t("domains.uncategorized");
-    breadcrumbLabel = t("domains.uncategorized");
-  } else if (activeDomain) {
-    recordTitle = activeDomain.name;
-    pageDescription = activeDomain.description ?? undefined;
-    if (canWrite) {
-      headerActions = (
-        <HeaderActions
-          standard={
-            <>
-              <HeaderAction>
-                <Button
-                  variant="default"
-                  leftSection={<PlusIcon size={14} />}
-                  onClick={() =>
-                    setDialogMode({ kind: "create", parent: activeDomain })
-                  }
-                >
-                  {t("domains.actions.addSubdomain")}
-                </Button>
-              </HeaderAction>
-              <HeaderAction>
-                <Button
-                  variant="default"
-                  leftSection={<PencilIcon size={14} />}
-                  onClick={() =>
-                    setDialogMode({ kind: "edit", domain: activeDomain })
-                  }
-                >
-                  {t("domains.actions.edit")}
-                </Button>
-              </HeaderAction>
-              <Menu position="bottom-end" withinPortal>
-                <Menu.Target>
-                  <Button
-                    size="sm"
-                    variant="default"
-                    rightSection={<ChevronDownIcon size={14} />}
-                  >
-                    {t("domains.actions.more")}
-                  </Button>
-                </Menu.Target>
-                <Menu.Dropdown>
-                  <Menu.Item
-                    leftSection={<RouteIcon size={14} />}
-                    onClick={() =>
-                      setDialogMode({ kind: "move", domain: activeDomain })
-                    }
-                  >
-                    {t("domains.actions.move")}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<DomainIcon size={14} />}
-                    onClick={() =>
-                      setDialogMode({ kind: "transfer", domain: activeDomain })
-                    }
-                  >
-                    {t("domains.actions.transfer")}
-                  </Menu.Item>
-                  <Menu.Divider />
-                  <Menu.Item
-                    color="red"
-                    leftSection={<TrashIcon size={14} />}
-                    onClick={() => handleDelete(activeDomain)}
-                  >
-                    {t("domains.actions.delete")}
-                  </Menu.Item>
-                </Menu.Dropdown>
-              </Menu>
-            </>
-          }
-        />
-      );
-    }
-  } else if (canWrite) {
-    headerActions = (
-      <HeaderActions
-        standard={
-          <HeaderAction primary>
-            <Button
-              leftSection={<PlusIcon size={14} />}
-              onClick={() => setDialogMode({ kind: "create", parent: null })}
-            >
-              {t("domains.create")}
-            </Button>
-          </HeaderAction>
-        }
-      />
-    );
-  }
+  const headerActions = (
+    <HeaderActions
+      standard={
+        <>
+          {canWrite && (
+            <HeaderAction>
+              <Button
+                leftSection={<PlusIcon size={14} />}
+                onClick={() => setDialogMode({ kind: "create", parent: null })}
+              >
+                {t("domains.create")}
+              </Button>
+            </HeaderAction>
+          )}
+          {firstTab && (activeDomain || isUncategorized) && (
+            <HeaderAction primary>
+              <Button onClick={() => changeTab(firstTab)}>{manageLabel}</Button>
+            </HeaderAction>
+          )}
+          {canWrite && activeDomain && (
+            <DomainMenu tree={tree} domain={activeDomain} {...menuActions} />
+          )}
+        </>
+      }
+    />
+  );
 
   return (
     <>
       <PageChrome
-        title={pageTitle}
-        recordTitle={recordTitle}
-        breadcrumbLabel={breadcrumbLabel}
-        description={pageDescription}
+        title={t(isUncategorized ? "domains.uncategorized" : "domains.title")}
+        recordTitle={activeDomain?.name}
+        breadcrumbLabel={isUncategorized ? t("domains.uncategorized") : undefined}
+        description={activeDomain?.description ?? undefined}
         actions={headerActions}
         fill
         status={pageStatus}
         onRetry={() => void loadTree()}
       >
         <div
-          ref={workbenchRef}
+          ref={setWorkbench}
           className={`domain-workbench domain-workbench--${arrangement}`}
           data-rail={railOpen ? "true" : "false"}
         >
-          <div className="domain-workbench__rail">
-            <DomainTreeRail
-              tree={tree}
-              activeDomainId={domainId ?? null}
-              isUncategorized={isUncategorized}
-              uncategorizedCount={uncategorizedTotal}
-              canWrite={canWrite}
-              open={railOpen}
-              onToggleOpen={() => setRailOpen((prev) => !prev)}
-              onSelectOverview={() => push("/console/domains")}
-              onSelectUncategorized={() =>
-                push("/console/domains?view=uncategorized")
-              }
-              onSelectDomain={(id) => push(`/console/domains/${id}`)}
-              onCreateSubdomain={(parent) =>
-                setDialogMode({ kind: "create", parent })
-              }
-              onEditDomain={(domain) =>
-                setDialogMode({ kind: "edit", domain })
-              }
-              onMoveDomain={(domain) =>
-                setDialogMode({ kind: "move", domain })
-              }
-              onReorderDomain={handleReorder}
-              onTransferDomain={(domain) =>
-                setDialogMode({ kind: "transfer", domain })
-              }
-              onDeleteDomain={handleDelete}
-            />
-          </div>
+          {railOpen && <div className="domain-workbench__rail">
+            {arrangement === "band" ? (
+              <Drawer
+                opened
+                onClose={() => setRailOpen(false)}
+                size="min(22rem, 100%)"
+                title={t("domains.title")}
+                styles={{
+                  content: { display: "flex", flexDirection: "column" },
+                  body: { display: "flex", flex: 1, minHeight: 0 },
+                }}
+              >
+                {rail}
+              </Drawer>
+            ) : (
+              rail
+            )}
+          </div>}
 
           <div className="domain-workbench__stage">
-            {isUncategorized ? (
-              <UncategorizedAssetsView
-                tree={tree}
-                uncategorizedEntityCount={uncategorizedEntityCount}
-                uncategorizedChannelCount={uncategorizedChannelCount}
-                canWriteEntities={Boolean(canWriteEntities?.can)}
-                canWriteChannels={Boolean(canWriteChannels?.can)}
-                canWriteDomains={canWrite}
-                onCreateDomain={() =>
-                  setDialogMode({ kind: "create", parent: null })
-                }
-                onRefreshTree={() => void loadTree()}
-              />
-            ) : activeDomain ? (
-              <Stack
-                gap="sm"
-                style={{ flex: "1 1 auto", minHeight: 0, overflow: "hidden" }}
-              >
-                {activeDomain.path.length > 1 && (
-                  <Breadcrumbs fz="xs" data-testid="domain-path-breadcrumbs">
-                    {activeDomain.path.map((crumb, index) =>
-                      index === activeDomain.path.length - 1 ? (
-                        <Text key={crumb.id} size="xs" fw={600}>
-                          {crumb.name}
-                        </Text>
-                      ) : (
-                        <Anchor
-                          key={crumb.id}
-                          component={ConsoleLink}
-                          href={`/console/domains/${crumb.id}`}
-                          size="xs"
-                        >
-                          {crumb.name}
-                        </Anchor>
-                      ),
-                    )}
-                  </Breadcrumbs>
-                )}
-                <PageTabs
-                  tabs={tabItems}
-                  value={tabState.value}
-                  onChange={tabState.setTab}
-                  fill
-                >
-                  {({ list, panels }) => (
-                    <Stack
-                      gap={0}
-                      style={{ flex: "1 1 auto", minHeight: 0, overflow: "hidden" }}
+            {activeDomain && activeDomain.path.length > 1 && (
+              <Breadcrumbs fz="xs" data-testid="domain-path-breadcrumbs">
+                {activeDomain.path.map((crumb, index) =>
+                  index === activeDomain.path.length - 1 ? (
+                    <Text key={crumb.id} size="xs" fw={600}>
+                      {crumb.name}
+                    </Text>
+                  ) : (
+                    <Anchor
+                      key={crumb.id}
+                      onClick={(event) => {
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                        event.preventDefault();
+                        selectScope(crumb.id);
+                      }}
+                      href={`/console/domains/${crumb.id}`}
+                      size="xs"
                     >
-                      {list}
-                      {panels}
-                    </Stack>
-                  )}
-                </PageTabs>
-              </Stack>
-            ) : !domainId ? (
-              <DomainLandscape
-                treeSnapshot={treeData}
-                onSelectDomain={(id) => push(`/console/domains/${id}`)}
-                onSelectUncategorized={() =>
-                  push("/console/domains?view=uncategorized")
-                }
-              />
-            ) : null}
+                      {crumb.name}
+                    </Anchor>
+                  ),
+                )}
+              </Breadcrumbs>
+            )}
+            <DomainLandscape
+              treeSnapshot={treeData}
+              treeTrigger={!railOpen ? rail : null}
+              scope={scope}
+              scopeRevision={scopeRevision}
+              assetId={assetId}
+              onSelectDomain={selectScope}
+              onSelectUncategorized={() => selectScope(null)}
+              onNavigate={(asset, correct) => {
+                if (drawerOpen && correct) return;
+                const url = asset ? domainUrl(asset.domainId, asset.id) : domainUrl(scope);
+                void selectLocation(url, correct || !asset);
+              }}
+              renderAction={(asset) =>
+                tree.length > 0 &&
+                (asset.kind === "entity" ? canWriteEntities?.can : canWriteChannels?.can) && (
+                  <Button variant="light" size="compact-xs" onClick={() => setAssign(asset)}>
+                    {t(asset.domainId ? "domains.actions.reassign" : "domains.actions.assign")}
+                  </Button>
+                )
+              }
+            />
           </div>
         </div>
       </PageChrome>
 
+      <Drawer
+        opened={drawerOpen}
+        onClose={() => void selectLocation(domainUrl(scope, assetId ?? undefined), true)}
+        position="right"
+        size="min(62rem, 100%)"
+        title={`${manageLabel} · ${activeDomain?.path.map((item) => item.name).join(" / ") ?? t("domains.uncategorized")}`}
+        styles={{
+          content: { display: "flex", flexDirection: "column" },
+          body: { display: "flex", flexDirection: "column", flex: 1, minHeight: 0 },
+        }}
+      >
+        {drawerOpen && (
+          <AssetTabs
+            key={scope ?? "uncategorized"}
+            domain={activeDomain}
+            tree={tree}
+            tab={tab}
+            onTabChange={changeTab}
+            canReadEntities={canReadEntities}
+            canReadChannels={Boolean(canReadChannels?.can)}
+            uncategorizedEntityCount={uncategorizedEntityCount}
+            uncategorizedChannelCount={uncategorizedChannelCount}
+            canWriteEntities={Boolean(canWriteEntities?.can)}
+            canWriteChannels={Boolean(canWriteChannels?.can)}
+            onCreateDomain={
+              canWrite ? () => setDialogMode({ kind: "create", parent: null }) : undefined
+            }
+            onRefreshTree={() => void loadTree()}
+          />
+        )}
+      </Drawer>
+
+      {assign && (
+        <DomainAssignModal
+          opened
+          count={1}
+          assetName={assign.name}
+          tree={tree}
+          countKind={assign.kind}
+          initialDomainId={assign.domainId}
+          saving={mutation.submitting}
+          onClose={() => setAssign(null)}
+          onConfirm={(target) =>
+            mutation.run({
+              key: `assign-${assign.id}`,
+              safety: "immediate",
+              outcome: t("domains.assignSaved", { count: 1 }),
+              recordName: assign.name,
+              execute: async () => {
+                const update = assign.kind === "entity" ? setEntityDomain : setChannelDomain;
+                await update(assign.id, target);
+              },
+              onSuccess: async () => {
+                setAssign(null);
+                await loadTree();
+                void selectLocation(domainUrl(target, assign.id), true);
+              },
+            })
+          }
+        />
+      )}
+
       <DomainFormDialog
-        opened={
-          dialogMode.kind === "create" || dialogMode.kind === "edit"
-        }
-        mode={
-          dialogMode.kind === "create" || dialogMode.kind === "edit"
-            ? dialogMode
-            : null
-        }
+        mode={dialogMode.kind === "create" || dialogMode.kind === "edit" ? dialogMode : null}
         mutation={mutation}
         onClose={() => setDialogMode({ kind: "closed" })}
         onSaved={async (savedId, isCreate) => {
           await loadTree();
-          if (isCreate) {
-            push(`/console/domains/${savedId}`);
+          if (isCreate && !drawerOpen) {
+            void selectLocation(`/console/domains/${savedId}`);
           }
         }}
       />
 
       <MoveDomainDialog
-        opened={dialogMode.kind === "move"}
         domain={dialogMode.kind === "move" ? dialogMode.domain : null}
         tree={tree}
         mutation={mutation}
         onClose={() => setDialogMode({ kind: "closed" })}
-        onMoved={async () => {
-          await loadTree();
-        }}
+        onMoved={loadTree}
       />
 
       <TransferDomainDialog
-        opened={dialogMode.kind === "transfer"}
         domain={dialogMode.kind === "transfer" ? dialogMode.domain : null}
         tree={tree}
         mutation={mutation}
@@ -542,11 +472,7 @@ export function DomainWorkbench({ domainId }: { domainId?: string }) {
         onTransferred={async ({ deleted, targetDomainId, sourceDomainId }) => {
           await loadTree();
           if (deleted && domainId === sourceDomainId) {
-            push(
-              targetDomainId
-                ? `/console/domains/${targetDomainId}`
-                : "/console/domains",
-            );
+            void selectLocation(targetDomainId ? `/console/domains/${targetDomainId}` : "/console/domains", true);
           }
         }}
       />

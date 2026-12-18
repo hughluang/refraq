@@ -31,33 +31,30 @@
   grid-template-areas: "rail stage";
 }
 
-.domain-workbench--columns[data-rail="false"] {
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  grid-template-areas: "rail stage";
-}
-
-.domain-workbench--columns[data-rail="false"] .domain-workbench__rail {
-  width: max-content;
-  align-self: start;
-}
-
-.domain-workbench--band {
+.domain-workbench--band,
+.domain-workbench[data-rail="false"] {
+  position: relative;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 16rem) minmax(20rem, 1fr);
-  grid-template-areas:
-    "rail"
-    "stage";
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "stage";
 }
 
-.domain-workbench--band[data-rail="false"] {
-  grid-template-rows: auto minmax(0, 1fr);
+.domain-workbench--band .domain-workbench__rail {
+  display: contents;
 }
 
-.domain-workbench--band[data-rail="false"] .domain-workbench__rail {
-  justify-self: start;
-  align-self: center;
-  width: max-content;
-  max-width: 100%;
-  height: auto;
+.domain-workbench__stage {
+  gap: var(--mantine-spacing-xs);
+}
+
+.domain-workbench__stage [data-testid="domain-path-breadcrumbs"] {
+  overflow-x: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  [data-domain-rail-node]:not(:hover):not(:focus-within) [aria-haspopup="menu"]:not([aria-expanded="true"]) {
+    opacity: 0;
+  }
 }

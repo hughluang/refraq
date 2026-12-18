@@ -25,7 +25,7 @@ import { ATLAS_HEIGHT, ATLAS_WIDTH, type AtlasLayoutResult, type AtlasRegion } f
 import { buildRootAtlasPalettes } from "./domainColors";
 import { AtlasEngine } from "./engine/AtlasEngine";
 import { edgeCrossColor, readAtlasThemeTokens, relationLineAppearance } from "./engine/color";
-import type { AtlasCameraSnapshot, Box, EdgeCurveData } from "./engine/types";
+import type { Box, EdgeCurveData } from "./engine/types";
 import { normalizeLensMetrics, visibleLandscape } from "./lens";
 import { relationLanes } from "./relationLanes";
 import type {
@@ -43,10 +43,15 @@ import { variation } from "./variation";
 import styles from "./LandscapeMap.module.css";
 
 type MapProps = LandscapeData & {
+  layoutAssets: Asset[];
+  scope?: string | null;
+  scopeIds?: Set<string>;
+  renderAction: (asset: Asset) => React.ReactNode;
+  gpuMessage: string;
   copy: LandscapeCopy;
   lens: LandscapeLens;
   relationFilter: LandscapeFilter;
-  activityPending?: boolean;
+  activityPending: boolean;
   focusRevision: number;
   selection: LandscapeSelection;
   onSelect: (selection: LandscapeSelection) => void;
@@ -56,7 +61,7 @@ type MapProps = LandscapeData & {
 
 const ZOOM_LEVELS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 6];
 const AUTO_FIT_MIN_ZOOM = ZOOM_LEVELS[0];
-const AUTO_FIT_MAX_ZOOM = 3;
+const AUTO_FIT_MAX_ZOOM = 6;
 const AUTO_FIT_VIEWPORT_FILL = 0.8;
 
 function overlapArea(a: Box, b: Box): number {
@@ -74,7 +79,7 @@ function placeAssetName(
   occupied: Box[],
   obstacles: Box[],
 ): { x: number; y: number; box: Box } {
-  const w = Math.min(180, name.length * (ASSET_LABEL_FONT * 0.92) + 8);
+  const w = name.length * ASSET_LABEL_FONT + 8;
   const h = ASSET_LABEL_FONT * 1.15;
   const gap = radius + 8;
   const defaultCy = point.y - (h / 2 + gap);
@@ -208,7 +213,7 @@ export function buildEdgeCurveData(
   const k = variation(edge.id, "size");
   const baseTurn = sign * (0.10 + 0.15 * variation(edge.id, "bend")) * (0.82 + 0.28 * k);
   const laneTurn = lane * 0.16;
-  const turn = baseTurn + laneTurn;
+  const turn = lane === 0 ? baseTurn : laneTurn;
 
   const pt = (s: number, b: number) => ({
     x: from.x + dx * s - dy * b,
@@ -221,7 +226,7 @@ export function buildEdgeCurveData(
 }
 
 export function LandscapeMap(props: MapProps) {
-  const { layout, retry } = useLandscapeLayout(props);
+  const { layout, retry } = useLandscapeLayout({ ...props, assets: props.layoutAssets });
   if (!layout) {
     const { copy } = props;
     return (
@@ -250,7 +255,8 @@ function AtlasScene({
   layout,
   lens,
   relationFilter,
-  activityPending = false,
+  activityPending,
+  scope, scopeIds, renderAction, gpuMessage,
   focusRevision,
   selection,
   onSelect,
@@ -279,7 +285,7 @@ function AtlasScene({
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   const [inspectTrail, setInspectTrail] = useState<Array<Exclude<LandscapeSelection, null>>>([]);
-  const [panelAtLeft, setPanelAtLeft] = useState(false);
+
 
   const dragRef = useRef<{
     id: number;
@@ -294,10 +300,6 @@ function AtlasScene({
     distance: number;
     zoom: number;
   } | null>(null);
-  const preFocusCameraRef = useRef<AtlasCameraSnapshot | null>(null);
-  const prevSelectionKeyRef = useRef<string | null>(null);
-  const prevFocusRevisionRef = useRef<number>(focusRevision);
-
   const assetById = useMemo(() => new Map(assets.map(a => [a.id, a])), [assets]);
   const domainById = useMemo(() => new Map(domains.map(d => [d.id, d])), [domains]);
   const palettes = useMemo(() => buildRootAtlasPalettes(domains, scheme), [domains, scheme]);
@@ -366,6 +368,19 @@ function AtlasScene({
     return null;
   }, [activeNodeId, outboundOf, inboundOf, permittedAsset, permittedEdge]);
 
+  const scopeNeighborhood = useMemo(() => {
+    if (!scopeIds) return null;
+    const litNodes = new Set([...scopeIds].filter(permittedAsset));
+    const primaryEdges = new Set<string>();
+    for (const edge of edges) {
+      if (!permittedEdge(edge.id) || (!scopeIds.has(edge.source) && !scopeIds.has(edge.target))) continue;
+      primaryEdges.add(edge.id);
+      litNodes.add(edge.source);
+      litNodes.add(edge.target);
+    }
+    return { litNodes, primaryEdges };
+  }, [scopeIds, edges, permittedAsset, permittedEdge]);
+
   const activeNeighborhood = useMemo(() => {
     if (pinnedNeighborhood) return pinnedNeighborhood;
     if (spotlightNodeId) {
@@ -383,8 +398,8 @@ function AtlasScene({
       }
       return { litNodes, primaryEdges };
     }
-    return null;
-  }, [pinnedNeighborhood, spotlightNodeId, outboundOf, inboundOf, permittedEdge]);
+    return scopeNeighborhood;
+  }, [scopeNeighborhood, pinnedNeighborhood, spotlightNodeId, outboundOf, inboundOf, permittedEdge]);
 
   // Precompute edge curves & metadata for GPU surface
   const renderedEdges = useMemo<EdgeCurveData[]>(() => {
@@ -415,10 +430,25 @@ function AtlasScene({
     [renderedEdges],
   );
 
+  const baseScale = Math.min(stageSize.width / ATLAS_WIDTH, stageSize.height / ATLAS_HEIGHT);
+  const screenScale = baseScale * zoom;
+  const maxFocusZoom = Math.max(1, Math.min(AUTO_FIT_MAX_ZOOM, 1.35 / baseScale));
+  const labeledRegions = useMemo(() => {
+    return layout.regions.filter(region => {
+      if (region.depth === 0) return true;
+      const extent = regionExtent(region);
+      return Math.min(extent.width, extent.height) * screenScale >= 88;
+    });
+  }, [layout.regions, screenScale]);
+
   // Highlighted node names shown directly on the map during depth-of-field selection
+  // Quantize the label budget so an animated zoom need not place every label on every frame.
+  const labelBudget = pinnedNeighborhood ? 100 : Math.min(120,
+    Math.ceil((scopeIds?.size ?? 0) * Math.min(1, Math.ceil(screenScale * 6) / 9)));
   const selectionLabels = useMemo(() => {
-    if (!pinnedNeighborhood) return [];
-    const litAssets = [...pinnedNeighborhood.litNodes]
+    const ids = pinnedNeighborhood?.litNodes ?? scopeIds;
+    if (!ids) return [];
+    const litAssets = [...ids]
       .map(id => assetById.get(id))
       .filter((a): a is Asset => a !== undefined && permittedAsset(a.id))
       .sort((a, b) => {
@@ -437,21 +467,28 @@ function AtlasScene({
       obstacles.push({ left: point.x - r, right: point.x + r, top: point.y - r, bottom: point.y + r });
     }
 
-    const occupied: Box[] = [];
+    const occupied: Box[] = pinnedNeighborhood ? [] : layout.regions.map(region => {
+      const half = (region.name || copy.uncategorized).length * 11 + 10;
+      return { left: region.label.x - half, right: region.label.x + half,
+        top: region.label.y - 22, bottom: region.label.y + 8 };
+    });
     const placed: Array<{ id: string; name: string; x: number; y: number; box: Box; color: string }> = [];
-    for (const asset of litAssets) {
+    for (const asset of litAssets.slice(0, labelBudget * 3)) {
       const point = layout.points.get(asset.id);
       const glyph = layout.glyphs.get(asset.id);
       if (!point || !glyph) continue;
+      if (placed.length >= labelBudget) break;
       const otherObstacles = obstacles.filter((_, idx) => litAssets[idx]?.id !== asset.id);
       const pos = placeAssetName(asset.name, point, glyph.symbolRadius, occupied, otherObstacles);
+      if (asset.id !== activeNodeId && occupied.some(box => overlapArea(box, pos.box))) continue;
+      if (!pinnedNeighborhood && otherObstacles.some(box => overlapArea(box, pos.box))) continue;
       occupied.push(pos.box);
       const rootId = layout.assetRootDomain.get(asset.id) ?? null;
       const palette = palettes.get(rootId) ?? palettes.get(null)!;
       placed.push({ id: asset.id, name: asset.name, ...pos, color: palette.ink });
     }
     return placed;
-  }, [pinnedNeighborhood, assetById, permittedAsset, activeNodeId, layout, palettes]);
+  }, [pinnedNeighborhood, scopeIds, labelBudget, copy.uncategorized, assetById, permittedAsset, activeNodeId, layout, palettes]);
 
   const selectionLabelIds = useMemo(() => new Set(selectionLabels.map(lbl => lbl.id)), [selectionLabels]);
 
@@ -495,16 +532,14 @@ function AtlasScene({
   // Domain highlight state for currently selected asset
   const { currentDomainId, ancestorDomainIds } = useMemo(() => {
     const targetId = activeNodeId;
-    if (!targetId) return { currentDomainId: null as string | null, ancestorDomainIds: new Set<string>() };
-    const asset = assetById.get(targetId);
-    const curId = asset?.domainId ?? null;
+    const curId = targetId ? assetById.get(targetId)?.domainId ?? null : scope ?? null;
     const chain = domainPathOf(curId);
     const ancestors = new Set<string>();
     for (let i = 0; i < chain.length - 1; i++) {
       ancestors.add(chain[i].id);
     }
     return { currentDomainId: curId, ancestorDomainIds: ancestors };
-  }, [activeNodeId, assetById, domainPathOf]);
+  }, [activeNodeId, assetById, domainPathOf, scope]);
 
   // Initialize AtlasEngine once on mount
   useEffect(() => {
@@ -588,42 +623,40 @@ function AtlasScene({
     ancestorDomainIds,
   ]);
 
-  // Depth-of-field camera focus: fit highlighted nodes, curves, and labels cleanly into view
-  useEffect(() => {
-    if (selectionKey === prevSelectionKeyRef.current && focusRevision === prevFocusRevisionRef.current) return;
-    const wasFocused = prevSelectionKeyRef.current !== null;
-    prevSelectionKeyRef.current = selectionKey;
-    prevFocusRevisionRef.current = focusRevision;
-
+  const fitScope = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
-
-    if (!selectionKey) {
-      setInspectTrail([]);
-      if (wasFocused && preFocusCameraRef.current) {
-        const cam = preFocusCameraRef.current;
-        preFocusCameraRef.current = null;
-        engine.restoreCamera(cam, true);
-      }
+    const region = layout.regions.find(r => r.id === scope);
+    if (!region?.contour.length) {
+      engine.fitView(true);
       return;
     }
-
-    if (!wasFocused) {
-      preFocusCameraRef.current = engine.getCameraSnapshot();
+    const box = { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
+    for (const point of region.contour) {
+      box.left = Math.min(box.left, point.x);
+      box.right = Math.max(box.right, point.x);
+      box.top = Math.min(box.top, point.y);
+      box.bottom = Math.max(box.bottom, point.y);
     }
+    engine.focusBox(box, 1, maxFocusZoom, 0.82);
+  }, [scope, layout, maxFocusZoom]);
 
-    if (selectionBounds) {
-      const anchorX = (selectionBounds.left + selectionBounds.right) / 2 / ATLAS_WIDTH;
-      setPanelAtLeft(anchorX > 0.55);
-      engine.focusBox(
-        selectionBounds,
-        AUTO_FIT_MIN_ZOOM,
-        AUTO_FIT_MAX_ZOOM,
-        AUTO_FIT_VIEWPORT_FILL,
-        true,
-      );
+  // Activity and hover updates must not reset a manually panned camera.
+  const cameraKey = JSON.stringify([scope, selectionKey, focusRevision, stageSize, relationFilter]);
+  const lastFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastFocus.current === cameraKey) return;
+    setHoveredNodeId(null);
+    setHoveredDomainId(null);
+    if (selectionKey && !selectionBounds) return;
+    lastFocus.current = cameraKey;
+    if (!selectionKey) {
+      setInspectTrail([]);
+      fitScope();
+    } else if (selectionBounds) {
+      engineRef.current?.focusBox(selectionBounds, AUTO_FIT_MIN_ZOOM, maxFocusZoom, AUTO_FIT_VIEWPORT_FILL);
     }
-  }, [selectionKey, focusRevision, selectionBounds]);
+  }, [cameraKey, selectionKey, selectionBounds, fitScope, maxFocusZoom]);
 
   const stepZoom = useCallback((direction: 1 | -1) => {
     const engine = engineRef.current;
@@ -637,12 +670,9 @@ function AtlasScene({
   }, []);
 
   const resetToFit = useCallback(() => {
-    preFocusCameraRef.current = null;
-    if (selection) {
-      onSelect(null);
-    }
-    engineRef.current?.fitView(true);
-  }, [selection, onSelect]);
+    if (selection) onSelect(null);
+    else fitScope();
+  }, [selection, onSelect, fitScope]);
 
   // Wheel zoom anchored at pointer
   useEffect(() => {
@@ -759,13 +789,6 @@ function AtlasScene({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      if (selection) {
-        event.preventDefault();
-        onSelect(null);
-      }
-      return;
-    }
     if (document.activeElement !== stageRef.current) return;
     if (event.key === "+" || event.key === "=") {
       event.preventDefault();
@@ -806,26 +829,20 @@ function AtlasScene({
       return;
     }
 
-    const hit = engineRef.current?.hitTest(event.clientX, event.clientY) ?? null;
+    const label = target.closest("[data-domain-label]")?.getAttribute("data-domain-label");
+    const hit = engineRef.current?.hitTest(event.clientX, event.clientY);
+    if (label || hit?.kind === "domain") {
+      const key = label ?? (hit?.kind === "domain" ? hit.key : null);
+      if (key === "__uncategorized__") onOpenUncategorized();
+      else if (key) onOpenDomain(key);
+      return;
+    }
     if (hit?.kind === "asset") {
       selectTarget({ kind: "asset", id: hit.id });
       return;
     }
-    if (selection) {
-      onSelect(null);
-    }
+    if (selection && hit?.kind !== "edge") onSelect(null);
   };
-
-  const screenScale = stageSize.width > 0 && stageSize.height > 0
-    ? Math.min(stageSize.width / ATLAS_WIDTH, stageSize.height / ATLAS_HEIGHT) * zoom
-    : 0;
-  const labeledRegions = useMemo(() => {
-    return layout.regions.filter(region => {
-      if (region.depth === 0) return true;
-      const extent = regionExtent(region);
-      return Math.min(extent.width, extent.height) * screenScale >= 88;
-    });
-  }, [layout.regions, screenScale]);
 
   const hoverLabel = useMemo(() => {
     if (!hoveredNodeId || isDragging || !permittedAsset(hoveredNodeId)) return null;
@@ -907,6 +924,10 @@ function AtlasScene({
       ref={rootRef}
       className={styles.atlasRoot}
       data-landscape-map=""
+      data-inspecting={Boolean(activeAsset)}
+      onKeyDown={event => {
+        if (event.key === "Escape" && activeAsset && !event.defaultPrevented) onSelect(null);
+      }}
       data-gpu={gpuAvailable ? "yes" : "no"}
     >
       <div
@@ -930,6 +951,7 @@ function AtlasScene({
           setHoveredDomainId(null);
         }}
       >
+        {!gpuAvailable && <Text className={styles.gpuNotice} role="status" size="xs">{gpuMessage}</Text>}
         <canvas
           ref={canvasRef}
           className={styles.canvas}
@@ -941,7 +963,7 @@ function AtlasScene({
         <div
           ref={overlayRef}
           className={styles.overlay}
-          data-active={activeNeighborhood ? "yes" : "no"}
+          data-active={spotlightNodeId ? "yes" : "no"}
           style={{ width: ATLAS_WIDTH, height: ATLAS_HEIGHT }}
         >
           <svg
@@ -960,6 +982,7 @@ function AtlasScene({
                   <g
                     key={key}
                     data-domain-label={key}
+                    opacity={scope !== undefined && region.id !== scope && !domainPathOf(region.id).some(d => d.id === scope) ? 0.35 : 1}
                     data-depth={region.depth}
                     transform={`translate(${region.label.x.toFixed(2)} ${region.label.y.toFixed(2)})`}
                   >
@@ -983,6 +1006,15 @@ function AtlasScene({
               })}
             </g>
 
+            {reducedMotion && gpuAvailable && activeNeighborhood && renderedEdges.map(({ edge, p0, c1, c2, p3, stroke }) => {
+              if (!activeNeighborhood.primaryEdges.has(edge.id)) return null;
+              // Midpoint and tangent of the same cubic used by the GPU.
+              const x = (p0.x + 3 * (c1.x + c2.x) + p3.x) / 8;
+              const y = (p0.y + 3 * (c1.y + c2.y) + p3.y) / 8;
+              const angle = Math.atan2(p3.y + c2.y - c1.y - p0.y, p3.x + c2.x - c1.x - p0.x);
+              return <path key={edge.id} d="M-4 -3 L3 0 L-4 3" fill="none" stroke={stroke} strokeWidth={1.8}
+                transform={`translate(${x} ${y}) rotate(${angle * 180 / Math.PI})`} />;
+            })}
             {selectionLabels.map(lbl => (
               <text
                 key={lbl.id}
@@ -1030,7 +1062,7 @@ function AtlasScene({
 
       {activeAsset ? (
         <aside
-          className={`${styles.readout} ${panelAtLeft ? styles.atLeft : ""}`}
+          className={styles.readout}
           aria-label={activeAsset.name}
         >
           <header className={styles.inspectHead}>
@@ -1129,6 +1161,7 @@ function AtlasScene({
             )}
           </div>
 
+          <div className={styles.inspectActions}>
           <ConsoleLink
             className={styles.inspectOpenAsset}
             href={
@@ -1140,6 +1173,8 @@ function AtlasScene({
             <span>{copy.openAsset}</span>
             <ArrowRightIcon size={13} aria-hidden />
           </ConsoleLink>
+          {renderAction(activeAsset)}
+          </div>
         </aside>
       ) : null}
 
@@ -1268,7 +1303,6 @@ function AtlasScene({
             className={styles.zoomBtn}
             aria-label={copy.fitView}
             title={copy.fitView}
-            disabled={Math.abs(zoom - 1) < 0.001 && !selection}
             onClick={resetToFit}
           >
             <FitViewIcon size={14} aria-hidden />

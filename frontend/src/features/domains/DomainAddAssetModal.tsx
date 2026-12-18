@@ -6,6 +6,7 @@ import {
   Checkbox,
   Group,
   Modal,
+  Pagination,
   ScrollArea,
   Skeleton,
   Stack,
@@ -37,7 +38,6 @@ export type AssetCandidate = {
  * domains, then records already directly in the target domain.
  */
 export function orderAssetCandidates(
-  uncategorizedItems: readonly AssetCandidate[],
   allItems: readonly AssetCandidate[],
   targetDomainId: string,
 ): AssetCandidate[] {
@@ -58,7 +58,6 @@ export function orderAssetCandidates(
     }
   };
 
-  for (const item of uncategorizedItems) pushUnique(item);
   for (const item of allItems) pushUnique(item);
 
   return [...uncategorized, ...otherDomain, ...alreadyInTarget];
@@ -105,11 +104,16 @@ export function DomainAddAssetModal({
   const [search, setSearch] = useState("");
   const debouncedSearch = useSearchDebounce(search);
   const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [items, setItems] = useState<AssetCandidate[]>([]);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     if (!opened) {
+      setPage(1);
       setSearch("");
       setSelected(new Set());
       return;
@@ -122,55 +126,26 @@ export function DomainAddAssetModal({
     setLoading(true);
     const q = debouncedSearch.trim() || undefined;
 
+    setFailed(false);
     const load = async () => {
       try {
-        if (kind === "entity") {
-          const [uncatPage, allPage] = await Promise.all([
-            listEntities({
-              q,
-              uncategorized: true,
-              limit: 50,
-              signal: controller.signal,
-            }),
-            listEntities({
-              q,
-              limit: 50,
-              signal: controller.signal,
-            }),
-          ]);
-          if (controller.signal.aborted) return;
-          setItems(
-            orderAssetCandidates(
-              uncatPage.items.map(toEntityCandidate),
-              allPage.items.map(toEntityCandidate),
-              domainId,
-            ),
-          );
-        } else {
-          const [uncatPage, allPage] = await Promise.all([
-            listChannels({
-              q,
-              uncategorized: true,
-              limit: 50,
-              signal: controller.signal,
-            }),
-            listChannels({
-              q,
-              limit: 50,
-              signal: controller.signal,
-            }),
-          ]);
-          if (controller.signal.aborted) return;
-          setItems(
-            orderAssetCandidates(
-              uncatPage.items.map(toChannelCandidate),
-              allPage.items.map(toChannelCandidate),
-              domainId,
-            ),
-          );
-        }
+        const params = { q, limit: 50, offset: (page - 1) * 50, signal: controller.signal };
+        const result =
+          kind === "entity"
+            ? await listEntities(params).then((res) => ({
+                total: res.total,
+                items: res.items.map(toEntityCandidate),
+              }))
+            : await listChannels(params).then((res) => ({
+                total: res.total,
+                items: res.items.map(toChannelCandidate),
+              }));
+        if (controller.signal.aborted) return;
+        setPages(Math.ceil(result.total / params.limit));
+        setItems(orderAssetCandidates(result.items, domainId));
       } catch {
         if (!controller.signal.aborted) {
+          setFailed(true);
           setItems([]);
         }
       } finally {
@@ -182,7 +157,7 @@ export function DomainAddAssetModal({
 
     void load();
     return () => controller.abort();
-  }, [opened, kind, domainId, debouncedSearch]);
+  }, [opened, kind, domainId, debouncedSearch, page, attempt]);
 
   const title =
     kind === "entity"
@@ -206,7 +181,11 @@ export function DomainAddAssetModal({
         <TextInput
           size="xs"
           value={search}
-          onChange={(e) => setSearch(e.currentTarget.value)}
+          onChange={(e) => {
+            setSearch(e.currentTarget.value);
+            setPage(1);
+            setSelected(new Set());
+          }}
           placeholder={t("domains.addPickerSearch")}
           leftSection={<SearchIcon size={14} />}
           aria-label={t("domains.addPickerSearch")}
@@ -214,7 +193,7 @@ export function DomainAddAssetModal({
 
         <ScrollArea.Autosize mah={360}>
           <Stack gap={4}>
-            {loading && items.length === 0 ? (
+            {loading || search !== debouncedSearch ? (
               Array.from({ length: 5 }, (_, idx) => (
                 <Group key={idx} justify="space-between" px="xs" py={6}>
                   <Group gap="sm">
@@ -224,6 +203,10 @@ export function DomainAddAssetModal({
                   <Skeleton height={14} width={80} />
                 </Group>
               ))
+            ) : failed ? (
+              <Button variant="subtle" onClick={() => setAttempt((n) => n + 1)}>
+                {t("domains.actions.retryPicker")}
+              </Button>
             ) : items.length === 0 ? (
               <Text size="xs" c="dimmed" ta="center" py="md">
                 {t("domains.addPickerEmpty")}
@@ -246,9 +229,7 @@ export function DomainAddAssetModal({
                       borderRadius: "var(--mantine-radius-sm)",
                       opacity: alreadyHere ? 0.55 : 1,
                       cursor: alreadyHere ? "not-allowed" : "pointer",
-                      backgroundColor: isChecked
-                        ? "var(--mantine-color-blue-light)"
-                        : undefined,
+                      backgroundColor: isChecked ? "var(--mantine-color-blue-light)" : undefined,
                     }}
                   >
                     <Group justify="space-between" wrap="nowrap" gap="sm">
@@ -297,6 +278,17 @@ export function DomainAddAssetModal({
           </Stack>
         </ScrollArea.Autosize>
 
+        {pages > 1 && !failed && (
+          <Pagination
+            size="xs"
+            total={pages}
+            value={page}
+            onChange={(next) => {
+              setPage(next);
+              setSelected(new Set());
+            }}
+          />
+        )}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" size="xs" onClick={onClose}>
             {t("actions.cancel")}

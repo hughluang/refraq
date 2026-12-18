@@ -88,6 +88,7 @@ const translateMock = (key: string, params: Record<string, unknown> = {}) => {
 vi.mock("@refinedev/core", () => ({
   CanAccess: ({ children }: { children?: ReactNode }) => children ?? null,
   useTranslate: () => translateMock,
+  usePermissions: () => ({ data: ["entity:read"], isLoading: false }),
   useNotification: () => ({ open: vi.fn() }),
   useCan: ({ resource, action }: { resource: string; action: string }) => {
     if (resource === "domains") {

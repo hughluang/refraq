@@ -6,10 +6,7 @@ import { usePathname } from "next/navigation";
 
 import { PageChrome } from "@/components/layout/PageChrome";
 import { useBranding } from "@/features/platform/branding/BrandingProvider";
-import {
-  matchPath,
-  useModuleIdentityStore,
-} from "@/features/console/module-identity";
+import { matchPath, ModuleId, useModuleIdentityStore } from "@/features/console/module-identity";
 import { useSessionStore } from "@/providers/session-store";
 
 type PageCanAccessProps = {
@@ -25,14 +22,21 @@ export function PageCanAccess({ children }: PageCanAccessProps) {
   const permissionsReady = useSessionStore((state) => state.permissionsReady);
   const ready = permissionsReady && status === "ready";
   const matched = matchPath(pathname, modules);
-  const labelKey = matched
-    ? modules.find((module) => module.id === matched.resource)?.label_key
+  const activeModule = matched
+    ? modules.find((module) => module.id === matched.resource)
     : undefined;
+  const labelKey = activeModule?.label_key;
   const moduleTitle = labelKey ? t(labelKey) : brandName || t("layout.nav.home");
 
   const { data, isLoading } = useCan({
     resource: matched?.resource ?? "",
-    action: matched?.action ?? "list",
+    // Both domain routes require domain:read. Keep the shared map mounted during navigation.
+    action:
+      matched?.resource === ModuleId.domains &&
+      matched.action === "show" &&
+      activeModule?.actions.show === activeModule?.actions.list
+        ? "list"
+        : (matched?.action ?? "list"),
     queryOptions: { enabled: ready && matched !== null },
   });
 
@@ -49,13 +53,7 @@ export function PageCanAccess({ children }: PageCanAccessProps) {
   }
 
   if (!data.can) {
-    return (
-      <PageChrome
-        title={moduleTitle}
-        status="forbidden"
-        forbiddenReason={data.reason}
-      />
-    );
+    return <PageChrome title={moduleTitle} status="forbidden" forbiddenReason={data.reason} />;
   }
 
   return children;

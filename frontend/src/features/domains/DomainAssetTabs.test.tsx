@@ -20,12 +20,7 @@ import {
   DomainAddAssetModal,
   orderAssetCandidates,
 } from "@/features/domains/DomainAddAssetModal";
-import {
-  DomainChannelsTab,
-  DomainEntitiesTab,
-  UncategorizedAssetsView,
-  chunkIds,
-} from "@/features/domains/DomainAssetTabs";
+import { AssetTabs } from "@/features/domains/DomainAssetTabs";
 import { TransferDomainDialog } from "@/features/domains/DomainDialogs";
 import { useConsoleMutation } from "@/components/feedback/useConsoleMutation";
 import type { DomainTreeNode } from "@/features/domains/types";
@@ -223,15 +218,6 @@ function makeChannel(
   };
 }
 
-describe("chunkIds", () => {
-  it("splits selections larger than 200 into batches of at most 200", () => {
-    const ids = Array.from({ length: 450 }, (_, i) => `id_${i}`);
-    const chunks = chunkIds(ids);
-    expect(chunks.map((c) => c.length)).toEqual([200, 200, 50]);
-    expect(chunks.flat()).toEqual(ids);
-  });
-});
-
 describe("orderAssetCandidates", () => {
   it("puts Uncategorized first, then other domains, then already-in-target", () => {
     const ordered = orderAssetCandidates(
@@ -242,8 +228,6 @@ describe("orderAssetCandidates", () => {
           secondary: "uncat",
           domain: null,
         },
-      ],
-      [
         {
           id: "ent-same",
           name: "Same",
@@ -282,7 +266,7 @@ describe("orderAssetCandidates", () => {
   });
 });
 
-describe("DomainEntitiesTab", () => {
+describe("AssetTabs Entities", () => {
   it("builds list query from include_subdomains switch and search, and removes selected to Uncategorized", async () => {
     const onRefreshTree = vi.fn();
     entityApiMocks.listEntities.mockResolvedValue({
@@ -303,8 +287,14 @@ describe("DomainEntitiesTab", () => {
     entityApiMocks.bulkSetEntityDomain.mockResolvedValue({ items: [] });
 
     render(
-      <DomainEntitiesTab
-        domainId="dom-commerce"
+      <AssetTabs
+        canReadEntities
+        canReadChannels={false}
+        canWriteChannels={false}
+        tab="entities"
+        onTabChange={vi.fn()}
+        uncategorizedEntityCount={0}
+        uncategorizedChannelCount={0}
         domain={sampleTree[0]}
         tree={sampleTree}
         canWriteEntities
@@ -358,10 +348,11 @@ describe("DomainEntitiesTab", () => {
     const checkbox = screen.getByRole("checkbox", { name: "Order" });
     fireEvent.click(checkbox);
 
-    const removeBtn = await screen.findByRole("button", {
-      name: "Remove to Uncategorized",
-    });
-    fireEvent.click(removeBtn);
+    expect(screen.queryByRole("button", { name: "Remove to Uncategorized" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change domain" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose a domain" }));
+    fireEvent.click(await screen.findByText("Uncategorized"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
       expect(entityApiMocks.bulkSetEntityDomain).toHaveBeenCalledWith(
@@ -381,8 +372,14 @@ describe("DomainEntitiesTab", () => {
     });
 
     render(
-      <DomainEntitiesTab
-        domainId="dom-commerce"
+      <AssetTabs
+        canReadEntities
+        canReadChannels={false}
+        canWriteChannels={false}
+        tab="entities"
+        onTabChange={vi.fn()}
+        uncategorizedEntityCount={0}
+        uncategorizedChannelCount={0}
         domain={sampleTree[0]}
         tree={sampleTree}
         canWriteEntities={false}
@@ -392,13 +389,13 @@ describe("DomainEntitiesTab", () => {
     );
 
     expect(await screen.findByText("Order")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add entities" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Move existing entities here" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Order" })).toBeNull();
   });
 });
 
-describe("DomainChannelsTab", () => {
-  it("builds channel list query and batches selections above 200", async () => {
+describe("AssetTabs Channels", () => {
+  it("assigns the selected channel page in one request", async () => {
     const channels = Array.from({ length: 5 }, (_, i) =>
       makeChannel(`chn-${i}`, `Sync ${i}`),
     );
@@ -410,8 +407,14 @@ describe("DomainChannelsTab", () => {
     });
 
     render(
-      <DomainChannelsTab
-        domainId="dom-commerce"
+      <AssetTabs
+        canReadChannels
+        canReadEntities={false}
+        canWriteEntities={false}
+        tab="channels"
+        onTabChange={vi.fn()}
+        uncategorizedEntityCount={0}
+        uncategorizedChannelCount={0}
         domain={sampleTree[0]}
         tree={sampleTree}
         canWriteChannels
@@ -430,10 +433,31 @@ describe("DomainChannelsTab", () => {
     });
 
     expect(await screen.findByText("Sync 0")).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change domain" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose a domain" }));
+    fireEvent.click(await screen.findByText("Uncategorized"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(channelApiMocks.bulkSetChannelDomain).toHaveBeenCalledOnce());
+    expect(channelApiMocks.bulkSetChannelDomain).toHaveBeenCalledWith(
+      channels.map(({ id }) => id),
+      null,
+    );
   });
 });
 
-describe("UncategorizedAssetsView", () => {
+describe("AssetTabs", () => {
+  it("falls back to the permitted tab without fetching unauthorized assets", async () => {
+    channelApiMocks.listChannels.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
+    render(<AssetTabs canReadEntities={false} canReadChannels tab="entities" onTabChange={vi.fn()}
+      tree={sampleTree} domain={sampleTree[0]} uncategorizedEntityCount={0} uncategorizedChannelCount={0}
+      canWriteEntities={false} canWriteChannels={false} onRefreshTree={vi.fn()} />, { wrapper: wrap });
+    await waitFor(() => expect(channelApiMocks.listChannels).toHaveBeenCalled());
+    expect(screen.queryByRole("tab", { name: /Business Entities/ })).toBeNull();
+    expect(entityApiMocks.listEntities).not.toHaveBeenCalled();
+    expect(screen.queryByText("Move existing channels here")).toBeNull();
+  });
+
   it("queries uncategorized=true and shows create-domain hint when tree is empty", async () => {
     const onCreateDomain = vi.fn();
     entityApiMocks.listEntities.mockResolvedValue({
@@ -444,13 +468,14 @@ describe("UncategorizedAssetsView", () => {
     });
 
     render(
-      <UncategorizedAssetsView
+      <AssetTabs
+        canReadEntities canReadChannels tab="entities" onTabChange={vi.fn()}
+        domain={null}
         tree={[]}
         uncategorizedEntityCount={0}
         uncategorizedChannelCount={0}
         canWriteEntities
         canWriteChannels
-        canWriteDomains
         onCreateDomain={onCreateDomain}
         onRefreshTree={vi.fn()}
       />,
@@ -470,13 +495,27 @@ describe("UncategorizedAssetsView", () => {
         "Create a Business Domain first to organize these uncategorized assets.",
       ),
     ).toBeTruthy();
-    const createBtns = screen.getAllByRole("button", { name: "New Domain" });
+    const createBtns = screen.getAllByRole("button", { name: "New top-level domain" });
     fireEvent.click(createBtns[0]);
     expect(onCreateDomain).toHaveBeenCalled();
   });
 });
 
 describe("DomainAddAssetModal", () => {
+  it("retries a failed page and reaches assets beyond the first 50", async () => {
+    entityApiMocks.listEntities.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ items: [makeEntity("a", "First", null)], total: 51 })
+      .mockResolvedValueOnce({ items: [makeEntity("b", "Last", null)], total: 51 });
+    render(<DomainAddAssetModal opened kind="entity" domainId="target"
+      domainName="Target" onClose={vi.fn()} onConfirm={vi.fn()} />, { wrapper: wrap });
+    fireEvent.click(await screen.findByText("Could not load assets. Retry"));
+    fireEvent.click(await screen.findByText("First"));
+    fireEvent.click(screen.getByText("2"));
+    expect(await screen.findByText("Last")).toBeTruthy();
+    expect(entityApiMocks.listEntities).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50 }));
+    expect(screen.getByText("Move selected (0)")).toBeTruthy();
+  });
+
   it("shows Uncategorized first and displays current domain for already-assigned records", async () => {
     const onConfirm = vi.fn();
     entityApiMocks.listEntities.mockImplementation(
@@ -528,7 +567,7 @@ describe("DomainAddAssetModal", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Raw Lead" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Invoice" }));
-    fireEvent.click(screen.getByRole("button", { name: "Add selected (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move selected (2)" }));
 
     expect(onConfirm).toHaveBeenCalledWith(["ent-uncat", "ent-other"]);
   });
@@ -548,7 +587,6 @@ describe("TransferDomainDialog", () => {
     return (
       <>
         <TransferDomainDialog
-          opened
           domain={sampleTree[0]}
           tree={sampleTree}
           mutation={mutation}
@@ -575,11 +613,15 @@ describe("TransferDomainDialog", () => {
 
     // Pick Finance as target
     const targetTrigger = screen.getByRole("button", {
-      name: "Uncategorized",
+      name: "Choose a domain",
     });
     fireEvent.click(targetTrigger);
     const financeOption = await screen.findByText("Finance");
     fireEvent.click(financeOption);
+
+    for (const checkbox of screen.getAllByRole("checkbox", { name: /Move direct/ })) {
+      fireEvent.click(checkbox);
+    }
 
     // Check delete source
     fireEvent.click(
@@ -589,6 +631,7 @@ describe("TransferDomainDialog", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm transfer" }));
 
     await waitFor(() => {
       expect(domainApiMocks.transferDomain).toHaveBeenCalledWith(
@@ -621,8 +664,13 @@ describe("TransferDomainDialog", () => {
     );
 
     render(<TransferHarness onTransferred={vi.fn()} />, { wrapper: wrap });
+    expect((screen.getByRole("button", { name: "Transfer" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Move direct subdomains/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose a domain" }));
+    fireEvent.click(await screen.findByText("Finance"));
 
     fireEvent.click(screen.getByRole("button", { name: "Transfer" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm transfer" }));
 
     const conflictBlock = await screen.findByTestId("transfer-conflict-names");
     expect(conflictBlock.textContent).toContain("Orders, Returns");

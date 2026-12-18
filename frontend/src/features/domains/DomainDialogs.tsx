@@ -1,25 +1,14 @@
 "use client";
 
-import {
-  Badge,
-  Checkbox,
-  Group,
-  Stack,
-  Text,
-  Textarea,
-  TextInput,
-} from "@mantine/core";
+import { Badge, Checkbox, Group, Stack, Text, Textarea, TextInput } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
 import type { ConsoleMutationController } from "@/components/feedback/useConsoleMutation";
 import { FormDialog } from "@/components/form/FormDialog";
 import { useConsoleForm } from "@/components/form/useConsoleForm";
-import {
-  createDomain,
-  patchDomain,
-  transferDomain,
-} from "@/features/domains/api";
+import { createDomain, patchDomain, transferDomain } from "@/features/domains/api";
+import { findDomainInTree } from "./treeUtils";
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
 import type { DomainTreeNode } from "@/features/domains/types";
 import { ApiError } from "@/lib/api";
@@ -37,13 +26,11 @@ type FormValues = {
 };
 
 export function DomainFormDialog({
-  opened,
   mode,
   mutation,
   onClose,
   onSaved,
 }: {
-  opened: boolean;
   mode: Extract<DomainDialogMode, { kind: "create" | "edit" }> | null;
   mutation: ConsoleMutationController;
   onClose: () => void;
@@ -59,15 +46,14 @@ export function DomainFormDialog({
       description: mode?.kind === "edit" ? (mode.domain.description ?? "") : "",
     },
     validate: {
-      name: (val) =>
-        val.trim().length === 0 ? t("problems.DOMAIN_NAME_INVALID") : null,
+      name: (val) => (val.trim().length === 0 ? t("problems.DOMAIN_NAME_INVALID") : null),
       description: (val) =>
         val.trim().length > 2000 ? t("problems.DOMAIN_DESCRIPTION_INVALID") : null,
     },
   });
 
   useEffect(() => {
-    if (!opened || !mode) return;
+    if (!mode) return;
     const next: FormValues =
       mode.kind === "edit"
         ? {
@@ -79,7 +65,7 @@ export function DomainFormDialog({
     form.resetDirty(next);
     form.clearErrors();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opened, mode]);
+  }, [mode]);
 
   const title = isEdit
     ? t("domains.dialogs.editTitle")
@@ -134,10 +120,10 @@ export function DomainFormDialog({
 
   return (
     <FormDialog
-      opened={opened}
+      opened={mode !== null}
       onClose={onClose}
       title={title}
-      dirty={opened && form.dirty}
+      dirty={mode !== null && form.dirty}
       submitting={mutation.submitting}
       submitLabel={isEdit ? t("common.save") : t("actions.create")}
       onSubmit={() => {
@@ -165,37 +151,35 @@ export function DomainFormDialog({
 }
 
 export function MoveDomainDialog({
-  opened,
   domain,
   tree,
   mutation,
   onClose,
   onMoved,
 }: {
-  opened: boolean;
   domain: DomainTreeNode | null;
   tree: DomainTreeNode[];
   mutation: ConsoleMutationController;
   onClose: () => void;
-  onMoved: (domainId: string) => Promise<void> | void;
+  onMoved: () => Promise<void> | void;
 }) {
   const t = useTranslate();
   const [targetParentId, setTargetParentId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (opened && domain) {
+    if (domain) {
       setTargetParentId(domain.parent_id);
     }
-  }, [opened, domain]);
+  }, [domain]);
 
   const dirty = Boolean(domain && targetParentId !== domain.parent_id);
 
   return (
     <FormDialog
-      opened={opened}
+      opened={domain !== null}
       onClose={onClose}
       title={t("domains.dialogs.moveTitle")}
-      dirty={opened && dirty}
+      dirty={dirty}
       submitting={mutation.submitting}
       submitLabel={t("common.save")}
       submitDisabled={!dirty}
@@ -210,16 +194,14 @@ export function MoveDomainDialog({
           execute: async () => {
             await patchDomain(targetId, { parent_id: targetParentId });
             onClose();
-            await onMoved(targetId);
+            await onMoved();
           },
         });
       }}
     >
       <Stack gap="sm">
         <Text size="sm" c="dimmed">
-          {domain
-            ? t("domains.dialogs.moveHint", { name: domain.name })
-            : null}
+          {domain ? t("domains.dialogs.moveHint", { name: domain.name }) : null}
         </Text>
         <DomainTreeSelect
           tree={tree}
@@ -238,14 +220,12 @@ export function MoveDomainDialog({
 }
 
 export function TransferDomainDialog({
-  opened,
   domain,
   tree,
   mutation,
   onClose,
   onTransferred,
 }: {
-  opened: boolean;
   domain: DomainTreeNode | null;
   tree: DomainTreeNode[];
   mutation: ConsoleMutationController;
@@ -257,8 +237,8 @@ export function TransferDomainDialog({
   }) => Promise<void> | void;
 }) {
   const t = useTranslate();
-  const [targetDomainId, setTargetDomainId] = useState<string | null>(null);
-  const [targetUncategorized, setTargetUncategorized] = useState(true);
+  const [targetDomainId, setTargetDomainId] = useState<string | null>();
+  const targetUncategorized = targetDomainId === null;
   const [moveSubdomains, setMoveSubdomains] = useState(false);
   const [moveEntities, setMoveEntities] = useState(false);
   const [moveChannels, setMoveChannels] = useState(false);
@@ -266,47 +246,68 @@ export function TransferDomainDialog({
   const [conflictNames, setConflictNames] = useState<string[]>([]);
 
   useEffect(() => {
-    if (!opened || !domain) return;
-    setTargetDomainId(null);
-    setTargetUncategorized(true);
-    setMoveSubdomains(domain.children.length > 0);
-    setMoveEntities(domain.direct_entity_count > 0);
-    setMoveChannels(domain.direct_channel_count > 0);
+    if (!domain) return;
+    setTargetDomainId(undefined);
+    setMoveSubdomains(false);
+    setMoveEntities(false);
+    setMoveChannels(false);
     setDeleteSource(false);
     setConflictNames([]);
-  }, [opened, domain]);
+  }, [domain]);
 
-  const nothingSelected =
-    !moveSubdomains && !moveEntities && !moveChannels && !deleteSource;
-
-  const dirty = Boolean(
-    domain &&
-      (!nothingSelected || targetDomainId !== null || !targetUncategorized),
-  );
+  const nothingSelected = !moveSubdomains && !moveEntities && !moveChannels;
+  const target = targetDomainId ? findDomainInTree(tree, targetDomainId) : null;
+  const invalidTarget =
+    !targetUncategorized &&
+    (!target ||
+      target.id === domain?.id ||
+      (moveSubdomains && target.path.some((p) => p.id === domain?.id)));
+  const dirty = !nothingSelected || deleteSource || targetDomainId !== undefined;
+  const summary = [
+    moveSubdomains && t("domains.transfer.moveSubdomains", { count: domain?.children.length }),
+    moveEntities && t("domains.transfer.moveEntities", { count: domain?.direct_entity_count }),
+    moveChannels && t("domains.transfer.moveChannels", { count: domain?.direct_channel_count }),
+    deleteSource && t("domains.transfer.deleteSource"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <FormDialog
-      opened={opened}
+      opened={domain !== null}
       onClose={onClose}
       title={t("domains.dialogs.transferTitle")}
-      dirty={opened && dirty}
+      dirty={domain !== null && dirty}
       submitting={mutation.submitting}
       submitLabel={t("domains.transfer.submit")}
-      submitDisabled={nothingSelected}
+      submitDisabled={nothingSelected || invalidTarget}
       onSubmit={() => {
-        if (!domain || nothingSelected) return;
+        if (!domain || nothingSelected || targetDomainId === undefined || invalidTarget) return;
         const sourceId = domain.id;
-        const resolvedTarget = targetUncategorized ? null : targetDomainId;
         setConflictNames([]);
         mutation.run({
           key: `domain-transfer-${sourceId}`,
-          safety: "immediate",
+          safety: "confirm",
+          title: t("domains.dialogs.transferTitle"),
+          consequence: [
+            domain.path.map((p) => p.name).join(" / ") +
+              " → " +
+              (target?.path.map((p) => p.name).join(" / ") ??
+                t("domains.transfer.targetUncategorized")),
+            summary,
+            t("domains.transfer.scopeHint"),
+            targetUncategorized && t("domains.transfer.uncategorizedHint"),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          confirmLabel: t("domains.transfer.confirm"),
+          confirmColor: deleteSource ? "red" : "blue",
           outcome: t("domains.transfer.succeeded", { name: domain.name }),
           recordName: domain.name,
           execute: async () => {
             try {
               const res = await transferDomain(sourceId, {
-                target_domain_id: resolvedTarget,
+                target_domain_id: targetDomainId,
                 move_subdomains: moveSubdomains,
                 move_entities: moveEntities,
                 move_channels: moveChannels,
@@ -315,7 +316,7 @@ export function TransferDomainDialog({
               onClose();
               await onTransferred({
                 deleted: res.deleted,
-                targetDomainId: resolvedTarget,
+                targetDomainId,
                 sourceDomainId: sourceId,
               });
             } catch (err) {
@@ -356,19 +357,24 @@ export function TransferDomainDialog({
           </Text>
           <DomainTreeSelect
             tree={tree}
-            value={targetDomainId}
+            value={targetDomainId ?? null}
             uncategorized={targetUncategorized}
             allowAll={false}
             allowUncategorized
             excludeSubtreeId={moveSubdomains ? domain?.id : undefined}
-            placeholder={t("domains.transfer.targetUncategorized")}
+            placeholder={t("domains.selectPlaceholder")}
             size="sm"
             onChange={(next) => {
               setTargetDomainId(next.domainId);
-              setTargetUncategorized(next.uncategorized);
               setConflictNames([]);
             }}
           />
+          {targetUncategorized && <Text size="xs">{t("domains.transfer.uncategorizedHint")}</Text>}
+          {targetDomainId && invalidTarget && (
+            <Text size="xs" c="red">
+              {t("problems.DOMAIN_CYCLE_INVALID")}
+            </Text>
+          )}
           {conflictNames.length > 0 && (
             <Stack gap={4} mt={2} data-testid="transfer-conflict-names">
               <Text size="xs" c="red">
@@ -419,6 +425,9 @@ export function TransferDomainDialog({
           />
         </Stack>
 
+        <Text size="xs" c="dimmed">
+          {t("domains.transfer.scopeHint")}
+        </Text>
         {nothingSelected && (
           <Text size="xs" c="dimmed">
             {t("domains.transfer.nothingSelected")}

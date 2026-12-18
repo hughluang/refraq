@@ -14,13 +14,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type MouseEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 
 import { ListTable } from "@/components/display/ListTable";
 import { ListToolbar } from "@/components/display/ListToolbar";
@@ -31,39 +25,20 @@ import { Callout } from "@/components/feedback/Callout";
 import { useConsoleMutation } from "@/components/feedback/useConsoleMutation";
 import { PlusIcon } from "@/components/icons";
 import { FillColumn } from "@/components/layout/FillColumn";
-import {
-  bulkSetChannelDomain,
-  listChannels,
-} from "@/features/channels/definitions/api";
+import { bulkSetChannelDomain, listChannels } from "@/features/channels/definitions/api";
 import { familyTint, nodeTypeIcon } from "@/features/channels/definitions/nodeVisual";
 import type { Channel } from "@/features/channels/definitions/types";
 import { DomainAddAssetModal } from "@/features/domains/DomainAddAssetModal";
 import { DomainAssignModal } from "@/features/domains/DomainAssignModal";
 import type { DomainTreeNode } from "@/features/domains/types";
 import { EntityLifecycleCell } from "@/features/entities/definitions/EntityLifecycleCell";
-import {
-  bulkSetEntityDomain,
-  listEntities,
-} from "@/features/entities/definitions/api";
+import { bulkSetEntityDomain, listEntities } from "@/features/entities/definitions/api";
 import type { BusinessEntity } from "@/features/entities/definitions/types";
 import { useConsolePagedList } from "@/hooks/useConsolePagedList";
 import { useShowInstant } from "@/hooks/useFormatInstant";
 import { useListQuery } from "@/hooks/useListQuery";
 
 const PAGE_SIZE = 50;
-export const BULK_ASSIGN_CHUNK_SIZE = 200;
-
-export function chunkIds(
-  ids: readonly string[],
-  size = BULK_ASSIGN_CHUNK_SIZE,
-): string[][] {
-  if (ids.length === 0) return [];
-  const chunks: string[][] = [];
-  for (let i = 0; i < ids.length; i += size) {
-    chunks.push(ids.slice(i, i + size));
-  }
-  return chunks;
-}
 
 function triggerLabelKey(triggerType: string): string {
   switch (triggerType) {
@@ -82,7 +57,7 @@ function triggerLabelKey(triggerType: string): string {
   }
 }
 
-function useRowSelection(visibleIds: readonly string[]) {
+function useRowSelection(visibleIds: readonly string[], queryKey: string) {
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
 
@@ -90,12 +65,10 @@ function useRowSelection(visibleIds: readonly string[]) {
   useEffect(() => {
     setChecked(new Set());
     setLastClickedIndex(null);
-  }, [visibleIdKey]);
+  }, [visibleIdKey, queryKey]);
 
-  const allSelected =
-    visibleIds.length > 0 && visibleIds.every((id) => checked.has(id));
-  const someSelected =
-    !allSelected && visibleIds.some((id) => checked.has(id));
+  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => checked.has(id));
+  const someSelected = !allSelected && visibleIds.some((id) => checked.has(id));
 
   const toggleAll = () => {
     if (allSelected) {
@@ -105,11 +78,7 @@ function useRowSelection(visibleIds: readonly string[]) {
     }
   };
 
-  const toggleRow = (
-    id: string,
-    index: number,
-    event: MouseEvent<HTMLInputElement>,
-  ) => {
+  const toggleRow = (id: string, index: number, event: MouseEvent<HTMLInputElement>) => {
     setChecked((prev) => {
       const next = new Set(prev);
       if (event.shiftKey && lastClickedIndex !== null) {
@@ -148,36 +117,27 @@ function useRowSelection(visibleIds: readonly string[]) {
 }
 
 function EntityAssetTable({
-  mode,
-  domainId,
-  domainName,
+  domain,
   tree,
   canWriteEntities,
-  includeSubdomains,
-  onIncludeSubdomainsChange,
-  searchQueryKey,
-  pageQueryKey,
   emptyAction,
   onRefreshTree,
 }: {
-  mode: "domain" | "uncategorized";
-  domainId?: string;
-  domainName?: string;
+  domain: DomainTreeNode | null;
   tree: DomainTreeNode[];
   canWriteEntities: boolean;
-  includeSubdomains: boolean;
-  onIncludeSubdomainsChange?: (next: boolean) => void;
-  searchQueryKey: string;
-  pageQueryKey: string;
   emptyAction?: React.ReactNode;
   onRefreshTree: () => void;
 }) {
   const t = useTranslate();
   const showInstant = useShowInstant();
   const mutation = useConsoleMutation();
+  const domainId = domain?.id;
+  const domainName = domain?.path.map((p) => p.name).join(" / ") ?? t("domains.uncategorized");
+  const [includeSubdomains, setIncludeSubdomains] = useState(Boolean(domain));
   const query = useListQuery({
-    search: searchQueryKey,
-    pageKey: pageQueryKey,
+    search: domain ? "eq" : "ueq",
+    pageKey: domain ? "ep" : "uep",
   });
 
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -187,7 +147,7 @@ function EntityAssetTable({
   const fetchEntities = useCallback(
     ({ offset, limit }: { offset: number; limit: number }) =>
       listEntities(
-        mode === "uncategorized"
+        !domainId
           ? {
               uncategorized: true,
               q: search || undefined,
@@ -202,7 +162,7 @@ function EntityAssetTable({
               offset,
             },
       ),
-    [mode, domainId, includeSubdomains, search],
+    [domainId, includeSubdomains, search],
   );
 
   const list = useConsolePagedList<BusinessEntity>({
@@ -210,41 +170,31 @@ function EntityAssetTable({
     page: query.page,
     onPageChange: query.setPage,
     filtered: query.isFiltered,
-    resetDeps: [
-      mode,
-      domainId ?? null,
-      includeSubdomains,
-      search,
-    ],
+    resetDeps: [domainId ?? null, includeSubdomains, search],
     fetch: fetchEntities,
   });
 
-  const visibleIds = useMemo(
-    () => list.items.map((item) => item.id),
-    [list.items],
+  const visibleIds = useMemo(() => list.items.map((item) => item.id), [list.items]);
+  const selection = useRowSelection(
+    visibleIds,
+    JSON.stringify([query.page, search, includeSubdomains]),
   );
-  const selection = useRowSelection(visibleIds);
 
-  const showOwningDomain = mode === "domain" && includeSubdomains;
-  const columnCount =
-    (canWriteEntities ? 1 : 0) + 3 + (showOwningDomain ? 1 : 0);
+  const columnCount = (canWriteEntities ? 1 : 0) + 3 + (includeSubdomains ? 1 : 0);
 
   const runBulkAssign = (
     ids: string[],
     targetDomainId: string | null,
-    outcome: string,
-    onDone?: () => void,
+    onDone: () => void,
   ) => {
     mutation.run({
-      key: `domain-entities-bulk-${mode}-${domainId ?? "uncat"}`,
+      key: `domain-entities-bulk-${domainId ?? "uncat"}`,
       safety: "immediate",
-      outcome,
-      recordName: domainName ?? t("domains.uncategorized"),
+      outcome: t("domains.assignSaved", { count: ids.length }),
+      recordName: domainName,
       execute: async () => {
-        for (const chunk of chunkIds(ids)) {
-          await bulkSetEntityDomain(chunk, targetDomainId);
-        }
-        onDone?.();
+        await bulkSetEntityDomain(ids, targetDomainId);
+        onDone();
         selection.clear();
         await list.reload();
         onRefreshTree();
@@ -258,19 +208,17 @@ function EntityAssetTable({
         <ListToolbar
           query={query}
           extra={
-            mode === "domain" && onIncludeSubdomainsChange ? (
+            domain ? (
               <Switch
                 size="xs"
                 label={t("domains.includeSubdomains")}
                 checked={includeSubdomains}
-                onChange={(e) =>
-                  onIncludeSubdomainsChange(e.currentTarget.checked)
-                }
+                onChange={(e) => setIncludeSubdomains(e.currentTarget.checked)}
               />
             ) : null
           }
         />
-        {mode === "domain" && canWriteEntities && (
+        {domain && canWriteEntities && (
           <Button
             size="xs"
             variant="light"
@@ -285,30 +233,18 @@ function EntityAssetTable({
       {canWriteEntities && (
         <SelectionActionBar
           selectedCount={selection.checked.size}
-          onMoveDomain={
-            tree.length > 0 ? () => setAssignModalOpen(true) : undefined
-          }
-          onRemoveDomain={
-            mode === "domain"
-              ? () => {
-                  const ids = [...selection.checked];
-                  runBulkAssign(
-                    ids,
-                    null,
-                    t("domains.removedFromDomain", { count: ids.length }),
-                  );
-                }
-              : undefined
-          }
+          onMoveDomain={tree.length > 0 ? () => setAssignModalOpen(true) : undefined}
+          moveLabel={t(domain ? "domains.actions.reassign" : "domains.actions.assign")}
           onClear={selection.clear}
         />
       )}
 
       <ListTable
         list={list}
+        minWidth={columnCount * 144}
         columnCount={columnCount}
         emptyMessage={
-          mode === "uncategorized"
+          !domainId
             ? t("domains.emptyUncategorizedEntities")
             : t("domains.emptyDomainEntities")
         }
@@ -329,9 +265,7 @@ function EntityAssetTable({
             )}
             <Table.Th>{t("domains.columns.name")}</Table.Th>
             <Table.Th>{t("domains.columns.state")}</Table.Th>
-            {showOwningDomain && (
-              <Table.Th>{t("domains.columns.domain")}</Table.Th>
-            )}
+            {includeSubdomains && <Table.Th>{t("domains.columns.domain")}</Table.Th>}
             <Table.Th>{t("domains.columns.updatedAt")}</Table.Th>
           </Table.Tr>
         }
@@ -366,7 +300,7 @@ function EntityAssetTable({
             <Table.Td>
               <EntityLifecycleCell entity={entity} />
             </Table.Td>
-            {showOwningDomain && (
+            {includeSubdomains && (
               <Table.Td>
                 {entity.domain ? (
                   <Badge size="xs" variant="light" color="gray" tt="none">
@@ -392,38 +326,28 @@ function EntityAssetTable({
         <DomainAssignModal
           opened={assignModalOpen}
           count={selection.checked.size}
+          assigning={!domainId}
           tree={tree}
-          initialDomainId={undefined}
           countKind="entity"
           saving={mutation.submitting}
           onClose={() => setAssignModalOpen(false)}
           onConfirm={(targetId) => {
             const ids = [...selection.checked];
-            runBulkAssign(
-              ids,
-              targetId,
-              t("domains.assignSaved", { count: ids.length }),
-              () => setAssignModalOpen(false),
-            );
+            runBulkAssign(ids, targetId, () => setAssignModalOpen(false));
           }}
         />
       )}
 
-      {mode === "domain" && canWriteEntities && domainId && domainName && (
+      {domain && canWriteEntities && (
         <DomainAddAssetModal
           opened={addModalOpen}
           kind="entity"
-          domainId={domainId}
+          domainId={domain.id}
           domainName={domainName}
           saving={mutation.submitting}
           onClose={() => setAddModalOpen(false)}
           onConfirm={(ids) => {
-            runBulkAssign(
-              ids,
-              domainId,
-              t("domains.assignSaved", { count: ids.length }),
-              () => setAddModalOpen(false),
-            );
+            runBulkAssign(ids, domain.id, () => setAddModalOpen(false));
           }}
         />
       )}
@@ -434,36 +358,27 @@ function EntityAssetTable({
 }
 
 function ChannelAssetTable({
-  mode,
-  domainId,
-  domainName,
+  domain,
   tree,
   canWriteChannels,
-  includeSubdomains,
-  onIncludeSubdomainsChange,
-  searchQueryKey,
-  pageQueryKey,
   emptyAction,
   onRefreshTree,
 }: {
-  mode: "domain" | "uncategorized";
-  domainId?: string;
-  domainName?: string;
+  domain: DomainTreeNode | null;
   tree: DomainTreeNode[];
   canWriteChannels: boolean;
-  includeSubdomains: boolean;
-  onIncludeSubdomainsChange?: (next: boolean) => void;
-  searchQueryKey: string;
-  pageQueryKey: string;
   emptyAction?: React.ReactNode;
   onRefreshTree: () => void;
 }) {
   const t = useTranslate();
   const showInstant = useShowInstant();
   const mutation = useConsoleMutation();
+  const domainId = domain?.id;
+  const domainName = domain?.path.map((p) => p.name).join(" / ") ?? t("domains.uncategorized");
+  const [includeSubdomains, setIncludeSubdomains] = useState(Boolean(domain));
   const query = useListQuery({
-    search: searchQueryKey,
-    pageKey: pageQueryKey,
+    search: domain ? "cq" : "ucq",
+    pageKey: domain ? "cp" : "ucp",
   });
 
   const [assignModalOpen, setAssignModalOpen] = useState(false);
@@ -473,7 +388,7 @@ function ChannelAssetTable({
   const fetchChannels = useCallback(
     ({ offset, limit }: { offset: number; limit: number }) =>
       listChannels(
-        mode === "uncategorized"
+        !domainId
           ? {
               uncategorized: true,
               q: search || undefined,
@@ -488,7 +403,7 @@ function ChannelAssetTable({
               offset,
             },
       ),
-    [mode, domainId, includeSubdomains, search],
+    [domainId, includeSubdomains, search],
   );
 
   const list = useConsolePagedList<Channel>({
@@ -496,41 +411,31 @@ function ChannelAssetTable({
     page: query.page,
     onPageChange: query.setPage,
     filtered: query.isFiltered,
-    resetDeps: [
-      mode,
-      domainId ?? null,
-      includeSubdomains,
-      search,
-    ],
+    resetDeps: [domainId ?? null, includeSubdomains, search],
     fetch: fetchChannels,
   });
 
-  const visibleIds = useMemo(
-    () => list.items.map((item) => item.id),
-    [list.items],
+  const visibleIds = useMemo(() => list.items.map((item) => item.id), [list.items]);
+  const selection = useRowSelection(
+    visibleIds,
+    JSON.stringify([query.page, search, includeSubdomains]),
   );
-  const selection = useRowSelection(visibleIds);
 
-  const showOwningDomain = mode === "domain" && includeSubdomains;
-  const columnCount =
-    (canWriteChannels ? 1 : 0) + 4 + (showOwningDomain ? 1 : 0);
+  const columnCount = (canWriteChannels ? 1 : 0) + 4 + (includeSubdomains ? 1 : 0);
 
   const runBulkAssign = (
     ids: string[],
     targetDomainId: string | null,
-    outcome: string,
-    onDone?: () => void,
+    onDone: () => void,
   ) => {
     mutation.run({
-      key: `domain-channels-bulk-${mode}-${domainId ?? "uncat"}`,
+      key: `domain-channels-bulk-${domainId ?? "uncat"}`,
       safety: "immediate",
-      outcome,
-      recordName: domainName ?? t("domains.uncategorized"),
+      outcome: t("domains.assignSaved", { count: ids.length }),
+      recordName: domainName,
       execute: async () => {
-        for (const chunk of chunkIds(ids)) {
-          await bulkSetChannelDomain(chunk, targetDomainId);
-        }
-        onDone?.();
+        await bulkSetChannelDomain(ids, targetDomainId);
+        onDone();
         selection.clear();
         await list.reload();
         onRefreshTree();
@@ -544,19 +449,17 @@ function ChannelAssetTable({
         <ListToolbar
           query={query}
           extra={
-            mode === "domain" && onIncludeSubdomainsChange ? (
+            domain ? (
               <Switch
                 size="xs"
                 label={t("domains.includeSubdomains")}
                 checked={includeSubdomains}
-                onChange={(e) =>
-                  onIncludeSubdomainsChange(e.currentTarget.checked)
-                }
+                onChange={(e) => setIncludeSubdomains(e.currentTarget.checked)}
               />
             ) : null
           }
         />
-        {mode === "domain" && canWriteChannels && (
+        {domain && canWriteChannels && (
           <Button
             size="xs"
             variant="light"
@@ -571,30 +474,18 @@ function ChannelAssetTable({
       {canWriteChannels && (
         <SelectionActionBar
           selectedCount={selection.checked.size}
-          onMoveDomain={
-            tree.length > 0 ? () => setAssignModalOpen(true) : undefined
-          }
-          onRemoveDomain={
-            mode === "domain"
-              ? () => {
-                  const ids = [...selection.checked];
-                  runBulkAssign(
-                    ids,
-                    null,
-                    t("domains.removedFromDomain", { count: ids.length }),
-                  );
-                }
-              : undefined
-          }
+          onMoveDomain={tree.length > 0 ? () => setAssignModalOpen(true) : undefined}
+          moveLabel={t(domain ? "domains.actions.reassign" : "domains.actions.assign")}
           onClear={selection.clear}
         />
       )}
 
       <ListTable
         list={list}
+        minWidth={columnCount * 144}
         columnCount={columnCount}
         emptyMessage={
-          mode === "uncategorized"
+          !domainId
             ? t("domains.emptyUncategorizedChannels")
             : t("domains.emptyDomainChannels")
         }
@@ -616,9 +507,7 @@ function ChannelAssetTable({
             <Table.Th>{t("domains.columns.name")}</Table.Th>
             <Table.Th>{t("domains.columns.trigger")}</Table.Th>
             <Table.Th>{t("domains.columns.state")}</Table.Th>
-            {showOwningDomain && (
-              <Table.Th>{t("domains.columns.domain")}</Table.Th>
-            )}
+            {includeSubdomains && <Table.Th>{t("domains.columns.domain")}</Table.Th>}
             <Table.Th>{t("domains.columns.updatedAt")}</Table.Th>
           </Table.Tr>
         }
@@ -677,9 +566,7 @@ function ChannelAssetTable({
                   <StatusBadge
                     tone={channel.active ? "success" : "neutral"}
                     labelKey={
-                      channel.active
-                        ? "channels.status.active"
-                        : "channels.status.inactive"
+                      channel.active ? "channels.status.active" : "channels.status.inactive"
                     }
                   />
                   {channel.persistently_failing && (
@@ -691,7 +578,7 @@ function ChannelAssetTable({
                   )}
                 </Group>
               </Table.Td>
-              {showOwningDomain && (
+              {includeSubdomains && (
                 <Table.Td>
                   {channel.domain ? (
                     <Badge size="xs" variant="light" color="gray" tt="none">
@@ -718,38 +605,28 @@ function ChannelAssetTable({
         <DomainAssignModal
           opened={assignModalOpen}
           count={selection.checked.size}
+          assigning={!domainId}
           tree={tree}
-          initialDomainId={undefined}
           countKind="channel"
           saving={mutation.submitting}
           onClose={() => setAssignModalOpen(false)}
           onConfirm={(targetId) => {
             const ids = [...selection.checked];
-            runBulkAssign(
-              ids,
-              targetId,
-              t("domains.assignSaved", { count: ids.length }),
-              () => setAssignModalOpen(false),
-            );
+            runBulkAssign(ids, targetId, () => setAssignModalOpen(false));
           }}
         />
       )}
 
-      {mode === "domain" && canWriteChannels && domainId && domainName && (
+      {domain && canWriteChannels && (
         <DomainAddAssetModal
           opened={addModalOpen}
           kind="channel"
-          domainId={domainId}
+          domainId={domain.id}
           domainName={domainName}
           saving={mutation.submitting}
           onClose={() => setAddModalOpen(false)}
           onConfirm={(ids) => {
-            runBulkAssign(
-              ids,
-              domainId,
-              t("domains.assignSaved", { count: ids.length }),
-              () => setAddModalOpen(false),
-            );
+            runBulkAssign(ids, domain.id, () => setAddModalOpen(false));
           }}
         />
       )}
@@ -759,108 +636,46 @@ function ChannelAssetTable({
   );
 }
 
-export type DomainEntitiesTabProps = {
-  domainId: string;
-  domain: DomainTreeNode;
-  tree: DomainTreeNode[];
-  canWriteEntities: boolean;
-  onRefreshTree: () => void;
-};
-
-export function DomainEntitiesTab({
-  domainId,
-  domain,
-  tree,
-  canWriteEntities,
-  onRefreshTree,
-}: DomainEntitiesTabProps) {
-  const [includeSubdomains, setIncludeSubdomains] = useState(true);
-
-  return (
-    <EntityAssetTable
-      mode="domain"
-      domainId={domainId}
-      domainName={domain.name}
-      tree={tree}
-      canWriteEntities={canWriteEntities}
-      includeSubdomains={includeSubdomains}
-      onIncludeSubdomainsChange={setIncludeSubdomains}
-      searchQueryKey="eq"
-      pageQueryKey="ep"
-      onRefreshTree={onRefreshTree}
-    />
-  );
-}
-
-export type DomainChannelsTabProps = {
-  domainId: string;
-  domain: DomainTreeNode;
-  tree: DomainTreeNode[];
-  canWriteChannels: boolean;
-  onRefreshTree: () => void;
-};
-
-export function DomainChannelsTab({
-  domainId,
-  domain,
-  tree,
-  canWriteChannels,
-  onRefreshTree,
-}: DomainChannelsTabProps) {
-  const [includeSubdomains, setIncludeSubdomains] = useState(true);
-
-  return (
-    <ChannelAssetTable
-      mode="domain"
-      domainId={domainId}
-      domainName={domain.name}
-      tree={tree}
-      canWriteChannels={canWriteChannels}
-      includeSubdomains={includeSubdomains}
-      onIncludeSubdomainsChange={setIncludeSubdomains}
-      searchQueryKey="cq"
-      pageQueryKey="cp"
-      onRefreshTree={onRefreshTree}
-    />
-  );
-}
-
-export type UncategorizedAssetsViewProps = {
+type AssetTabsProps = {
+  domain: DomainTreeNode | null;
+  canReadEntities: boolean;
+  canReadChannels: boolean;
+  tab: string | null;
+  onTabChange: (value: string) => void;
   tree: DomainTreeNode[];
   uncategorizedEntityCount: number;
   uncategorizedChannelCount: number;
   canWriteEntities: boolean;
   canWriteChannels: boolean;
-  canWriteDomains?: boolean;
   onCreateDomain?: () => void;
   onRefreshTree: () => void;
 };
 
-export function UncategorizedAssetsView({
+export function AssetTabs({
+  domain,
+  canReadEntities,
+  canReadChannels,
+  tab,
+  onTabChange,
   tree,
   uncategorizedEntityCount,
   uncategorizedChannelCount,
   canWriteEntities,
   canWriteChannels,
-  canWriteDomains = false,
   onCreateDomain,
   onRefreshTree,
-}: UncategorizedAssetsViewProps) {
+}: AssetTabsProps) {
   const t = useTranslate();
 
   const createDomainAction =
-    tree.length === 0 && canWriteDomains && onCreateDomain ? (
-      <Button
-        size="xs"
-        leftSection={<PlusIcon size={14} />}
-        onClick={onCreateDomain}
-      >
+    tree.length === 0 && onCreateDomain ? (
+      <Button size="xs" leftSection={<PlusIcon size={14} />} onClick={onCreateDomain}>
         {t("domains.create")}
       </Button>
     ) : undefined;
 
   return (
-    <FillColumn gap="sm" data-testid="uncategorized-assets-view">
+    <FillColumn gap="sm" data-testid="domain-asset-tabs">
       {tree.length === 0 && (
         <Callout tone="info">
           <Group justify="space-between" wrap="wrap" gap="xs">
@@ -871,7 +686,10 @@ export function UncategorizedAssetsView({
       )}
 
       <Tabs
-        defaultValue="entities"
+        value={
+          (tab === "channels" && canReadChannels) || !canReadEntities ? "channels" : "entities"
+        }
+        onChange={(value) => value && onTabChange(value)}
         keepMounted={false}
         style={{
           flex: "1 1 auto",
@@ -881,12 +699,16 @@ export function UncategorizedAssetsView({
         }}
       >
         <Tabs.List mb="sm">
-          <Tabs.Tab value="entities">
-            {t("domains.tabs.entities")} ({uncategorizedEntityCount})
-          </Tabs.Tab>
-          <Tabs.Tab value="channels">
-            {t("domains.tabs.channels")} ({uncategorizedChannelCount})
-          </Tabs.Tab>
+          {canReadEntities && (
+            <Tabs.Tab value="entities">
+              {t("domains.tabs.entities")} ({domain?.entity_count ?? uncategorizedEntityCount})
+            </Tabs.Tab>
+          )}
+          {canReadChannels && (
+            <Tabs.Tab value="channels">
+              {t("domains.tabs.channels")} ({domain?.channel_count ?? uncategorizedChannelCount})
+            </Tabs.Tab>
+          )}
         </Tabs.List>
 
         <Tabs.Panel
@@ -899,12 +721,9 @@ export function UncategorizedAssetsView({
           }}
         >
           <EntityAssetTable
-            mode="uncategorized"
+            domain={domain}
             tree={tree}
             canWriteEntities={canWriteEntities}
-            includeSubdomains={false}
-            searchQueryKey="ueq"
-            pageQueryKey="uep"
             emptyAction={createDomainAction}
             onRefreshTree={onRefreshTree}
           />
@@ -920,12 +739,9 @@ export function UncategorizedAssetsView({
           }}
         >
           <ChannelAssetTable
-            mode="uncategorized"
+            domain={domain}
             tree={tree}
             canWriteChannels={canWriteChannels}
-            includeSubdomains={false}
-            searchQueryKey="ucq"
-            pageQueryKey="ucp"
             emptyAction={createDomainAction}
             onRefreshTree={onRefreshTree}
           />

@@ -24,6 +24,7 @@ import styles from "./DomainLandscape.module.css";
 import { LandscapeMap } from "./landscape/LandscapeMap";
 import { visibleLandscape } from "./landscape/lens";
 import type {
+  Asset,
   AssetActivity,
   LandscapeCopy,
   LandscapeData,
@@ -39,6 +40,12 @@ import type {
 
 type Props = {
   treeSnapshot: DomainTreeResponse | null;
+  treeTrigger?: React.ReactNode;
+  scope?: string | null;
+  scopeRevision: number;
+  assetId: string | null;
+  onNavigate: (asset: Asset | null, correct?: boolean) => void;
+  renderAction: (asset: Asset) => React.ReactNode;
   onSelectDomain: (id: string) => void;
   onSelectUncategorized: () => void;
 };
@@ -67,7 +74,7 @@ const FILTERS: LandscapeFilter[] = [
   "unready",
 ];
 
-function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): LandscapeData {
+export function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): LandscapeData {
   return {
     domains: domains.map(({ parent_id, ...domain }) => ({ ...domain, parentId: parent_id })),
     assets: assets.map((asset) => ({
@@ -84,8 +91,9 @@ function mapLandscape({ domains, assets, edges }: DomainLandscapeResponse): Land
     })),
     edges: edges.map(({ source, target, kind, attributes }) => ({
       id: JSON.stringify([source, kind, target]),
-      source,
-      target,
+      // API edges start at the actor. Draw reads and references from their data source.
+      source: kind === "read" || kind === "reference" ? target : source,
+      target: kind === "read" || kind === "reference" ? source : target,
       kind,
       attributes,
     })),
@@ -108,8 +116,7 @@ function mapActivity({ assets }: DomainLandscapeActivityResponse): Map<string, A
 
 export function DomainLandscape({
   treeSnapshot,
-  onSelectDomain,
-  onSelectUncategorized,
+  ...navigation
 }: Props) {
   const t = useTranslate();
   const [result, setResult] = useState<LoadResult>();
@@ -155,29 +162,38 @@ export function DomainLandscape({
 
   if (!result || result.treeSnapshot !== treeSnapshot || result.attempt !== attempt) {
     return (
-      <Box role="status" aria-label={t("common.loading")}>
-        <PageBodySkeleton rows={2} />
-      </Box>
+      <>
+        {navigation.treeTrigger}
+        <Box role="status" aria-label={t("common.loading")}>
+          <PageBodySkeleton rows={2} />
+        </Box>
+      </>
     );
   }
 
   if ("error" in result) {
     const { error } = result;
     return (
-      <PageError
-        message={problemMessage(t, error, t("domains.landscape.loadFailed"))}
-        requestId={error instanceof ApiError ? error.requestId : undefined}
-        onRetry={() => setAttempt((value) => value + 1)}
-      />
+      <>
+        {navigation.treeTrigger}
+        <PageError
+          message={problemMessage(t, error, t("domains.landscape.loadFailed"))}
+          requestId={error instanceof ApiError ? error.requestId : undefined}
+          onRetry={() => setAttempt((value) => value + 1)}
+        />
+      </>
     );
   }
 
   if (result.data.assets.length === 0) {
     return (
-      <EmptyState
-        icon={<DomainIcon size={28} aria-hidden />}
-        message={t(result.data.domains.length === 0 ? "domains.empty" : "domains.landscape.empty")}
-      />
+      <>
+        {navigation.treeTrigger}
+        <EmptyState
+          icon={<DomainIcon size={28} aria-hidden />}
+          message={t(result.data.domains.length === 0 ? "domains.empty" : "domains.landscape.empty")}
+        />
+      </>
     );
   }
 
@@ -203,8 +219,7 @@ export function DomainLandscape({
       data={result.data}
       activityState={activityState}
       onRetryActivity={() => setActivityAttempt((value) => value + 1)}
-      onSelectDomain={onSelectDomain}
-      onSelectUncategorized={onSelectUncategorized}
+      {...navigation}
     />
   );
 }
@@ -215,6 +230,7 @@ function DomainLandscapeView({
   onRetryActivity,
   onSelectDomain,
   onSelectUncategorized,
+  assetId, scope, scopeRevision, onNavigate, renderAction, treeTrigger,
 }: Omit<Props, "treeSnapshot"> & {
   data: LandscapeData;
   activityState:
@@ -225,7 +241,6 @@ function DomainLandscapeView({
 }) {
   const t = useTranslate();
   const locale = useGetLocale()() ?? "en-US";
-  const [selection, setSelection] = useState<LandscapeSelection>(null);
   const [lens, setLens] = useState<LandscapeLens>("lineage");
   const [relationFilter, setRelationFilter] = useState<LandscapeFilter>("all");
   const [search, setSearch] = useState("");
@@ -308,11 +323,42 @@ function DomainLandscapeView({
       : relationFilter;
   const byId = useMemo(() => new Map(assets.map((asset) => [asset.id, asset])), [assets]);
   const domainsById = useMemo(() => new Map(domains.map((domain) => [domain.id, domain])), [domains]);
+  const scopeIds = useMemo(() => {
+    if (scope === undefined) return undefined;
+    const owners = new Set<string | null>([scope]);
+    if (scope !== null) {
+      for (const domain of domains) {
+        let current = domain.parentId;
+        while (current !== null) {
+          if (current === scope) {
+            owners.add(domain.id);
+            break;
+          }
+          current = domainsById.get(current)?.parentId ?? null;
+        }
+      }
+    }
+    return new Set(data.assets.filter(asset => owners.has(asset.domainId)).map(asset => asset.id));
+  }, [scope, domains, domainsById, data.assets]);
+  const selection: LandscapeSelection = assetId && byId.has(assetId) ? { kind: "asset", id: assetId } : null;
   const format = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const visibility = useMemo(
     () => visibleLandscape(assets, edges, effectiveFilter),
     [assets, edges, effectiveFilter],
   );
+
+  useEffect(() => {
+    if (!assetId) return;
+    const asset = byId.get(assetId);
+    if (!asset || asset.domainId !== scope) onNavigate(asset ?? null, true);
+  }, [assetId, byId, scope, onNavigate]);
+
+  // A history entry may restore a selection hidden by the current filter.
+  useEffect(() => {
+    if (assetId && visibility.assetIds && !visibility.assetIds.has(assetId)) setRelationFilter("all");
+    // Filter edits deliberately clear the selection through navigation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assetId]);
 
   const searchIndex = useMemo(() => {
     const paths = new Map<string, string>();
@@ -345,9 +391,10 @@ function DomainLandscapeView({
   const options = useMemo(
     () =>
       assets
-        .filter((asset) => !visibility.assetIds || visibility.assetIds.has(asset.id))
+        .slice()
+        .sort((a, b) => Number(scopeIds?.has(b.id) ?? false) - Number(scopeIds?.has(a.id) ?? false))
         .map(({ id, name }) => ({ value: id, label: name })),
-    [assets, visibility.assetIds],
+    [assets, scopeIds],
   );
 
   const filter = useCallback<OptionsFilter>(
@@ -366,26 +413,24 @@ function DomainLandscapeView({
   );
 
   const selectAsset = useCallback((id: string | null) => {
-    setSelection(id === null ? null : { kind: "asset", id });
-    setFocusRevision((revision) => revision + 1);
-  }, []);
+    if (id && visibility.assetIds && !visibility.assetIds.has(id)) setRelationFilter("all");
+    onNavigate(id ? byId.get(id) ?? null : null);
+    if (id === assetId) setFocusRevision((revision) => revision + 1);
+  }, [assetId, onNavigate, byId, visibility]);
 
   const applyFilter = (next: LandscapeFilter) => {
     setRelationFilter(next);
     const nextVisibility = visibleLandscape(assets, edges, next);
-    setSelection((current) => {
-      if (!current) return current;
-      if (nextVisibility.assetIds && !nextVisibility.assetIds.has(current.id)) {
-        return null;
-      }
-      return current;
-    });
+    if (selection && nextVisibility.assetIds && !nextVisibility.assetIds.has(selection.id)) {
+      selectAsset(null);
+    }
   };
 
-  const shownAssets = visibility.assetIds
-    ? assets.filter((asset) => visibility.assetIds?.has(asset.id))
-    : assets;
-  const shownEdges = visibility.edgeIds ? visibility.edgeIds.size : edges.length;
+  const shownAssets = assets.filter(({ id }) =>
+    (!scopeIds || scopeIds.has(id)) && (!visibility.assetIds || visibility.assetIds.has(id)));
+  const shownEdges = edges.filter(({ source, target, id }) =>
+    (!scopeIds || scopeIds.has(source) || scopeIds.has(target)) &&
+    (!visibility.edgeIds || visibility.edgeIds.has(id))).length;
   const entityCalls = shownAssets.reduce(
     (sum, asset) => sum + (asset.kind === "entity" ? asset.calls7d : 0),
     0,
@@ -431,6 +476,7 @@ function DomainLandscapeView({
   return (
     <section className={styles.landscape} aria-label={copy.graphTitle} data-testid="domain-landscape">
       <div className={styles.toolbar}>
+        {treeTrigger}
         <Select
           className={styles.search}
           aria-label={t("domains.landscape.search")}
@@ -492,7 +538,8 @@ function DomainLandscapeView({
         />
         <div className={styles.counts}>
           <Text size="xs" c="dimmed">
-            {summary}
+            {scopeIds?.size === 0 ? t("domains.landscape.scopeEmpty")
+              : !shownAssets.length ? t("domains.landscape.noResults") : summary}
           </Text>
           {activityState.status === "loading" && (
             <Text size="xs" c="dimmed" role="status">
@@ -513,6 +560,11 @@ function DomainLandscapeView({
       </div>
       <div className={styles.stage}>
         <LandscapeMap
+          scope={scope}
+          scopeIds={scopeIds}
+          renderAction={renderAction}
+          gpuMessage={t("domains.landscape.noGpu")}
+          layoutAssets={data.assets}
           domains={domains}
           assets={assets}
           edges={edges}
@@ -521,11 +573,8 @@ function DomainLandscapeView({
           relationFilter={effectiveFilter}
           activityPending={!activityReady}
           selection={selection}
-          focusRevision={focusRevision}
-          onSelect={(next) => {
-            setSelection(next);
-            setFocusRevision((revision) => revision + 1);
-          }}
+          focusRevision={scopeRevision + focusRevision}
+          onSelect={(next) => selectAsset(next?.id ?? null)}
           onOpenDomain={onSelectDomain}
           onOpenUncategorized={onSelectUncategorized}
         />

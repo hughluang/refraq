@@ -6,7 +6,6 @@ import type {
   DomainLandscapeActivityResponse,
   DomainLandscapeResponse,
   DomainPatchBody,
-  DomainRelationsResponse,
   DomainReorderBody,
   DomainReorderResponse,
   DomainTransferBody,
@@ -72,23 +71,4 @@ export function transferDomain(id: string, body: DomainTransferBody) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-}
-
-export function fetchDomainRelations(
-  id: string,
-  params?: { include_subdomains?: boolean; include_isolated?: boolean },
-  init?: { signal?: AbortSignal },
-) {
-  const search = new URLSearchParams();
-  if (params?.include_subdomains !== undefined) {
-    search.set("include_subdomains", String(params.include_subdomains));
-  }
-  if (params?.include_isolated !== undefined) {
-    search.set("include_isolated", String(params.include_isolated));
-  }
-  const qs = search.toString();
-  return apiClient<DomainRelationsResponse>(
-    `/domains/${id}/relations${qs ? `?${qs}` : ""}`,
-    { signal: init?.signal },
-  );
 }

@@ -18,7 +18,7 @@ import {
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { DomainTreeSelect } from "@/features/domains/DomainTreeSelect";
-import { DomainLandscape } from "@/features/domains/DomainLandscape";
+import { DomainLandscape, mapLandscape } from "@/features/domains/DomainLandscape";
 import { DomainWorkbench } from "@/features/domains/DomainWorkbench";
 import type { LandscapeMap } from "@/features/domains/landscape/LandscapeMap";
 import {
@@ -37,7 +37,15 @@ import { ApiError } from "@/lib/api";
 import { problemMessage } from "@/lib/problem";
 import en from "@/locales/en-US/common.json";
 
+const setEntityDomain = vi.hoisted(() => vi.fn());
+vi.mock("@/features/entities/definitions/api", () => ({ setEntityDomain }));
+
 const pushMock = vi.fn();
+const replaceMock = vi.fn();
+let routeQuery = "";
+let routePath = "/console/domains";
+let translate: typeof translateMock;
+let permissions = ["entity:read"];
 let canWriteMock = true;
 const notificationOpenMock = vi.fn();
 
@@ -50,7 +58,6 @@ const apiMocks = vi.hoisted(() => ({
   reorderDomains: vi.fn(),
   fetchDomainLandscape: vi.fn(),
   fetchDomainLandscapeActivity: vi.fn(),
-  fetchDomainRelations: vi.fn(),
 }));
 
 const translateMock = (key: string, params: Record<string, unknown> = {}) => {
@@ -62,7 +69,8 @@ const translateMock = (key: string, params: Record<string, unknown> = {}) => {
 };
 
 vi.mock("@refinedev/core", () => ({
-  useTranslate: () => translateMock,
+  useTranslate: () => translate ?? translateMock,
+  usePermissions: () => ({ data: permissions }),
   useGetLocale: () => () => "en-US",
   useCan: ({ resource, action }: { resource: string; action: string }) => {
     if (resource === "domains" && action !== "list" && action !== "show") {
@@ -80,10 +88,10 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/components/navigation/useConsoleNavigation", () => ({
-  useConsoleNavigation: () => ({ push: pushMock, replace: vi.fn() }),
+  useConsoleNavigation: () => ({ push: pushMock, replace: replaceMock }),
   useConsoleLocation: () => ({
-    pathname: "/console/domains",
-    search: new URLSearchParams(),
+    pathname: routePath,
+    search: new URLSearchParams(routeQuery),
     href: "/console/domains",
   }),
 }));
@@ -98,12 +106,14 @@ vi.mock("@/components/layout/PageChrome", () => ({
   PageChrome: ({
     title,
     recordTitle,
+    status,
     description,
     actions,
     children,
   }: {
     title?: ReactNode;
     recordTitle?: ReactNode;
+    status?: string;
     description?: ReactNode;
     actions?: ReactNode;
     children: ReactNode;
@@ -114,16 +124,17 @@ vi.mock("@/components/layout/PageChrome", () => ({
         {description ? <p>{description}</p> : null}
         {actions}
       </header>
-      <main>{children}</main>
+      <main>{status === "ready" ? children : null}</main>
     </div>
   ),
 }));
 
 vi.mock("@/features/domains/api", () => apiMocks);
 vi.mock("@/features/domains/landscape/LandscapeMap", () => ({
-  LandscapeMap: ({ assets, selection, lens, relationFilter, onOpenUncategorized }: ComponentProps<typeof LandscapeMap>) => (
+  LandscapeMap: ({ assets, selection, lens, relationFilter, onOpenUncategorized, renderAction }: ComponentProps<typeof LandscapeMap>) => (
     <div data-lens={lens} data-filter={relationFilter}>
       <output aria-label="Focused asset">{selection?.kind === "asset" ? assets.find(({ id }) => id === selection.id)?.name : ""}</output>
+      {selection && renderAction(assets.find(asset => asset.id === selection.id)!)}
       <button onClick={onOpenUncategorized}>Open uncategorized from map</button>
     </div>
   ),
@@ -162,6 +173,11 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/console/domains");
+  routeQuery = "";
+  routePath = "/console/domains";
+  translate = translateMock;
+  permissions = ["entity:read"];
   vi.clearAllMocks();
   apiMocks.fetchDomainLandscape.mockReset();
   apiMocks.fetchDomainLandscapeActivity.mockReset();
@@ -304,6 +320,91 @@ describe("treeUtils", () => {
 });
 
 describe("DomainWorkbench", () => {
+  it("reclaims the rail column without remounting the map", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    apiMocks.fetchDomainLandscapeActivity.mockResolvedValue({ assets: [] });
+    render(<DomainWorkbench />, { wrapper: wrap });
+    const map = await screen.findByTestId("domain-landscape");
+    fireEvent.click(screen.getByLabelText("Collapse domain tree"));
+    expect(document.querySelector(".domain-workbench__rail")).toBeNull();
+    fireEvent.click(within(map).getByLabelText("Expand domain tree"));
+    expect(screen.getByTestId("domain-tree-rail")).toBeTruthy();
+    expect(screen.getByTestId("domain-landscape")).toBe(map);
+    expect(apiMocks.fetchDomainLandscape).toHaveBeenCalledOnce();
+  });
+
+  it("keeps tree, map and activity loaded across tree clicks and provider rerenders", async () => {
+    apiMocks.fetchDomainLandscapeActivity.mockResolvedValue({ assets: [] });
+    apiMocks.fetchDomainTree.mockResolvedValue({ ...sampleTree });
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    const { rerender } = render(<DomainWorkbench />, { wrapper: wrap });
+    const map = await screen.findByTestId("domain-landscape");
+    fireEvent.click(screen.getByRole("button", { name: "Commerce" }));
+    routePath = "/console/domains/dom-commerce";
+    translate = (...args) => translateMock(...args);
+    rerender(<DomainWorkbench />);
+    await screen.findByRole("heading", { name: "Commerce" });
+    expect(apiMocks.fetchDomainTree).toHaveBeenCalledOnce();
+    expect(apiMocks.fetchDomainLandscape).toHaveBeenCalledOnce();
+    expect(apiMocks.fetchDomainLandscapeActivity).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("domain-landscape")).toBe(map);
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(location.pathname).toBe(routePath);
+  });
+
+
+  it("follows an asset across scopes and restores a deep link on the same landscape", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    routeQuery = "tab=relations";
+    routePath = "/console/domains/dom-orders";
+    const { rerender } = render(<DomainWorkbench />, { wrapper: wrap });
+    const search = await screen.findByRole("combobox", { name: "Find an entity or channel" });
+    fireEvent.focus(search);
+    fireEvent.change(search, { target: { value: "Order" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Order/ }));
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/console/domains?view=uncategorized&asset=ent-order");
+    routePath = "/console/domains";
+    routeQuery = "view=uncategorized&asset=ent-order";
+    rerender(<DomainWorkbench />);
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("Order");
+    fireEvent.click(screen.getByRole("button", { name: "Assign assets" }));
+    expect(location.pathname + location.search).toBe("/console/domains?view=uncategorized&tab=entities");
+    routeQuery = "";
+    routePath = "/console/domains/dom-orders";
+    rerender(<DomainWorkbench />);
+    expect(screen.getByLabelText("Focused asset").textContent).toBe("");
+    expect(apiMocks.fetchDomainLandscape).toHaveBeenCalledOnce();
+  });
+
+  it("assigns the inspected asset and follows its new owner after success", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    routePath = "/console/domains";
+    routeQuery = "view=uncategorized&asset=ent-order";
+    render(<DomainWorkbench />, { wrapper: wrap });
+    fireEvent.click(await screen.findByRole("button", { name: "Assign domain" }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose a domain" }));
+    fireEvent.click((await screen.findAllByText("Commerce")).at(-1)!);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(setEntityDomain).toHaveBeenCalledWith("ent-order", "dom-commerce");
+      expect(location.pathname + location.search).toBe("/console/domains/dom-commerce?asset=ent-order");
+    });
+  });
+
+  it("opens the allowed channel tab for readers without entity definition access", async () => {
+    apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
+    apiMocks.fetchDomainLandscape.mockResolvedValue(landscapeFixture);
+    permissions = ["entity:data_read"];
+    routePath = "/console/domains/dom-orders";
+    render(<DomainWorkbench />, { wrapper: wrap });
+    fireEvent.click(await screen.findByRole("button", { name: "Manage assets" }));
+    expect(location.pathname + location.search).toBe("/console/domains/dom-orders?tab=channels");
+  });
+
   it("shows empty overview with create action when tree is empty and hides triage", async () => {
     apiMocks.fetchDomainTree.mockResolvedValue({
       domains: [],
@@ -317,18 +418,20 @@ describe("DomainWorkbench", () => {
     expect(
       (await screen.findAllByText("No business domains yet")).length,
     ).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole("button", { name: "New Domain" }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole("button", { name: "New top-level domain" }).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/Triage/i)).toBeNull();
   });
 
   it("hides write actions for a reader without domain:write", async () => {
+    apiMocks.fetchDomainLandscape.mockResolvedValue({ domains: [], assets: [], edges: [] });
     canWriteMock = false;
     apiMocks.fetchDomainTree.mockResolvedValue(sampleTree);
 
-    render(<DomainWorkbench domainId="dom-orders" />, { wrapper: wrap });
+    routePath = "/console/domains/dom-orders";
+    render(<DomainWorkbench />, { wrapper: wrap });
 
     expect(await screen.findByRole("heading", { name: "Orders" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "New Domain" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "New top-level domain" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add subdomain" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByLabelText(/More actions for/i)).toBeNull();
@@ -385,7 +488,7 @@ describe("DomainWorkbench", () => {
 
     render(<DomainWorkbench />, { wrapper: wrap });
 
-    const createBtn = await screen.findByRole("button", { name: "New Domain" });
+    const createBtn = await screen.findByRole("button", { name: "New top-level domain" });
     fireEvent.click(createBtn);
 
     const nameInput = await screen.findByLabelText(/Name/i);
@@ -452,6 +555,31 @@ const landscapeFixture: DomainLandscapeResponse = {
 };
 
 describe("DomainLandscape", () => {
+  const navigation = {
+    assetId: null,
+    scopeRevision: 0,
+    onNavigate: vi.fn(),
+    renderAction: () => null,
+    onSelectDomain: vi.fn(),
+    onSelectUncategorized: vi.fn(),
+  };
+
+  it("projects the API actor edges into data flow while retaining raw identity and reference fields", () => {
+    const raw: DomainLandscapeResponse["edges"] = [
+      { source: "job", target: "orders", kind: "read", attributes: [] },
+      { source: "job", target: "orders", kind: "write", attributes: [] },
+      { source: "orders", target: "customers", kind: "reference", attributes: ["Buyer", "Receiver"] },
+      { source: "job", target: "notify", kind: "call", attributes: [] },
+      { source: "people", target: "people", kind: "reference", attributes: ["Manager"] },
+    ];
+    const { edges } = mapLandscape({ domains: [], assets: [], edges: raw });
+    expect(edges.map(edge => [edge.source, edge.target])).toEqual([
+      ["orders", "job"], ["job", "orders"], ["customers", "orders"], ["job", "notify"], ["people", "people"],
+    ]);
+    expect(edges[2].attributes).toEqual(["Buyer", "Receiver"]);
+    expect(edges[0].id).toBe(JSON.stringify(["job", "read", "orders"]));
+  });
+
   it("searches uncategorized objects and clears stale selection", async () => {
     apiMocks.fetchDomainLandscape.mockResolvedValueOnce(landscapeFixture).mockResolvedValueOnce({
       ...landscapeFixture,
@@ -459,9 +587,9 @@ describe("DomainLandscape", () => {
       edges: [],
     });
     const onSelectUncategorized = vi.fn();
-    const onSelectDomain = vi.fn();
+    const onNavigate = vi.fn();
     const { rerender } = render(
-      <DomainLandscape treeSnapshot={null} onSelectDomain={onSelectDomain} onSelectUncategorized={onSelectUncategorized} />,
+      <DomainLandscape {...navigation} treeSnapshot={null} onNavigate={onNavigate} onSelectUncategorized={onSelectUncategorized} />,
       { wrapper: wrap },
     );
 
@@ -469,12 +597,16 @@ describe("DomainLandscape", () => {
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Order" } });
     fireEvent.click(await screen.findByRole("option", { name: /Order/ }));
+    expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ id: "ent-order" }));
+    rerender(<DomainLandscape {...navigation} treeSnapshot={null} scope={null} assetId="ent-order"
+      onNavigate={onNavigate} onSelectUncategorized={onSelectUncategorized} />);
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Order");
     fireEvent.click(screen.getByRole("button", { name: "Open uncategorized from map" }));
     expect(onSelectUncategorized).toHaveBeenCalledOnce();
 
-    rerender(<DomainLandscape treeSnapshot={sampleTree} onSelectDomain={onSelectDomain} onSelectUncategorized={onSelectUncategorized} />);
+    rerender(<DomainLandscape {...navigation} treeSnapshot={sampleTree} scope={null} assetId="ent-order" onNavigate={onNavigate} onSelectUncategorized={onSelectUncategorized} />);
     expect((await screen.findByLabelText("Focused asset")).textContent).toBe("");
+    expect(onNavigate).toHaveBeenLastCalledWith(null, true);
   });
 
   it("clears a selection that falls outside the relation filter and switches lenses", async () => {
@@ -494,10 +626,12 @@ describe("DomainLandscape", () => {
       ],
     });
 
-    render(
-      <DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
-      { wrapper: wrap },
+    const onNavigate = vi.fn();
+    const view = (assetId: string | null, scope?: string) => (
+      <DomainLandscape {...navigation} treeSnapshot={sampleTree} assetId={assetId}
+        scope={scope} onNavigate={onNavigate} />
     );
+    const { rerender } = render(view(null), { wrapper: wrap });
 
     const search = await screen.findByRole("combobox", { name: "Find an entity or channel" });
     expect(screen.getByText("Objects 3 · Relations 2")).toBeTruthy();
@@ -508,11 +642,15 @@ describe("DomainLandscape", () => {
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Invoice" } });
     fireEvent.click(await screen.findByRole("option", { name: /Invoice/ }));
+    expect(onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ id: "ent-invoice" }));
+    rerender(view("ent-invoice", "dom-sales"));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Invoice");
 
     const filter = screen.getByRole("combobox", { name: "Show" });
     fireEvent.click(filter);
     fireEvent.click(await screen.findByRole("option", { name: "Writes" }));
+    expect(onNavigate).toHaveBeenLastCalledWith(null);
+    rerender(view(null, "dom-sales"));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("");
     expect(document.querySelector("[data-filter='write']")).toBeTruthy();
 
@@ -521,6 +659,8 @@ describe("DomainLandscape", () => {
     fireEvent.focus(search);
     fireEvent.change(search, { target: { value: "Order Sync" } });
     fireEvent.click(await screen.findByRole("option", { name: /Order Sync/ }));
+    expect(onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ id: "ch-sync" }));
+    rerender(view("ch-sync", "dom-ops"));
     expect(screen.getByLabelText("Focused asset").textContent).toBe("Order Sync");
     fireEvent.click(filter);
     fireEvent.click(await screen.findByRole("option", { name: "Writes" }));
@@ -534,7 +674,7 @@ describe("DomainLandscape", () => {
       edges: [],
     });
 
-    render(<DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />, { wrapper: wrap });
+    render(<DomainLandscape treeSnapshot={sampleTree} {...navigation} />, { wrapper: wrap });
 
     expect(await screen.findByText("Could not load the domain landscape.")).toBeTruthy();
     expect(screen.queryByText("No visible entities or channels to show.")).toBeNull();
@@ -552,7 +692,7 @@ describe("DomainLandscape", () => {
     );
 
     const { rerender } = render(
-      <DomainLandscape treeSnapshot={sampleTree} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
+      <DomainLandscape treeSnapshot={sampleTree} {...navigation} />,
       { wrapper: wrap },
     );
 
@@ -575,7 +715,7 @@ describe("DomainLandscape", () => {
       });
 
     rerender(
-      <DomainLandscape treeSnapshot={{ ...sampleTree, uncategorized_entity_count: 99 }} onSelectDomain={vi.fn()} onSelectUncategorized={vi.fn()} />,
+      <DomainLandscape treeSnapshot={{ ...sampleTree, uncategorized_entity_count: 99 }} {...navigation} />,
     );
 
     expect(await screen.findByText("7d activity unavailable")).toBeTruthy();
