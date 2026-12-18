@@ -26,7 +26,8 @@ from backend.metadata.errors import (
     SourceAccessRequired,
     SourceSecretRequired,
 )
-from backend.metadata.source_access import effective_permissions
+from backend.metadata.source_access import effective_level, effective_permissions
+from backend.metadata.source_writes import inspect_target, preview_creation
 from backend.metadata.sources.access import (
     decrypt_access_blob,
     validate_access,
@@ -39,6 +40,7 @@ from backend.metadata.sources.store import SourceRecord
 from backend.metadata.schemas.sources import (
     AccessSchemaResponse,
     CreateSourceRequest,
+    CreationPreview,
     PatchSourceRequest,
     PatchSourceResponse,
     SourceAccessResponse,
@@ -50,6 +52,7 @@ from backend.metadata.schemas.sources import (
     SourceCollectionHealthResponse,
     SourceResponse,
     SourceTestResponse,
+    TargetInspection,
     TestSourceDraftRequest,
     TestSourceRequest,
 )
@@ -87,6 +90,40 @@ def require_source_collection_access(
     if any(permissions_include(perms, key) for key in _SOURCE_COLLECTION_KEYS):
         return user
     raise AuthForbidden()
+
+
+def _write_maintainer(
+    source_id: str, user: UserRecord = Depends(require_permission("channel:write"))
+) -> UserRecord:
+    if effective_level(user.id, source_id) != "maintainer":
+        raise AuthForbidden()
+    return user
+
+
+@router.post("/sources/{source_id}/write-target")
+async def inspect_write_target(
+    source_id: str,
+    payload: TargetInspection,
+    user: UserRecord = Depends(_write_maintainer),
+):
+    target = await await_admitted(
+        user.id,
+        lambda: inspect_target(source_id, payload.target_fingerprint, payload.table),
+    )
+    return {"target": target}
+
+
+@router.post("/sources/{source_id}/write-preview")
+def preview_write_target(
+    source_id: str, payload: CreationPreview, _: UserRecord = Depends(_write_maintainer)
+):
+    columns = preview_creation(
+        source_id,
+        payload.target_fingerprint,
+        [col.model_dump() for col in payload.columns],
+        payload.primary_key,
+    )
+    return {"columns": columns}
 
 
 @router.get("/sources/collection-health", response_model=SourceCollectionHealthResponse)

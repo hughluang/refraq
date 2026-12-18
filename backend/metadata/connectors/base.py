@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -216,6 +217,9 @@ class CollectProgress(Protocol):
 
 class EngineConnector(Protocol):
     engine: str
+
+    def inspection_connection(self, endpoint: SourceEndpoint) -> AbstractContextManager[object]:
+        """Open a dedicated connection and dispose its engine on exit."""
 
     def test_connection(self, endpoint: SourceEndpoint) -> None:
         """Prove the live endpoint and declared catalog scope exist, or raise."""

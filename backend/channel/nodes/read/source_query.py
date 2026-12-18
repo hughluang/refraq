@@ -110,6 +110,7 @@ def _json_rows(outcome: Any) -> list[dict[str, Any]]:
 
 
 NODE_TYPE = NodeType(
+    source_access=("source_id", "viewer"),
     type_id="read.source_query",
     family="read",
     label="Source query",

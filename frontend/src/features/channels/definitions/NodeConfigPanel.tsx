@@ -20,6 +20,7 @@ import { RegisteredSourceField } from "@/features/channels/definitions/Registere
 import { WebhookField } from "@/features/integrations/webhooks/WebhookField";
 import { EmailAccountField } from "@/features/integrations/email-accounts/EmailAccountField";
 import { HttpAccountField } from "@/features/integrations/http-accounts/HttpAccountField";
+import { WriteSourceFields } from "./WriteSourceFields";
 import { CallChannelFields } from "@/features/channels/definitions/CallChannelFields";
 import { InboundTriggerFields } from "@/features/channels/definitions/InboundTriggerFields";
 import { MapEditor } from "@/features/channels/definitions/MapEditor";
@@ -118,8 +119,11 @@ type FieldRuntime = {
 
 const FieldRuntimeContext = createContext<FieldRuntime | null>(null);
 
-function useTemplateBinding(path: readonly (string | number)[], value: unknown) {
-  const runtime = useContext(FieldRuntimeContext);
+function templateBinding(
+  runtime: FieldRuntime | null,
+  path: readonly (string | number)[],
+  value: unknown,
+) {
   const current = typeof value === "string" ? value : "";
   const recorded =
     runtime == null || runtime.recordedInput === undefined
@@ -189,6 +193,7 @@ export function NodeConfigPanel({
   const typeLabel = spec ? nodeTypeLabel(t, spec) : data.nodeType;
   const summary = spec ? nodeTypeSummary(t, spec) : "";
   const customEditor =
+    data.nodeType === "write.source" ||
     data.nodeType === "trigger.inbound" ||
     data.nodeType === "trigger.subchannel" ||
     data.nodeType === "action.call_channel";
@@ -209,6 +214,7 @@ export function NodeConfigPanel({
   const entityId = rawEntityId.includes("{{") || rawEntityId.includes("}}") ? "" : rawEntityId;
   const head = useEntityHeadAttributes(entityId);
   const attached = new Set<string>(fields.map((field) => field.key));
+  if (data.nodeType === "write.source") attached.add("source");
   if (data.nodeType === "trigger.scheduled") {
     attached.add("cron");
     attached.add("interval_seconds");
@@ -368,6 +374,29 @@ export function NodeConfigPanel({
             <Text size="xs" c="dimmed">
               {t("channels.node.permissionReadOnly", { permission })}
             </Text>
+          ) : null}
+          {data.nodeType === "write.source" ? (
+            <WriteSourceFields
+              key={nodeId}
+              config={data.config}
+              scope={scope}
+              editable={configEditable}
+              onChange={(config) => update({ config })}
+              input={
+                <TemplateField
+                  label={t("channels.writeSource.expression")}
+                  valueSchema={schema?.properties?.source?.["x-refraq-template"] ?? null}
+                  value={typeof data.config.source === "string" ? data.config.source : ""}
+                  editable={configEditable}
+                  required
+                  scope={scope}
+                  messages={fieldMessages(t, problems, "source", graph)}
+                  openSignal={signalFor(problems, "source", revealKey)}
+                  {...templateBinding(fieldRuntime, ["source"], data.config.source)}
+                  onChange={(value) => setConfig("source", value)}
+                />
+              }
+            />
           ) : null}
           {data.nodeType === "trigger.inbound" ? (
             <InboundTriggerFields
@@ -553,7 +582,7 @@ function TemplateMapValue({
   description: string;
   onChange: (next: string) => void;
 }) {
-  const binding = useTemplateBinding([fieldKey, rowName], value);
+  const binding = templateBinding(useContext(FieldRuntimeContext), [fieldKey, rowName], value);
   return (
     <TemplateField
       label={label}
@@ -562,12 +591,7 @@ function TemplateMapValue({
       value={value}
       editable={editable}
       scope={templateScope}
-      runPreview={binding.runPreview}
-      recorded={binding.recorded}
-      edited={binding.edited}
-      caretKey={binding.caretKey}
-      onCaret={binding.onCaret}
-      onCaretGone={binding.onCaretGone}
+      {...binding}
       onChange={onChange}
     />
   );
@@ -607,7 +631,7 @@ function ConfigField({
   onChange: (value: unknown) => void;
 }) {
   const t = useTranslate();
-  const binding = useTemplateBinding(configPath, value);
+  const binding = templateBinding(useContext(FieldRuntimeContext), configPath, value);
   const caption = fieldCaption(t, nodeType, field.key);
   const labelProps = labeled ? { label: caption } : { "aria-label": caption };
   const notes = toNotes(messages);
@@ -926,12 +950,7 @@ function ConfigField({
         scope={templateScope}
         messages={messages}
         openSignal={openSignal}
-        runPreview={binding.runPreview}
-        recorded={binding.recorded}
-        edited={binding.edited}
-        caretKey={binding.caretKey}
-        onCaret={binding.onCaret}
-        onCaretGone={binding.onCaretGone}
+        {...binding}
         onChange={onChange}
       />
     );
@@ -1202,7 +1221,7 @@ function TemplateListItem({
   onChange: (value: unknown) => void;
 }) {
   const t = useTranslate();
-  const binding = useTemplateBinding([field.key, index], item);
+  const binding = templateBinding(useContext(FieldRuntimeContext), [field.key, index], item);
   return (
     <Group gap="xs" wrap="nowrap" align="flex-start">
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -1213,12 +1232,7 @@ function TemplateListItem({
           value={item}
           editable={editable}
           scope={templateScope}
-          runPreview={binding.runPreview}
-          recorded={binding.recorded}
-          edited={binding.edited}
-          caretKey={binding.caretKey}
-          onCaret={binding.onCaret}
-          onCaretGone={binding.onCaretGone}
+          {...binding}
           onChange={(next) => {
             const copy = [...items];
             copy[index] = next;
@@ -1585,7 +1599,7 @@ function SubchannelInputField({
   messages: readonly FieldMessage[];
   onChange: (next: string) => void;
 }) {
-  const binding = useTemplateBinding(["inputs", name], value);
+  const binding = templateBinding(useContext(FieldRuntimeContext), ["inputs", name], value);
   return (
     <TemplateField
       label={label}
@@ -1597,12 +1611,7 @@ function SubchannelInputField({
       editable={editable}
       scope={templateScope}
       messages={messages}
-      runPreview={binding.runPreview}
-      recorded={binding.recorded}
-      edited={binding.edited}
-      caretKey={binding.caretKey}
-      onCaret={binding.onCaret}
-      onCaretGone={binding.onCaretGone}
+      {...binding}
       onChange={onChange}
     />
   );
@@ -1630,7 +1639,7 @@ function ExecutionEntityField({
   notes: readonly FieldNote[];
   openSignal: string | null;
   bare: boolean;
-  binding: ReturnType<typeof useTemplateBinding>;
+  binding: ReturnType<typeof templateBinding>;
   onChange: (next: string) => void;
 }) {
   const t = useTranslate();
@@ -1671,12 +1680,7 @@ function ExecutionEntityField({
           scope={templateScope}
           messages={messages}
           openSignal={openSignal}
-          runPreview={binding.runPreview}
-          recorded={binding.recorded}
-          edited={binding.edited}
-          caretKey={binding.caretKey}
-          onCaret={binding.onCaret}
-          onCaretGone={binding.onCaretGone}
+          {...binding}
           onChange={onChange}
         />
       ) : (

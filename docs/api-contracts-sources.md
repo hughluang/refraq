@@ -195,6 +195,17 @@ Hard-delete. Allowed only when `status` is `disabled`.
 - `status=active` (or any non-disabled) → `409` `SOURCE_NOT_DISABLED`.
 - Unknown id, or a Source the caller has no level on → `404` `SOURCE_NOT_FOUND`. A level without `sources:write` is `403` `AUTH_FORBIDDEN` and is not `SOURCE_NOT_DISABLED`.
 
+### Write target metadata
+
+Full authorized Source projections include `write_target_fingerprint`, a versioned location digest or null for an unconfigured Source. Identity-only projections omit it. It excludes credentials. See `docs/business-data-channel.md` §4.4.
+
+Both operations require `channel:write` and Source level `maintainer`. Neither executes a Channel or writes data.
+
+- `POST /sources/{id}/write-target` accepts `{target_fingerprint, table}`. It queries live metadata for one literal name and returns `{target: {columns, primary_key, unique_keys}}` or `{target: null}` when the catalog has no visible match. Columns report name, type, nullable, defaulted and generated. Unique keys list eligible append keys.
+- `POST /sources/{id}/write-preview` accepts `{target_fingerprint, columns, primary_key}`. Columns are the projected Dataset names and types with optional precision, scale, temporal kind and nullability. It returns inferred `{columns}` without contacting the target. Missing type information may require a pre-created table.
+
+Location mismatch, unavailable Source and unsupported target or creation shape return 422 with a `SOURCE_WRITE_*` code. Preview results never replace execution checks.
+
 ### Source reachability test
 
 Probe only: sync HTTP, no Job, no catalog mutation, no write to Source. Scope comes from the same `access` document used for connectivity (no probe-only database field).

@@ -13,6 +13,7 @@ from backend.channel.store import get_channel_store
 from backend.channel.subchannel import extract_subchannel_contract, graph_trigger_type
 from backend.entity.heads import get_entity_head
 from backend.metadata.source_statements import source_exists as source_record_exists
+from backend.metadata.source_writes import source_fingerprint
 
 __all__ = ["ChannelReferenceResolver"]
 
@@ -63,6 +64,8 @@ class ChannelReferenceResolver:
         self, channel_id: str
     ) -> SubchannelContract | None:
         return extract_subchannel_contract(self.published_graph(channel_id))
+
+    source_fingerprint = staticmethod(source_fingerprint)
 
     def source_exists(self, source_id: str) -> bool:
         return source_record_exists(source_id)

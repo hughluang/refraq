@@ -17,6 +17,7 @@ from typing import Any, cast
 
 from sqlalchemy.orm import Session
 
+from backend.metadata.source_writes import location_fingerprint
 from backend.metadata.source_access import (
     SourceIdSet,
     SourceMembership,
@@ -161,11 +162,13 @@ def _project_list_item(
 
 def public_view(record: SourceRecord) -> dict[str, Any]:
     access = None
+    fingerprint = None
     if record.engine and record.access_ciphertext:
         access = project_access(
             record.engine,
             decrypt_access_blob(record.access_ciphertext),
         )
+        fingerprint = location_fingerprint(record.id, record.engine, access)
     return {
         "id": record.id,
         "key": record.key,
@@ -176,6 +179,7 @@ def public_view(record: SourceRecord) -> dict[str, Any]:
         "description": record.description,
         "engine": record.engine,
         "access": access,
+        "write_target_fingerprint": fingerprint,
         "has_access": record.has_access,
         "access_updated_at": record.access_updated_at,
         "capture_credential_set": bool(record.capture_credential_ciphertext),

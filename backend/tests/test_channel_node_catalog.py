@@ -22,6 +22,10 @@ _NODES_ROOT = Path(__file__).resolve().parents[1] / "channel" / "nodes"
 
 # Literals from the output-view contract, not derived from the node modules.
 _OUTPUT_VIEWS = {
+    "trigger.subchannel": OutputView(kind="record"),
+    "state.checkpoint": OutputView(kind="record", metrics=("committed",)),
+    "action.call_channel": OutputView(kind="record"),
+    "action.return": OutputView(kind="value"),
     "trigger.error": OutputView(kind="record"),
     "trigger.inbound": OutputView(kind="record"),
     "trigger.manual": OutputView(kind="record"),
@@ -64,6 +68,9 @@ _OUTPUT_VIEWS = {
     ),
     "volume.until": OutputView(kind="container", metrics=("count",), item="index"),
     "state.variable": OutputView(kind="record"),
+    "write.source": OutputView(
+        kind="counts", metrics=("inserted", "deleted", "table_created", "elapsed_ms")
+    ),
     "write.entity": OutputView(
         kind="counts",
         metrics=("inserted", "updated", "unchanged", "deleted", "unmatched"),

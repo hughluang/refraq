@@ -130,6 +130,15 @@ vi.mock("@refinedev/core", () => ({
 
 vi.mock("@/features/metadata/sources/api/sources", () => ({
   listSources: vi.fn(async () => ({ items: [], total: 0, limit: 100, offset: 0 })),
+  getSource: vi.fn(async (id: string) => ({
+    source: { id, name: "Warehouse", key: "wh", engine: "postgresql", write_target_fingerprint: "fp" },
+  })),
+}));
+
+vi.mock("@/features/metadata/catalog/api/catalog", () => ({
+  listCatalogObjects: vi.fn(async (source_id: string) => ({
+    items: [{ id: "obj", source_id, name: "orders", primary_key: ["sku"], columns: [] }],
+  })),
 }));
 
 vi.mock("@/features/entities/definitions/api", () => ({
@@ -138,6 +147,13 @@ vi.mock("@/features/entities/definitions/api", () => ({
   getVersion: vi.fn(),
   listEntities: vi.fn(),
 }));
+
+const WRITE_SOURCE: SchemaObject = {
+  type: "object",
+  properties: {
+    source: { type: "string", "x-refraq-template": { type: ["array", "object"], items: { type: "object" } } },
+  },
+};
 
 const WRITE: SchemaObject = {
   type: "object",
@@ -355,6 +371,45 @@ describe("NodeConfigPanel grids", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("shows recorded Write Source input and only the facts supplied by the catalog summary", async ({ onTestFinished }) => {
+    const config = {
+      source: "{{ self.query.output.rows }}", source_id: "wh", table: "orders", target_fingerprint: "fp",
+    };
+    const fetchTarget = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ target: null }));
+    onTestFinished(() => fetchTarget.mockRestore());
+    await renderPanel(WRITE_SOURCE, node(config, "write.source"), vi.fn(), [], true, null, null, {
+      liveEdits: true,
+      recordedInput: { source: { value: [{ sku: 17 }] } },
+      baselineConfig: config,
+    });
+    await screen.findByText("channels.writeSource.key · sku");
+    expect(screen.getByText("channels.writeSource.catalog")).toBeTruthy();
+    expect(document.querySelector(".channel-template-field__recorded")?.textContent).toContain("17");
+    expect(fetchTarget).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("channels.writeSource.inspect"));
+    await screen.findByText("channels.writeSource.absent");
+    fireEvent.change(screen.getByDisplayValue("orders"), { target: { value: "other" } });
+    expect(screen.getByText("channels.writeSource.unverified")).toBeTruthy();
+    expect(fetchTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps common policy and retry settings independent of write mode", async () => {
+    const data = node({
+      mode: "replace", source: '[{"sku":1,"qty":2}]', allow_empty_replace: true,
+    }, "write.source");
+    data.retry = { max_tries: 3, wait_sec: 2 };
+    data.onError = "continue";
+    const changed = await renderPanel(WRITE_SOURCE, data);
+    fireEvent.click(screen.getByText("channels.writeSource.append"));
+    expect(changed).toHaveBeenLastCalledWith("n1", {
+      ...data, config: { ...data.config, mode: "append", allow_empty_replace: false },
+    });
+    fireEvent.click(screen.getByText("channels.writeSource.selected"));
+    expect(changed.mock.lastCall?.[1].config.mapping).toEqual([
+      {key:"sku", column:"sku"}, {key:"qty", column:"qty"},
+    ]);
   });
 
   it("shows each mapping column header once", async () => {

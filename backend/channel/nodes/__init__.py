@@ -36,6 +36,7 @@ from backend.channel.nodes.volume.dataset_buffer import NODE_TYPE as VOLUME_DATA
 from backend.channel.nodes.volume.dataset_query import NODE_TYPE as VOLUME_DATASET_QUERY
 from backend.channel.nodes.volume.materialize import NODE_TYPE as VOLUME_MATERIALIZE
 from backend.channel.nodes.volume.until import NODE_TYPE as VOLUME_UNTIL
+from backend.channel.nodes.write.source import NODE_TYPE as WRITE_SOURCE
 from backend.channel.nodes.write.entity import NODE_TYPE as WRITE_ENTITY
 
 # `if`, `for`, and `return` are keywords, so those modules load by name.
@@ -83,6 +84,7 @@ _CATALOG: tuple[NodeType, ...] = (
     STATE_CHECKPOINT,
     STATE_VARIABLE,
     WRITE_ENTITY,
+    WRITE_SOURCE,
     ACTION_CALL_CHANNEL,
     ACTION_EMAIL,
     ACTION_HTTP,

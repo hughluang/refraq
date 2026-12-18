@@ -144,6 +144,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.metadata.source_schedules` | Metadata facade onto platform schedules: operator projection (`public_schedule`: work_kind + target), opaque `owner_ref` register/withdraw, per-kind product-default seed on Source create / mutating Source update. Closed work kinds: `structure`, `join_detection`. Not schedule ownership by Source |
 | `backend.metadata.type_mappings.seeds` | Product Type Mapping seed occupy (`ensure_product_type_mappings`) for Foundation Upgrade / Site Bootstrap |
 | `backend.metadata.parameters` | Metadata-owned parameter specs and typed accessors (`query_timeout_sec`, `query_max_rows`) |
+| `backend.metadata.source_writes` | Resolve bound write targets and write projected chunks through Metadata-owned database adapters. Business nodes consume this API under `docs/business-data-channel.md` §2 and §4.2. |
 | `backend.metadata.source_statements` | Execute one author statement on a registered Source (`execute_source_statement`, `source_exists`) and return the driver result. Not Controlled Query |
 | `backend.metadata.query.service` | Controlled Query and Catalog Sample (`run_controlled_query`, `run_catalog_sample`). A Data Channel live Source query calls `run_controlled_query` as the System Identity |
 | `backend.metadata.mcp_catalog` | Metadata MCP public path and tool catalog shared by `GET /mcp/metadata/catalog` and `tools/list` |

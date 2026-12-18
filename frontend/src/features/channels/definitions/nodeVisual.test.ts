@@ -70,6 +70,7 @@ describe("nodeTypeIcon", () => {
       ["state.checkpoint", "state", HistoryIcon],
       ["state.variable", "state", VariableIcon],
       ["write.entity", "write", TableImportIcon],
+      ["write.source", "write", DatabaseIcon],
       ["action.webhook", "action", WebhookIcon],
       ["action.email", "action", MailIcon],
       ["action.http", "action", HttpIcon],

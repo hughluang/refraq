@@ -155,6 +155,7 @@ def _check(config: Mapping[str, Any], resolver: ReferenceResolver) -> list[Probl
 
 
 NODE_TYPE = NodeType(
+    source_access=("source.source_id", "maintainer"),
     type_id="read.sql",
     family="read",
     label="SQL",

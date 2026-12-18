@@ -443,7 +443,9 @@ def test_node_type_catalog_and_audit(client: TestClient) -> None:
         "trigger.inbound",
         "trigger.manual",
         "trigger.scheduled",
+        "trigger.subchannel",
         "read.changes",
+        "read.entity",
         "read.source_query",
         "read.sql",
         "transform.code",
@@ -454,15 +456,20 @@ def test_node_type_catalog_and_audit(client: TestClient) -> None:
         "transform.set_fields",
         "volume.batch_read",
         "volume.changes_dataset",
+        "volume.dataset_buffer",
         "volume.dataset_query",
         "volume.for",
         "volume.materialize",
         "volume.until",
+        "state.checkpoint",
         "state.variable",
         "write.entity",
+        "write.source",
+        "action.call_channel",
         "action.email",
         "action.http",
         "action.respond",
+        "action.return",
         "action.webhook",
     ]
     manual = next(item for item in items if item["type"] == "trigger.manual")
@@ -1178,6 +1185,85 @@ def _registered_source(client: TestClient, *, key: str, name: str) -> dict:
 
 def _sql_source_config(source_id: str, sql: str = "SELECT 1") -> dict:
     return {"source": {"kind": "source", "source_id": source_id}, "sql": sql}
+
+
+def test_source_access_write_binding_and_preview(client, monkeypatch):
+    source = _registered_source(client, key="write-target", name="Warehouse")
+    source_id, fp = source["id"], source["write_target_fingerprint"]
+    target = f"/sources/{source_id}"
+    config = dict(
+        source_id=source_id,
+        target_fingerprint=fp,
+        table="orders",
+        mode="append",
+        source='[{"id": 1}]',
+    )
+    graph = _guarded_graph("write.source", config)
+    channel = client.post("/channels", json={"name": "Export"}).json()["channel"]["id"]
+    draft = f"/channels/{channel}/draft"
+    request = {"base_revision": 1, "graph": graph}
+    inspection = {"target_fingerprint": fp, "table": "orders"}
+    writer = _writer_client("write_reader")
+    try:
+        assert writer.put(draft, json=request).status_code == 403
+        assert writer.post(target + "/write-target", json=inspection).status_code == 403
+    finally:
+        writer.__exit__(None, None, None)
+    preview = client.post(
+        target + "/write-preview",
+        json=dict(
+            target_fingerprint=fp,
+            columns=[dict(name="id", type="integer")],
+            primary_key=["id"],
+        ),
+    )
+    assert preview.json() == {
+        "columns": [dict(name="id", type="BIGINT", nullable=False)]
+    }
+    check = client.post(
+        target + "/write-target",
+        json=dict(target_fingerprint="changed", table="orders"),
+    )
+    assert_problem(check, status=422, code="SOURCE_WRITE_CHANGED")
+    monkeypatch.setattr(
+        "backend.metadata.routers.sources.inspect_target", lambda *args: None
+    )
+    checked = client.post(target + "/write-target", json=inspection)
+    assert checked.json() == {"target": None}
+    saved = client.put(draft, json=request)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["source_displays"][0]["name"] == "Warehouse"
+    published = client.post(f"/channels/{channel}/publish", json={"draft_revision": 2})
+    assert published.status_code == 201, published.text
+
+    def invalid_fields(**changes):
+        candidate = _guarded_graph("write.source", {**config, **changes})
+        problems = client.post(draft + "/validate", json={"graph": candidate}).json()["problems"]
+        return [p["path"] for p in problems if p["severity"] == "error"]
+
+    for mapping in ([], [{"key": "id", "column": name} for name in ("id", "other")]):
+        assert invalid_fields(mapping_mode="selected", mapping=mapping) == [["mapping"]]
+    assert invalid_fields(target_fingerprint="stale") == [["target_fingerprint"]]
+    assert client.patch(target, json={"status": "disabled"}).status_code == 200
+    assert invalid_fields(target_fingerprint="stale") == [["source_id"]]
+
+
+@pytest.mark.parametrize("type_id", ["read.sql", "volume.dataset_query"])
+def test_source_access_entity_draft_ignores_inactive_source_id(client, type_id):
+    channel = client.post("/channels", json={"name": "Entity query"}).json()["channel"]["id"]
+    graph = _guarded_graph(
+        type_id,
+        {"source": {"kind": "entity", "source_id": "stale"}, "sql": "SELECT 1"},
+    )
+    writer = _writer_client("entity_author")
+    try:
+        saved = writer.put(
+            f"/channels/{channel}/draft", json={"base_revision": 1, "graph": graph}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["source_displays"] == []
+    finally:
+        writer.__exit__(None, None, None)
 
 
 def test_source_access_sql_node_requires_maintainer(client: TestClient) -> None:

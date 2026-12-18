@@ -84,6 +84,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "metadata.type_mappings.seeds",
             "metadata.parameters",
             "metadata.source_statements",
+            "metadata.source_writes",
             "metadata.query.service",
             "metadata.mcp_catalog",
             "metadata.mcp_server",

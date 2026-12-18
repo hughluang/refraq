@@ -12,6 +12,26 @@ from backend.worker.schemas.schedules import ScheduleOut
 from backend.metadata.capture.configuration import CaptureCredential, SnapshotWindow
 
 
+class TargetInspection(BaseModel):
+    table: str = Field(min_length=1, max_length=128)
+    target_fingerprint: str = Field(min_length=1, max_length=80)
+
+
+class WriteColumn(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    type: str = Field(min_length=1, max_length=128)
+    temporal_kind: str | None = None
+    precision: int | None = None
+    scale: int | None = None
+    nullable: bool | None = None
+
+
+class CreationPreview(BaseModel):
+    target_fingerprint: str = Field(min_length=1, max_length=80)
+    columns: list[WriteColumn] = Field(min_length=1, max_length=4096)
+    primary_key: list[str] = Field(default_factory=list, max_length=128)
+
+
 class SourceOut(BaseModel):
     id: str
     key: str
@@ -22,6 +42,7 @@ class SourceOut(BaseModel):
     description: str | None = None
     engine: str | None
     access: dict[str, Any] | None = None
+    write_target_fingerprint: str | None = None
     can_write: bool | None = None
     has_access: bool | None = None
     access_updated_at: Instant | None = None

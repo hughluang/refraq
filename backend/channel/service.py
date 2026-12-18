@@ -52,6 +52,7 @@ from backend.channel.subchannel import (
 from backend.channel.variables import get_variable_store
 from backend.core.time import format_instant, utc_now
 from backend.domains.api import expand_domain_ids, require_domain_exists
+from backend.entity.heads import resolve_relation_names_by_entity_ids
 from backend.jobs.store import get_job_store
 from backend.metadata.source_access import ACCESS_LEVELS, effective_level
 from backend.metadata.source_statements import source_identity
@@ -162,8 +163,6 @@ def _tag_subject_ids(
 def _entity_relation_names(entity_id: str | None) -> tuple[str, ...] | None:
     if entity_id is None:
         return None
-    from backend.entity.heads import resolve_relation_names_by_entity_ids
-
     return resolve_relation_names_by_entity_ids([entity_id]).get(entity_id, ())
 
 
@@ -766,33 +765,32 @@ def _require_publish_permissions(
         _require_permission_for(node, spec.permission, held)
 
 
-_SOURCE_LEVELS = {
-    "read.sql": "maintainer",
-    "volume.dataset_query": "maintainer",
-    "read.source_query": "viewer",
-}
-
-
 def _level_meets(held: str | None, required: str) -> bool:
     if held is None or held not in ACCESS_LEVELS or required not in ACCESS_LEVELS:
         return False
     return ACCESS_LEVELS.index(held) >= ACCESS_LEVELS.index(required)
 
 
+_SOURCE_ACCESS = {
+    spec.type_id: spec.source_access
+    for spec in list_node_types()
+    if spec.source_access is not None
+}
+
+
 def _referenced_source(node: Mapping[str, Any]) -> tuple[str, str] | None:
     """Source id and required level for a node that references a Source."""
-    type_id = str(node.get("type") or "")
-    required = _SOURCE_LEVELS.get(type_id)
-    if required is None:
+    access = _SOURCE_ACCESS.get(str(node.get("type")))
+    if access is None:
         return None
+    path, required = access
     config = _node_config(node)
-    if type_id == "read.source_query":
-        source_id = config.get("source_id")
-    else:
+    if path == "source.source_id":
         source = config.get("source")
-        if not isinstance(source, dict) or source.get("kind") != "source":
+        if not isinstance(source, Mapping) or source.get("kind") != "source":
             return None
-        source_id = source.get("source_id")
+        config = source
+    source_id = config.get("source_id")
     if not isinstance(source_id, str) or not source_id:
         return None
     return source_id, required

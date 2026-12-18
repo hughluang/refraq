@@ -205,6 +205,7 @@ Responsibilities:
 
 - **Data Channel** definition, draft graph with `draft_revision`, immutable **Channel Version**s, and the activation switch (outside versions)
 - Graph validation as a pure function over a graph and a reference resolver
+- Keep business fields inside the node editor and business behavior inside its module. Shared configuration and lifecycle policy follow `docs/business-data-channel.md` §2 and §4.2. Source references declare their access level and field path.
 - Node type catalog: each node type's configuration schema, ports, and execute function
 - Node type modules under `channel/nodes/`. `nodes/spec.py` holds the shared declaration (`NodeType`, `PortSpec`). `nodes/__init__.py` is the only registry: an explicit catalog tuple exporting `list_node_types` and `get_node_type`. Each type is one module, `nodes/<family>/<name>.py`, and that module exports only `NODE_TYPE`. Family packages do not re-export types. Callers outside a node module import the registry or `nodes.spec`, not the node module. A type becomes its own directory (`spec.py` for the declaration, `config.py` for the configuration schema, `execute.py` for execution) when it gains an execute function or no longer fits one module
 - Execution engine with n8n v1 semantics; it knows nothing about specific node types, storage, or Celery. With no stop node it runs every node reachable from the entry. With a stop node it runs that node's ancestor closure, including the node

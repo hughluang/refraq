@@ -302,6 +302,7 @@ def _db_message(exc: DBAPIError) -> str:
 
 
 NODE_TYPE = NodeType(
+    source_access=("source.source_id", "maintainer"),
     type_id="volume.dataset_query",
     family="volume",
     label="Dataset Query",

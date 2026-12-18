@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from backend.admin.user_store import UserRecord
 from backend.channel.query_stats import QueryMetrics
@@ -217,6 +217,8 @@ class ReferenceResolver(Protocol):
 
     def source_exists(self, source_id: str) -> bool: ...
 
+    def source_fingerprint(self, source_id: str) -> str | None: ...
+
 
 Check = Callable[[Mapping[str, Any], ReferenceResolver], list[Problem]]
 
@@ -289,6 +291,7 @@ class NodeType:
     type_version: int = 1
     refine: Refine | None = None
     check: Check | None = None
+    source_access: tuple[Literal["source_id", "source.source_id"], str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.output_view, OutputView):

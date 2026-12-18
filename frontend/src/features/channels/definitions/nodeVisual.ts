@@ -68,6 +68,7 @@ const TYPE_ICON: Record<string, NodeIcon> = {
   "state.checkpoint": HistoryIcon,
   "state.variable": VariableIcon,
   "write.entity": TableImportIcon,
+  "write.source": DatabaseIcon,
   "action.call_channel": RouteIcon,
   "action.return": UndoIcon,
   "action.webhook": WebhookIcon,

@@ -137,6 +137,8 @@ Collection lists use the **Offset Page** envelope `{ "items", "total", "limit", 
 }
 ```
 
+Channel owns the following common Node fields. See `docs/business-data-channel.md` §2 and §4.2. Only the contents of `config` are type-specific.
+
 Node fields:
 
 | Field | Rule |
@@ -173,6 +175,16 @@ An unknown field on a note, on its `position`, or on its `size` is `422 REQUEST_
 A response that returns a stored graph omits `notes` when that graph has none. A client treats a missing `notes` as an empty list. Saving `notes` as `[]` stores no `notes` key.
 
 A Channel Note does not take part in execution, validation problems, connections, or node-type permission checks.
+
+**Write Source** (`write.source`, version 1)
+
+The required fields are `source` (template returning an object array or Dataset Reference), `source_id` (registered Source requiring maintainer), `target_fingerprint` (confirmed location), `table` (one literal table name) and `mode` (`append` or `replace`, initially `append`). Optional fields:
+
+- `mapping_mode` defaults to `all`. The `mapping` list contains unique `{key, column}` renames. In `selected` mode the list must be nonempty and is the complete allowlist.
+- `create_if_missing` and `allow_empty_replace` default to false. The latter is valid only for replacement. `primary_key` is a list of final column names for creation, required for append creation.
+- `statement_timeout_sec` is 1 to 3600 seconds, default 300.
+
+Ports are `main` input and `main` and `error` outputs. The counts view shows `{inserted, deleted, table_created, elapsed_ms}` with nullable integer counts, a creation flag and elapsed milliseconds. `SOURCE_WRITE_*` errors identify the failure stage without raw driver messages. `SOURCE_WRITE_COMMIT_UNKNOWN` means the target may have committed. Channel retry and error settings apply unchanged. See `docs/business-data-channel.md` §4.4.
 
 Write Entity configuration (`write.entity`):
 
