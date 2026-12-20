@@ -3,7 +3,7 @@
 Edges order nodes and select a branch. They do not carry items. A node runs
 when every incoming edge in scope has settled and at least one is live. A node
 whose incoming edges are all dead does not run. Explicit execution priority
-orders ready siblings before legacy canvas y/x ordering, and each branch
+orders ready siblings with node ID as the tie breaker, and each branch
 finishes before the next sibling.
 
 A container is a node type that declares one. Its body is the nodes whose
@@ -152,7 +152,7 @@ class _Run:
             for node_id in direct
             if node_id not in done and self._ready(node_id)
         ]
-        ready.sort(key=self._position, reverse=True)
+        ready.sort(key=self._priority, reverse=True)
         return ready
 
     def _stopped(self, pending: str) -> RunOutcome | None:
@@ -217,7 +217,7 @@ class _Run:
             ):
                 seen.add(target)
                 kids.append(target)
-        kids.sort(key=self._position, reverse=True)
+        kids.sort(key=self._priority, reverse=True)
         stack.extend(kids)
 
     def _run(
@@ -437,7 +437,7 @@ class _Run:
         self.produced[node_id] = result.output
         self.ran_stack[-1].add(node_id)
 
-    def _position(self, node_id: str) -> tuple[int, float, float, str]:
+    def _priority(self, node_id: str) -> tuple[int, str]:
         return execution_sort_key(self.nodes[node_id])
 
 

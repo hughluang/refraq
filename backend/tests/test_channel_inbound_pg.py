@@ -358,7 +358,7 @@ def _node(
         "ref": ref,
         "type": type_id,
         "name": name,
-        "position": {"x": x, "y": 0},
+        "execution_order": 0,
         "config": config,
         "on_error": on_error,
         "retry": None,

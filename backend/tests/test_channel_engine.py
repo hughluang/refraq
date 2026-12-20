@@ -76,8 +76,7 @@ def _for_type() -> NodeType:
 
 def _node(
     node_id: str,
-    y: float,
-    x: float = 0,
+    priority: int,
     type_id: str = "fake",
     *,
     parent: str | None = None,
@@ -87,7 +86,7 @@ def _node(
         "type": type_id,
         "name": node_id,
         "ref": node_id,
-        "position": {"x": x, "y": y},
+        "execution_order": priority,
         "config": {},
         "on_error": "stop",
         "retry": None,
@@ -149,9 +148,8 @@ def test_branch_finishes_before_the_next_sibling() -> None:
 
 
 @pytest.mark.parametrize("inside_container", [False, True])
-@pytest.mark.parametrize("moved", [False, True])
-def test_explicit_priority_is_geometry_independent_and_legacy_nodes_follow(
-    inside_container: bool, moved: bool,
+def test_explicit_priority_including_container_rounds(
+    inside_container: bool,
 ) -> None:
     parent = "walk" if inside_container else None
     nodes = [_node("entry", 0)]
@@ -166,22 +164,22 @@ def test_explicit_priority_is_geometry_independent_and_legacy_nodes_follow(
         source = "walk"
         catalog.append(_for_type())
     siblings = [
-        {**_node("z", -10 if moved else 30, parent=parent), "execution_order": 4},
-        {**_node("b", 99 if moved else 20, parent=parent), "execution_order": 1},
-        {**_node("a", 100 if moved else 10, parent=parent), "execution_order": 1},
-        _node("legacy_last", -1, parent=parent),
-        _node("legacy_first", -2, parent=parent),
+        _node("z", 4, parent=parent),
+        _node("b", 1, parent=parent),
+        _node("a", 1, parent=parent),
+        _node("last", 6, parent=parent),
+        _node("first", 5, parent=parent),
     ]
     nodes.extend(siblings)
     edges.extend(_edge(source, node["id"], "each" if inside_container else "main") for node in siblings)
     hooks = FakeHooks()
     outcome = execute({"nodes": nodes, "edges": edges, "settings": {}}, "entry", catalog, _RESOLVER, hooks)
     assert outcome.status == "succeeded"
-    order = ["a", "b", "z", "legacy_first", "legacy_last"]
+    order = ["a", "b", "z", "first", "last"]
     assert hooks.order == (["entry", "walk", *order, *order] if inside_container else ["entry", *order])
 
 
-def test_legacy_equal_positions_keep_existing_stack_order() -> None:
+def test_equal_priorities_use_id() -> None:
     graph = {
         "nodes": [_node("entry", 0), _node("z", 0), _node("a", 0)],
         "edges": [_edge("entry", "z"), _edge("entry", "a")],
@@ -1711,7 +1709,7 @@ def test_batch_read_and_for_nest_in_either_direction(monkeypatch) -> None:
     outer["config"] = {"items": "[1]"}
     nested = _batch_node(batch_size=1)
     nested["parent"] = "outer"
-    nested["position"] = {"x": 0, "y": 1}
+    nested["execution_order"] = 1
     outside = {
         "nodes": [outer, nested, _node("leaf", 2, parent="batch")],
         "edges": [
@@ -2080,7 +2078,7 @@ def test_dynamic_set_fields_and_downstream_code_still_succeed() -> None:
                 "type": "trigger.manual",
                 "name": "Start",
                 "ref": "start",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -2090,7 +2088,7 @@ def test_dynamic_set_fields_and_downstream_code_still_succeed() -> None:
                 "type": "transform.set_fields",
                 "name": "Fields",
                 "ref": "fields",
-                "position": {"x": 0, "y": 1},
+                "execution_order": 1,
                 "config": {
                     "fields": [
                         {"name": "label", "value": '"ok"'},
@@ -2105,7 +2103,7 @@ def test_dynamic_set_fields_and_downstream_code_still_succeed() -> None:
                 "type": "transform.code",
                 "name": "Code",
                 "ref": "code",
-                "position": {"x": 0, "y": 2},
+                "execution_order": 2,
                 "config": {"code": "return {'ok': True}"},
                 "on_error": "stop",
                 "retry": None,

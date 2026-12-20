@@ -26,7 +26,7 @@ def _node(node_id: str, ref: str, node_type: str, config: dict) -> dict:
         "ref": ref,
         "type": node_type,
         "name": ref,
-        "position": {"x": 0, "y": 0},
+        "execution_order": 0,
         "config": config,
         "on_error": "stop",
         "retry": None,

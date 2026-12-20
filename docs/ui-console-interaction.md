@@ -107,10 +107,11 @@ These shortcuts apply only while focus is inside the channel canvas (a `.channel
 | Ctrl+A or Cmd+A | Select every node and edge |
 | Ctrl+C or Cmd+C | Copy the selection |
 | Ctrl+X or Cmd+X | Cut the selection when the graph can be edited |
-| Ctrl+V or Cmd+V | Paste when the graph can be edited. The pointer is the top-left anchor when it is inside the canvas; otherwise the copy is offset by 40px |
+| Ctrl+V or Cmd+V | Paste when the graph can be edited. Nodes keep internal connections and are laid out automatically. Notes use the pointer or a 40px offset |
 | Ctrl+D or Cmd+D | Duplicate the selection when the graph can be edited |
-| Arrow keys | Nudge the selection by 8px |
-| Shift+arrow keys | Nudge the selection by 40px. Presses within 500ms are one undo step |
+| Arrow keys | Nudge selected notes by 8px |
+| Shift+arrow keys | Nudge selected notes by 40px. Presses within 500ms are one undo step |
+| Alt+Up or Alt+Down | Move a single independent branch earlier or later on its output and change its execution priority |
 | Delete or Backspace | Delete the selection when the graph can be edited |
 | Ctrl+Z or Cmd+Z | Undo |
 | Shift+Ctrl+Z or Shift+Cmd+Z | Redo |
@@ -121,6 +122,10 @@ These shortcuts apply only while focus is inside the channel canvas (a `.channel
 | Ctrl+0 or Cmd+0 | Zoom to 100% |
 | ? | Open keyboard shortcut help |
 | Escape | Close the open canvas overlay, or clear the selection when none is open |
+
+Drag a node or picker item to a marked output to append, or to a wire marker to insert. A numbered branch can move to a sibling order marker. The preview shows the affected connections or order. Dropping elsewhere or pressing Escape cancels. Crossing a container boundary requires confirmation. A single ordinary step with a unique continuation can be moved or deleted with automatic reconnection. Use explicit wiring for ambiguous junctions. Removing or cutting a populated container confirms the entire subtree. Each structural change is one undo step.
+
+Unconnected fragments appear below the connected flow in their scope. Only notes have free placement. Dragging a node across a frame by itself never changes its membership.
 
 Right-click opens a menu at the pointer on a node, a multi-selection, an edge, or empty canvas. Each item shows its shortcut. Delete uses the danger color. While browsing, the menu keeps settings, copy, and fit view. A run lock hides items that change the graph.
 

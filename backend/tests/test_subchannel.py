@@ -50,7 +50,7 @@ def _node(
         "ref": ref,
         "type": type_id,
         "name": name,
-        "position": {"x": 0, "y": 0},
+        "execution_order": 0,
         "config": config or {},
         "on_error": on_error,
         "retry": None,

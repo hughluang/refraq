@@ -86,7 +86,7 @@ def _node(
         "ref": node_id.removeprefix("nd_"),
         "type": type_id,
         "name": name,
-        "position": {"x": 0, "y": 0},
+        "execution_order": 0,
         "config": {} if config is None else config,
         "on_error": "stop",
         "retry": None,
@@ -560,7 +560,6 @@ def test_node_in_accepts_an_optional_parent() -> None:
         ref="step",
         type="transform.set_fields",
         name="Step",
-        position={"x": 0, "y": 0},
         config={},
     )
     assert bare.parent is None
@@ -570,7 +569,6 @@ def test_node_in_accepts_an_optional_parent() -> None:
         ref="step",
         type="transform.set_fields",
         name="Step",
-        position={"x": 0, "y": 0},
         config={},
         parent="nd_walk",
     )

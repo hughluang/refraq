@@ -6,14 +6,13 @@ export type GraphNode = {
   ref: string;
   type: string;
   name: string;
-  position: { x: number; y: number };
-  /** For node id whose frame contains this node. Position is then relative to that frame. Absent when the node is on the canvas root. */
+  /** Container node id. Absent when the node is on the canvas root. */
   parent?: string;
   config: Record<string, unknown>;
   on_error: "stop" | "continue" | "error_output";
   retry: { max_tries: number; wait_sec: number } | null;
   type_version?: number;
-  execution_order?: number;
+  execution_order: number;
 };
 
 export type GraphEdge = {
@@ -42,7 +41,6 @@ export type GraphSettings = {
 };
 
 export type Graph = {
-  layout?: { mode: "auto" | "manual" };
   nodes: GraphNode[];
   edges: GraphEdge[];
   settings: GraphSettings;

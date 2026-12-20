@@ -130,7 +130,7 @@ function inboundNode(path: string) {
     ref: "in",
     type: "trigger.inbound",
     name: "In",
-    position: { x: 40, y: 40 },
+    execution_order: 0,
     config: {
       path,
       credential_id: "icr_1",
@@ -287,7 +287,7 @@ describe("channel keeping settings", () => {
             ref: "run_manually",
             type: "trigger.manual",
             name: "Start",
-            position: { x: 40, y: 40 },
+            execution_order: 0,
             config: {},
             on_error: "stop",
             retry: null,

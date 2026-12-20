@@ -11,7 +11,7 @@ test(`positionless auto diagrams preserve nested and wired-error geometry in ${l
   const node = (id: string, type: string, parent?: string) => ({ id, ref: id, type, name: id, config: {}, on_error: "stop", retry: null, ...(parent ? { parent } : {}) });
   const nodes = [node("nd_outer", "volume.for"), node("nd_inner", "volume.for", "nd_outer"), node("nd_branch", "transform.if", "nd_inner"), node("nd_leaf", "transform.code", "nd_inner"), node("nd_after", "read.sql"), node("nd_error", "transform.code")];
   const edge = (id: string, source: string, port: string, target: string) => ({ id, source: { node_id: source, port }, target: { node_id: target, port: "main" } });
-  const saved = await request.put(`/api/channels/${channel.id}/draft`, { data: { base_revision: channel.draft_revision, graph: { layout: { mode: "auto" }, nodes, edges: [edge("ed_outer", "nd_outer", "each", "nd_inner"), edge("ed_inner", "nd_inner", "each", "nd_branch"), edge("ed_branch", "nd_branch", "true", "nd_leaf"), edge("ed_after", "nd_outer", "done", "nd_after"), edge("ed_error", "nd_after", "error", "nd_error")], settings: { run_timeout_sec: null, error_channel_id: null } } } });
+  const saved = await request.put(`/api/channels/${channel.id}/draft`, { data: { base_revision: channel.draft_revision, graph: { nodes, edges: [edge("ed_outer", "nd_outer", "each", "nd_inner"), edge("ed_inner", "nd_inner", "each", "nd_branch"), edge("ed_branch", "nd_branch", "true", "nd_leaf"), edge("ed_after", "nd_outer", "done", "nd_after"), edge("ed_error", "nd_after", "error", "nd_error")], settings: { run_timeout_sec: null, error_channel_id: null } } } });
   expect(saved.ok(), await saved.text()).toBeTruthy();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`/console/channels/${channel.id}/edit`);
@@ -19,8 +19,7 @@ test(`positionless auto diagrams preserve nested and wired-error geometry in ${l
     await page.getByRole("button", { name: /^(Language|\u8bed\u8a00)$/, exact: true }).click();
     await page.getByRole("menuitem", { name: "\u4e2d\u6587", exact: true }).click();
   }
-  const arrange = page.getByRole("button", { name: messages["channels.canvas.arrange"], exact: true });
-  await expect(arrange).toBeEnabled();
+  await expect(page.getByRole("button",{name:messages["channels.canvas.fitView"]})).toBeVisible();
   const geometry = () => page.locator(".react-flow__node-channel").evaluateAll((elements) => elements.map((element) => {
     const rect = element.getBoundingClientRect();
     return { id: element.getAttribute("data-id"), x: rect.x, y: rect.y, width: rect.width, height: rect.height };
@@ -51,14 +50,10 @@ test(`positionless auto diagrams preserve nested and wired-error geometry in ${l
     return port.y >= card.y && port.bottom <= card.bottom;
   })).toBe(true);
   await page.screenshot({ path: test.info().outputPath("nested-auto-layout.png"), fullPage: true });
-  await arrange.click();
-  await expect(arrange).toBeEnabled();
-  await page.getByRole("button", { name: messages["actions.save"], exact: true }).click();
-  await expect.poll(async () => {
-    const result = await request.get(`/api/channels/${channel.id}/draft`);
-    return (await result.json()).graph.layout.mode;
-  }).toBe("manual");
   const stored = await (await request.get(`/api/channels/${channel.id}/draft`)).json();
+  expect(stored.draft_revision).toEqual(2);
+  expect(stored.graph).not.toHaveProperty("layout");
+  expect(stored.graph.nodes.every((n:object)=>!("position" in n))).toBe(true);
   expect(stored.graph.nodes.map((item: { execution_order: number }) => item.execution_order)).toEqual([0, 1, 2, 3, 4, 5]);
 });
 }

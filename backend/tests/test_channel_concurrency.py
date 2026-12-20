@@ -52,7 +52,7 @@ def test_forbid_skips_overlapping_run_and_preserves_failure_streak() -> None:
                 "ref": "trig",
                 "type": "trigger.manual",
                 "name": "Manual",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
             }
         ],

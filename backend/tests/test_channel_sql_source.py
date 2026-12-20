@@ -573,7 +573,7 @@ def test_publish_does_not_inspect_statement_placeholders() -> None:
                 "ref": "trigger",
                 "type": "trigger.manual",
                 "name": "Run",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -583,7 +583,7 @@ def test_publish_does_not_inspect_statement_placeholders() -> None:
                 "ref": "read",
                 "type": "read.sql",
                 "name": "Read",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "source": {"kind": "entity"},
                     "sql": "INSERT INTO t (code) VALUES (%s); DROP TABLE t",

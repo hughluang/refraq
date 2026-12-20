@@ -213,6 +213,7 @@ function node(config: Record<string, unknown>, nodeType: string, trigger = false
     container: null,
     problem: false,
     typeVersion: 1,
+    executionOrder: 0,
   };
 }
 
@@ -552,7 +553,7 @@ describe("respond palette offer", () => {
           ref: "in",
           type: "trigger.inbound",
           name: "In",
-          position: { x: 40, y: 40 },
+          execution_order: 0,
           config: {
             path: "orders",
             credential_id: "icr_1",

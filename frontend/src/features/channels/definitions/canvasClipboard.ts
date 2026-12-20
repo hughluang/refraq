@@ -1,10 +1,16 @@
-import { materializeExecutionOrder } from "./canvasLayout";
+import { descendants } from "./graphEdit";
 import { canAuthorNodeType } from "@/features/channels/definitions/nodePermission";
-import type { Graph, GraphEdge, GraphNode, GraphNote, NodeTypeSpec } from "@/features/channels/definitions/types";
+import type {
+  Graph,
+  GraphEdge,
+  GraphNode,
+  GraphNote,
+  NodeTypeSpec,
+} from "@/features/channels/definitions/types";
 import { newGraphId, nodeRef } from "@/features/channels/definitions/graphValidation";
 
 export const FRAGMENT_KIND = "refraq.channel.fragment";
-export const FRAGMENT_VERSION = 1;
+export const FRAGMENT_VERSION = 2;
 
 export type ChannelFragment = {
   kind: typeof FRAGMENT_KIND;
@@ -34,9 +40,14 @@ type CatalogItem = Pick<NodeTypeSpec, "type" | "trigger" | "permission">;
 
 const DUPLICATE_OFFSET = 40;
 
-export function serializeFragment(graph: Graph, selectedNodeIds: Iterable<string>): ChannelFragment {
-  const selected = new Set(selectedNodeIds);
-  const nodes = materializeExecutionOrder(graph.nodes).filter((item) => selected.has(item.id)).map((item) => structuredClone(item));
+export function serializeFragment(
+  graph: Graph,
+  selectedNodeIds: Iterable<string>,
+): ChannelFragment {
+  const selected = descendants(graph, [...selectedNodeIds]);
+  const nodes = graph.nodes
+    .filter((item) => selected.has(item.id))
+    .map((item) => structuredClone(item));
   const edges = graph.edges
     .filter((item) => selected.has(item.source.node_id) && selected.has(item.target.node_id))
     .map((item) => structuredClone(item));
@@ -61,7 +72,11 @@ export function parseFragment(text: string): ChannelFragment | null {
   }
   if (!isRecord(parsed)) return null;
   if (parsed.kind !== FRAGMENT_KIND || parsed.version !== FRAGMENT_VERSION) return null;
-  if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges) || !Array.isArray(parsed.notes)) {
+  if (
+    !Array.isArray(parsed.nodes) ||
+    !Array.isArray(parsed.edges) ||
+    !Array.isArray(parsed.notes)
+  ) {
     return null;
   }
   const nodes: GraphNode[] = [];
@@ -135,13 +150,14 @@ export function pasteFragment(
 
   for (const copy of accepted) {
     if (copy.parent && idMap.has(copy.parent)) copy.parent = idMap.get(copy.parent)!;
-    else if (copy.parent && !graph.nodes.some((node) => node.id === copy.parent)) delete copy.parent;
+    else if (copy.parent && !graph.nodes.some((node) => node.id === copy.parent))
+      delete copy.parent;
   }
   const notes = fragment.notes.map((source) => ({
     ...structuredClone(source),
     id: newGraphId("nt"),
   }));
-  const placed = placePasted(accepted, notes, anchor);
+
   const edges: GraphEdge[] = [];
   for (const source of fragment.edges) {
     const sourceId = idMap.get(source.source.node_id);
@@ -153,45 +169,20 @@ export function pasteFragment(
       target: { node_id: targetId, port: source.target.port },
     });
   }
-  return { nodes: placed.nodes, edges, notes: placed.notes, skipped };
-}
-
-type Positioned = { position: { x: number; y: number }; parent?: string };
-
-/** Anchor uses one origin for nodes and notes. No anchor shifts each item by the duplicate offset. */
-function placePasted<N extends Positioned, M extends Positioned>(
-  nodes: N[],
-  notes: M[],
-  anchor: { x: number; y: number } | null,
-): { nodes: N[]; notes: M[] } {
-  if (nodes.length === 0 && notes.length === 0) return { nodes, notes };
-  if (!anchor) {
-    return {
-      nodes: shiftBy(nodes, DUPLICATE_OFFSET, DUPLICATE_OFFSET),
-      notes: shiftBy(notes, DUPLICATE_OFFSET, DUPLICATE_OFFSET),
-    };
-  }
-  const roots = nodes.filter((node) => !node.parent);
-  const origin = roots.length + notes.length > 0 ? boundsOrigin([...roots, ...notes]) : { x: 0, y: 0 };
+  const dx =
+    anchor && notes.length
+      ? anchor.x - Math.min(...notes.map((n) => n.position.x))
+      : DUPLICATE_OFFSET;
+  const dy =
+    anchor && notes.length
+      ? anchor.y - Math.min(...notes.map((n) => n.position.y))
+      : DUPLICATE_OFFSET;
   return {
-    nodes: shiftBy(nodes, anchor.x - origin.x, anchor.y - origin.y),
-    notes: shiftBy(notes, anchor.x - origin.x, anchor.y - origin.y),
+    nodes: accepted,
+    edges,
+    notes: notes.map((n) => ({ ...n, position: { x: n.position.x + dx, y: n.position.y + dy } })),
+    skipped,
   };
-}
-
-function boundsOrigin(items: readonly Positioned[]): { x: number; y: number } {
-  return {
-    x: Math.min(...items.map((item) => item.position.x)),
-    y: Math.min(...items.map((item) => item.position.y)),
-  };
-}
-
-function shiftBy<T extends Positioned>(items: T[], dx: number, dy: number): T[] {
-  if (items.length === 0) return items;
-  return items.map((item) => item.parent ? item : ({
-    ...item,
-    position: { x: item.position.x + dx, y: item.position.y + dy },
-  }));
 }
 
 function nextName(name: string, used: Set<string>): string {
@@ -207,7 +198,8 @@ function nextName(name: string, used: Set<string>): string {
 }
 
 function parseNote(value: unknown): GraphNote | null {
-  if (!isRecord(value) || typeof value.id !== "string" || typeof value.text !== "string") return null;
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.text !== "string")
+    return null;
   const position = parsePoint(value.position);
   const size = parseSize(value.size);
   if (!position || !size) return null;
@@ -228,12 +220,16 @@ function parseSize(value: unknown): { width: number; height: number } | null {
 
 function parseNode(value: unknown): GraphNode | null {
   if (!isRecord(value)) return null;
-  const { id, ref, type, name, position, config, on_error: onError, retry } = value;
+  const { id, ref, type, name, execution_order, config, on_error: onError, retry } = value;
   if (typeof id !== "string" || typeof ref !== "string") return null;
   if (typeof type !== "string" || typeof name !== "string") return null;
-  if (!isRecord(position) || typeof position.x !== "number" || typeof position.y !== "number") {
+  if (
+    "position" in value ||
+    typeof execution_order !== "number" ||
+    !Number.isSafeInteger(execution_order) ||
+    execution_order < 0
+  )
     return null;
-  }
   if (!isRecord(config)) return null;
   if (onError !== "stop" && onError !== "continue" && onError !== "error_output") return null;
   if (!isRetry(retry)) return null;
@@ -242,15 +238,11 @@ function parseNode(value: unknown): GraphNode | null {
     ref,
     type,
     name,
-    position: { x: position.x, y: position.y },
+    execution_order,
     config,
     on_error: onError,
     retry,
   };
-  if ("execution_order" in value) {
-    if (!Number.isSafeInteger(value.execution_order) || (value.execution_order as number) < 0) return null;
-    node.execution_order = value.execution_order as number;
-  }
   if ("parent" in value) {
     if (typeof value.parent !== "string") return null;
     node.parent = value.parent;

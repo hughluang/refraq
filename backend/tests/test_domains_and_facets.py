@@ -188,7 +188,7 @@ def test_entities_channels_facets_and_relations(client: TestClient) -> None:
                     "ref": "trig",
                     "type": "trigger.manual",
                     "name": "Manual",
-                    "position": {"x": 0, "y": 0},
+                    "execution_order": 0,
                     "config": {},
                 },
                 {
@@ -196,7 +196,7 @@ def test_entities_channels_facets_and_relations(client: TestClient) -> None:
                     "ref": "wr",
                     "type": "write.entity",
                     "name": "Write Invoices",
-                    "position": {"x": 200, "y": 0},
+                    "execution_order": 0,
                     "config": {
                         "entity_id": e_sub["id"],
                         "mode": "upsert",
@@ -227,7 +227,7 @@ def test_entities_channels_facets_and_relations(client: TestClient) -> None:
                     "ref": "trig",
                     "type": "trigger.inbound",
                     "name": "Webhook",
-                    "position": {"x": 0, "y": 0},
+                    "execution_order": 0,
                     "config": {"path": "mkt-attr", "method": "POST"},
                 },
                 {
@@ -235,7 +235,7 @@ def test_entities_channels_facets_and_relations(client: TestClient) -> None:
                     "ref": "rd",
                     "type": "read.changes",
                     "name": "Read Invoices",
-                    "position": {"x": 200, "y": 0},
+                    "execution_order": 0,
                     "config": {"entity_id": e_sub["id"]},
                 },
             ],
@@ -860,7 +860,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                     "ref": "sub",
                     "type": "trigger.subchannel",
                     "name": "Sub",
-                    "position": {"x": 0, "y": 0},
+                    "execution_order": 0,
                     "config": {"input": []},
                 }
             ],
@@ -882,7 +882,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                     "ref": "sub",
                     "type": "trigger.subchannel",
                     "name": "Sub",
-                    "position": {"x": 0, "y": 0},
+                    "execution_order": 0,
                     "config": {"input": []},
                 },
                 {
@@ -890,7 +890,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                     "ref": "call_far",
                     "type": "action.call_channel",
                     "name": "Call Far",
-                    "position": {"x": 200, "y": 0},
+                    "execution_order": 0,
                     "config": {"channel_id": ch_far_callee["id"], "inputs": {}},
                 },
             ],
@@ -923,7 +923,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                         "ref": "trig",
                         "type": "trigger.manual",
                         "name": "Manual",
-                        "position": {"x": 0, "y": 0},
+                        "execution_order": 0,
                         "config": {},
                     },
                     {
@@ -931,7 +931,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                         "ref": "call_out",
                         "type": "action.call_channel",
                         "name": "Call Outside",
-                        "position": {"x": 200, "y": 0},
+                        "execution_order": 0,
                         "config": {
                             "channel_id": ch_outside_callee["id"],
                             "inputs": {},
@@ -942,7 +942,7 @@ def test_relations_subdomains_references_calls_and_one_hop(
                         "ref": "wr_out",
                         "type": "write.entity",
                         "name": "Write Tickets",
-                        "position": {"x": 400, "y": 0},
+                        "execution_order": 0,
                         "config": {
                             "entity_id": e_out_in["id"],
                             "mode": "upsert",
@@ -1115,7 +1115,7 @@ def test_relations_permission_scoping(client: TestClient) -> None:
                         "ref": "trig",
                         "type": "trigger.manual",
                         "name": "Manual",
-                        "position": {"x": 0, "y": 0},
+                        "execution_order": 0,
                         "config": {},
                     },
                     {
@@ -1123,7 +1123,7 @@ def test_relations_permission_scoping(client: TestClient) -> None:
                         "ref": "wr",
                         "type": "write.entity",
                         "name": "Write",
-                        "position": {"x": 200, "y": 0},
+                        "execution_order": 0,
                         "config": {
                             "entity_id": e1["id"],
                             "mode": "upsert",

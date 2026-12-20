@@ -479,7 +479,7 @@ def _graph(account_id: str, to: str, subject: str, body: str) -> dict:
                 "ref": "start",
                 "type": "trigger.manual",
                 "name": "Start",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {"payload": {}},
                 "on_error": "stop",
                 "retry": None,
@@ -489,7 +489,7 @@ def _graph(account_id: str, to: str, subject: str, body: str) -> dict:
                 "ref": "notify",
                 "type": "action.email",
                 "name": "Notify",
-                "position": {"x": 0, "y": 120},
+                "execution_order": 120,
                 "config": {
                     "email_account_id": account_id,
                     "to": to,

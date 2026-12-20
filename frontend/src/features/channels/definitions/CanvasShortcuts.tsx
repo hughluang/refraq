@@ -137,6 +137,9 @@ export const CANVAS_SHORTCUTS: readonly CanvasShortcut[] = [
     chords: [{ mod: true, key: "A" }],
   },
   {
+    id: "reorder", group: "edit", labelKey: "channels.canvas.reorder", chords: [{key:"Alt+↑"},{key:"Alt+↓"}],
+  },
+  {
     id: "nudge",
     group: "select",
     labelKey: "channels.canvas.shortcuts.nudge",

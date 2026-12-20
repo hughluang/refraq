@@ -156,7 +156,7 @@ def _node(node_id: str, type_id: str, name: str, config: dict | None = None) -> 
         "ref": node_id.removeprefix("nd_"),
         "type": type_id,
         "name": name,
-        "position": {"x": 0, "y": 0},
+        "execution_order": 0,
         "config": {} if config is None else config,
         "on_error": "stop",
         "retry": None,

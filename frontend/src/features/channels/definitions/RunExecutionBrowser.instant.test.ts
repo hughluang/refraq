@@ -45,7 +45,7 @@ const graph: Graph = {
       ref: "write",
       type: "write.entity",
       name: "Write",
-      position: { x: 0, y: 0 },
+      execution_order: 0,
       config: {},
       on_error: "stop",
       retry: null,

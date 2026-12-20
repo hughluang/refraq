@@ -191,7 +191,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "trigger.subchannel",
                 "type_version": 1,
                 "name": "Sub Trigger",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "input": [
                         {"name": "src_ds", "type": "dataset", "required": True},
@@ -207,7 +207,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "volume.dataset_query",
                 "type_version": 1,
                 "name": "Double Qty",
-                "position": {"x": 240, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "source": {"kind": "entity"},
                     "sql": "SELECT sku, qty * 2 AS doubled FROM incoming_rows ORDER BY sku",
@@ -224,7 +224,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "action.return",
                 "type_version": 1,
                 "name": "Return Dataset",
-                "position": {"x": 480, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "value": "{{ self.double_ds.output.dataset }}",
                 },
@@ -260,7 +260,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "trigger.manual",
                 "type_version": 1,
                 "name": "Start",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {"payload": {}},
                 "on_error": "stop",
                 "retry": None,
@@ -271,7 +271,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "volume.materialize",
                 "type_version": 1,
                 "name": "Materialize",
-                "position": {"x": 220, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "items": '[{"sku": "A1", "qty": 5}, {"sku": "B2", "qty": 7}]',
                 },
@@ -284,7 +284,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "action.call_channel",
                 "type_version": 1,
                 "name": "Call Doubler",
-                "position": {"x": 440, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "channel_id": sub_id,
                     "inputs": {
@@ -300,7 +300,7 @@ def test_subchannel_pg_bidirectional_dataset_sharing_and_child_keeping(
                 "type": "read.sql",
                 "type_version": 1,
                 "name": "Verify Returned Dataset",
-                "position": {"x": 660, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "source": {"kind": "entity"},
                     "sql": "SELECT sku, doubled FROM child_out ORDER BY sku",
@@ -386,7 +386,7 @@ def test_subchannel_pg_call_tree_sql_queries_and_redis_concurrency(
                 "type": "trigger.subchannel",
                 "type_version": 1,
                 "name": "Sub Trigger",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "input": [
                         {"name": "msg", "type": "string", "required": True},
@@ -402,7 +402,7 @@ def test_subchannel_pg_call_tree_sql_queries_and_redis_concurrency(
                 "type": "action.return",
                 "type_version": 1,
                 "name": "Return",
-                "position": {"x": 240, "y": 0},
+                "execution_order": 0,
                 "config": {"value": "{{ {'echo': self.sub_trig.output.msg} }}"},
                 "on_error": "stop",
                 "retry": None,
@@ -431,7 +431,7 @@ def test_subchannel_pg_call_tree_sql_queries_and_redis_concurrency(
                 "type": "trigger.manual",
                 "type_version": 1,
                 "name": "Start",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {"payload": {}},
                 "on_error": "stop",
                 "retry": None,
@@ -442,7 +442,7 @@ def test_subchannel_pg_call_tree_sql_queries_and_redis_concurrency(
                 "type": "action.call_channel",
                 "type_version": 1,
                 "name": "Call Echo",
-                "position": {"x": 240, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "channel_id": sub_id,
                     "inputs": {"msg": "ping"},

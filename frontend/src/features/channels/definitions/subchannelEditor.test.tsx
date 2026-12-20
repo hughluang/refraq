@@ -141,7 +141,7 @@ describe("CallChannelFields", () => {
               ref: "sub_trigger",
               type: "trigger.subchannel",
               type_version: 1,
-              position: { x: 0, y: 0 },
+              execution_order: 0,
               config: {
                 input: [
                   { name: "entity_id", type: "string", required: true, description: "Source entity" },

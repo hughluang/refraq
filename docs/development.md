@@ -37,6 +37,12 @@ This document records the stable development conventions for contributors workin
 - Stop: `docker compose down`
 - A leftover PG16 volume or container data directory cannot start under PG18. Dump, replace the image, restore (`scripts/upgrade_platform_postgres_to_pg18.sh`), then Foundation Upgrade.
 
+### Channel graph upgrade
+
+Before upgrading through `0132_channel_order`, back up the management database, stop API writes and scheduling, drain running Jobs and stop workers. Use the new backend image with the persistent database settings. Run the read-only check with `python -m backend.alembic.versions.0132_channel_order` before starting services. It scans drafts, versions and non-null run graphs. The upgrade preserves revisions and recorded executions, rewrites graph storage in place and discards node geometry. Only notes retain positions.
+
+Each unresolved group is reported with the table, channel, record key, conflict token and suggested node ids. Review the intended execution order. Set `CHANNEL_ORDER_FILE` to the path of a JSON object mapping each reported token to the complete ordered array of its node ids. Mount the file for the upgrade process and repeat the check. Missing or invalid decisions block the upgrade. Run `python -m backend.core.upgrade` with the same settings. Remove the override after success. Upgrade clients, API, workers and Beat together. Graph requests must omit layout and node positions (see `docs/api-contracts-data-channel.md` section 3). Rollback requires restoring the backup and the previous binaries.
+
 ### Backend
 
 - Install dependencies: `python -m pip install -r backend/requirements.txt`

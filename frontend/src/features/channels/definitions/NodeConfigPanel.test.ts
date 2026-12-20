@@ -233,6 +233,7 @@ function node(config: Record<string, unknown>, nodeType = "write.entity"): FlowN
     container: null,
     problem: false,
     typeVersion: 1,
+    executionOrder: 0,
   };
 }
 

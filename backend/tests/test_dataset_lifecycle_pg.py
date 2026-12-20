@@ -417,7 +417,7 @@ def test_runner_seals_success_hours_after_a_published_run(lifecycle: None) -> No
                 "ref": "run_manually",
                 "type": "trigger.manual",
                 "name": "Run manually",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,

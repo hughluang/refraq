@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Modal,
   ActionIcon,
   Button,
   Menu,
@@ -24,7 +25,6 @@ import {
   ReactFlowProvider,
   SelectionMode,
   ViewportPortal,
-  addEdge,
   applyEdgeChanges,
   applyNodeChanges,
   getBezierPath,
@@ -59,17 +59,24 @@ import "./ChannelCanvas.css";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 import { CanvasToolbar } from "@/features/channels/definitions/CanvasToolbar";
-import { layoutGraph } from "./graphLayout";
-import { createLayoutAttempts, type LayoutAttemptAdapter } from "./layoutAttempt";
-import { canvasLayoutNode, materializeExecutionOrder } from "./canvasLayout";
-import { formatShortcutChord, type ShortcutChord } from "@/features/channels/definitions/CanvasShortcuts";
+import { useGraphLayout } from "./useGraphLayout";
+import { appendNodes, branches, linkProblem, planEdit, type Edit } from "./graphEdit";
+import { snap, targets, previewLinks, type Magnet } from "./magneticTargets";
+import type { GraphNode } from "./types";
+import {
+  formatShortcutChord,
+  type ShortcutChord,
+} from "@/features/channels/definitions/CanvasShortcuts";
 import {
   parseFragment,
   pasteFragment,
   serializeFragment,
   type PasteSkip,
 } from "@/features/channels/definitions/canvasClipboard";
-import { canvasShortcutTarget, canvasViewportDuration } from "@/features/channels/definitions/useCanvasShortcuts";
+import {
+  canvasShortcutTarget,
+  canvasViewportDuration,
+} from "@/features/channels/definitions/useCanvasShortcuts";
 import { NodePicker, type PickerEntry } from "@/features/channels/definitions/NodePicker";
 
 import {
@@ -81,13 +88,8 @@ import {
   undoHistory,
   type History,
 } from "@/features/channels/definitions/canvasHistory";
+import { defaultConfig, type SchemaObject } from "@/features/channels/definitions/configSchemaForm";
 import {
-  defaultConfig,
-  type SchemaObject,
-} from "@/features/channels/definitions/configSchemaForm";
-import {
-  connectionAllowed,
-  emptyNodeData,
   flowFromGraph,
   insertableTypes,
   localSubchannelOutputSchema,
@@ -98,11 +100,15 @@ import {
   outputTargetTypes,
   type FlowNodeData,
   type FlowNoteShape,
+  graphKey,
 } from "@/features/channels/definitions/graphValidation";
 import { publishedInboundPath } from "@/features/channels/definitions/inboundPath";
 import { useNodeInspection } from "./useNodeInspection";
 import { NodeConfigPanel } from "@/features/channels/definitions/NodeConfigPanel";
-import { respondNodeOffered, returnNodeOffered } from "@/features/channels/definitions/paletteOffer";
+import {
+  respondNodeOffered,
+  returnNodeOffered,
+} from "@/features/channels/definitions/paletteOffer";
 import { familyTint, nodeTypeIcon } from "@/features/channels/definitions/nodeVisual";
 import { MOTION_MS } from "@/theme/tokens";
 import { listExecutions } from "@/features/channels/definitions/api";
@@ -126,23 +132,15 @@ import type { ChannelTemplatePreview } from "@/features/channels/definitions/Tem
 import { canAuthorNodeType } from "@/features/channels/definitions/nodePermission";
 import { nodeTypeLabel } from "@/features/channels/definitions/nodeTypeCopy";
 import {
-  CARD_HEIGHT,
-  CARD_WIDTH,
   EACH_INSET,
   FRAME_MIN_HEIGHT,
   FRAME_MIN_WIDTH,
-  clearPosition,
-  frameBox,
   layoutNodePorts,
   parentsFirst,
   type HandleSide,
   type PortPlacement,
 } from "@/features/channels/definitions/portLayout";
-import {
-  presentNodeStatus,
-  toneVariable,
-  type Tone,
-} from "@/components/display/statusTone";
+import { presentNodeStatus, toneVariable, type Tone } from "@/components/display/statusTone";
 import {
   AdjustmentsIcon,
   CheckIcon,
@@ -161,22 +159,14 @@ import {
 } from "@/components/icons";
 import { CanvasPlusIcon } from "@/features/channels/definitions/CanvasPlusIcon";
 import {
-  absolutePosition,
-  edgesAfterReparent,
-  frameLinkAllowed,
-  freezeFrames,
-  placementFromPort,
-  placementOnEdge,
-  reparentDrag,
-  type FrozenFrame,
-  type LinkMember,
-} from "@/features/channels/definitions/frameLink";
-import {
-  LOOP_BODY_DETAIL_KEYS,
   problemIdentity,
   type ProblemGraph,
 } from "@/features/channels/definitions/problemLabel";
-import { completionSamples, templateInsertion, upstreamOutputs } from "@/features/channels/definitions/templateLogic";
+import {
+  completionSamples,
+  templateInsertion,
+  upstreamOutputs,
+} from "@/features/channels/definitions/templateLogic";
 import { outputPath } from "@/features/channels/definitions/templateScope";
 import type { TemplateCaret } from "@/features/channels/definitions/TemplateField";
 import { useShowInstant } from "@/hooks/useFormatInstant";
@@ -200,7 +190,10 @@ function copyContainer(
   return { round_templates: [...container.round_templates] };
 }
 
-function sameContainer(left: ContainerDeclaration | null, right: ContainerDeclaration | null): boolean {
+function sameContainer(
+  left: ContainerDeclaration | null,
+  right: ContainerDeclaration | null,
+): boolean {
   if (left == null || right == null) return left == null && right == null;
   return (
     left.round_templates.length === right.round_templates.length &&
@@ -212,11 +205,6 @@ type ChannelNode = Node<FlowNodeData, "channel">;
 type NoteData = { text: string };
 type NoteCanvasNode = Node<NoteData, "note"> & { width: number; height: number };
 type CanvasNode = ChannelNode | NoteCanvasNode;
-
-type DragPreview = {
-  ids: readonly string[];
-  frozen: readonly FrozenFrame[];
-};
 
 const NOTE_WIDTH = 240;
 const NOTE_HEIGHT = 120;
@@ -230,38 +218,6 @@ function isChannelNode(node: CanvasNode): node is ChannelNode {
 
 function isNoteNode(node: CanvasNode): node is NoteCanvasNode {
   return node.type === "note";
-}
-
-const PORT_PLACE_GAP = 280;
-
-function linkMembers(nodes: readonly CanvasNode[]) {
-  return nodes.flatMap((node) =>
-    isChannelNode(node)
-      ? [
-          {
-            id: node.id,
-            parentId: node.parentId,
-            position: node.position,
-            container: node.data.container,
-            measured: node.measured,
-          },
-        ]
-      : [],
-  );
-}
-
-function portPlacePosition(nodes: readonly CanvasNode[], id: string) {
-  const at = absolutePosition(linkMembers(nodes), id);
-  if (!at) return null;
-  return { x: at.x + PORT_PLACE_GAP, y: at.y };
-}
-
-function edgePlacePosition(nodes: readonly CanvasNode[], sourceId: string, targetId: string) {
-  const members = linkMembers(nodes);
-  const sourceAt = absolutePosition(members, sourceId);
-  const targetAt = absolutePosition(members, targetId);
-  if (!sourceAt || !targetAt) return null;
-  return { x: (sourceAt.x + targetAt.x) / 2, y: (sourceAt.y + targetAt.y) / 2 };
 }
 
 function noteCanvasNode(note: FlowNoteShape, selected: boolean): NoteCanvasNode {
@@ -279,27 +235,6 @@ function noteCanvasNode(note: FlowNoteShape, selected: boolean): NoteCanvasNode 
   };
 }
 
-function flowNoteOf(node: NoteCanvasNode): FlowNoteShape {
-  return {
-    id: node.id,
-    position: { x: node.position.x, y: node.position.y },
-    width: node.width,
-    height: node.height,
-    data: { text: node.data.text },
-  };
-}
-
-function presentNodes(nodes: CanvasNode[], members: readonly LinkMember[]): CanvasNode[] {
-  return parentsFirst(nodes).map((node) => {
-    if (!isChannelNode(node) || node.data.container == null) return node;
-    const box = frameBox(node.id, members);
-    return {
-      ...node,
-      style: { ...node.style, width: box.width, height: box.height },
-    };
-  });
-}
-
 function settleNote(node: NoteCanvasNode): NoteCanvasNode {
   return {
     ...node,
@@ -310,7 +245,6 @@ function settleNote(node: NoteCanvasNode): NoteCanvasNode {
 }
 
 type CanvasSnapshot = {
-  layout?: Graph["layout"];
   nodes: CanvasNode[];
   edges: Edge[];
 };
@@ -324,15 +258,8 @@ type ProblemHighlight = {
 type PickerPlace =
   | { mode: "open" }
   | { mode: "beside"; sourceId: string }
-  | { mode: "point"; position: { x: number; y: number } }
-  | {
-      mode: "after-port";
-      sourceId: string;
-      sourceHandle: string;
-      position: { x: number; y: number };
-      besideSource: boolean;
-    }
-  | { mode: "insert-edge"; edgeId: string; position: { x: number; y: number } };
+  | { mode: "after-port"; sourceId: string; sourceHandle: string }
+  | { mode: "insert-edge"; edgeId: string };
 
 type PickerGhost = {
   position: { x: number; y: number };
@@ -410,6 +337,8 @@ const CanvasSurfaceContext = createContext<{
   openNode: (nodeId: string) => void;
   openPickerAt: (screenPoint: { x: number; y: number }, intent: PickerIntent) => void;
   duplicateNode: (nodeId: string) => void;
+  remove: (id: string) => void;
+  badges: Map<string, string>;
   busyOutputs: ReadonlySet<string>;
   editingNoteId: string | null;
   draftNoteText: (noteId: string, text: string) => void;
@@ -420,6 +349,8 @@ const CanvasSurfaceContext = createContext<{
   openNode: () => {},
   openPickerAt: () => {},
   duplicateNode: () => {},
+  remove: () => {},
+  badges: new Map(),
   busyOutputs: new Set<string>(),
   editingNoteId: null,
   draftNoteText: () => {},
@@ -591,22 +522,10 @@ function ChannelCanvasBody({
   const [contextMenu, setContextMenu] = useState<CanvasMenuState | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const layoutRef = useRef(graph.layout);
-  const layoutAdapter = useRef<LayoutAttemptAdapter>(null!);
-  const [layoutAttempts] = useState(() => createLayoutAttempts({
-    read: () => layoutAdapter.current.read(),
-    prepare: () => layoutAdapter.current.prepare(),
-    run: (work) => layoutAdapter.current.run(work),
-    apply: (work, result, explicit, isCurrent) => layoutAdapter.current.apply(work, result, explicit, isCurrent),
-    publish: (state) => layoutAdapter.current.publish(state),
-  }));
-  const [layoutPending, setLayoutPending] = useState(false);
-  const [layoutError, setLayoutError] = useState(false);
-  const [legacyOrderTies, setLegacyOrderTies] = useState(false);
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
   const historyRef = useRef<History<CanvasSnapshot>>(
-    createHistory(snapshotOf(seededNodes, seededEdges, graph.layout)),
+    createHistory(snapshotOf(seededNodes, seededEdges)),
   );
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const noteEditOrigin = useRef<{ id: string; text: string } | null>(null);
@@ -621,8 +540,6 @@ function ChannelCanvasBody({
   const pickerSeq = useRef(0);
   const skipTimer = useRef<number | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
-  const dragRef = useRef<DragPreview | null>(null);
-  const [drag, setDrag] = useState<DragPreview | null>(null);
   const menuSeq = useRef(0);
   const highlightRef = useRef<ProblemHighlight | null>(highlight);
   nodesRef.current = nodes;
@@ -648,15 +565,6 @@ function ChannelCanvasBody({
     nodesRef.current = next;
     setNodes(next);
   }, [catalog]);
-  const frameMembers = useMemo(() => {
-    const members = linkMembers(nodes);
-    return drag ? reparentDrag(members, drag.ids, drag.frozen) : members;
-  }, [nodes, drag]);
-  const flowNodes = useMemo(() => presentNodes(nodes, frameMembers), [nodes, frameMembers]);
-  const flowEdges = useMemo(
-    () => (drag ? edgesAfterReparent(edges, frameMembers) : edges),
-    [drag, edges, frameMembers],
-  );
   const settingsRef = useRef(graph.settings);
   settingsRef.current = graph.settings;
   const problems = useMemo(() => {
@@ -671,9 +579,7 @@ function ChannelCanvasBody({
     );
     if (local.length === 0) return serverProblems;
     const seen = new Set(
-      serverProblems.map(
-        (item) => `${item.node_id ?? ""}:${item.path.join(".")}:${item.code}`,
-      ),
+      serverProblems.map((item) => `${item.node_id ?? ""}:${item.path.join(".")}:${item.code}`),
     );
     return [
       ...serverProblems,
@@ -705,37 +611,14 @@ function ChannelCanvasBody({
 
   const graphOf = (nextNodes: CanvasNode[], nextEdges: Edge[]) =>
     graphFromFlow(
-      nextNodes.filter(isChannelNode).map((node) => ({
-        id: node.id,
-        position: node.position,
-        data: node.data,
-        ...(node.parentId ? { parentId: node.parentId } : {}),
-      })),
-      nextEdges.map((edge) => ({
-        id: edge.id,
-        source: edge.source,
-        target: edge.target,
-        sourceHandle: edge.sourceHandle,
-        targetHandle: edge.targetHandle,
-      })),
+      nextNodes.filter(isChannelNode),
+      nextEdges,
       settingsRef.current,
-      nextNodes.filter(isNoteNode).map(flowNoteOf),
-      layoutRef.current,
+      nextNodes.filter(isNoteNode),
     );
 
-  const emit = (nextNodes: CanvasNode[], nextEdges: Edge[], restoring = false) => {
-    if (!restoring) layoutAttempts.edited();
-    const graph = graphOf(nextNodes, nextEdges);
-    if (!restoring && graph.nodes.some((node) => node.execution_order !== undefined) && graph.nodes.some((node) => node.execution_order === undefined)) {
-      try { graph.nodes = materializeExecutionOrder(graph.nodes); }
-      catch { restore(historyRef.current.present); setLayoutError(true); return; }
-      const byId = new Map(graph.nodes.map((node) => [node.id, node.execution_order]));
-      const ordered = nextNodes.map((node) => isChannelNode(node) ? { ...node, data: { ...node.data, executionOrder: byId.get(node.id) } } : node);
-      nodesRef.current = ordered;
-      setNodes(ordered);
-    }
-    onChange(graph);
-  };
+  const emit = (nextNodes: CanvasNode[], nextEdges: Edge[]) =>
+    onChange(graphOf(nextNodes, nextEdges));
 
   const graphNow = () => graphOf(nodesRef.current, edgesRef.current);
 
@@ -746,7 +629,7 @@ function ChannelCanvasBody({
   };
 
   const pushSnap = () => {
-    const snap = snapshotOf(nodesRef.current, edgesRef.current, layoutRef.current);
+    const snap = snapshotOf(nodesRef.current, edgesRef.current);
     if (sameSnapshot(historyRef.current.present, snap)) return;
     publishHistory(pushHistory(historyRef.current, snap));
   };
@@ -782,7 +665,7 @@ function ChannelCanvasBody({
   };
 
   const nudgeDirty = () =>
-    !sameSnapshot(historyRef.current.present, snapshotOf(nodesRef.current, edgesRef.current, layoutRef.current));
+    !sameSnapshot(historyRef.current.present, snapshotOf(nodesRef.current, edgesRef.current));
 
   const scheduleNudgeCommit = () => {
     if (nudgeTimer.current != null) window.clearTimeout(nudgeTimer.current);
@@ -797,47 +680,13 @@ function ChannelCanvasBody({
     setCanRedo(!dirty && historyRef.current.future.length > 0);
   };
 
-  const executionPriorities = () => {
-    const current = graphNow().nodes;
-    const seen = new Set<string>();
-    for (const node of current) {
-      if (node.execution_order !== undefined) continue;
-      const key = JSON.stringify([node.parent, node.position.x, node.position.y]);
-      if (seen.has(key)) setLegacyOrderTies(true);
-      seen.add(key);
-    }
-    return new Map(materializeExecutionOrder(current).map((node) => [node.id, node.execution_order]));
-  };
-
-  const prepareGeometryEdit = () => {
-    layoutAttempts.invalidate("geometry");
-    let ordered: Map<string, number | undefined>;
-    try { ordered = executionPriorities(); }
-    catch { setLayoutError(true); return false; }
-    nodesRef.current = nodesRef.current.map((node) => isChannelNode(node)
-      ? { ...node, data: { ...node.data, executionOrder: ordered.get(node.id) } }
-      : node);
-    setNodes(nodesRef.current);
-    layoutRef.current = { mode: "manual" };
-    return true;
-  };
-
   const nudgeSelection = (dx: number, dy: number) => {
-    if (!nodesRef.current.some((node) => node.selected)) return;
-    if (nodesRef.current.some((node) => node.selected && isChannelNode(node)) && !prepareGeometryEdit()) return;
-    const next = nodesRef.current.map((node) =>
-      node.selected
-        ? { ...node, position: { x: node.position.x + dx, y: node.position.y + dy } }
-        : node,
+    if (!nodesRef.current.some((n) => n.selected && isNoteNode(n))) return;
+    const next = nodesRef.current.map((n) =>
+      n.selected && isNoteNode(n)
+        ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }
+        : n,
     );
-    const baseline = historyRef.current.present;
-    if (next.every((node) => baseline.nodes.some((prior) => prior.id === node.id && prior.position.x === node.position.x && prior.position.y === node.position.y))) {
-      layoutRef.current = baseline.layout;
-      for (const node of next) {
-        const prior = baseline.nodes.find((item) => item.id === node.id);
-        if (isChannelNode(node) && prior && isChannelNode(prior)) node.data = { ...node.data, executionOrder: prior.data.executionOrder };
-      }
-    }
     nodesRef.current = next;
     setNodes(next);
     emit(next, edgesRef.current);
@@ -845,8 +694,6 @@ function ChannelCanvasBody({
   };
 
   const restore = (snap: CanvasSnapshot) => {
-    layoutAttempts.invalidate("restore");
-    layoutRef.current = snap.layout;
     cancelOverlayCloseRef.current();
     const painted = paintProblems(snap.nodes, snap.edges);
     nodesRef.current = painted.nodes;
@@ -854,10 +701,8 @@ function ChannelCanvasBody({
     setNodes(painted.nodes);
     setEdges(painted.edges);
     forgetMotion();
-    setConfigNodeId(
-      painted.nodes.find((node) => node.selected && isChannelNode(node))?.id ?? null,
-    );
-    emit(painted.nodes, painted.edges, true);
+    setConfigNodeId(painted.nodes.find((node) => node.selected && isChannelNode(node))?.id ?? null);
+    emit(painted.nodes, painted.edges);
   };
 
   const undo = () => {
@@ -881,71 +726,54 @@ function ChannelCanvasBody({
     restore(next.present);
   };
 
-  const layoutTopology = JSON.stringify({
-    nodes: nodes.filter(isChannelNode).map((node) => ({ id: node.id, parent: node.parentId, type: node.data.nodeType, container: node.data.container })),
-    edges: edges.map((edge) => [edge.id, edge.source, edge.target, edge.sourceHandle, edge.targetHandle]),
+  const reveal = useRef<string | null>(null);
+  const currentGraph = useMemo(() => graphOf(nodes, edges), [nodes, edges, graph.settings]);
+  const { positions, error: layoutError } = useGraphLayout(
+    nodes.filter(isChannelNode),
+    currentGraph.edges,
+    catalog,
+    flowRootRef,
+  );
+  const groups = useMemo(() => branches(currentGraph), [currentGraph]);
+  const badges = new Map<string, string>();
+  const flowNodes = parentsFirst(nodes).map((node): CanvasNode => {
+    if (isNoteNode(node)) return { ...node, draggable: mutable };
+    const box = positions.get(node.id);
+    const group = groups.get(node.id);
+    const labels = [];
+    if (box?.waiting) labels.push(t("channels.canvas.waiting"));
+    if (group) labels.push(String(group.findIndex((n) => n.id === node.id) + 1));
+    if (labels.length) badges.set(node.id, labels.join(" · "));
+    return {
+      ...node,
+      draggable: false,
+      parentId: box?.parentId,
+      position: box?.position ?? node.position,
+      style: node.data.container
+        ? { width: box?.width ?? FRAME_MIN_WIDTH, height: box?.height ?? FRAME_MIN_HEIGHT }
+        : undefined,
+    };
   });
-  const layoutMeasurements = JSON.stringify(nodes.filter(isChannelNode).map((node) =>
-    [node.id, node.data.container == null ? node.measured : null]));
-  const layoutReady = nodes.filter(isChannelNode).every((node) => node.measured?.width && node.measured?.height);
-  const initialLayoutDone = useRef(false);
-  layoutAdapter.current = {
-    read: () => ({
-      graph: JSON.stringify(graphNow()),
-      measurements: JSON.stringify(nodesRef.current.filter(isChannelNode).map((node) => [node.id, node.data.container == null ? node.measured : null])),
-      auto: layoutRef.current?.mode === "auto",
-      ready: nodesRef.current.filter(isChannelNode).every((node) => Boolean(node.measured?.width && node.measured?.height)),
-      locked: appearance === "edit" && !mutable,
-    }),
-    prepare: () => {
-      flushNudge();
-      flushCommit();
-      const byType = new Map(catalog.map((spec) => [spec.type, spec]));
-      const ordered = executionPriorities();
-      return { ordered, input: {
-        nodes: nodesRef.current.filter(isChannelNode).map((node) => {
-          const body = flowRootRef.current?.querySelector(`[data-id="${CSS.escape(node.id)}"] .channel-flow-node__body`);
-          const headerHeight = body instanceof HTMLElement ? body.offsetHeight + 32 : undefined;
-          return canvasLayoutNode(node, byType.get(node.data.nodeType), edgesRef.current.some((edge) => edge.source === node.id && edge.sourceHandle === "error"), headerHeight);
-        }),
-        edges: graphNow().edges,
-      } };
-    },
-    run: (work) => layoutGraph(work.input),
-    apply: ({ ordered }, result, explicit, isCurrent) => {
-      const placements = new Map(result.nodes.map((node) => [node.id, node]));
-      const next = nodesRef.current.map((node) => {
-        if (!isChannelNode(node)) return node;
-        const placed = placements.get(node.id)!;
-        return { ...node, position: placed.position, ...(node.data.container != null ? { style: { ...node.style, width: placed.width, height: placed.height } } : {}), data: { ...node.data, executionOrder: ordered.get(node.id) } };
-      });
-      if (explicit) layoutRef.current = { mode: "manual" };
-      nodesRef.current = next;
-      setNodes(next);
-      if (mutable) {
-        emit(next, edgesRef.current);
-        if (explicit) commitNow();
-        else publishHistory({ ...historyRef.current, present: snapshotOf(nodesRef.current, edgesRef.current, layoutRef.current) });
-      }
-      if (explicit || !initialLayoutDone.current) {
-        requestAnimationFrame(() => { if (isCurrent()) void fitView({ duration: canvasViewportDuration() }); });
-      }
-      initialLayoutDone.current = true;
-    },
-    publish: ({ pending, error }) => {
-      setLayoutPending(pending);
-      setLayoutError(error);
-    },
-  };
-  useEffect(() => () => { layoutAttempts.invalidate("unmount"); }, [layoutAttempts]);
+  const firstLayout = useRef(true);
+  useEffect(() => {
+    if (!positions.size) return;
+    const frame = requestAnimationFrame(() => {
+      const id = reveal.current ?? (firstLayout.current ? focusNodeId : null);
+      reveal.current = null;
+      const node = id ? getInternalNode(id) : undefined;
+      if (node) ensureVisible(node.internals.positionAbsolute);
+      else if (firstLayout.current) void fitView({ duration: 0 });
+      firstLayout.current = false;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [positions]);
 
   const adoptedToken = useRef(adoptToken);
   useEffect(() => {
     if (adoptedToken.current === adoptToken) return;
     adoptedToken.current = adoptToken;
-    layoutAttempts.invalidate("adopt");
     const nextGraph = graph;
-    if (JSON.stringify(graphNow()) === JSON.stringify(nextGraph)) return;
+    if (graphKey(graphNow()) === graphKey(nextGraph)) return;
     cancelOverlayCloseRef.current();
     const selectedNodeIds = new Set(
       nodesRef.current.filter((node) => node.selected).map((node) => node.id),
@@ -953,7 +781,6 @@ function ChannelCanvasBody({
     const selectedEdgeIds = new Set(
       edgesRef.current.filter((edge) => edge.selected).map((edge) => edge.id),
     );
-    layoutRef.current = nextGraph.layout;
     const flow = flowFromGraph(nextGraph, triggerTypes, containers);
     const adoptedNodes: CanvasNode[] = [
       ...flow.notes.map((note) => noteCanvasNode(note, selectedNodeIds.has(note.id))),
@@ -983,17 +810,6 @@ function ChannelCanvasBody({
     // returns to that unsaved graph.
     pushSnap();
   }, [adoptToken, triggerTypes, containers, graph]);
-
-  useEffect(() => {
-    if (appearance !== "edit" || mutable) return;
-    layoutAttempts.invalidate("lock");
-  }, [appearance, mutable]);
-
-  useEffect(() => {
-    layoutAttempts.observe({ topology: layoutTopology, measurements: layoutMeasurements, ready: layoutReady, adoptToken, mutable });
-    // Coordinates, selection, camera and configuration are not layout triggers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutTopology, layoutMeasurements, layoutReady, adoptToken, mutable]);
 
   useEffect(() => {
     if (mutable) return;
@@ -1086,67 +902,151 @@ function ChannelCanvasBody({
     });
   }, [focusNodeId]);
 
-  const placeNode = (
-    spec: NodeTypeSpec,
-    position: { x: number; y: number },
-    options?: {
-      link?: { sourceId: string; sourceHandle: string };
-      continueTo?: { targetId: string; targetHandle: string };
-      removeEdgeId?: string;
-    },
-  ) => {
-    if (!mutable || !canAuthorNodeType(spec.permission, heldPermissions)) return;
-    cancelOverlayCloseRef.current();
-    clearHighlight();
-    const label = nodeTypeLabel(t, spec);
-    const count = nodesRef.current.filter(
-      (node) => isChannelNode(node) && node.data.nodeType === spec.type,
-    ).length;
-    const name = count === 0 ? label : `${label} ${count + 1}`;
-    const priorEdges = edgesRef.current;
-    const id = newGraphId("nd");
-    const ref = nodeRef(
-      spec.type,
-      nodesRef.current.flatMap((node) => (isChannelNode(node) ? [node.data.ref] : [])),
-    );
-    const link = options?.link;
-    const continueTo = options?.continueTo;
-    const members = linkMembers(nodesRef.current);
-    const rejectAdd = () => {
-      const anchor = picker?.anchor;
-      setPicker(null);
-      if (!anchor) return;
-      setConnectNote({ x: anchor.x + 12, y: anchor.y + 12, message: "channels.canvas.addRejected" });
+  const activeRef = useRef({ mutable, adoptToken });
+  activeRef.current = { mutable, adoptToken };
+  const [prompt, setPrompt] = useState<{
+    title: string;
+    detail: string;
+    actions: { label: string; run: () => void }[];
+  } | null>(null);
+  const [magnet, setMagnet] = useState<{
+    points: Magnet[];
+    links: ReturnType<typeof previewLinks>;
+    over?: Magnet;
+    name: string;
+    x: number;
+    y: number;
+    detail: string;
+  } | null>(null);
+  const stopGesture = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    setPrompt(null);
+    activeRef.current = { mutable, adoptToken };
+    return () => {
+      activeRef.current.mutable = false;
+      stopGesture.current?.();
     };
-    let placement: { parentId?: string; position: { x: number; y: number } };
-    if (link && continueTo) {
-      const onEdge = placementOnEdge(
-        members,
-        link.sourceId,
-        continueTo.targetId,
-        link.sourceHandle,
-      );
-      if (!onEdge) {
-        rejectAdd();
-        return;
-      }
-      placement = onEdge;
-    } else if (link) {
-      placement = placementFromPort(members, link.sourceId, link.sourceHandle, position);
-    } else {
-      placement = { position };
+  }, [mutable, adoptToken]);
+  const guard = () => {
+    const before = JSON.stringify(graphNow());
+    return () =>
+      activeRef.current.mutable &&
+      activeRef.current.adoptToken === adoptToken &&
+      JSON.stringify(graphNow()) === before;
+  };
+  const install = (next: Graph, selected: string[]) => {
+    flushNudge();
+    flushCommit();
+    const prior = nodesRef.current,
+      priorEdges = edgesRef.current;
+    const flow = flowFromGraph(next, triggerTypes, containers);
+    const byId = new Map(prior.map((n) => [n.id, n]));
+    const updated: CanvasNode[] = [
+      ...flow.notes.map((n) => noteCanvasNode(n, selected.includes(n.id))),
+      ...flow.nodes.map((n) => ({
+        ...n,
+        type: "channel" as const,
+        zIndex: 1,
+        selected: selected.includes(n.id),
+        measured: byId.get(n.id)?.measured,
+      })),
+    ];
+    const links = channelEdges(flow.edges);
+    nodesRef.current = updated;
+    edgesRef.current = links;
+    setNodes(updated);
+    setEdges(links);
+    setPicker(null);
+    setConfigNodeId(null);
+    clearHighlight();
+    rememberEntering(idsAdded(prior, updated));
+    rememberDrawing(idsAdded(priorEdges, links), links);
+    emit(updated, links);
+    commitNow();
+  };
+  const summary = (next: Graph) => {
+    const before = graphNow();
+    const name = new Map([...before.nodes, ...next.nodes].map((n) => [n.id, n.name]));
+    const list = (a: Graph, b: Graph, sign: string) =>
+      a.edges
+        .filter((e) => !b.edges.some((other) => other.id === e.id))
+        .map(
+          (e) =>
+            `${sign} ${name.get(e.source.node_id)} · ${e.source.port} → ${name.get(e.target.node_id)}`,
+        );
+    const scopes = next.nodes.flatMap((n) => {
+      const old = before.nodes.find((item) => item.id === n.id);
+      const root = t("channels.canvas.root");
+      return old && old.parent !== n.parent
+        ? [`${name.get(old.parent ?? "") ?? root} → ${name.get(n.parent ?? "") ?? root}`]
+        : [];
+    });
+    return [...scopes, ...list(before, next, "−"), ...list(next, before, "+")].join("\n");
+  };
+  const reject = () =>
+    setConnectNote({
+      x: picker?.anchor.x ?? 12,
+      y: picker?.anchor.y ?? 12,
+      message: "channels.canvas.addRejected",
+    });
+  const submit = (edit: Edit, cut = false) => {
+    if (!mutable) return;
+    const current = guard();
+    const result = planEdit(graphNow(), catalog, edit);
+    setPicker(null);
+    if (!result) {
+      reject();
+      return;
     }
-    const created: ChannelNode = {
-      id,
-      type: "channel",
-      position: placement.position,
-      ...(placement.parentId ? { parentId: placement.parentId } : {}),
-      zIndex: 1,
-      selected: true,
-      data: emptyNodeData(
+    if (edit.kind === "place" && result.choices) {
+      setPrompt({
+        title: t("channels.canvas.choosePort"),
+        detail: edit.node.name,
+        actions: result.choices.map((output) => ({
+          label: portLabel(t, output),
+          run: () => {
+            if (current()) submit({ ...edit, output });
+          },
+        })),
+      });
+      return;
+    }
+    const commit = async () => {
+      if (!current()) return;
+      if (cut && edit.kind === "delete" && !(await writeFragment(edit.ids))) return;
+      if (!current()) return;
+      const selected =
+        edit.kind === "place" ? [edit.node.id] : edit.kind === "order" ? [edit.id] : [];
+      reveal.current = selected[0] ?? null;
+      install(result.graph, selected);
+    };
+    if (result.confirm) {
+      setPrompt({
+        title: t("channels.canvas." + result.confirm, { count: result.count }),
+        detail: summary(result.graph),
+        actions: [{ label: t("channels.canvas.apply"), run: () => void commit() }],
+      });
+    } else void commit();
+  };
+  const newNode = (spec: NodeTypeSpec): GraphNode => {
+    const existing = graphNow().nodes;
+    const label = nodeTypeLabel(t, spec);
+    let name = label,
+      i = 1;
+    while (existing.some((n) => n.name === name)) name = label + " " + ++i;
+    return {
+      id: newGraphId("nd"),
+      ref: nodeRef(
         spec.type,
-        ref,
-        name,
+        existing.map((n) => n.ref),
+      ),
+      name,
+      type: spec.type,
+      type_version: spec.type_version ?? 1,
+      on_error: "stop",
+      retry: null,
+      execution_order: 0,
+      config:
         spec.type === "trigger.inbound"
           ? {
               path: "",
@@ -1154,89 +1054,101 @@ function ChannelCanvasBody({
               response: { mode: "immediate", body: { kind: "static", text: "" } },
             }
           : defaultConfig(spec.config_schema as SchemaObject),
-        spec.trigger,
-        spec.container,
-      ),
     };
-    const nextNodes = [...nodesRef.current.map((node) => ({ ...node, selected: false })), created];
-    let nextEdges: Edge[] = edgesRef.current
-      .filter((edge) => edge.id !== options?.removeEdgeId)
-      .map((edge) => ({ ...edge, selected: false }));
-    const draftOf = (edgesNow: Edge[]) => graphOf(nextNodes, edgesNow);
-    const accepts = (connection: Connection) =>
-      connectionAllowed(draftOf(nextEdges), catalog, connection) &&
-      frameLinkAllowed(linkMembers(nextNodes), connection) == null;
-    if (link) {
-      const input = spec.inputs.find((port) => {
-        const connection = {
-          source: link.sourceId,
-          target: id,
-          sourceHandle: link.sourceHandle,
-          targetHandle: port.port,
-        };
-        return accepts(connection);
-      });
-      if (!input) {
-        rejectAdd();
-        return;
-      }
-      nextEdges = channelEdges(
-        addEdge(
-          {
-            source: link.sourceId,
-            target: id,
-            sourceHandle: link.sourceHandle,
-            targetHandle: input.port,
-          },
-          nextEdges,
-          { getEdgeId: () => newGraphId("ed") },
-        ),
-      );
-    }
-    if (continueTo) {
-      const output = spec.outputs.find((port) =>
-        accepts({
-          source: id,
-          target: continueTo.targetId,
-          sourceHandle: port.port,
-          targetHandle: continueTo.targetHandle,
-        }),
-      );
-      if (!output) {
-        rejectAdd();
-        return;
-      }
-      nextEdges = channelEdges(
-        addEdge(
-          {
-            source: id,
-            target: continueTo.targetId,
-            sourceHandle: output.port,
-            targetHandle: continueTo.targetHandle,
-          },
-          nextEdges,
-          { getEdgeId: () => newGraphId("ed") },
-        ),
-      );
-    }
-    nodesRef.current = nextNodes;
-    edgesRef.current = nextEdges;
-    setNodes(nextNodes);
-    setEdges(nextEdges);
-    rememberEntering([id]);
-    rememberDrawing(idsAdded(priorEdges, nextEdges), nextEdges);
-    setConfigNodeId(null);
-    setPicker(null);
-    emit(nextNodes, nextEdges);
-    commitNow();
-    const origin = placement.parentId ? absolutePosition(members, placement.parentId) : null;
-    ensureVisible(
-      origin
-        ? { x: origin.x + placement.position.x, y: origin.y + placement.position.y }
-        : placement.position,
-    );
   };
-
+  const beginMagnet = (event: React.PointerEvent, node: GraphNode) => {
+    if (!mutable || event.button !== 0 || !flowRootRef.current || stopGesture.current) return;
+    const current = guard();
+    const original = graphNow();
+    const start = { x: event.clientX, y: event.clientY };
+    const source = (event.target as Element).closest<HTMLElement>(".react-flow__node-channel");
+    const box = source?.getBoundingClientRect();
+    const scale = source && box?.width ? source.offsetWidth / box.width : 1;
+    let points: Magnet[] | undefined;
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== event.pointerId) return;
+      if (!points) {
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < NODE_DRAG_THRESHOLD) return;
+        if (!flowRootRef.current || !current()) {
+          stop();
+          return;
+        }
+        points = targets(flowRootRef.current, original, node).filter((p) =>
+          planEdit(original, catalog, p.edit),
+        );
+        setPicker(null);
+      }
+      const at = { x: e.clientX, y: e.clientY };
+      if (source && points.length) {
+        source.classList.add("channel-node-moving");
+        source.style.translate = `${(at.x - start.x) * scale}px ${(at.y - start.y) * scale}px`;
+      }
+      const over = snap(points, at);
+      const candidate = over && planEdit(original, catalog, over.edit);
+      const detail =
+        over?.edit.kind === "order"
+          ? t("channels.canvas.reorder") + " " + over.label
+          : candidate && !candidate.choices
+            ? summary(candidate.graph)
+            : (over?.label ?? "");
+      const links =
+        candidate && !candidate.choices && over && flowRootRef.current
+          ? previewLinks(flowRootRef.current, original, candidate.graph, node.id, over)
+          : [];
+      setMagnet({ ...at, name: node.name, points, over, detail, links });
+    };
+    const finish = (e: PointerEvent) => {
+      if (e.pointerId !== event.pointerId) return;
+      const hit = points && snap(points, { x: e.clientX, y: e.clientY });
+      if (points) {
+        const suppress = (click: MouseEvent) => {
+          click.stopPropagation();
+          click.preventDefault();
+        };
+        window.addEventListener("click", suppress, { once: true, capture: true });
+        setTimeout(() => window.removeEventListener("click", suppress, true), 0);
+      }
+      stop();
+      if (hit && current()) submit(hit.edit);
+    };
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        stop();
+      }
+    };
+    const stop = () => {
+      if (source) {
+        source.classList.remove("channel-node-moving");
+        source.style.removeProperty("translate");
+      }
+      setMagnet(null);
+      stopGesture.current = null;
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", finish, true);
+      window.removeEventListener("pointercancel", stop, true);
+      window.removeEventListener("keydown", cancel, true);
+      window.removeEventListener("blur", stop);
+      window.removeEventListener("wheel", stop, true);
+      window.removeEventListener("resize", stop);
+    };
+    stopGesture.current = stop;
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", finish, true);
+    window.addEventListener("pointercancel", stop, true);
+    window.addEventListener("keydown", cancel, true);
+    window.addEventListener("blur", stop);
+    window.addEventListener("wheel", stop, true);
+    window.addEventListener("resize", stop);
+  };
+  const orderTarget = (id: string, delta: number) => {
+    const group = groups.get(id);
+    return group?.[group.findIndex((n) => n.id === id) + delta]?.id;
+  };
+  const reorder = (id: string, delta: number) => {
+    const to = orderTarget(id, delta);
+    if (to) submit({ kind: "order", id, to });
+  };
   const ensureVisible = (position: { x: number; y: number }) => {
     const pane = flowRootRef.current?.querySelector(".react-flow");
     if (!(pane instanceof HTMLElement)) return;
@@ -1250,33 +1162,10 @@ function ChannelCanvasBody({
       bottomRight.x <= rect.right &&
       bottomRight.y <= rect.bottom;
     if (inside) return;
-    void setCenter(position.x + 104, position.y + 28, { duration: canvasViewportDuration() });
-  };
-
-  const openPosition = (spec: NodeTypeSpec) => {
-    const pane = flowRootRef.current?.querySelector(".react-flow");
-    const rect = pane instanceof HTMLElement ? pane.getBoundingClientRect() : null;
-    const center = rect
-      ? screenToFlowPosition({
-          x: rect.left + rect.width / 2,
-          y: rect.top + rect.height / 2,
-        })
-      : { x: 160, y: 120 };
-    const placed =
-      spec.container != null
-        ? { width: FRAME_MIN_WIDTH, height: FRAME_MIN_HEIGHT }
-        : { width: CARD_WIDTH, height: CARD_HEIGHT };
-    const members = linkMembers(nodesRef.current);
-    const occupied = members.flatMap((member) => {
-      const at = absolutePosition(members, member.id);
-      if (!at) return [];
-      const box =
-        member.container != null
-          ? frameBox(member.id, members)
-          : { width: CARD_WIDTH, height: CARD_HEIGHT };
-      return [{ x: at.x, y: at.y, ...box }];
+    void setCenter(position.x + 104, position.y + 28, {
+      zoom: store.getState().transform[2],
+      duration: canvasViewportDuration(),
     });
-    return clearPosition(center, placed, occupied);
   };
 
   const stagePoint = (screen: { x: number; y: number }) => {
@@ -1305,19 +1194,6 @@ function ChannelCanvasBody({
     setPicker({ ...next, key: pickerSeq.current });
   };
 
-  const firstOutputHandle = (sourceId: string, spec: NodeTypeSpec): string | null => {
-    const source = nodesRef.current.find((node) => node.id === sourceId);
-    if (!source || !isChannelNode(source)) return null;
-    const sourceSpec = catalog.find((item) => item.type === source.data.nodeType);
-    const outputs = sourceSpec?.outputs ?? [];
-    const graph = graphNow();
-    for (const output of outputs) {
-      const targets = outputTargetTypes(graph, catalog, sourceId, output.port);
-      if (targets.some((item) => item.type === spec.type)) return output.port;
-    }
-    return null;
-  };
-
   /** Named entry for a later canvas menu. Toolbar, Tab, and a dragged wire use their own openers. */
   function openPickerAt(screenPoint: { x: number; y: number }, intent: PickerIntent) {
     const anchor = stagePoint(screenPoint);
@@ -1326,15 +1202,13 @@ function ChannelCanvasBody({
         fromAdd: false,
         anchor,
         preferAbove: false,
-        place: { mode: "point", position: screenToFlowPosition(screenPoint) },
+        place: { mode: "open" },
         ghost: null,
         returnFocusId: focusedNodeId(),
       });
       return;
     }
     if (intent.kind === "afterPort") {
-      const position = portPlacePosition(nodesRef.current, intent.sourceId);
-      if (!position) return;
       showPicker({
         fromAdd: false,
         anchor,
@@ -1343,8 +1217,6 @@ function ChannelCanvasBody({
           mode: "after-port",
           sourceId: intent.sourceId,
           sourceHandle: intent.sourceHandle,
-          position,
-          besideSource: true,
         },
         ghost: null,
         returnFocusId: intent.sourceId,
@@ -1353,14 +1225,11 @@ function ChannelCanvasBody({
     }
     const edge = edgesRef.current.find((item) => item.id === intent.edgeId);
     if (!edge) return;
-    const position =
-      edgePlacePosition(nodesRef.current, edge.source, edge.target) ??
-      screenToFlowPosition(screenPoint);
     showPicker({
       fromAdd: false,
       anchor,
       preferAbove: false,
-      place: { mode: "insert-edge", edgeId: edge.id, position },
+      place: { mode: "insert-edge", edgeId: edge.id },
       ghost: null,
       returnFocusId: focusedNodeId(),
     });
@@ -1395,7 +1264,14 @@ function ChannelCanvasBody({
   };
 
   const onNodesChange = (changes: NodeChange<CanvasNode>[]) => {
-    if (mutable && changes.some((change) => change.type === "position" && change.position != null && nodesRef.current.some((node) => node.id === change.id && isChannelNode(node))) && !prepareGeometryEdit()) return;
+    changes = changes.filter(
+      (c) =>
+        c.type === "select" ||
+        c.type === "dimensions" ||
+        (mutable &&
+          c.type === "position" &&
+          nodesRef.current.some((n) => n.id === c.id && isNoteNode(n))),
+    );
     const next = applyNodeChanges(changes, nodesRef.current).map((node) =>
       isNoteNode(node) ? settleNote(node) : node,
     );
@@ -1469,67 +1345,13 @@ function ChannelCanvasBody({
     }
   };
 
-  const onNodeDragStart = (
-    _event: MouseEvent | TouchEvent,
-    _node: CanvasNode,
-    dragged: CanvasNode[],
-  ) => {
-    const ids = dragged.flatMap((node) => (isChannelNode(node) ? [node.id] : []));
-    if (ids.length === 0) return;
-    if (!prepareGeometryEdit()) return;
-    const gesture = { ids, frozen: freezeFrames(linkMembers(nodesRef.current)) };
-    dragRef.current = gesture;
-    setDrag(gesture);
-  };
-
-  const onNodeDragStop = (
-    _event: MouseEvent | TouchEvent,
-    _node: CanvasNode,
-    _dragged: CanvasNode[],
-  ) => {
-    const gesture = dragRef.current;
-    dragRef.current = null;
-    if (!gesture) {
-      setDrag(null);
-      return;
-    }
-    const dropped = reparentDrag(linkMembers(nodesRef.current), gesture.ids, gesture.frozen);
-    const byId = new Map(dropped.map((member) => [member.id, member]));
-    const nextNodes = nodesRef.current.map((node) => {
-      if (!isChannelNode(node)) return node;
-      const next = byId.get(node.id);
-      if (!next) return node;
-      const sameParent = (node.parentId ?? undefined) === next.parentId;
-      const samePosition = node.position.x === next.position.x && node.position.y === next.position.y;
-      if (sameParent && samePosition) return node;
-      const { parentId: _previous, ...rest } = node;
-      return next.parentId
-        ? { ...rest, parentId: next.parentId, position: { ...next.position } }
-        : { ...rest, position: { ...next.position } };
-    });
-    const nextEdges = edgesAfterReparent(edgesRef.current, dropped);
-    nodesRef.current = nextNodes;
-    edgesRef.current = nextEdges;
-    setDrag(null);
-    setNodes(nextNodes);
-    setEdges(nextEdges);
-    emit(nextNodes, nextEdges);
-    scheduleCommit();
-  };
-
-  const onConnect = (connection: Connection) => {
-    if (!connectionAllowed(graphNow(), catalog, connection)) return;
-    if (frameLinkAllowed(linkMembers(nodesRef.current), connection) != null) return;
-    const priorEdges = edgesRef.current;
-    const next = channelEdges(
-      addEdge(connection, edgesRef.current, { getEdgeId: () => newGraphId("ed") }),
-    );
-    if (next === edgesRef.current) return;
-    edgesRef.current = next;
-    setEdges(next);
-    rememberDrawing(idsAdded(priorEdges, next), next);
-    emit(nodesRef.current, next);
-    commitNow();
+  const onConnect = (c: Connection) => {
+    if (mutable)
+      submit({
+        kind: "connect",
+        source: { node_id: c.source, port: c.sourceHandle || "main" },
+        target: { node_id: c.target, port: c.targetHandle || "main" },
+      });
   };
 
   const onConnectEnd = (
@@ -1551,29 +1373,14 @@ function ChannelCanvasBody({
     const nodeEl = under.closest(".react-flow__node");
     if (nodeEl instanceof HTMLElement) {
       const targetId = nodeEl.getAttribute("data-id");
-      const frameDetail = targetId
-        ? frameLinkAllowed(linkMembers(nodesRef.current), {
-            source: connectionState.fromNode.id,
-            target: targetId,
-            sourceHandle,
-          })
-        : null;
-      const frameKey = frameDetail ? (LOOP_BODY_DETAIL_KEYS[frameDetail] ?? null) : null;
-      const portsAllowed =
-        targetId != null &&
-        connectionAllowed(graphNow(), catalog, {
-          source: connectionState.fromNode.id,
-          target: targetId,
-          sourceHandle,
-          targetHandle: "main",
-        });
-      if (frameKey || !portsAllowed) {
-        setConnectNote({
-          x: anchor.x + 12,
-          y: anchor.y + 12,
-          message: frameKey ?? "problems.CHANNEL_PORT_TYPE_MISMATCH",
-        });
-      }
+      if (!targetId) return;
+      const message = linkProblem(
+        graphNow(),
+        catalog,
+        { node_id: connectionState.fromNode.id, port: sourceHandle },
+        { node_id: targetId, port: "main" },
+      );
+      if (message) setConnectNote({ x: anchor.x + 12, y: anchor.y + 12, message });
       return;
     }
     const specs = outputTargetTypes(graphNow(), catalog, connectionState.fromNode.id, sourceHandle);
@@ -1592,8 +1399,6 @@ function ChannelCanvasBody({
         mode: "after-port",
         sourceId: connectionState.fromNode.id,
         sourceHandle,
-        position,
-        besideSource: false,
       },
       ghost: { position, sourceId: connectionState.fromNode.id, sourceHandle },
       returnFocusId: connectionState.fromNode.id,
@@ -1696,8 +1501,7 @@ function ChannelCanvasBody({
   const selectedSpec = catalog.find((item) => item.type === selected?.data.nodeType);
   const overlayRef = useRef<HTMLDivElement>(null);
   const labelGraph = problemGraphOf(nodes, edges, catalog);
-  const revealKey =
-    selected != null && highlight?.nodeId === selected.id ? highlight.key : null;
+  const revealKey = selected != null && highlight?.nodeId === selected.id ? highlight.key : null;
   const outputSchemas = new Map<string, SchemaObject | null>();
   for (const port of ports) {
     if (port.direction !== "output") continue;
@@ -1749,7 +1553,8 @@ function ChannelCanvasBody({
     return statuses;
   }, [latestExecutions]);
   const phases = useMemo(
-    () => (sessionRun ? phaseByNode(sessionRun, sessionRun.graph ?? graph, latestStatus) : new Map()),
+    () =>
+      sessionRun ? phaseByNode(sessionRun, sessionRun.graph ?? graph, latestStatus) : new Map(),
     [sessionRun, graph, latestStatus],
   );
   useEffect(() => {
@@ -1789,17 +1594,16 @@ function ChannelCanvasBody({
   });
   const counts = useMemo(
     () =>
-      sessionRun
-        ? executionCountByNode(sessionRun.node_summaries)
-        : new Map<string, number>(),
+      sessionRun ? executionCountByNode(sessionRun.node_summaries) : new Map<string, number>(),
     [sessionRun],
   );
   const [pinnedRounds, setPinnedRounds] = useState<Record<string, number>>({});
   const inspectLatest = (nodeId: string) => {
     if (!onInspect) return;
-    const cached = latestExecutionKey.current === summaryKey
-      ? latestExecutions.find((item) => item.node_id === nodeId)
-      : undefined;
+    const cached =
+      latestExecutionKey.current === summaryKey
+        ? latestExecutions.find((item) => item.node_id === nodeId)
+        : undefined;
     onInspect(cached ? { nodeId, seq: cached.seq } : { nodeId });
   };
   const [adoptedRounds, setAdoptedRounds] = useState<Record<string, number>>({});
@@ -1843,9 +1647,13 @@ function ChannelCanvasBody({
   const history = useNodeInspection(
     channelId,
     sessionRun?.run.job_id,
-    browsing && matchesSnapshot ? activeFocus ?? defaultFocus : null,
+    browsing && matchesSnapshot ? (activeFocus ?? defaultFocus) : null,
     summaryKey,
-    Boolean(!onInspect && snapshot && JSON.stringify(snapshot.config) !== JSON.stringify(selected?.data.config)),
+    Boolean(
+      !onInspect &&
+      snapshot &&
+      JSON.stringify(snapshot.config) !== JSON.stringify(selected?.data.config),
+    ),
     onResolved,
   );
   const draft = useNodeSample({
@@ -1918,13 +1726,17 @@ function ChannelCanvasBody({
   }, []);
   const scope = history.sample?.scope;
   const roundKey = JSON.stringify([sessionRun?.run.job_id, selected?.id, history.sample?.node.seq]);
-  const roundOf = browsing ? (id: string) => id === selected?.id
-    ? pinnedRounds[roundKey] ?? activeFocus?.container_round ?? 0
-    : scope?.find((level) => level.container_node_id === id)?.round ?? 0
+  const roundOf = browsing
+    ? (id: string) =>
+        id === selected?.id
+          ? (pinnedRounds[roundKey] ?? activeFocus?.container_round ?? 0)
+          : (scope?.find((level) => level.container_node_id === id)?.round ?? 0)
     : draftRoundOf;
-  const totalOf = browsing ? (id: string) => id === selected?.id
-    ? roundTotals[roundKey] ?? 0
-    : scope?.find((level) => level.container_node_id === id)?.rounds_total ?? 0
+  const totalOf = browsing
+    ? (id: string) =>
+        id === selected?.id
+          ? (roundTotals[roundKey] ?? 0)
+          : (scope?.find((level) => level.container_node_id === id)?.rounds_total ?? 0)
     : draftTotalOf;
   const setRound = (id: string, round: number) => {
     if (!browsing) return setDraftRound(id, round);
@@ -1941,9 +1753,12 @@ function ChannelCanvasBody({
       }
     }
   };
-  const rememberHistoryRounds = useCallback((_id: string, total: number) => {
-    rememberRounds(roundKey, total);
-  }, [rememberRounds, roundKey]);
+  const rememberHistoryRounds = useCallback(
+    (_id: string, total: number) => {
+      rememberRounds(roundKey, total);
+    },
+    [rememberRounds, roundKey],
+  );
   const caretRef = useRef<TemplateCaret | null>(null);
   const [insertReady, setInsertReady] = useState(false);
   const onTemplateCaret = useCallback((caret: TemplateCaret | null) => {
@@ -1954,7 +1769,11 @@ function ChannelCanvasBody({
     const caret = caretRef.current;
     if (!caret) return;
     const place = caret.read();
-    caret.write(place.from, place.to, templateInsertion(place.text, place.head, outputPath(ref, path)));
+    caret.write(
+      place.from,
+      place.to,
+      templateInsertion(place.text, place.head, outputPath(ref, path)),
+    );
   }, []);
   const completion = useMemo(
     () => completionSamples(sampleState.sample?.upstream ?? []),
@@ -1974,12 +1793,17 @@ function ChannelCanvasBody({
         ]
       : [],
   );
-  const runNodes = browsing && matchesSnapshot && sessionRun?.graph
-    ? sessionRun.graph.nodes.map((node) => ({
-        id: node.id, ref: node.ref, name: node.name, type: node.type,
-        parent: node.parent ?? undefined, container: declaredContainer(node.type),
-      }))
-    : canvasNodes;
+  const runNodes =
+    browsing && matchesSnapshot && sessionRun?.graph
+      ? sessionRun.graph.nodes.map((node) => ({
+          id: node.id,
+          ref: node.ref,
+          name: node.name,
+          type: node.type,
+          parent: node.parent ?? undefined,
+          container: declaredContainer(node.type),
+        }))
+      : canvasNodes;
   const overlayKey = selected?.id ?? null;
   const pickerKey = picker?.key ?? null;
   const externalInspector = inspectorHost !== undefined;
@@ -2073,10 +1897,6 @@ function ChannelCanvasBody({
       );
       return visible.filter((item) => reachable.has(item.type));
     }
-    if (place.mode === "beside") {
-      const linked = visible.filter((item) => firstOutputHandle(place.sourceId, item) != null);
-      return linked.length > 0 ? linked : visible;
-    }
     return visible;
   };
   const pickerEntries: PickerEntry[] = pickerTypes().map((item) => {
@@ -2089,43 +1909,51 @@ function ChannelCanvasBody({
   });
 
   const chooseSpec = (spec: NodeTypeSpec) => {
-    if (!picker) return;
+    if (!picker || !mutable || !canAuthorNodeType(spec.permission, heldPermissions)) return;
+    const node = newNode(spec);
     const place = picker.place;
-    if (place.mode === "after-port") {
-      const beside = place.besideSource
-        ? portPlacePosition(nodesRef.current, place.sourceId)
-        : null;
-      const position = beside ?? place.position;
-      placeNode(spec, position, {
-        link: { sourceId: place.sourceId, sourceHandle: place.sourceHandle },
+    if (place.mode === "insert-edge")
+      return submit({ kind: "place", node, at: { kind: "edge", id: place.edgeId } });
+    if (place.mode === "after-port")
+      return submit({
+        kind: "place",
+        node,
+        at: { kind: "port", source: { node_id: place.sourceId, port: place.sourceHandle } },
       });
-      return;
+    if (place.mode === "beside" && !spec.trigger) {
+      const source = graphNow().nodes.find((n) => n.id === place.sourceId);
+      const outputs =
+        catalog
+          .find((s) => s.type === source?.type)
+          ?.outputs.filter((p) => p.port !== "error" || source?.on_error === "error_output") ?? [];
+      const edits = outputs
+        .map(
+          (p) =>
+            ({
+              kind: "place",
+              node,
+              at: { kind: "port", source: { node_id: place.sourceId, port: p.port } },
+            }) as const,
+        )
+        .filter((e) => planEdit(graphNow(), catalog, e));
+      if (edits.length === 1) return submit(edits[0]);
+      if (edits.length > 1) {
+        setPicker(null);
+        const current = guard();
+        setPrompt({
+          title: t("channels.canvas.choosePort"),
+          detail: source?.name ?? "",
+          actions: edits.map((edit) => ({
+            label: portLabel(t, edit.at.source.port),
+            run: () => {
+              if (current()) submit(edit);
+            },
+          })),
+        });
+        return;
+      }
     }
-    if (place.mode === "insert-edge") {
-      const edge = edgesRef.current.find((item) => item.id === place.edgeId);
-      if (!edge) return;
-      placeNode(spec, place.position, {
-        removeEdgeId: edge.id,
-        link: { sourceId: edge.source, sourceHandle: edge.sourceHandle || "main" },
-        continueTo: { targetId: edge.target, targetHandle: edge.targetHandle || "main" },
-      });
-      return;
-    }
-    if (place.mode === "beside") {
-      const handle = firstOutputHandle(place.sourceId, spec);
-      const position = portPlacePosition(nodesRef.current, place.sourceId) ?? openPosition(spec);
-      placeNode(
-        spec,
-        position,
-        handle ? { link: { sourceId: place.sourceId, sourceHandle: handle } } : undefined,
-      );
-      return;
-    }
-    if (place.mode === "point") {
-      placeNode(spec, place.position);
-      return;
-    }
-    placeNode(spec, openPosition(spec));
+    submit({ kind: "place", node, at: { kind: "unlinked" } });
   };
 
   const selectAll = () => {
@@ -2176,42 +2004,15 @@ function ChannelCanvasBody({
   const applyAdded = (result: ReturnType<typeof pasteFragment>) => {
     showSkip(result.skipped);
     if (result.nodes.length === 0 && result.notes.length === 0) return;
-    const priorNodes = nodesRef.current;
-    const priorEdges = edgesRef.current;
-    const flow = flowFromGraph(
-      {
-        nodes: result.nodes,
-        edges: result.edges,
-        settings: settingsRef.current,
-        notes: result.notes,
-      },
-      triggerTypes,
-      containers,
+    const graph = graphNow();
+    const next = appendNodes(graph, result.nodes);
+    next.edges = [...graph.edges, ...result.edges];
+    if (result.notes.length) next.notes = [...(graph.notes ?? []), ...result.notes];
+    reveal.current = result.nodes[0]?.id ?? null;
+    install(
+      next,
+      [...result.nodes, ...result.notes].map((n) => n.id),
     );
-    const nextNodes: CanvasNode[] = [
-      ...nodesRef.current.map((node) => ({ ...node, selected: false })),
-      ...flow.nodes.map((node) => ({
-        ...node,
-        type: "channel" as const,
-        zIndex: 1,
-        selected: true,
-      })),
-      ...flow.notes.map((note) => noteCanvasNode(note, true)),
-    ];
-    const nextEdges = channelEdges([
-      ...edgesRef.current.map((edge) => ({ ...edge, selected: false })),
-      ...flow.edges.map((edge) => ({ ...edge, selected: true })),
-    ]);
-    nodesRef.current = nextNodes;
-    edgesRef.current = nextEdges;
-    setNodes(nextNodes);
-    setEdges(nextEdges);
-    rememberEntering(idsAdded(priorNodes, nextNodes));
-    rememberDrawing(idsAdded(priorEdges, nextEdges), nextEdges);
-    setConfigNodeId(null);
-    setPicker(null);
-    emit(nextNodes, nextEdges);
-    commitNow();
   };
 
   const duplicateIds = (ids: readonly string[]) => {
@@ -2235,20 +2036,8 @@ function ChannelCanvasBody({
     }
   };
 
-  const removeNodes = (ids: readonly string[]) => {
-    const drop = new Set(ids);
-    if (!nodesRef.current.some((node) => drop.has(node.id))) return;
-    const nextNodes = nodesRef.current.filter((node) => !drop.has(node.id));
-    const nextEdges = edgesRef.current.filter(
-      (edge) => !drop.has(edge.source) && !drop.has(edge.target),
-    );
-    nodesRef.current = nextNodes;
-    edgesRef.current = nextEdges;
-    setNodes(nextNodes);
-    setEdges(nextEdges);
-    setConfigNodeId((current) => (current != null && drop.has(current) ? null : current));
-    emit(nextNodes, nextEdges);
-    commitNow();
+  const removeNodes = (ids: readonly string[], cut = false) => {
+    if (ids.length) submit({ kind: "delete", ids: [...ids] }, cut);
   };
 
   const removeEdge = (edgeId: string) => {
@@ -2331,7 +2120,13 @@ function ChannelCanvasBody({
     if (origin?.id === noteId) noteEditOrigin.current = null;
     setEditingNoteId((current) => (current === noteId ? null : current));
     const node = nodesRef.current.find((item) => item.id === noteId);
-    if (!node || !origin || origin.id !== noteId || !isNoteNode(node) || node.data.text === origin.text) {
+    if (
+      !node ||
+      !origin ||
+      origin.id !== noteId ||
+      !isNoteNode(node) ||
+      node.data.text === origin.text
+    ) {
       return;
     }
     emit(nodesRef.current, edgesRef.current);
@@ -2408,7 +2203,10 @@ function ChannelCanvasBody({
   };
   const appliedRunFocus = useRef<number | null>(null);
   useEffect(() => {
-    if (!runNodeFocus) { appliedRunFocus.current = null; return; }
+    if (!runNodeFocus) {
+      appliedRunFocus.current = null;
+      return;
+    }
     if (appliedRunFocus.current === runNodeFocus.token) return;
     appliedRunFocus.current = runNodeFocus.token;
     setPinnedRounds({});
@@ -2417,6 +2215,25 @@ function ChannelCanvasBody({
   }, [runNodeFocus]);
 
   const onCanvasKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (mutable && canvasShortcutTarget(event.target)) {
+      const ids = selectedNodeIds();
+      if (event.key === "Delete" || event.key === "Backspace") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (ids.length) removeNodes(ids);
+        else
+          onEdgesChange(
+            edgesRef.current.filter((e) => e.selected).map((e) => ({ type: "remove", id: e.id })),
+          );
+        return;
+      }
+      if (event.altKey && ids.length === 1 && ["ArrowUp", "ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        reorder(ids[0], event.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
+    }
     const delta = ARROW_DELTA[event.key];
     if (!delta) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -2442,9 +2259,7 @@ function ChannelCanvasBody({
 
   const selectedNodes = nodes.filter((node) => node.selected);
   const adjacentTo = selectedNodes.length === 1 ? selectedNodes[0]!.id : null;
-  const busyOutputs = new Set(
-    edges.map((edge) => `${edge.source}:${edge.sourceHandle || "main"}`),
-  );
+  const busyOutputs = new Set(edges.map((edge) => `${edge.source}:${edge.sourceHandle || "main"}`));
   const onErrorByNode = new Map(
     nodes.filter(isChannelNode).map((node) => [node.id, node.data.onError] as const),
   );
@@ -2453,468 +2268,599 @@ function ChannelCanvasBody({
 
   return (
     <Stack gap={0} flex={1} mih={0} h="100%" w="100%" pos="relative">
-        <CanvasSurfaceContext.Provider
-          value={{
-            editing: appearance === "edit",
-            mutable,
-            openNode,
-            openPickerAt,
-            duplicateNode: (nodeId) => duplicateIds([nodeId]),
-            busyOutputs,
-            editingNoteId,
-            draftNoteText,
-            endNoteEdit,
-          }}
-        >
+      <CanvasSurfaceContext.Provider
+        value={{
+          editing: appearance === "edit",
+          mutable,
+          openNode,
+          openPickerAt,
+          duplicateNode: (nodeId) => duplicateIds([nodeId]),
+          remove: (id) => removeNodes([id]),
+          badges,
+          busyOutputs,
+          editingNoteId,
+          draftNoteText,
+          endNoteEdit,
+        }}
+      >
         <CanvasCatalogContext.Provider value={catalog}>
-        <CanvasRunContext.Provider
-          value={{ phases, counts, onRun }}
-        >
-        <CanvasMotionContext.Provider value={{ entering: enteringIds, drawing: drawingIds }}>
-        <div
-          ref={flowRootRef}
-          className={
-            appearance === "edit"
-              ? "channel-canvas-stage"
-              : "channel-canvas-stage channel-canvas-stage--browse"
-          }
-          onKeyDownCapture={onCanvasKeyDownCapture}
-          onKeyDown={onCanvasKeyDown}
-          onPointerDown={(event) => {
-            setConnectNote(null);
-            pointerRef.current = { x: event.clientX, y: event.clientY };
-          }}
-          onPointerMove={(event) => {
-            pointerRef.current = { x: event.clientX, y: event.clientY };
-          }}
-          onPointerLeave={() => {
-            pointerRef.current = null;
-          }}
-        >
-          <ReactFlow
-            colorMode={colorScheme}
-            nodes={flowNodes}
-            edges={flowEdges.map((edge) => {
-              const connection = t("channels.canvas.edge", {
-                source: portLabel(t, edge.sourceHandle || "main"),
-                target: portLabel(t, edge.targetHandle || "main"),
-              });
-              const dormant = errorPortDormant(onErrorByNode.get(edge.source), edge.sourceHandle);
-              const idle = t("channels.canvas.errorPortIdle");
-              return {
-                ...edge,
-                ariaLabel: dormant ? `${connection} ${idle}` : connection,
-                className: [
-                  edge.className,
-                  dormant ? "channel-flow-edge--dormant" : "",
-                  phases.get(edge.target) === "running" ? "channel-flow-edge--live" : "",
-                  drawingIds.has(edge.id) && phases.get(edge.target) !== "running"
-                    ? "channel-flow-edge--draw"
-                    : "",
-                  phases.get(edge.source) === "dead" || phases.get(edge.target) === "dead"
-                    ? "channel-flow-edge--settled"
-                    : "",
-                  adjacentTo != null && (edge.source === adjacentTo || edge.target === adjacentTo)
-                    ? "channel-flow-edge--adjacent"
-                    : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ") || undefined,
-              };
-            })}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            defaultEdgeOptions={{ type: CHANNEL_EDGE_TYPE, markerEnd: CHANNEL_EDGE_MARKER }}
-            onNodesChange={onNodesChange}
-            onNodeDragStart={onNodeDragStart}
-            onNodeDragStop={onNodeDragStop}
-            onEdgesChange={onEdgesChange}
-            onNodeClick={(event, node) => {
-              if (isNoteNode(node)) return;
-              if (event.shiftKey) return;
-              if (onInspect || configNodeId != null) openNode(node.id);
-            }}
-            onNodeDoubleClick={(_, node) => {
-              if (isNoteNode(node)) {
-                if (mutable && appearance === "edit") {
-                  if (noteEditOrigin.current?.id !== node.id) {
-                    noteEditOrigin.current = { id: node.id, text: node.data.text };
-                  }
-                  setEditingNoteId(node.id);
+          <CanvasRunContext.Provider value={{ phases, counts, onRun }}>
+            <CanvasMotionContext.Provider value={{ entering: enteringIds, drawing: drawingIds }}>
+              <div
+                ref={flowRootRef}
+                data-magnet-active={magnet != null || undefined}
+                className={
+                  appearance === "edit"
+                    ? "channel-canvas-stage"
+                    : "channel-canvas-stage channel-canvas-stage--browse"
                 }
-                return;
-              }
-              if (nodesRef.current.filter((item) => item.selected).length > 1) return;
-              openNode(node.id);
-            }}
-            onConnect={onConnect}
-            onConnectEnd={onConnectEnd}
-            onPaneClick={beginClose}
-            onNodeContextMenu={(event, node) => {
-              event.preventDefault();
-              event.stopPropagation();
-              openNodeMenu(node.id, event.clientX, event.clientY);
-            }}
-            onSelectionContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              setContextMenu({ kind: "selection", x: event.clientX, y: event.clientY });
-            }}
-            onEdgeContextMenu={(event, edge) => {
-              event.preventDefault();
-              event.stopPropagation();
-              if (!mutable || appearance !== "edit") return;
-              setContextMenu({
-                kind: "edge",
-                edgeId: edge.id,
-                x: event.clientX,
-                y: event.clientY,
-              });
-            }}
-            onPaneContextMenu={(event) => {
-              event.preventDefault();
-              openPaneMenu(event.clientX, event.clientY);
-            }}
-            isValidConnection={isValidConnection}
-            nodesDraggable={mutable}
-            nodesConnectable={mutable}
-            elementsSelectable
-            nodeDragThreshold={NODE_DRAG_THRESHOLD}
-            nodeClickDistance={NODE_DRAG_THRESHOLD}
-            multiSelectionKeyCode="Shift"
-            selectionKeyCode="Shift"
-            selectionMode={SelectionMode.Partial}
-            deleteKeyCode={mutable ? ["Backspace", "Delete"] : null}
-            zoomOnDoubleClick={false}
-            snapToGrid
-            snapGrid={[8, 8]}
-            minZoom={CANVAS_MIN_ZOOM}
-            maxZoom={CANVAS_MAX_ZOOM}
-            fitView
-          >
-            {appearance === "edit" ? <Background gap={16} /> : null}
-            {picker?.ghost ? <ConnectGhost ghost={picker.ghost} /> : null}
-            <CanvasToolbar
-              editing={appearance === "edit"}
-              mutable={mutable}
-              canUndo={canUndo}
-              onArrange={() => { void layoutAttempts.request(); }}
-              arrangePending={layoutPending}
-              arrangeDisabled={!layoutReady || (appearance === "edit" && !mutable)}
-              canRedo={canRedo}
-              addExpanded={picker?.fromAdd ?? false}
-              onAdd={openToolbarPicker}
-              onAddNote={() => addNote(viewportCenter())}
-              onUndo={undo}
-              onRedo={redo}
-              onSelectAll={selectAll}
-              onCopy={() => {
-                void writeFragment(selectedNodeIds());
-              }}
-              onCut={() => {
-                const ids = selectedNodeIds();
-                void writeFragment(ids).then((copied) => {
-                  if (copied) removeNodes(ids);
-                });
-              }}
-              onDuplicate={() => duplicateIds(selectedNodeIds())}
-              onPaste={pasteText}
-              overlayOpen={configNodeId != null || picker != null || leaving || contextMenu != null}
-              catalog={catalog}
-              problems={problems}
-              problemGraph={labelGraph}
-              activeProblemKey={highlight?.key ?? null}
-              problemsDismissed={problemsDismissed}
-              onFocusProblem={focusProblem}
-              minZoom={CANVAS_MIN_ZOOM}
-              maxZoom={CANVAS_MAX_ZOOM}
-            />
-          </ReactFlow>
-          {legacyOrderTies ? <Text role="status" className="channel-canvas-clipboard-note" size="sm">{t("channels.canvas.legacyOrderTies")}</Text> : null}
-          {layoutError ? <Text role="alert" className="channel-canvas-clipboard-note" size="sm">{t("channels.canvas.arrangeFailed")}</Text> : null}
-          {connectNote ? (
-            <Text
-              className="channel-canvas-connect-note"
-              style={{ left: connectNote.x, top: connectNote.y }}
-              size="sm"
-              c="dimmed"
-              aria-live="polite"
-            >
-              {t(connectNote.message ?? "channels.canvas.connectNone")}
-            </Text>
-          ) : null}
-          {skipNote ? (
-            <Text className="channel-canvas-clipboard-note" size="sm" c="dimmed" aria-live="polite">
-              {skipNote}
-            </Text>
-          ) : null}
-          {contextMenu ? (
-            <CanvasContextMenu
-              menu={contextMenu}
-              editing={appearance === "edit"}
-              mutable={mutable}
-              onClose={closeMenu}
-              onSettings={(nodeId) => {
-                closeMenu();
-                openNode(nodeId);
-              }}
-              onRun={(nodeId) => {
-                closeMenu();
-                onRun(nodeId);
-              }}
-              onDuplicate={() => {
-                const ids =
-                  contextMenu.kind === "node" || contextMenu.kind === "note"
-                    ? [contextMenu.nodeId]
-                    : selectedNodeIds();
-                closeMenu();
-                duplicateIds(ids);
-              }}
-              onCopy={() => {
-                const ids =
-                  contextMenu.kind === "node" || contextMenu.kind === "note"
-                    ? [contextMenu.nodeId]
-                    : selectedNodeIds();
-                closeMenu();
-                void writeFragment(ids);
-              }}
-              onCut={() => {
-                const ids =
-                  contextMenu.kind === "node" || contextMenu.kind === "note"
-                    ? [contextMenu.nodeId]
-                    : selectedNodeIds();
-                closeMenu();
-                void writeFragment(ids).then((copied) => {
-                  if (copied) removeNodes(ids);
-                });
-              }}
-              onDeleteNodes={() => {
-                const ids =
-                  contextMenu.kind === "node" || contextMenu.kind === "note"
-                    ? [contextMenu.nodeId]
-                    : selectedNodeIds();
-                closeMenu();
-                removeNodes(ids);
-              }}
-              onInsert={(edgeId, point) => {
-                closeMenu();
-                openPickerAt(point, { kind: "insertOnEdge", edgeId });
-              }}
-              onDeleteEdge={(edgeId) => {
-                closeMenu();
-                removeEdge(edgeId);
-              }}
-              onAdd={(point) => {
-                closeMenu();
-                openPickerAt(point, { kind: "free" });
-              }}
-              onAddNote={(point) => {
-                closeMenu();
-                addNote(screenToFlowPosition(point));
-              }}
-              onPaste={(text, point) => {
-                closeMenu();
-                const fragment = parseFragment(text);
-                if (!fragment) return;
-                applyAdded(
-                  pasteFragment(fragment, graphNow(), catalog, heldPermissions, screenToFlowPosition(point)),
-                );
-              }}
-              onFit={() => {
-                closeMenu();
-                void fitView({ duration: canvasViewportDuration() });
-              }}
-            />
-          ) : null}
-          {nodes.length === 0 ? (
-            <div className="channel-canvas-empty">
-              <EmptyState
-                message={t("channels.canvas.empty")}
-                action={
-                  appearance === "edit" && mutable ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="default"
-                      onClick={(event) => {
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        openAddPicker({ x: rect.left, y: rect.bottom }, false);
-                      }}
-                    >
-                      {t("channels.canvas.add")}
-                    </Button>
-                  ) : null
-                }
-              />
-            </div>
-          ) : null}
-          {selected ? (
-            <InspectorFrame external={externalInspector} host={inspectorHost}>
-            <Paper
-              ref={overlayRef}
-              withBorder
-              shadow="md"
-              p="sm"
-              tabIndex={-1}
-              aria-label={selected.data.name}
-              className={[
-                "channel-node-config",
-                externalInspector ? "" : "channel-node-config--detail",
-                leaving ? "channel-node-config--leave" : "",
-              ]
-                .filter(Boolean)
-                .join(" ")}
-              aria-hidden={leaving || undefined}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <NodeConfigPanel
-                  channelId={channelId}
-                  nodeId={selected.id}
-                  data={selected.data}
-                  spec={selectedSpec ?? null}
-                  schema={(selectedSpec?.config_schema as SchemaObject | undefined) ?? null}
-                  editable={mutable}
-                  canRun={appearance === "edit" ? mutable : null}
-                  revealKey={revealKey}
-                  problems={problems.filter((problem) => problem.node_id === selected.id)}
-                  graph={labelGraph}
-                  scope={{
-                    nodes: upstreamOutputs(
-                      selected.id,
-                      nodes.flatMap((node) =>
-                      isChannelNode(node)
-                        ? [{
-                            id: node.id,
-                            ref: node.data.ref,
-                            name: node.data.name,
-                            parent: node.parentId,
-                            container: node.data.container,
-                          }]
-                        : [],
-                    ),
-                      edges.map((edge) => ({
-                        source: edge.source,
-                        target: edge.target,
-                        sourcePort: edge.sourceHandle ?? undefined,
-                        targetPort: edge.targetHandle ?? undefined,
-                      })),
-                      outputSchemas,
-                      completion,
-                    ),
-                    context: {
-                      channel: context?.channel ?? null,
-                      run: context?.run ?? null,
-                      platform: context?.platform ?? null,
-                    },
-                  }}
-                  templatePreview={browsing ? null : templatePreview}
-                  recordedInput={sampleState.sample ? sampleState.sample.node.input : undefined}
-                  baselineConfig={sessionRun?.graph ? snapshot?.config ?? {} : null}
-                  sampleScope={sampleScope}
-                  runTime={
-                    sessionRun?.run.started_at ? showInstant(sessionRun.run.started_at) : null
-                  }
-                  publishedHookPath={publishedInboundPath(publishedGraph, selected.id)}
-                  onTemplateCaret={mutable ? onTemplateCaret : undefined}
-                  phase={browsing ? history.sample?.node.status ?? null : phases.get(selected.id) ?? null}
-                  sampleBar={
-                    sessionRun && (!browsing || matchesSnapshot) ? (
-                      <SampleBar
-                        run={sessionRun.run}
-                        nodeId={selected.id}
-                        nodes={runNodes}
-                        sample={sampleState.sample}
-                        loading={sampleState.loading}
-                        channelId={channelId ?? ""}
-                        jobId={sessionRun.run.job_id}
-                        roundOf={roundOf}
-                        totalOf={totalOf}
-                        onRound={setRound}
-                      />
-                    ) : null
-                  }
-                  upstream={
-                    <UpstreamRegion
-                      channelId={channelId ?? ""}
-                      jobId={sessionRun?.run.job_id ?? null}
-                      hasUpstream={browsing && snapshot
-                        ? Boolean(sessionRun?.graph?.edges.some((edge) => edge.target.node_id === selected.id))
-                        : edges.some((edge) => edge.target === selected.id)}
-                      detail={sessionRun}
-                      sample={sampleState.sample}
-                      loading={sampleState.loading}
-                      failure={sampleState.failure}
-                      retry={sampleState.retry}
-                      browsing={browsing}
-                      catalog={catalog}
-                      ports={ports}
-                      roundOf={roundOf}
-                      onOpenNode={(nodeId) => {
-                        if (browsing) setPinnedRounds({});
-                        const level = scope?.find((item) => item.container_node_id === nodeId);
-                        if (browsing && level?.container_seq != null) {
-                          inspect({ nodeId, seq: level.container_seq, container_round: level.round });
-                          openNodeConfig(nodeId);
-                        } else {
-                          openNode(nodeId);
-                        }
-                      }}
-                      onInsert={mutable ? onInsert : undefined}
-                      insertReady={insertReady}
-                    />
-                  }
-                  result={
-                    <ResultRegion
-                      channelId={channelId ?? ""}
-                      jobId={sessionRun?.run.job_id ?? null}
-                      nodeId={selected.id}
-                      nodeType={selected.data.nodeType}
-                      nodes={runNodes}
-                      detail={sessionRun}
-                      sample={sampleState.sample}
-                      loading={sampleState.loading}
-                      failure={sampleState.failure}
-                      retry={sampleState.retry}
-                      browsing={browsing}
-                      catalog={catalog}
-                      ports={ports}
-                      selectedRound={roundOf(selected.id)}
-                      onRound={setRound}
-                      onRoundsTotal={browsing ? rememberHistoryRounds : rememberRounds}
-                      recordedKey={summaryKey}
-                    />
-                  }
-                  onClose={beginClose}
-                  onChange={(nodeId, data) => {
-                    const next = nodesRef.current.map((node) =>
-                      node.id === nodeId && isChannelNode(node) ? { ...node, data } : node,
+                onKeyDownCapture={onCanvasKeyDownCapture}
+                onKeyDown={onCanvasKeyDown}
+                onPointerDownCapture={(event) => {
+                  const target = event.target as HTMLElement;
+                  if (
+                    target.closest(
+                      "button,input,textarea,.react-flow__handle,.nodrag,.channel-node-config",
+                    ) ||
+                    event.shiftKey
+                  )
+                    return;
+                  const id = target.closest<HTMLElement>(".react-flow__node-channel")?.dataset.id;
+                  const node = id && graphNow().nodes.find((n) => n.id === id);
+                  if (node) beginMagnet(event, node);
+                }}
+                onPointerDown={(event) => {
+                  setConnectNote(null);
+                  pointerRef.current = { x: event.clientX, y: event.clientY };
+                }}
+                onPointerMove={(event) => {
+                  pointerRef.current = { x: event.clientX, y: event.clientY };
+                }}
+                onPointerLeave={() => {
+                  pointerRef.current = null;
+                }}
+              >
+                <ReactFlow
+                  colorMode={colorScheme}
+                  nodes={flowNodes}
+                  edges={edges.map((edge) => {
+                    const connection = t("channels.canvas.edge", {
+                      source: portLabel(t, edge.sourceHandle || "main"),
+                      target: portLabel(t, edge.targetHandle || "main"),
+                    });
+                    const dormant = errorPortDormant(
+                      onErrorByNode.get(edge.source),
+                      edge.sourceHandle,
                     );
-                    nodesRef.current = next;
-                    setNodes(next);
-                    emit(next, edgesRef.current);
-                    commitNow();
+                    const idle = t("channels.canvas.errorPortIdle");
+                    return {
+                      ...edge,
+                      ariaLabel: dormant ? `${connection} ${idle}` : connection,
+                      className:
+                        [
+                          edge.className,
+                          dormant ? "channel-flow-edge--dormant" : "",
+                          phases.get(edge.target) === "running" ? "channel-flow-edge--live" : "",
+                          drawingIds.has(edge.id) && phases.get(edge.target) !== "running"
+                            ? "channel-flow-edge--draw"
+                            : "",
+                          phases.get(edge.source) === "dead" || phases.get(edge.target) === "dead"
+                            ? "channel-flow-edge--settled"
+                            : "",
+                          adjacentTo != null &&
+                          (edge.source === adjacentTo || edge.target === adjacentTo)
+                            ? "channel-flow-edge--adjacent"
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ") || undefined,
+                    };
+                  })}
+                  nodeTypes={nodeTypes}
+                  edgeTypes={edgeTypes}
+                  defaultEdgeOptions={{ type: CHANNEL_EDGE_TYPE, markerEnd: CHANNEL_EDGE_MARKER }}
+                  onNodesChange={onNodesChange}
+                  onEdgesChange={onEdgesChange}
+                  onNodeClick={(event, node) => {
+                    if (isNoteNode(node)) return;
+                    if (event.shiftKey) return;
+                    if (onInspect || configNodeId != null) openNode(node.id);
                   }}
-                  onRun={onRun}
-                />
-            </Paper>
-            </InspectorFrame>
-          ) : null}
-          {picker ? (
-            <NodePicker
-              key={picker.key}
-              entries={pickerEntries}
-              anchor={picker.anchor}
-              frame={pickerFrame}
-              preferAbove={picker.preferAbove}
-              onSelect={chooseSpec}
-              onClose={beginClose}
-            />
-          ) : null}
-        </div>
-        </CanvasMotionContext.Provider>
-        </CanvasRunContext.Provider>
+                  onNodeDoubleClick={(_, node) => {
+                    if (isNoteNode(node)) {
+                      if (mutable && appearance === "edit") {
+                        if (noteEditOrigin.current?.id !== node.id) {
+                          noteEditOrigin.current = { id: node.id, text: node.data.text };
+                        }
+                        setEditingNoteId(node.id);
+                      }
+                      return;
+                    }
+                    if (nodesRef.current.filter((item) => item.selected).length > 1) return;
+                    openNode(node.id);
+                  }}
+                  onConnect={onConnect}
+                  onConnectEnd={onConnectEnd}
+                  onPaneClick={beginClose}
+                  onNodeContextMenu={(event, node) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openNodeMenu(node.id, event.clientX, event.clientY);
+                  }}
+                  onSelectionContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setContextMenu({ kind: "selection", x: event.clientX, y: event.clientY });
+                  }}
+                  onEdgeContextMenu={(event, edge) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!mutable || appearance !== "edit") return;
+                    setContextMenu({
+                      kind: "edge",
+                      edgeId: edge.id,
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                  onPaneContextMenu={(event) => {
+                    event.preventDefault();
+                    openPaneMenu(event.clientX, event.clientY);
+                  }}
+                  isValidConnection={isValidConnection}
+                  nodesDraggable={mutable}
+                  nodesConnectable={mutable}
+                  elementsSelectable
+                  nodeDragThreshold={NODE_DRAG_THRESHOLD}
+                  nodeClickDistance={NODE_DRAG_THRESHOLD}
+                  multiSelectionKeyCode="Shift"
+                  selectionKeyCode="Shift"
+                  selectionMode={SelectionMode.Partial}
+                  deleteKeyCode={null}
+                  zoomOnDoubleClick={false}
+                  minZoom={CANVAS_MIN_ZOOM}
+                  maxZoom={CANVAS_MAX_ZOOM}
+                  fitView
+                >
+                  {appearance === "edit" ? <Background gap={16} /> : null}
+                  {picker?.ghost ? <ConnectGhost ghost={picker.ghost} /> : null}
+                  <CanvasToolbar
+                    editing={appearance === "edit"}
+                    mutable={mutable}
+                    canUndo={canUndo}
+                    canRedo={canRedo}
+                    addExpanded={picker?.fromAdd ?? false}
+                    onAdd={openToolbarPicker}
+                    onAddNote={() => addNote(viewportCenter())}
+                    onUndo={undo}
+                    onRedo={redo}
+                    onSelectAll={selectAll}
+                    onCopy={() => {
+                      void writeFragment(selectedNodeIds());
+                    }}
+                    onCut={() => {
+                      const ids = selectedNodeIds();
+                      removeNodes(ids, true);
+                    }}
+                    onDuplicate={() => duplicateIds(selectedNodeIds())}
+                    onPaste={pasteText}
+                    overlayOpen={
+                      configNodeId != null || picker != null || leaving || contextMenu != null
+                    }
+                    catalog={catalog}
+                    problems={problems}
+                    problemGraph={labelGraph}
+                    activeProblemKey={highlight?.key ?? null}
+                    problemsDismissed={problemsDismissed}
+                    onFocusProblem={focusProblem}
+                    minZoom={CANVAS_MIN_ZOOM}
+                    maxZoom={CANVAS_MAX_ZOOM}
+                  />
+                </ReactFlow>
+                {prompt && mutable ? (
+                  <Modal opened title={prompt.title} onClose={() => setPrompt(null)}>
+                    <Stack>
+                      <Text size="sm" style={{ whiteSpace: "pre-line" }}>
+                        {prompt.detail}
+                      </Text>
+                      {prompt.actions.map((action, i) => (
+                        <Button
+                          key={i}
+                          onClick={() => {
+                            setPrompt(null);
+                            action.run();
+                          }}
+                        >
+                          {action.label}
+                        </Button>
+                      ))}
+                      <Button variant="default" onClick={() => setPrompt(null)}>
+                        {t("actions.cancel")}
+                      </Button>
+                    </Stack>
+                  </Modal>
+                ) : null}
+                {magnet &&
+                  createPortal(
+                    <div className="channel-magnets">
+                      <svg width="100%" height="100%" aria-hidden>
+                        {magnet.links.map(({ added, path }, index) => (
+                          <path
+                            key={index}
+                            d={path}
+                            fill="none"
+                            stroke={
+                              added
+                                ? "var(--mantine-primary-color-filled)"
+                                : "var(--mantine-color-red-6)"
+                            }
+                            strokeWidth={3}
+                            strokeDasharray="7 4"
+                          />
+                        ))}
+                      </svg>
+                      {magnet.points.map((p, i) => (
+                        <span
+                          key={i}
+                          className="channel-magnet"
+                          data-active={magnet.over === p}
+                          style={{ left: p.x, top: p.y }}
+                        >
+                          {p.edit.kind === "order" ? "↕" : <CanvasPlusIcon />}
+                        </span>
+                      ))}
+                      <Paper
+                        shadow="md"
+                        withBorder
+                        p="xs"
+                        style={{
+                          position: "fixed",
+                          left: Math.max(0, Math.min(window.innerWidth - 300, magnet.x + 18)),
+                          top: Math.max(0, Math.min(window.innerHeight - 160, magnet.y + 18)),
+                          width: 280,
+                        }}
+                      >
+                        <Text fw={600} size="sm">
+                          {magnet.name}
+                        </Text>
+                        <Text size="xs" style={{ whiteSpace: "pre-line" }}>
+                          {magnet.detail || t(magnet.points.length ? "channels.canvas.snap" : "channels.canvas.noDrop")}
+                        </Text>
+                      </Paper>
+                    </div>,
+                    document.body,
+                  )}
+                {layoutError ? (
+                  <Text role="alert" className="channel-canvas-clipboard-note" size="sm">
+                    {t("channels.canvas.layoutFailed")}
+                  </Text>
+                ) : null}
+                {connectNote ? (
+                  <Text
+                    className="channel-canvas-connect-note"
+                    style={{ left: connectNote.x, top: connectNote.y }}
+                    size="sm"
+                    c="dimmed"
+                    aria-live="polite"
+                  >
+                    {t(connectNote.message ?? "channels.canvas.connectNone")}
+                  </Text>
+                ) : null}
+                {skipNote ? (
+                  <Text
+                    className="channel-canvas-clipboard-note"
+                    size="sm"
+                    c="dimmed"
+                    aria-live="polite"
+                  >
+                    {skipNote}
+                  </Text>
+                ) : null}
+                {contextMenu ? (
+                  <CanvasContextMenu
+                    menu={contextMenu}
+                    order={
+                      contextMenu.kind === "node" && mutable
+                        ? [-1, 1]
+                            .filter((d) => orderTarget(contextMenu.nodeId, d))
+                            .map((d) => ({
+                              label: t(d < 0 ? "channels.canvas.earlier" : "channels.canvas.later"),
+                              run: () => {
+                                closeMenu();
+                                reorder(contextMenu.nodeId, d);
+                              },
+                            }))
+                        : []
+                    }
+                    editing={appearance === "edit"}
+                    mutable={mutable}
+                    onClose={closeMenu}
+                    onSettings={(nodeId) => {
+                      closeMenu();
+                      openNode(nodeId);
+                    }}
+                    onRun={(nodeId) => {
+                      closeMenu();
+                      onRun(nodeId);
+                    }}
+                    onDuplicate={() => {
+                      const ids =
+                        contextMenu.kind === "node" || contextMenu.kind === "note"
+                          ? [contextMenu.nodeId]
+                          : selectedNodeIds();
+                      closeMenu();
+                      duplicateIds(ids);
+                    }}
+                    onCopy={() => {
+                      const ids =
+                        contextMenu.kind === "node" || contextMenu.kind === "note"
+                          ? [contextMenu.nodeId]
+                          : selectedNodeIds();
+                      closeMenu();
+                      void writeFragment(ids);
+                    }}
+                    onCut={() => {
+                      const ids =
+                        contextMenu.kind === "node" || contextMenu.kind === "note"
+                          ? [contextMenu.nodeId]
+                          : selectedNodeIds();
+                      closeMenu();
+                      removeNodes(ids, true);
+                    }}
+                    onDeleteNodes={() => {
+                      const ids =
+                        contextMenu.kind === "node" || contextMenu.kind === "note"
+                          ? [contextMenu.nodeId]
+                          : selectedNodeIds();
+                      closeMenu();
+                      removeNodes(ids);
+                    }}
+                    onInsert={(edgeId, point) => {
+                      closeMenu();
+                      openPickerAt(point, { kind: "insertOnEdge", edgeId });
+                    }}
+                    onDeleteEdge={(edgeId) => {
+                      closeMenu();
+                      removeEdge(edgeId);
+                    }}
+                    onAdd={(point) => {
+                      closeMenu();
+                      openPickerAt(point, { kind: "free" });
+                    }}
+                    onAddNote={(point) => {
+                      closeMenu();
+                      addNote(screenToFlowPosition(point));
+                    }}
+                    onPaste={(text, point) => {
+                      closeMenu();
+                      const fragment = parseFragment(text);
+                      if (!fragment) return;
+                      applyAdded(
+                        pasteFragment(
+                          fragment,
+                          graphNow(),
+                          catalog,
+                          heldPermissions,
+                          screenToFlowPosition(point),
+                        ),
+                      );
+                    }}
+                    onFit={() => {
+                      closeMenu();
+                      void fitView({ duration: canvasViewportDuration() });
+                    }}
+                  />
+                ) : null}
+                {nodes.length === 0 ? (
+                  <div className="channel-canvas-empty">
+                    <EmptyState
+                      message={t("channels.canvas.empty")}
+                      action={
+                        appearance === "edit" && mutable ? (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="default"
+                            onClick={(event) => {
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              openAddPicker({ x: rect.left, y: rect.bottom }, false);
+                            }}
+                          >
+                            {t("channels.canvas.add")}
+                          </Button>
+                        ) : null
+                      }
+                    />
+                  </div>
+                ) : null}
+                {selected ? (
+                  <InspectorFrame external={externalInspector} host={inspectorHost}>
+                    <Paper
+                      ref={overlayRef}
+                      withBorder
+                      shadow="md"
+                      p="sm"
+                      tabIndex={-1}
+                      aria-label={selected.data.name}
+                      className={[
+                        "channel-node-config",
+                        externalInspector ? "" : "channel-node-config--detail",
+                        leaving ? "channel-node-config--leave" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      aria-hidden={leaving || undefined}
+                      onPointerDown={(event) => event.stopPropagation()}
+                    >
+                      <NodeConfigPanel
+                        channelId={channelId}
+                        nodeId={selected.id}
+                        data={selected.data}
+                        spec={selectedSpec ?? null}
+                        schema={(selectedSpec?.config_schema as SchemaObject | undefined) ?? null}
+                        editable={mutable}
+                        canRun={appearance === "edit" ? mutable : null}
+                        revealKey={revealKey}
+                        problems={problems.filter((problem) => problem.node_id === selected.id)}
+                        graph={labelGraph}
+                        scope={{
+                          nodes: upstreamOutputs(
+                            selected.id,
+                            nodes.flatMap((node) =>
+                              isChannelNode(node)
+                                ? [
+                                    {
+                                      id: node.id,
+                                      ref: node.data.ref,
+                                      name: node.data.name,
+                                      parent: node.parentId,
+                                      container: node.data.container,
+                                    },
+                                  ]
+                                : [],
+                            ),
+                            edges.map((edge) => ({
+                              source: edge.source,
+                              target: edge.target,
+                              sourcePort: edge.sourceHandle ?? undefined,
+                              targetPort: edge.targetHandle ?? undefined,
+                            })),
+                            outputSchemas,
+                            completion,
+                          ),
+                          context: {
+                            channel: context?.channel ?? null,
+                            run: context?.run ?? null,
+                            platform: context?.platform ?? null,
+                          },
+                        }}
+                        templatePreview={browsing ? null : templatePreview}
+                        recordedInput={
+                          sampleState.sample ? sampleState.sample.node.input : undefined
+                        }
+                        baselineConfig={sessionRun?.graph ? (snapshot?.config ?? {}) : null}
+                        sampleScope={sampleScope}
+                        runTime={
+                          sessionRun?.run.started_at ? showInstant(sessionRun.run.started_at) : null
+                        }
+                        publishedHookPath={publishedInboundPath(publishedGraph, selected.id)}
+                        onTemplateCaret={mutable ? onTemplateCaret : undefined}
+                        phase={
+                          browsing
+                            ? (history.sample?.node.status ?? null)
+                            : (phases.get(selected.id) ?? null)
+                        }
+                        sampleBar={
+                          sessionRun && (!browsing || matchesSnapshot) ? (
+                            <SampleBar
+                              run={sessionRun.run}
+                              nodeId={selected.id}
+                              nodes={runNodes}
+                              sample={sampleState.sample}
+                              loading={sampleState.loading}
+                              channelId={channelId ?? ""}
+                              jobId={sessionRun.run.job_id}
+                              roundOf={roundOf}
+                              totalOf={totalOf}
+                              onRound={setRound}
+                            />
+                          ) : null
+                        }
+                        upstream={
+                          <UpstreamRegion
+                            channelId={channelId ?? ""}
+                            jobId={sessionRun?.run.job_id ?? null}
+                            hasUpstream={
+                              browsing && snapshot
+                                ? Boolean(
+                                    sessionRun?.graph?.edges.some(
+                                      (edge) => edge.target.node_id === selected.id,
+                                    ),
+                                  )
+                                : edges.some((edge) => edge.target === selected.id)
+                            }
+                            detail={sessionRun}
+                            sample={sampleState.sample}
+                            loading={sampleState.loading}
+                            failure={sampleState.failure}
+                            retry={sampleState.retry}
+                            browsing={browsing}
+                            catalog={catalog}
+                            ports={ports}
+                            roundOf={roundOf}
+                            onOpenNode={(nodeId) => {
+                              if (browsing) setPinnedRounds({});
+                              const level = scope?.find(
+                                (item) => item.container_node_id === nodeId,
+                              );
+                              if (browsing && level?.container_seq != null) {
+                                inspect({
+                                  nodeId,
+                                  seq: level.container_seq,
+                                  container_round: level.round,
+                                });
+                                openNodeConfig(nodeId);
+                              } else {
+                                openNode(nodeId);
+                              }
+                            }}
+                            onInsert={mutable ? onInsert : undefined}
+                            insertReady={insertReady}
+                          />
+                        }
+                        result={
+                          <ResultRegion
+                            channelId={channelId ?? ""}
+                            jobId={sessionRun?.run.job_id ?? null}
+                            nodeId={selected.id}
+                            nodeType={selected.data.nodeType}
+                            nodes={runNodes}
+                            detail={sessionRun}
+                            sample={sampleState.sample}
+                            loading={sampleState.loading}
+                            failure={sampleState.failure}
+                            retry={sampleState.retry}
+                            browsing={browsing}
+                            catalog={catalog}
+                            ports={ports}
+                            selectedRound={roundOf(selected.id)}
+                            onRound={setRound}
+                            onRoundsTotal={browsing ? rememberHistoryRounds : rememberRounds}
+                            recordedKey={summaryKey}
+                          />
+                        }
+                        onClose={beginClose}
+                        onChange={(nodeId, data) => {
+                          const next = nodesRef.current.map((node) =>
+                            node.id === nodeId && isChannelNode(node) ? { ...node, data } : node,
+                          );
+                          nodesRef.current = next;
+                          setNodes(next);
+                          emit(next, edgesRef.current);
+                          commitNow();
+                        }}
+                        onRun={onRun}
+                      />
+                    </Paper>
+                  </InspectorFrame>
+                ) : null}
+                {picker ? (
+                  <NodePicker
+                    key={picker.key}
+                    entries={pickerEntries}
+                    anchor={picker.anchor}
+                    frame={pickerFrame}
+                    preferAbove={picker.preferAbove}
+                    onStartDrag={(event, spec) => beginMagnet(event, newNode(spec))}
+                    onSelect={chooseSpec}
+                    onClose={beginClose}
+                  />
+                ) : null}
+              </div>
+            </CanvasMotionContext.Provider>
+          </CanvasRunContext.Provider>
         </CanvasCatalogContext.Provider>
-        </CanvasSurfaceContext.Provider>
+      </CanvasSurfaceContext.Provider>
     </Stack>
   );
 
@@ -2943,9 +2889,11 @@ function ChannelCanvasBody({
 
   function isValidConnection(connection: Connection | Edge) {
     if (!mutable) return false;
-    return (
-      connectionAllowed(graphNow(), catalog, connection) &&
-      frameLinkAllowed(linkMembers(nodesRef.current), connection) == null
+    return !linkProblem(
+      graphNow(),
+      catalog,
+      { node_id: connection.source, port: connection.sourceHandle || "main" },
+      { node_id: connection.target, port: connection.targetHandle || "main" },
     );
   }
 
@@ -2994,12 +2942,10 @@ function ChannelCanvasBody({
       return next;
     });
   }
-
 }
 
-function snapshotOf(nodes: CanvasNode[], edges: Edge[], layout?: Graph["layout"]): CanvasSnapshot {
+function snapshotOf(nodes: CanvasNode[], edges: Edge[]): CanvasSnapshot {
   return {
-    layout,
     nodes: nodes.map((node) =>
       isNoteNode(node)
         ? {
@@ -3010,7 +2956,7 @@ function snapshotOf(nodes: CanvasNode[], edges: Edge[], layout?: Graph["layout"]
           }
         : {
             ...node,
-            position: { ...node.position },
+            position: { x: 0, y: 0 },
             selected: Boolean(node.selected),
             data: {
               ...node.data,
@@ -3037,7 +2983,6 @@ function sameSnapshot(left: CanvasSnapshot, right: CanvasSnapshot): boolean {
 
 function structural(snap: CanvasSnapshot) {
   return {
-    layout: snap.layout,
     nodes: snap.nodes.map((node) =>
       isNoteNode(node)
         ? {
@@ -3050,8 +2995,8 @@ function structural(snap: CanvasSnapshot) {
           }
         : {
             id: node.id,
-            x: node.position.x,
-            y: node.position.y,
+            ref: node.data.ref,
+            version: node.data.typeVersion,
             type: node.data.nodeType,
             executionOrder: node.data.executionOrder,
             name: node.data.name,
@@ -3131,6 +3076,7 @@ function ConnectGhost({ ghost }: { ghost: PickerGhost }) {
 }
 
 function CanvasContextMenu({
+  order,
   menu,
   editing,
   mutable,
@@ -3148,6 +3094,7 @@ function CanvasContextMenu({
   onPaste,
   onFit,
 }: {
+  order: { label: string; run: () => void }[];
   menu: CanvasMenuState;
   editing: boolean;
   mutable: boolean;
@@ -3174,7 +3121,11 @@ function CanvasContextMenu({
       {formatShortcutChord(chord, command)}
     </Text>
   );
-  const entries: ReactNode[] = [];
+  const entries: ReactNode[] = order.map((o) => (
+    <Menu.Item key={o.label} onClick={o.run}>
+      {o.label}
+    </Menu.Item>
+  ));
   if (menu.kind === "node") {
     entries.push(
       <Menu.Item
@@ -3270,7 +3221,11 @@ function CanvasContextMenu({
         <Menu.Item key="add" leftSection={<CanvasPlusIcon />} onClick={() => onAdd(point)}>
           {t("channels.canvas.addHere")}
         </Menu.Item>,
-        <Menu.Item key="add-note" leftSection={<NoteIcon size={14} />} onClick={() => onAddNote(point)}>
+        <Menu.Item
+          key="add-note"
+          leftSection={<NoteIcon size={14} />}
+          onClick={() => onAddNote(point)}
+        >
           {t("channels.canvas.addNote")}
         </Menu.Item>,
         <Menu.Item
@@ -3297,7 +3252,14 @@ function CanvasContextMenu({
   }
   if (entries.length === 0) return null;
   return (
-    <Menu opened withinPortal position="bottom-start" offset={4} trapFocus={false} onClose={onClose}>
+    <Menu
+      opened
+      withinPortal
+      position="bottom-start"
+      offset={4}
+      trapFocus={false}
+      onClose={onClose}
+    >
       <Menu.Target>
         <span
           aria-hidden
@@ -3334,9 +3296,7 @@ function problemGraphOf(
 ): ProblemGraph {
   return {
     nodes: nodes.flatMap((node) =>
-      isChannelNode(node)
-        ? [{ id: node.id, name: node.data.name, type: node.data.nodeType }]
-        : [],
+      isChannelNode(node) ? [{ id: node.id, name: node.data.name, type: node.data.nodeType }] : [],
     ),
     configSchemas: Object.fromEntries(catalog.map((item) => [item.type, item.config_schema])),
     edges: edges.map((edge) => ({
@@ -3351,7 +3311,8 @@ function pointerStillOnEdge(target: EventTarget | null, edgeId: string): boolean
   if (!(target instanceof Element)) return false;
   if (target.closest(".react-flow__edge")?.getAttribute("data-id") === edgeId) return true;
   if (target.closest(".react-flow__edge-toolbar")?.getAttribute("data-id") === edgeId) return true;
-  if (target.closest(".channel-flow-edge__delete")?.getAttribute("data-edge-id") === edgeId) return true;
+  if (target.closest(".channel-flow-edge__delete")?.getAttribute("data-edge-id") === edgeId)
+    return true;
   return target.closest(".channel-flow-edge__insert")?.getAttribute("data-edge-id") === edgeId;
 }
 
@@ -3379,8 +3340,8 @@ function ChannelFlowEdge({
 }: EdgeProps) {
   const t = useTranslate();
   const { editing, mutable, openPickerAt } = useContext(CanvasSurfaceContext);
-  const drawing = useContext(CanvasMotionContext).drawing.has(id);
   const { deleteElements } = useReactFlow();
+  const drawing = useContext(CanvasMotionContext).drawing.has(id);
   const [hovered, setHovered] = useState(false);
   useLayoutEffect(() => {
     if (!drawing) return;
@@ -3450,13 +3411,7 @@ function ChannelFlowEdge({
         />
       </g>
       {visible ? (
-        <EdgeToolbar
-          edgeId={id}
-          x={labelX}
-          y={labelY}
-          isVisible
-          className="nodrag nopan"
-        >
+        <EdgeToolbar edgeId={id} x={labelX} y={labelY} isVisible className="nodrag nopan">
           <span className="channel-flow-edge__tools">
             {mutable ? (
               <FlowPlusButton
@@ -3527,7 +3482,8 @@ function NodeToolButton({
 
 function NoteFlowNode({ id, data, selected }: NodeProps<Node<NoteData, "note">>) {
   const t = useTranslate();
-  const { editing, mutable, editingNoteId, draftNoteText, endNoteEdit } = useContext(CanvasSurfaceContext);
+  const { editing, mutable, editingNoteId, draftNoteText, endNoteEdit } =
+    useContext(CanvasSurfaceContext);
   const entering = useContext(CanvasMotionContext).entering.has(id);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const live = editingNoteId === id;
@@ -3574,7 +3530,9 @@ function NoteFlowNode({ id, data, selected }: NodeProps<Node<NoteData, "note">>)
           {data.text ? (
             data.text
           ) : (
-            <span className="channel-note__placeholder">{t("channels.canvas.notePlaceholder")}</span>
+            <span className="channel-note__placeholder">
+              {t("channels.canvas.notePlaceholder")}
+            </span>
           )}
         </div>
       )}
@@ -3584,11 +3542,10 @@ function NoteFlowNode({ id, data, selected }: NodeProps<Node<NoteData, "note">>)
 
 function ChannelFlowNode({ id, data, selected }: NodeProps<ChannelNode>) {
   const t = useTranslate();
-  const { editing, mutable, openNode, openPickerAt, duplicateNode, busyOutputs } =
+  const { editing, mutable, openNode, openPickerAt, duplicateNode, busyOutputs, remove, badges } =
     useContext(CanvasSurfaceContext);
   const catalog = useContext(CanvasCatalogContext);
   const spec = catalog.find((item) => item.type === data.nodeType);
-  const { deleteElements } = useReactFlow();
   const [hovered, setHovered] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<number | null>(null);
@@ -3664,6 +3621,7 @@ function ChannelFlowNode({ id, data, selected }: NodeProps<ChannelNode>) {
       : "";
   const className = [
     "channel-flow-node",
+    mutable && !frame ? "nopan channel-flow-node--movable" : "",
     frame ? "channel-flow-node--frame" : "",
     emphasis,
     phase ? `channel-flow-node--${phase}` : "",
@@ -3681,6 +3639,7 @@ function ChannelFlowNode({ id, data, selected }: NodeProps<ChannelNode>) {
       onMouseEnter={showAdd}
       onMouseLeave={scheduleHideAdd}
     >
+      {badges.has(id) ? <span className="channel-branch-rank">{badges.get(id)}</span> : null}
       {editing ? (
         <NodeToolbar className="channel-node-toolbar" offset={8}>
           <NodeToolButton
@@ -3711,7 +3670,7 @@ function ChannelFlowNode({ id, data, selected }: NodeProps<ChannelNode>) {
             className="channel-flow-node__delete"
             disabled={!mutable}
             onClick={() => {
-              void deleteElements({ nodes: [{ id }] });
+              remove(id);
             }}
           >
             <CloseIcon size={14} />
@@ -3752,8 +3711,6 @@ function ChannelFlowNode({ id, data, selected }: NodeProps<ChannelNode>) {
         nodeName={data.name}
         kind="source"
         addable={editing && mutable && (hovered || Boolean(selected))}
-        busyOutputs={busyOutputs}
-        nodeId={id}
         onAddEnter={showAdd}
         onAddLeave={scheduleHideAdd}
         onAdd={(port, point) =>
@@ -3865,8 +3822,6 @@ function PortHandles({
   nodeName,
   kind,
   addable = false,
-  busyOutputs,
-  nodeId,
   onAdd,
   onAddEnter,
   onAddLeave,
@@ -3876,8 +3831,6 @@ function PortHandles({
   nodeName: string;
   kind: "target" | "source";
   addable?: boolean;
-  busyOutputs?: ReadonlySet<string>;
-  nodeId?: string;
   onAdd?: (port: string, point: { x: number; y: number }) => void;
   onAddEnter?: () => void;
   onAddLeave?: (event: { relatedTarget: EventTarget | null }) => void;
@@ -3888,8 +3841,7 @@ function PortHandles({
     <>
       {ports.map((port) => {
         const name = portLabel(t, port.port);
-        const occupied = busyOutputs?.has(`${nodeId}:${port.port}`) ?? false;
-        const showAdd = kind === "source" && addable && !occupied && onAdd != null;
+        const showAdd = kind === "source" && addable && !notes?.[port.port] && onAdd != null;
         const note = notes?.[port.port];
         return (
           <Fragment key={`${kind}-${port.port}`}>

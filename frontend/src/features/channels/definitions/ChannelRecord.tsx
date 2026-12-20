@@ -100,6 +100,7 @@ import {
   validationDelay,
   refusedProblems,
   validationResultApplies,
+  graphKey,
 } from "@/features/channels/definitions/graphValidation";
 import { formatGraphProblem } from "@/features/channels/definitions/problemLabel";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
@@ -406,10 +407,11 @@ function ChannelExisting({
         loadedChannelRef.current = channelId;
         arrivalRef.current = true;
         setChannel(channelBody.channel);
-        setGraph(graphWithoutUnsetIntegers(draft.graph, types.items));
+        const initialGraph = graphWithoutUnsetIntegers(draft.graph, types.items);
+        setGraph(initialGraph);
         setSourceDisplays(draft.source_displays ?? []);
         setDraftEpoch((epoch) => epoch + 1);
-        setBaseline(JSON.stringify(draft.graph));
+        setBaseline(graphKey(initialGraph));
         setRevision(draft.draft_revision);
         setCatalog(types.items);
         formRef.current.setValues({
@@ -474,7 +476,7 @@ function ChannelExisting({
   useEffect(() => {
     if (runLive.data) setSessionRun(runLive.data);
   }, [runLive.data]);
-  const graphDirty = graph != null && JSON.stringify(graph) !== baseline;
+  const graphDirty = graph != null && graphKey(graph) !== baseline;
   useLeaveGuardRegistration(writable && (form.isDirty() || graphDirty));
 
   const notifyError = (error: unknown, fallback: string) => {
@@ -638,7 +640,7 @@ function ChannelExisting({
       }
       form.markSaved();
     }
-    if (JSON.stringify(nextGraph) !== baseline) {
+    if (graphKey(nextGraph) !== baseline) {
       const saved = await saveDraft(channelId, {
         base_revision: nextRevision,
         graph: nextGraph,
@@ -648,7 +650,7 @@ function ChannelExisting({
       setRevision(saved.draft_revision);
       setGraph(nextGraph);
       setSourceDisplays(saved.source_displays ?? []);
-      setBaseline(JSON.stringify(nextGraph));
+      setBaseline(graphKey(nextGraph));
       setAdoptToken((token) => token + 1);
     }
     return { revision: nextRevision, graph: nextGraph };

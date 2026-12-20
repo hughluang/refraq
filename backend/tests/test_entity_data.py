@@ -1086,7 +1086,7 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
                 "ref": "run_manually",
                 "type": "trigger.manual",
                 "name": "Run manually",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {"payload": {}},
                 "on_error": "stop",
                 "retry": None,
@@ -1096,7 +1096,7 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
                 "ref": "write_materials",
                 "type": "write.entity",
                 "name": "Write materials",
-                "position": {"x": 200, "y": 0},
+                "execution_order": 0,
                 "config": {
                     "entity_id": entity_id,
                     "mode": "upsert",

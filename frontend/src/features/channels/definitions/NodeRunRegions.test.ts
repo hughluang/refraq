@@ -1449,7 +1449,7 @@ describe("useNodeSample", () => {
             ref: "n",
             type: "transform.set_fields",
             name: "N",
-            position: { x: 1, y: 1 },
+            execution_order: 0,
             config: { touched: true },
             on_error: "stop" as const,
             retry: null,

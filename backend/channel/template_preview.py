@@ -762,7 +762,7 @@ def _ordered_ancestors(graph: Mapping[str, Any], ancestors: set[str]) -> list[st
     ordered: list[str] = []
     seen: set[str] = set()
     while ready:
-        ready.sort(key=lambda item: _position(by_id[item]))
+        ready.sort(key=lambda item: execution_sort_key(by_id[item]))
         current = ready.pop(0)
         if current in seen:
             continue
@@ -773,25 +773,9 @@ def _ordered_ancestors(graph: Mapping[str, Any], ancestors: set[str]) -> list[st
             if incoming[child] == 0:
                 ready.append(child)
     rest = [item for item in ancestors if item not in seen and item in by_id]
-    rest.sort(key=lambda item: _position(by_id[item]))
+    rest.sort(key=lambda item: execution_sort_key(by_id[item]))
     ordered.extend(rest)
     return ordered
-
-
-def _position(node: Mapping[str, Any]) -> tuple[int, float, float, str]:
-    raw = node.get("position")
-    position = raw if isinstance(raw, dict) else {}
-
-    def coordinate(axis: str) -> float:
-        value = position.get(axis)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return 0.0
-        return float(value)
-
-    return execution_sort_key(
-        {**node, "position": {"x": coordinate("x"), "y": coordinate("y")}},
-        legacy_id_tiebreak=True,
-    )
 
 
 def _bindings(upstream: list[_Slot]) -> list[dict[str, Any]]:

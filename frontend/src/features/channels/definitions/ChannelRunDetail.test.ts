@@ -504,7 +504,7 @@ describe("ChannelRunDetail load feedback", () => {
           ref: "write",
           type: "transform.count",
           name: "Count",
-          position: { x: 0, y: 0 },
+          execution_order: 0,
           config: {},
           on_error: "stop",
           retry: null,

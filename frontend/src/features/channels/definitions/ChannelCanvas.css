@@ -532,22 +532,35 @@
   cursor: pointer;
 }
 
-.channel-flow-plus {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.channel-flow-plus,
+.channel-magnet {
+  display: inline-grid;
+  place-items: center;
   box-sizing: border-box;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--mantine-color-body);
+  color: var(--mantine-primary-color-light-color);
+  line-height: 0;
+}
+
+.channel-canvas-stage[data-magnet-active] :is(.channel-flow-plus, .channel-flow-edge__tools) {
+  visibility: hidden;
+}
+
+.channel-flow-plus {
   width: 18px;
   height: 18px;
   margin: 0;
-  padding: 0;
   border: 1px solid var(--mantine-color-default-border);
-  border-radius: 999px;
-  background: var(--mantine-color-body);
-  color: var(--mantine-color-text);
   box-shadow: var(--mantine-shadow-xs);
-  line-height: 0;
   cursor: pointer;
+}
+
+.channel-flow-plus:is(:hover, :focus-visible) {
+  border-color: var(--mantine-primary-color-filled);
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-white);
 }
 
 .channel-canvas-plus {
@@ -1090,4 +1103,54 @@
 
 .channel-template-field__preview[aria-busy="true"] .channel-template-field__value {
   opacity: 0.6;
+}
+
+.channel-branch-rank {
+  position: absolute;
+  top: -12px;
+  left: 8px;
+  min-width: 22px;
+  line-height: 20px;
+  padding-inline: 6px;
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 600;
+  text-align: center;
+  background: var(--mantine-color-body);
+  border: 1px solid var(--mantine-primary-color-filled);
+  border-radius: 12px;
+  color: var(--mantine-primary-color-light-color);
+}
+.channel-magnets {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+}
+.channel-magnet {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 24px;
+  border: 1px dashed var(--mantine-primary-color-filled);
+}
+.channel-magnet[data-active="true"] {
+  color: var(--mantine-color-white);
+  border-style: solid;
+  background: var(--mantine-primary-color-filled);
+  outline: 6px solid var(--mantine-primary-color-light);
+}
+.channel-flow-node--movable,
+.channel-node-picker__option:not([aria-disabled="true"]) {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.react-flow__node.channel-node-moving {
+  z-index: 1000 !important;
+  opacity: 0.65;
+  pointer-events: none !important;
+}
+.channel-node-moving .channel-flow-node {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: var(--mantine-shadow-md);
 }

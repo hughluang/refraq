@@ -49,7 +49,6 @@ class NodeIn(BaseModel):
     ref: str = Field(min_length=1, max_length=64)
     type: str = Field(min_length=1, max_length=64)
     name: NodeName
-    position: PositionIn
     config: dict[str, Any]
     on_error: Literal["stop", "continue", "error_output"] = "stop"
     retry: RetryIn | None = None
@@ -90,8 +89,6 @@ class NodeIn(BaseModel):
         document = handler(self)
         if document.get("parent") is None:
             document.pop("parent", None)
-        if document.get("execution_order") is None:
-            document.pop("execution_order", None)
         return document
 
 
@@ -163,12 +160,6 @@ class NoteIn(BaseModel):
     text: str = Field(max_length=4000)
 
 
-class LayoutIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["auto", "manual"]
-
-
 class GraphIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -176,32 +167,12 @@ class GraphIn(BaseModel):
     edges: list[EdgeIn]
     notes: list[NoteIn] = Field(default_factory=list, max_length=200)
     settings: GraphSettingsIn
-    layout: LayoutIn | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _auto_positions(cls, value: Any) -> Any:
-        if not isinstance(value, dict):
-            return value
-        if "layout" in value and value["layout"] is None:
-            raise ValueError("layout must declare a mode")
-        layout = value.get("layout")
-        if isinstance(layout, dict) and layout.get("mode") == "auto":
-            nodes = value.get("nodes")
-            if isinstance(nodes, list):
-                value = {**value, "nodes": [
-                    {"position": {"x": 0, "y": 0}, **node}
-                    if isinstance(node, dict) else node
-                    for node in nodes
-                ]}
-        return value
 
     @model_validator(mode="after")
-    def _auto_execution_order(self) -> GraphIn:
-        if self.layout is not None and self.layout.mode == "auto":
-            for index, node in enumerate(self.nodes):
-                if node.execution_order is None:
-                    node.execution_order = index
+    def _complete_priorities(self) -> GraphIn:
+        for index, node in enumerate(self.nodes):
+            if node.execution_order is None:
+                node.execution_order = index
         return self
 
     @model_serializer(mode="wrap")
@@ -209,8 +180,6 @@ class GraphIn(BaseModel):
         document = handler(self)
         if not document.get("notes"):
             document.pop("notes", None)
-        if document.get("layout") is None:
-            document.pop("layout", None)
         return document
 
     @model_validator(mode="after")

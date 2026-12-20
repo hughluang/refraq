@@ -46,6 +46,7 @@ export function NodePicker({
   anchor,
   frame,
   preferAbove,
+  onStartDrag,
   onSelect,
   onClose,
 }: {
@@ -53,6 +54,7 @@ export function NodePicker({
   anchor: { x: number; y: number };
   frame: { width: number; height: number };
   preferAbove: boolean;
+  onStartDrag: (event: React.PointerEvent, spec: NodeTypeSpec) => void;
   onSelect: (spec: NodeTypeSpec) => void;
   onClose: () => void;
 }) {
@@ -127,7 +129,12 @@ export function NodePicker({
       shadow="md"
       withBorder
       p="xs"
-      style={{ left: origin.left, top: origin.top, width: PICKER_WIDTH, maxHeight: PICKER_MAX_HEIGHT }}
+      style={{
+        left: origin.left,
+        top: origin.top,
+        width: PICKER_WIDTH,
+        maxHeight: PICKER_MAX_HEIGHT,
+      }}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <TextInput
@@ -188,6 +195,9 @@ export function NodePicker({
                     key={entry.spec.type}
                     id={optionDomId(entry.spec.type)}
                     role="option"
+                    onPointerDown={(e) => {
+                      if (!entry.disabled) onStartDrag(e, entry.spec);
+                    }}
                     aria-selected={selected}
                     aria-disabled={entry.disabled || undefined}
                     className="channel-node-picker__option"
@@ -204,8 +214,12 @@ export function NodePicker({
                       <TypeIcon size={16} />
                     </span>
                     <span className="channel-node-picker__copy">
-                      <span className="channel-node-picker__label">{nodeTypeLabel(t, entry.spec)}</span>
-                      <span className="channel-node-picker__summary">{nodeTypeSummary(t, entry.spec)}</span>
+                      <span className="channel-node-picker__label">
+                        {nodeTypeLabel(t, entry.spec)}
+                      </span>
+                      <span className="channel-node-picker__summary">
+                        {nodeTypeSummary(t, entry.spec)}
+                      </span>
                       {entry.reason ? (
                         <span className="channel-node-picker__summary">{entry.reason}</span>
                       ) : null}

@@ -4,6 +4,7 @@ import {
   connectionAllowed,
   flowFromGraph,
   graphFromFlow,
+  graphKey,
   graphWithoutUnsetIntegers,
   insertableTypes,
   newGraphId,
@@ -25,7 +26,7 @@ function node(id: string, type: string, name = id): Graph["nodes"][number] {
     ref: id,
     type,
     name,
-    position: { x: 1, y: 2 },
+    execution_order: 0,
     config: {},
     on_error: "stop",
     retry: null,
@@ -47,19 +48,18 @@ function edge(
 }
 
 describe("flow conversion", () => {
-  it("preserves explicit priorities and layout intent through conversion", () => {
-    const graph: Graph = { nodes: [{ ...node("a", "read.sql"), execution_order: 0 }], edges: [], settings: { run_timeout_sec: null, error_channel_id: null }, layout: { mode: "auto" } };
+  it("preserves explicit priorities through conversion", () => {
+    const graph: Graph = { nodes: [{ ...node("a", "read.sql"), execution_order: 0 }], edges: [], settings: { run_timeout_sec: null, error_channel_id: null } };
     const flow = flowFromGraph(graph, TRIGGERS);
-    const restored = graphFromFlow(flow.nodes, flow.edges, graph.settings, flow.notes, graph.layout);
+    const restored = graphFromFlow(flow.nodes, flow.edges, graph.settings, flow.notes);
     expect(restored.nodes[0].execution_order).toBe(0);
-    expect(restored.layout).toEqual({ mode: "auto" });
+    expect(restored).not.toHaveProperty("layout");
   });
-  it("round-trips node type, ports, and position", () => {
+  it("round-trips node type, ports, and priority", () => {
     const graph: Graph = {
       nodes: [
         {
           ...node("nd_trigger", "trigger.manual", "Run"),
-          position: { x: 12, y: 34 },
           config: { entity_id: "ent_1" },
         },
       ],
@@ -72,7 +72,7 @@ describe("flow conversion", () => {
       flow.edges,
       graph.settings,
     );
-    expect(restored.nodes[0]?.position).toEqual({ x: 12, y: 34 });
+    expect(restored.nodes[0]).not.toHaveProperty("position");
     expect(restored.nodes[0]?.config).toEqual({ entity_id: "ent_1" });
     expect(restored.nodes[0]?.type).toBe("trigger.manual");
     expect(restored.edges[0]).toEqual(edge("ed_1", "nd_trigger", "nd_read", "error", "main"));
@@ -133,18 +133,17 @@ describe("flow conversion", () => {
     expect(newGraphId("nt")).toMatch(/^nt_[0-9a-f]{12}$/);
   });
 
-  it("round-trips For parent links and relative positions without storing a frame size", () => {
+  it("round-trips For parent links without storing a frame size", () => {
     const settings = { run_timeout_sec: null, error_channel_id: null };
     const graph: Graph = {
       nodes: [
-        { ...node("nd_body", "read.sql", "Body"), position: { x: 16, y: 24 }, parent: "nd_inner" },
+        { ...node("nd_body", "read.sql", "Body"), parent: "nd_inner" },
         {
           ...node("nd_inner", "volume.for", "Inner"),
-          position: { x: 40, y: 48 },
           parent: "nd_outer",
         },
-        { ...node("nd_outer", "volume.for", "Outer"), position: { x: 10, y: 20 } },
-        { ...node("nd_after", "read.sql", "After"), position: { x: 400, y: 40 } },
+        { ...node("nd_outer", "volume.for", "Outer") },
+        { ...node("nd_after", "read.sql", "After") },
       ],
       edges: [],
       settings,
@@ -158,9 +157,7 @@ describe("flow conversion", () => {
       "nd_after",
     ]);
     expect(flow.nodes.find((item) => item.id === "nd_body")?.parentId).toBe("nd_inner");
-    expect(flow.nodes.find((item) => item.id === "nd_body")?.position).toEqual({ x: 16, y: 24 });
     expect(flow.nodes.find((item) => item.id === "nd_inner")?.parentId).toBe("nd_outer");
-    expect(flow.nodes.find((item) => item.id === "nd_inner")?.position).toEqual({ x: 40, y: 48 });
     expect(flow.nodes.find((item) => item.id === "nd_outer")).not.toHaveProperty("parentId");
     expect(flow.nodes.find((item) => item.id === "nd_after")).not.toHaveProperty("parentId");
 
@@ -173,11 +170,9 @@ describe("flow conversion", () => {
     ]);
     expect(restored.nodes.find((item) => item.id === "nd_body")).toMatchObject({
       parent: "nd_inner",
-      position: { x: 16, y: 24 },
     });
     expect(restored.nodes.find((item) => item.id === "nd_inner")).toMatchObject({
       parent: "nd_outer",
-      position: { x: 40, y: 48 },
     });
     expect(restored.nodes.find((item) => item.id === "nd_outer")).not.toHaveProperty("parent");
     expect(restored.nodes.find((item) => item.id === "nd_after")).not.toHaveProperty("parent");
@@ -407,6 +402,30 @@ describe("connectionAllowed", () => {
     ).toContain("read.sql");
   });
 
+  it("checks real ports even when a node has the former probe id", () => {
+    const graph = {
+      nodes: [node("__probe_node__", "trigger.manual"), node("target", "write.entity")],
+      edges: [edge("wire", "__probe_node__", "target")],
+    };
+    expect(outputTargetTypes(graph, CATALOG, "__probe_node__", "main").map((s) => s.type))
+      .toContain("read.sql");
+    expect(insertableTypes(graph, CATALOG, graph.edges[0]).map((s) => s.type))
+      .toContain("read.sql");
+  });
+
+  it("filters incompatible catalog ports and accepts unknown outputs", () => {
+    const catalog = [
+      { type: "source", inputs: [], outputs: [{ port: "main", coarse_type: "object" }] },
+      { type: "step", inputs: [{ port: "main", coarse_type: "items" }], outputs: [] },
+    ];
+    const graph = { nodes: [node("a", "source"), node("b", "step")], edges: [] };
+    expect(outputTargetTypes(graph, catalog, "a", "main")).toEqual([]);
+    expect(connectionAllowed(graph, catalog, { source: "a", target: "b" })).toBe(false);
+    catalog[0].outputs[0].coarse_type = "unknown";
+    expect(outputTargetTypes(graph, catalog, "a", "main")).toEqual([catalog[1]]);
+    expect(connectionAllowed(graph, catalog, { source: "a", target: "b" })).toBe(true);
+  });
+
   it("lists node types that can accept an output", () => {
     const types = outputTargetTypes(
       { nodes: [node("nd_trigger", "trigger.manual")], edges: [] },
@@ -497,7 +516,7 @@ describe("insertableTypes", () => {
 describe("validation schedule keys", () => {
   const settings = { run_timeout_sec: null, error_channel_id: null };
 
-  it("ignores notes and position when comparing content", () => {
+  it("ignores notes but includes priority when comparing content", () => {
     const graph: Graph = {
       nodes: [node("nd_read", "read.sql", "Read")],
       edges: [],
@@ -505,9 +524,9 @@ describe("validation schedule keys", () => {
     };
     const moved: Graph = {
       ...graph,
-      nodes: [{ ...graph.nodes[0]!, position: { x: 9, y: 9 } }],
+      nodes: [{ ...graph.nodes[0]!, execution_order: 3 }],
     };
-    expect(validationContentKey(graph)).toBe(validationContentKey(moved));
+    expect(validationContentKey(graph)).not.toBe(validationContentKey(moved));
     const noted: Graph = {
       ...graph,
       notes: [
@@ -593,12 +612,26 @@ describe("validation schedule keys", () => {
     };
     const moved: Graph = {
       ...fixed,
-      nodes: [{ ...fixed.nodes[0]!, position: { x: 40, y: 80 } }],
+      nodes: [{ ...fixed.nodes[0]!, execution_order: 3 }],
     };
 
     expect(validationResultApplies(broken, fixed)).toBe(false);
     expect(validationResultApplies(fixed, null)).toBe(false);
-    expect(validationResultApplies(fixed, moved)).toBe(true);
-    expect(validationResultApplies(moved, fixed)).toBe(true);
+    expect(validationResultApplies(fixed, moved)).toBe(false);
+    expect(validationResultApplies(moved, fixed)).toBe(false);
   });
+});
+
+it("ignores object key order but preserves array order for draft comparisons", () => {
+  const graph: Graph = {
+    nodes: [node("a", "read.sql"), node("b", "read.sql")],
+    edges: [],
+    settings: { run_timeout_sec: null, error_channel_id: null },
+  };
+  expect(graphKey(graph)).toEqual(graphKey({
+    settings: { error_channel_id: null, run_timeout_sec: null },
+    edges: [],
+    nodes: graph.nodes,
+  }));
+  expect(graphKey(graph)).not.toEqual(graphKey({ ...graph, nodes: [...graph.nodes].reverse() }));
 });

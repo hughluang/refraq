@@ -63,7 +63,7 @@ def _create_channel(channel_id: str = "chn_adm") -> ChannelRecord:
                 "ref": "trig",
                 "type": "trigger.manual",
                 "name": "Manual",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
             }
         ],

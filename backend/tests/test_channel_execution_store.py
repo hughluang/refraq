@@ -1025,7 +1025,7 @@ def _graph_node(
         "type": type_id,
         "name": node_id,
         "ref": node_id,
-        "position": {"x": 0, "y": y},
+        "execution_order": y,
         "config": {},
         "on_error": "stop",
         "retry": None,

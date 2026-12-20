@@ -19,7 +19,7 @@ function node(partial: Partial<GraphNode> & Pick<GraphNode, "id" | "type">): Gra
   return {
     ref: partial.type.replace(/\./g, "_"),
     name: partial.type,
-    position: { x: 0, y: 0 },
+    execution_order: 0,
     config: {},
     on_error: "stop",
     retry: null,
@@ -77,12 +77,12 @@ const code = spec("transform.code", { permission: "channel:code_write" });
 
 describe("canvasClipboard", () => {
   it("round-trips execution priorities and remaps copied parent membership without translating children", () => {
-    const original = graph([node({ id: "frame", type: read.type, execution_order: 4 }), node({ id: "child", type: read.type, parent: "frame", execution_order: 5, position: { x: 48, y: 80 } })]);
+    const original = graph([node({ id: "frame", type: read.type, execution_order: 4 }), node({ id: "child", type: read.type, parent: "frame", execution_order: 5 })]);
     const fragment = parseFragment(JSON.stringify(serializeFragment(original, ["frame", "child"])))!;
     expect(fragment.nodes.map((item) => item.execution_order)).toEqual([4, 5]);
     const pasted = pasteFragment(fragment, EMPTY_GRAPH, [read], [], null);
     expect(pasted.nodes[1].parent).toBe(pasted.nodes[0].id);
-    expect(pasted.nodes[1].position).toEqual({ x: 48, y: 80 });
+    expect(pasted.nodes[1]).not.toHaveProperty("position");
   });
   it("serializes the selection as a fragment and parses that envelope back", () => {
     const start = node({
@@ -90,7 +90,6 @@ describe("canvasClipboard", () => {
       type: "manual",
       ref: "manual",
       name: "Start",
-      position: { x: 8, y: 16 },
       config: { label: "keep" },
     });
     const load = node({
@@ -98,7 +97,6 @@ describe("canvasClipboard", () => {
       type: "read.sql",
       ref: "read_sql",
       name: "Load",
-      position: { x: 40, y: 16 },
       config: { sql: "select 1" },
     });
     const outside = node({ id: "nd_c", type: "read.sql", ref: "read_sql_2", name: "Other" });
@@ -110,8 +108,8 @@ describe("canvasClipboard", () => {
 
     expect(fragment).toEqual({
       kind: "refraq.channel.fragment",
-      version: 1,
-      nodes: [{ ...start, execution_order: 1 }, { ...load, execution_order: 2 }],
+      version: 2,
+      nodes: [start, load],
       edges: [linked],
       notes: [],
     });
@@ -124,7 +122,7 @@ describe("canvasClipboard", () => {
     const kept = node({ id: "nd_a", type: "read.sql", name: "Load" });
     const text = JSON.stringify({
       kind: "refraq.channel.fragment",
-      version: 1,
+      version: 2,
       nodes: [kept],
       edges: [],
       notes: [note({ id: "nt_1", text: "later", position: { x: 4, y: 8 }, size: { width: 200, height: 90 } })],
@@ -137,14 +135,14 @@ describe("canvasClipboard", () => {
     expect(parseFragment("[]")).toBeNull();
     expect(
       parseFragment(
-        JSON.stringify({ kind: "other", version: 1, nodes: [], edges: [], notes: [] }),
+        JSON.stringify({ kind: "other", version: 2, nodes: [], edges: [], notes: [] }),
       ),
     ).toBeNull();
     expect(
       parseFragment(
         JSON.stringify({
           kind: "refraq.channel.fragment",
-          version: 2,
+          version: 1,
           nodes: [],
           edges: [],
           notes: [],
@@ -155,7 +153,7 @@ describe("canvasClipboard", () => {
       parseFragment(
         JSON.stringify({
           kind: "refraq.channel.fragment",
-          version: 1,
+          version: 2,
           nodes: [{ id: "nd_a" }],
           edges: [],
           notes: [],
@@ -164,14 +162,14 @@ describe("canvasClipboard", () => {
     ).toBeNull();
     expect(
       parseFragment(
-        JSON.stringify({ kind: "refraq.channel.fragment", version: 1, nodes: [], edges: [] }),
+        JSON.stringify({ kind: "refraq.channel.fragment", version: 2, nodes: [], edges: [] }),
       ),
     ).toBeNull();
     expect(
       parseFragment(
         JSON.stringify({
           kind: "refraq.channel.fragment",
-          version: 1,
+          version: 2,
           nodes: [],
           edges: [{ id: "ed_a" }],
           notes: [],
@@ -182,7 +180,7 @@ describe("canvasClipboard", () => {
       parseFragment(
         JSON.stringify({
           kind: "refraq.channel.fragment",
-          version: 1,
+          version: 2,
           nodes: [],
           edges: [],
           notes: [{ id: "nt_1", text: "later" }],
@@ -202,7 +200,6 @@ describe("canvasClipboard", () => {
       id: "nd_a",
       type: "read.sql",
       name: "Load",
-      position: { x: 0, y: 0 },
     });
     const current = graph(
       [source, node({ id: "nd_b", type: "read.sql", name: "Other" })],
@@ -221,7 +218,7 @@ describe("canvasClipboard", () => {
 
     expect(pasted.nodes).toHaveLength(1);
     expect(pasted.nodes[0]?.id.startsWith("nd_")).toBe(true);
-    expect(pasted.nodes[0]?.position).toEqual({ x: 40, y: 40 });
+    expect(pasted.nodes[0]).not.toHaveProperty("position");
     expect(pasted.notes).toHaveLength(1);
     expect(pasted.notes[0]?.id).toMatch(/^nt_[0-9a-f]{12}$/);
     expect(pasted.notes[0]?.id).not.toBe("nt_keep");
@@ -231,11 +228,11 @@ describe("canvasClipboard", () => {
     expect(pasted.nodes.some((item) => item.id === pasted.notes[0]?.id)).toBe(false);
   });
 
-  it("anchors pasted notes with the nodes, and still pastes notes when every node is skipped", () => {
+  it("anchors only pasted notes, and still pastes notes when every node is skipped", () => {
     const fragment: ChannelFragment = {
       kind: "refraq.channel.fragment",
-      version: 1,
-      nodes: [node({ id: "nd_a", type: "read.sql", position: { x: 100, y: 80 } })],
+      version: 2,
+      nodes: [node({ id: "nd_a", type: "read.sql" })],
       edges: [],
       notes: [
         note({
@@ -248,13 +245,13 @@ describe("canvasClipboard", () => {
 
     const anchored = pasteFragment(fragment, graph([]), [read], [], { x: 10, y: 30 });
 
-    expect(anchored.nodes[0]?.position).toEqual({ x: 10, y: 30 });
-    expect(anchored.notes[0]?.position).toEqual({ x: 50, y: 150 });
+    expect(anchored.nodes[0]).not.toHaveProperty("position");
+    expect(anchored.notes[0]?.position).toEqual({ x: 10, y: 30 });
 
     const skipped = pasteFragment(
       {
         ...fragment,
-        nodes: [node({ id: "nd_x", type: "missing.type", position: { x: 0, y: 0 } })],
+        nodes: [node({ id: "nd_x", type: "missing.type" })],
       },
       graph([]),
       [read],
@@ -275,7 +272,6 @@ describe("canvasClipboard", () => {
       type: "read.sql",
       ref: "read_sql",
       name: "Load",
-      position: { x: 12, y: 20 },
       config,
       on_error: "continue",
       retry: { max_tries: 2, wait_sec: 5 },
@@ -287,7 +283,6 @@ describe("canvasClipboard", () => {
       type: "read.sql",
       ref: "read_sql",
       name: "Load",
-      position: { x: 1, y: 1 },
     });
 
     const pasted = pasteFragment(fragment, graph([resident]), [read], [], null);
@@ -305,14 +300,14 @@ describe("canvasClipboard", () => {
     expect(created?.on_error).toBe("continue");
     expect(created?.retry).toEqual({ max_tries: 2, wait_sec: 5 });
     expect(created?.type_version).toBe(3);
-    expect(created?.position).toEqual({ x: 52, y: 60 });
+    expect(created).not.toHaveProperty("position");
     expect(created?.config).toEqual({
       sql: "select 1",
       nested: { template: "{{ nodes.manual.rows }}" },
     });
     expect(created?.config).not.toBe(config);
     expect(created?.config.nested).not.toBe(config.nested);
-    expect(resident.position).toEqual({ x: 1, y: 1 });
+    expect(resident).not.toHaveProperty("position");
   });
 
   it("bases the new ref on the fragment ref, including an empty one", () => {
@@ -339,20 +334,18 @@ describe("canvasClipboard", () => {
     expect(pasted.nodes[0]?.ref).toBe("fresh");
   });
 
-  it("places the fragment's top-left on the anchor", () => {
+  it("preserves internal links without copying coordinates", () => {
     const first = node({
       id: "nd_a",
       type: "read.sql",
       ref: "read_sql",
       name: "A",
-      position: { x: 10, y: 30 },
     });
     const second = node({
       id: "nd_b",
       type: "read.sql",
       ref: "read_sql_2",
       name: "B",
-      position: { x: 40, y: 50 },
     });
     const fragment = serializeFragment(graph([first, second], [edge("ed_ab", "nd_a", "nd_b")]), [
       "nd_a",
@@ -361,10 +354,7 @@ describe("canvasClipboard", () => {
 
     const pasted = pasteFragment(fragment, graph([]), [read], [], { x: 100, y: 200 });
 
-    expect(pasted.nodes.map((item) => item.position)).toEqual([
-      { x: 100, y: 200 },
-      { x: 130, y: 220 },
-    ]);
+    expect(pasted.nodes.every(n=>!("position" in n))).toBe(true);
     expect(pasted.edges).toHaveLength(1);
     expect(pasted.edges[0]?.id).toMatch(/^ed_/);
     expect(pasted.edges[0]?.id).not.toBe("ed_ab");
@@ -378,21 +368,18 @@ describe("canvasClipboard", () => {
       type: "manual",
       ref: "manual",
       name: "Start",
-      position: { x: 0, y: 0 },
     });
     const again = node({
       id: "nd_t2",
       type: "manual",
       ref: "manual_2",
       name: "Start again",
-      position: { x: 80, y: 0 },
     });
     const denied = node({
       id: "nd_code",
       type: "transform.code",
       ref: "transform_code",
       name: "Code",
-      position: { x: 0, y: 80 },
     });
     const missing = node({
       id: "nd_gone",
@@ -405,11 +392,10 @@ describe("canvasClipboard", () => {
       type: "read.sql",
       ref: "read_sql",
       name: "Load",
-      position: { x: 16, y: 24 },
     });
     const fragment: ChannelFragment = {
       kind: "refraq.channel.fragment",
-      version: 1,
+      version: 2,
       nodes: [trigger, again, denied, missing, kept],
       edges: [
         edge("ed_trigger", "nd_t", "nd_load", "out"),
@@ -423,7 +409,6 @@ describe("canvasClipboard", () => {
       type: "manual",
       ref: "manual_9",
       name: "Already",
-      position: { x: 4, y: 4 },
     });
 
     const blocked = pasteFragment(fragment, graph([resident]), [manual, read, code], [], {
@@ -432,7 +417,7 @@ describe("canvasClipboard", () => {
     });
 
     expect(blocked.nodes.map((item) => item.type)).toEqual(["read.sql"]);
-    expect(blocked.nodes[0]?.position).toEqual({ x: 70, y: 90 });
+    expect(blocked.nodes[0]).not.toHaveProperty("position");
     expect(blocked.nodes[0]?.name).toBe("Load");
     expect(blocked.edges).toEqual([]);
     expect(blocked.skipped).toEqual({
@@ -441,7 +426,7 @@ describe("canvasClipboard", () => {
       unknown: 1,
       permissions: ["channel:code_write"],
     });
-    expect(resident.position).toEqual({ x: 4, y: 4 });
+    expect(resident).not.toHaveProperty("position");
 
     const open = pasteFragment(fragment, graph([]), [manual, read, code], ["channel:code_write"], null);
     expect(open.nodes.map((item) => item.type)).toEqual(["manual", "transform.code", "read.sql"]);
@@ -468,6 +453,6 @@ describe("canvasClipboard", () => {
     expect(pasted.nodes).toEqual([]);
     expect(pasted.edges).toEqual([]);
     expect(pasted.skipped.trigger).toBe(1);
-    expect(resident.position).toEqual({ x: 0, y: 0 });
+    expect(resident).not.toHaveProperty("position");
   });
 });

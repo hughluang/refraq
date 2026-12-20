@@ -30,7 +30,7 @@ TRIGGER_GRAPH = {
             "ref": "run_manually",
             "type": "trigger.manual",
             "name": "Run manually",
-            "position": {"x": 0, "y": 0},
+            "execution_order": 0,
             "config": {},
             "on_error": "stop",
             "retry": None,
@@ -120,7 +120,7 @@ def _stop_at_ignores_errors_outside_the_closure(client: TestClient) -> None:
                 "ref": "bad_node",
                 "type": "not.a.type",
                 "name": "Bad",
-                "position": {"x": 200, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -168,7 +168,7 @@ def _stop_at_ignores_errors_outside_the_closure(client: TestClient) -> None:
     assert body["problems"]
 
 
-def test_auto_graph_materializes_positions_and_submission_priorities(client: TestClient) -> None:
+def test_graph_materializes_submission_priorities(client: TestClient) -> None:
     created = client.post("/channels", json={"name": "Automatic"})
     channel_id = created.json()["channel"]["id"]
     nodes = [
@@ -176,29 +176,23 @@ def test_auto_graph_materializes_positions_and_submission_priorities(client: Tes
         for node_id in ("trigger", "first", "last")
     ]
     for node in nodes:
-        node.pop("position")
+        node.pop("execution_order")
     nodes[1]["execution_order"] = 9
-    nodes[2]["position"] = {"x": 41, "y": 12}
-    graph = {**TRIGGER_GRAPH, "nodes": nodes, "layout": {"mode": "auto"}}
+    graph = {**TRIGGER_GRAPH, "nodes": nodes}
     saved = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 1, "graph": graph})
     assert saved.status_code == 200, saved.text
     stored = saved.json()["graph"]
-    assert stored["layout"] == {"mode": "auto"}
+    assert "layout" not in stored
     assert [node["execution_order"] for node in stored["nodes"]] == [0, 9, 2]
-    assert [node["position"] for node in stored["nodes"]] == [
-        {"x": 0, "y": 0}, {"x": 0, "y": 0}, {"x": 41, "y": 12},
-    ]
+    assert all("position" not in node for node in stored["nodes"])
     assert client.get(f"/channels/{channel_id}/draft").json()["graph"] == stored
     checked = client.post(f"/channels/{channel_id}/draft/validate", json={"graph": graph})
     assert checked.status_code == 200, checked.text
 
 
-@pytest.mark.parametrize("layout", [None, {"mode": "manual"}])
-def test_manual_graph_requires_position(client: TestClient, layout: dict | None) -> None:
-    channel_id = client.post("/channels", json={"name": "Manual"}).json()["channel"]["id"]
-    graph = {**TRIGGER_GRAPH, "nodes": [{k: v for k, v in TRIGGER_GRAPH["nodes"][0].items() if k != "position"}]}
-    if layout is not None:
-        graph["layout"] = layout
+def test_node_position_is_rejected(client: TestClient) -> None:
+    channel_id = client.post("/channels", json={"name": "Geometry"}).json()["channel"]["id"]
+    graph = {**TRIGGER_GRAPH, "nodes": [{**TRIGGER_GRAPH["nodes"][0], "position": {"x": 0, "y": 0}}]}
     response = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 1, "graph": graph})
     assert_problem(response, status=422, code="REQUEST_INVALID")
 
@@ -220,44 +214,8 @@ def test_execution_order_exact_integer_boundary_round_trips(client: TestClient, 
     assert response.json()["graph"]["nodes"][0]["execution_order"] == order
 
 
-@pytest.mark.parametrize("layout", [None, {"mode": "manual"}])
-def test_manual_and_legacy_metadata_round_trip_without_synthesis(client: TestClient, layout: dict | None) -> None:
-    channel_id = client.post("/channels", json={"name": "Legacy"}).json()["channel"]["id"]
-    graph = {**TRIGGER_GRAPH}
-    if layout is not None:
-        graph["layout"] = layout
-    saved = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 1, "graph": graph})
-    assert saved.status_code == 200, saved.text
-    stored = saved.json()["graph"]
-    assert "execution_order" not in stored["nodes"][0]
-    assert stored.get("layout") == layout
-    if layout is None:
-        assert "layout" not in stored
-    published = client.post(f"/channels/{channel_id}/publish", json={"draft_revision": 2})
-    assert published.status_code == 201, published.text
-    assert published.json()["version"]["graph"] == stored
-    assert client.get(f"/channels/{channel_id}/versions/1").json()["version"]["graph"] == stored
-    again = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 2, "graph": stored})
-    assert again.status_code == 200, again.text
-    assert again.json()["graph"] == stored
-
-
-@pytest.mark.parametrize("coordinate", [float("inf"), float("nan")])
-def test_auto_graph_rejects_non_finite_positions(coordinate: float) -> None:
-    from pydantic import ValidationError
-    from backend.channel.schemas.channels import GraphIn
-
-    graph = {
-        **TRIGGER_GRAPH,
-        "layout": {"mode": "auto"},
-        "nodes": [{**TRIGGER_GRAPH["nodes"][0], "position": {"x": coordinate, "y": 0}}],
-    }
-    with pytest.raises(ValidationError):
-        GraphIn.model_validate(graph)
-
-
-@pytest.mark.parametrize("layout", [None, {}, {"mode": "other"}, {"mode": "auto", "extra": True}])
-def test_layout_requires_only_a_known_mode(client: TestClient, layout: object) -> None:
+@pytest.mark.parametrize("layout", [None, {"mode": "manual"}, {"mode": "auto"}])
+def test_layout_rejected(client: TestClient, layout: object) -> None:
     channel_id = client.post("/channels", json={"name": "Layout shape"}).json()["channel"]["id"]
     response = client.put(
         f"/channels/{channel_id}/draft",
@@ -266,18 +224,18 @@ def test_layout_requires_only_a_known_mode(client: TestClient, layout: object) -
     assert_problem(response, status=422, code="REQUEST_INVALID")
 
 
-def test_auto_publish_keeps_intent_and_explicit_priority_immutable(client: TestClient) -> None:
+def test_publish_keeps_explicit_priority_immutable(client: TestClient) -> None:
     channel_id = client.post("/channels", json={"name": "Auto snapshot"}).json()["channel"]["id"]
-    node = {k: v for k, v in TRIGGER_GRAPH["nodes"][0].items() if k != "position"}
+    node = dict(TRIGGER_GRAPH["nodes"][0])
     node["execution_order"] = 0
-    graph = {**TRIGGER_GRAPH, "nodes": [node], "layout": {"mode": "auto"}}
+    graph = {**TRIGGER_GRAPH, "nodes": [node]}
     saved = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 1, "graph": graph})
     assert saved.status_code == 200, saved.text
     snapshot = saved.json()["graph"]
     published = client.post(f"/channels/{channel_id}/publish", json={"draft_revision": 2})
     assert published.status_code == 201, published.text
     assert published.json()["version"]["graph"] == snapshot
-    edited = {**snapshot, "layout": {"mode": "manual"}, "nodes": [{**snapshot["nodes"][0], "execution_order": 7}]}
+    edited = {**snapshot, "nodes": [{**snapshot["nodes"][0], "execution_order": 7}]}
     again = client.put(f"/channels/{channel_id}/draft", json={"base_revision": 2, "graph": edited})
     assert again.status_code == 200, again.text
     assert again.json()["graph"] == edited
@@ -314,7 +272,7 @@ def test_draft_conflict_and_invalid_publish(client: TestClient) -> None:
                 "ref": "read_suppliers",
                 "type": "write.entity",
                 "name": "Read",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -369,7 +327,7 @@ def test_stored_graph_without_ref_is_readable_and_validate_rejects_it(
                 "id": "nd_trigger",
                 "type": "trigger.manual",
                 "name": "Run",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -378,7 +336,7 @@ def test_stored_graph_without_ref_is_readable_and_validate_rejects_it(
                 "id": "nd_read",
                 "type": "read.entity",
                 "name": "Read",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -387,7 +345,7 @@ def test_stored_graph_without_ref_is_readable_and_validate_rejects_it(
                 "id": "nd_write",
                 "type": "write.entity",
                 "name": "Write",
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -560,7 +518,7 @@ SCHEDULED_GRAPH = {
             "ref": "hourly",
             "type": "trigger.scheduled",
             "name": "Hourly",
-            "position": {"x": 0, "y": 0},
+            "execution_order": 0,
             "config": {"cron": "0 * * * *", "interval_seconds": None, "start_at": None},
             "on_error": "stop",
             "retry": None,
@@ -673,7 +631,7 @@ def _hook_node(
         "ref": "hook",
         "type": "trigger.inbound",
         "name": "Inbound",
-        "position": {"x": 0, "y": 0},
+        "execution_order": 0,
         "config": config,
         "on_error": "stop",
         "retry": None,
@@ -833,7 +791,7 @@ def test_test_run_uses_the_sample_and_records_an_undelivered_response(
         "ref": "reply",
         "type": "action.respond",
         "name": "Respond",
-        "position": {"x": 240, "y": 0},
+        "execution_order": 0,
         "config": {
             "status": "202",
             "content_type": "text/plain",
@@ -1000,7 +958,7 @@ def _guarded_graph(
                 "ref": "run_manually",
                 "type": "trigger.manual",
                 "name": trigger_name,
-                "position": {"x": 0, "y": 0},
+                "execution_order": 0,
                 "config": {},
                 "on_error": "stop",
                 "retry": None,
@@ -1010,7 +968,7 @@ def _guarded_graph(
                 "ref": "guarded",
                 "type": type_id,
                 "name": "Guarded node",
-                "position": {"x": 240, "y": 0},
+                "execution_order": 0,
                 "config": config,
                 "on_error": "stop",
                 "retry": None,
@@ -1357,7 +1315,7 @@ def test_source_access_changed_source_node_requires_maintainer(
         renamed = current["graph"]
         trigger = next(node for node in renamed["nodes"] if node["id"] == "nd_trigger")
         trigger["name"] = "Start"
-        trigger["position"] = {"x": 12, "y": 4}
+        trigger["execution_order"] = 4
         kept = writer.put(
             f"/channels/{channel_id}/draft",
             json={"base_revision": current["draft_revision"], "graph": renamed},
@@ -1494,7 +1452,7 @@ def test_source_access_publish_checks_every_referenced_source(
                 "ref": "entity_sql",
                 "type": "read.sql",
                 "name": "Entity SQL",
-                "position": {"x": 480, "y": 0},
+                "execution_order": 0,
                 "config": {"source": {"kind": "entity"}, "sql": "SELECT 1"},
                 "on_error": "stop",
                 "retry": None,
@@ -1556,7 +1514,7 @@ def test_source_access_reads_hide_inaccessible_source(client: TestClient) -> Non
                 "ref": "live_read",
                 "type": "read.source_query",
                 "name": "Live",
-                "position": {"x": 480, "y": 0},
+                "execution_order": 0,
                 "config": {"source_id": other["id"], "sql": "SELECT 1"},
                 "on_error": "stop",
                 "retry": None,
@@ -2131,7 +2089,7 @@ def _api_node(
         "ref": node_id.removeprefix("nd_"),
         "type": type_id,
         "name": name,
-        "position": {"x": 0, "y": y},
+        "execution_order": y,
         "config": config,
         "on_error": "stop",
         "retry": None,

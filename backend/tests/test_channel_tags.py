@@ -280,7 +280,7 @@ TRIGGER_GRAPH = {
             "ref": "run_manually",
             "type": "trigger.manual",
             "name": "Run manually",
-            "position": {"x": 0, "y": 0},
+            "execution_order": 0,
             "config": {},
             "on_error": "stop",
             "retry": None,

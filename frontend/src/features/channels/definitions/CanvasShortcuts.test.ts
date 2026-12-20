@@ -95,6 +95,7 @@ describe("CanvasShortcuts", () => {
       "selectAdd",
       "boxSelect",
       "selectAll",
+      "reorder",
       "nudge",
     ]);
     expect(new Set(CANVAS_SHORTCUTS.map((row) => row.group))).toEqual(
@@ -161,7 +162,7 @@ describe("CanvasShortcuts", () => {
 
   it("documents that channel canvas shortcuts need canvas focus", () => {
     const doc = readFileSync(resolve(__dirname, "../../../../../docs/ui-console-interaction.md"), "utf8");
-    const section = doc.split(/^## 8\. /m)[0]?.split(/^### 7\.1 /m)[1] ?? "";
+    const section = doc.split(/^## 9\. /m)[0]?.split(/^### 8\.1 /m)[1] ?? "";
     expect(section).toMatch(/Channel canvas shortcuts/i);
     expect(section).toMatch(/only while focus is inside the channel canvas/i);
     expect(section).toMatch(/Shift\+1/);
@@ -180,7 +181,7 @@ describe("CanvasShortcuts", () => {
     expect(section).toMatch(/Arrow keys/);
     expect(section).toMatch(/8px/);
     expect(section).toMatch(/40px/);
-    const motion = doc.split(/^## 8\. Motion/m)[1]?.split(/^## 9\. /m)[0] ?? "";
+    const motion = doc.split(/^## 9\. Motion/m)[1]?.split(/^## 10\. /m)[0] ?? "";
     expect(motion).toMatch(/The running node's status icon rotates/);
     expect(motion).toMatch(/Viewport controls transition at the base duration/);
     expect(motion).not.toMatch(/That edge is the only canvas motion/);

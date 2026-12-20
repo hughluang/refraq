@@ -307,7 +307,7 @@ const nodeGraph: Graph = {
       ref: "manual",
       type: "manual",
       name: "Start",
-      position: { x: 40, y: 40 },
+      execution_order: 0,
       config: {},
       on_error: "stop",
       retry: null,
@@ -325,7 +325,7 @@ const twoNodeGraph: Graph = {
       ref: "manual_2",
       type: "manual",
       name: "Keep",
-      position: { x: 280, y: 40 },
+      execution_order: 0,
       config: {},
       on_error: "stop",
       retry: null,
@@ -468,168 +468,31 @@ describe("ChannelCanvas controls", () => {
     );
   });
 
-  it("arranges as one undoable manual edit while preserving explicit priority and notes", async () => {
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [
-      { id: "a", ref: "a", name: "A", type: spec.type, position: { x: 0, y: 300 }, config: {}, on_error: "stop", retry: null, execution_order: 5 },
-      { id: "b", ref: "b", name: "B", type: spec.type, position: { x: 0, y: 0 }, config: {}, on_error: "stop", retry: null },
-    ], notes: [{ id: "nt_fixed", position: { x: 999, y: 999 }, size: { width: 240, height: 120 }, text: "Fixed" }] };
+  it("derives geometry without writing the draft or creating history", async () => {
     const onChange = vi.fn();
+    const layout = vi.spyOn(layoutEngine, "layoutGraph");
+    await renderCanvas([], twoNodeGraph, {onChange});
+    await waitFor(()=>expect(layout).toHaveBeenCalled());
+    await act(async()=>{ await layout.mock.results.at(-1)?.value; });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button",{name:"Arrange"})).toBeNull();
+    expect((screen.getByRole("button",{name:"Undo"}) as HTMLButtonElement).disabled).toBe(true);
+    layout.mockRestore();
+  });
+
+  it("shows a layout failure and keeps the invalid draft intact", async () => {
+    const onChange = vi.fn();
+    const graph: Graph = {
+      ...nodeGraph,
+      nodes: nodeGraph.nodes.map((node) => ({ ...node, parent: "missing" })),
+    };
     await renderCanvas([], graph, { onChange });
-    const arrange = screen.getByRole("button", { name: "Arrange" });
-    await waitFor(() => expect((arrange as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(arrange);
-    await waitFor(() => expect(onChange).toHaveBeenCalled());
-    const changed = onChange.mock.lastCall![0] as Graph;
-    expect(changed.layout).toEqual({ mode: "manual" });
-    expect(changed.nodes.map((node) => node.execution_order)).toEqual([5, 6]);
-    expect(changed.notes).toEqual(graph.notes);
-    expect(changed.nodes.map((node) => node.position)).not.toEqual(graph.nodes.map((node) => node.position));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(onChange.mock.lastCall![0].nodes.map((node: Graph["nodes"][number]) => node.position)).toEqual(graph.nodes.map((node) => node.position));
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-    expect(onChange.mock.lastCall![0]).toEqual(changed);
-  });
-
-  it("automatically lays out auto graphs without changing layout intent", async () => {
-    const graph: Graph = { ...EMPTY_GRAPH, layout: { mode: "auto" }, nodes: [
-      { id: "a", ref: "a", name: "A", type: spec.type, position: { x: 0, y: 0 }, config: {}, on_error: "stop", retry: null },
-      { id: "b", ref: "b", name: "B", type: spec.type, position: { x: 0, y: 0 }, config: {}, on_error: "stop", retry: null },
-    ] };
-    const onChange = vi.fn();
-    await renderCanvas([], graph, { onChange });
-    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
-    expect(onChange.mock.lastCall![0].layout).toEqual({ mode: "auto" });
-    expect(onChange.mock.lastCall![0].nodes[0].position).not.toEqual(onChange.mock.lastCall![0].nodes[1].position);
-  });
-
-  it("keeps read-only Arrange local and disables it under the edit lock", async () => {
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [{ id: "a", ref: "a", name: "A", type: spec.type, position: { x: 900, y: 900 }, config: {}, on_error: "stop", retry: null }] };
-    const onChange = vi.fn();
-    await renderCanvas([], graph, { appearance: "browse", mutable: false, onChange });
-    const arrange = screen.getByRole("button", { name: "Arrange" });
-    await waitFor(() => expect((arrange as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(arrange);
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Arranging…" })).toBeNull());
+    expect(await screen.findByText("channels.canvas.layoutFailed")).toBeTruthy();
     expect(onChange).not.toHaveBeenCalled();
-    cleanup();
-    await renderCanvas([], graph, { appearance: "edit", mutable: false, onChange });
-    expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelectorAll(".react-flow__node-channel")).toHaveLength(graph.nodes.length);
   });
 
-  it("rejects an outstanding Arrange after a newer keyboard geometry edit", async () => {
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [{ id: "a", ref: "a", name: "A", type: spec.type, position: { x: 900, y: 900 }, config: {}, on_error: "stop", retry: null }] };
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    await renderCanvas([], graph, { onChange });
-    const arrange = screen.getByRole("button", { name: "Arrange" });
-    await waitFor(() => expect((arrange as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(arrange);
-    const node = document.querySelector('[data-id="a"]') as HTMLElement;
-    fireEvent.click(node);
-    node.focus();
-    fireEvent.keyDown(node, { key: "ArrowRight" });
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "a", position: { x: 1, y: 1 }, width: 160, height: 88 }] }); });
-    expect(onChange.mock.lastCall![0].nodes[0].position).toEqual({ x: 908, y: 900 });
-    planner.mockRestore();
-  });
-
-  it("folds automatic structural geometry into one history step without replaying on undo", async () => {
-    const graph: Graph = { ...nodeGraph, layout: { mode: "auto" }, nodes: nodeGraph.nodes.map((node) => ({ ...node, type: "transform.code" })) };
-    const planner = vi.spyOn(layoutEngine, "layoutGraph");
-    const onChange = vi.fn();
-    await renderCanvas([], graph, { onChange, catalog: [{ ...CODE_SPEC, permission: null }] });
-    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
-    const card = document.querySelector(`[data-id="${graph.nodes[0].id}"]`) as HTMLElement;
-    fireEvent.click(card);
-    card.focus();
-    fireEvent.keyDown(card, { key: "d", code: "KeyD", ctrlKey: true });
-    await waitFor(() => expect(onChange.mock.lastCall![0].nodes).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Arranging…" })).toBeNull());
-    const completed = onChange.mock.lastCall![0] as Graph;
-    const requests = planner.mock.calls.length;
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
-    expect(onChange.mock.lastCall![0].nodes).toHaveLength(1);
-    expect(planner).toHaveBeenCalledTimes(requests);
-    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-    await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
-    expect(onChange.mock.lastCall![0]).toEqual(completed);
-    expect(planner).toHaveBeenCalledTimes(requests);
-    planner.mockRestore();
-  });
-
-  it("rejects pending geometry after adoption and restores exact adopted metadata on undo", async () => {
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    const view = await renderCanvas([], nodeGraph, { onChange });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    const adopted: Graph = { ...nodeGraph, layout: { mode: "manual" }, nodes: nodeGraph.nodes.map((node) => ({ ...node, position: { x: 501, y: 607 }, execution_order: 42 })) };
-    view.adoptGraph(adopted);
-    await act(async () => { resolve({ status: "laid-out", nodes: nodeGraph.nodes.map((node) => ({ id: node.id, position: { x: 1, y: 1 }, width: 160, height: 88 })) }); });
-    expect(onChange).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(onChange.mock.lastCall![0]).toEqual({ ...nodeGraph, nodes: nodeGraph.nodes.map((node) => ({ ...node, type_version: 1 })) });
-    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-    expect(onChange.mock.lastCall![0]).toEqual({ ...adopted, nodes: adopted.nodes.map((node) => ({ ...node, type_version: 1 })) });
-    planner.mockRestore();
-  });
-
-  it("cancels Arrange on same-graph adoption without adding history", async () => {
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    const normalized = { ...nodeGraph, nodes: nodeGraph.nodes.map((node) => ({ ...node, type_version: 1 })) };
-    const view = await renderCanvas([], normalized, { onChange });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    view.adoptGraph(normalized);
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "nd_1", position: { x: 1, y: 1 }, width: 160, height: 88 }] }); });
-    expect(onChange).not.toHaveBeenCalled();
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole("button", { name: "Arranging…" })).toBeNull();
-    planner.mockRestore();
-  });
-
-  it("ignores a layout completion after unmount", async () => {
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    const view = await renderCanvas([], nodeGraph, { onChange });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    cleanup();
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "nd_1", position: { x: 1, y: 1 }, width: 160, height: 88 }] }); });
-    expect(onChange).not.toHaveBeenCalled();
-    planner.mockRestore();
-  });
-
-  it("rejects pending Arrange when an ordinary node measurement changes", async () => {
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    await renderCanvas([], nodeGraph, { onChange });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    await act(async () => {
-      nodeMeasurements.width = 240;
-      for (const [element, notify] of resizeCallbacks) {
-        if (element.classList.contains("react-flow__node")) notify();
-      }
-      await new Promise((done) => requestAnimationFrame(done));
-    });
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "nd_1", position: { x: 1, y: 1 }, width: 160, height: 88 }] }); });
-    expect(onChange).not.toHaveBeenCalled();
-    expect(planner).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole("button", { name: "Arranging…" })).toBeNull();
-    planner.mockRestore();
-  });
-
-  it("moving only a note preserves scheduling metadata and legacy layout absence", async () => {
+  it("moving only a note preserves scheduling metadata", async () => {
     const graph: Graph = { ...nodeGraph, notes: [{ id: "nt_note", position: { x: 500, y: 500 }, size: { width: 240, height: 120 }, text: "Note" }] };
     const onChange = vi.fn();
     await renderCanvas([], graph, { onChange });
@@ -638,58 +501,8 @@ describe("ChannelCanvas controls", () => {
     note.focus();
     fireEvent.keyDown(note, { key: "ArrowRight" });
     expect(onChange.mock.lastCall![0].nodes).toEqual(graph.nodes.map((node) => ({ ...node, type_version: 1 })));
-    expect(onChange.mock.lastCall![0].layout).toBeUndefined();
     expect(onChange.mock.lastCall![0].notes[0].position.x).toBe(508);
   });
-
-  it("invalidates pending Arrange across a lock and unlock even without another edit", async () => {
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    const view = await renderCanvas([], nodeGraph, { onChange });
-    await waitFor(() => expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    view.setMutable(false);
-    view.setMutable(true);
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "nd_1", position: { x: 1, y: 1 }, width: 160, height: 88 }] }); });
-    expect(onChange).not.toHaveBeenCalled();
-    expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false);
-    planner.mockRestore();
-  });
-
-  it("retries pending auto layout against the latest configuration without losing the edit", async () => {
-    const graph: Graph = { ...nodeGraph, layout: { mode: "auto" }, nodes: nodeGraph.nodes.map((node) => ({ ...node, type: "transform.code", config: { code: "return 1", timeout_sec: 30 } })) };
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    const onChange = vi.fn();
-    await renderCanvas([], graph, { onChange, catalog: [{ ...CODE_SPEC, permission: null }] });
-    await waitFor(() => expect(planner).toHaveBeenCalledTimes(1));
-    openSettings(document.querySelector('[data-id="nd_1"]') as HTMLElement);
-    fireEvent.change(screen.getByRole("textbox", { name: "Timeout (seconds)" }), { target: { value: "45" } });
-    expect(onChange.mock.lastCall![0].nodes[0].config.timeout_sec).toBe(45);
-    await act(async () => { resolve({ status: "laid-out", nodes: [{ id: "nd_1", position: { x: 999, y: 999 }, width: 160, height: 88 }] }); });
-    await waitFor(() => expect(planner).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Arranging…" })).toBeNull());
-    const arranged = onChange.mock.lastCall![0] as Graph;
-    expect(arranged.nodes[0].config).toEqual({ code: "return 1", timeout_sec: 45 });
-    expect(arranged.nodes[0].position).not.toEqual({ x: 999, y: 999 });
-    expect(arranged.layout).toEqual({ mode: "auto" });
-    expect(onChange.mock.calls.some(([value]) => value.nodes[0].position.x === 999)).toBe(false);
-    planner.mockRestore();
-  });
-
-  it("shows layout failures and releases pending state without a graph write", async () => {
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockRejectedValueOnce(new Error("engine unavailable"));
-    const onChange = vi.fn();
-    await renderCanvas([], nodeGraph, { onChange });
-    const arrange = screen.getByRole("button", { name: "Arrange" });
-    await waitFor(() => expect((arrange as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(arrange);
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Could not arrange this graph"));
-    expect((screen.getByRole("button", { name: "Arrange" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(onChange).not.toHaveBeenCalled();
-    planner.mockRestore();
-  }, 15000);
 
   it("puts authoring, zoom, minimap, and shortcut help on the bottom toolbar", async () => {
     await renderCanvas();
@@ -1212,7 +1025,7 @@ describe("ChannelCanvas controls", () => {
           ref: "next",
           type: "manual",
           name: "Next",
-          position: { x: 280, y: 40 },
+          execution_order: 0,
           config: {},
           on_error: "stop",
           retry: null,
@@ -1257,7 +1070,7 @@ describe("ChannelCanvas controls", () => {
           ref: "next",
           type: "manual",
           name: "Next",
-          position: { x: 280, y: 40 },
+          execution_order: 0,
           config: {},
           on_error: "stop",
           retry: null,
@@ -1277,7 +1090,7 @@ describe("ChannelCanvas controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByRole("region", { name: "Upstream outputs" })).toBeTruthy();
 
-    fireEvent.keyDown(document, { key: "Delete", code: "Delete" });
+    fireEvent.keyDown(first, { key: "Delete", code: "Delete" });
     await waitFor(() => {
       expect(document.querySelector('.react-flow__node[data-id="nd_1"]')).toBeNull();
     });
@@ -1343,7 +1156,7 @@ describe("ChannelCanvas controls", () => {
             ref: "step",
             type: "step",
             name: "Next",
-            position: { x: 280, y: 40 },
+            execution_order: 0,
             config: {},
             on_error: "stop",
             retry: null,
@@ -1943,7 +1756,7 @@ describe("canvas selection", () => {
     expect(document.querySelector(".react-flow__node-toolbar")).toBeNull();
     expect(document.querySelector(".channel-node-config")).toBeNull();
 
-    fireEvent.keyDown(document, { key: "Delete", code: "Delete" });
+    fireEvent.keyDown(node("nd_1"), { key: "Delete", code: "Delete" });
     await waitFor(() => {
       expect(document.querySelectorAll(".react-flow__node")).toHaveLength(0);
     });
@@ -2000,7 +1813,7 @@ describe("canvas selection", () => {
             ref: "step",
             type: "step",
             name: "Next",
-            position: { x: 280, y: 40 },
+            execution_order: 0,
             config: {},
             on_error: "stop",
             retry: null,
@@ -2040,91 +1853,13 @@ describe("canvas selection", () => {
     expect(edge.classList.contains("selected")).toBe(true);
   });
 
-  it("nudges the selection 8px, or 40px with shift, and merges presses within 500ms", async () => {
-    await renderCanvas([], twoNodeGraph);
-    const node = (id: string) => {
-      const found = document.querySelector(`.react-flow__node[data-id="${id}"]`);
-      if (!(found instanceof HTMLElement)) throw new Error(`missing ${id}`);
-      return found;
-    };
-    const at = (id: string) => {
-      const match = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(node(id).style.transform);
-      if (!match) throw new Error(`missing transform for ${id}`);
-      return { x: Number(match[1]), y: Number(match[2]) };
-    };
-    const start = at("nd_1");
-    const other = at("nd_2");
-
-    fireEvent.click(node("nd_1"));
-    node("nd_1").focus();
-    fireEvent.keyDown(node("nd_1"), { key: "ArrowRight" });
-    fireEvent.keyDown(node("nd_1"), { key: "ArrowRight" });
-    expect(at("nd_1")).toEqual({ x: start.x + 16, y: start.y });
-    expect(at("nd_2")).toEqual(other);
-
-    fireEvent.keyDown(node("nd_1"), { key: "ArrowDown", shiftKey: true });
-    expect(at("nd_1")).toEqual({ x: start.x + 16, y: start.y + 40 });
-    expect(at("nd_2")).toEqual(other);
-
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(at("nd_1")).toEqual(start);
-    expect(at("nd_2")).toEqual(other);
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.click(node("nd_1"));
-    node("nd_1").focus();
-    fireEvent.keyDown(node("nd_1"), { key: "ArrowRight" });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 520)));
-    fireEvent.keyDown(node("nd_1"), { key: "ArrowRight" });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 520)));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(at("nd_1")).toEqual({ x: start.x + 8, y: start.y });
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(at("nd_1")).toEqual(start);
-  });
-
-  it("drops a cancelled nudge and keeps redo until that burst commits", async () => {
-    await renderCanvas([], nodeGraph);
-    const node = document.querySelector(".react-flow__node");
-    if (!(node instanceof HTMLElement)) throw new Error("missing node");
-    const at = () => {
-      const match = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(node.style.transform);
-      if (!match) throw new Error("missing transform");
-      return { x: Number(match[1]), y: Number(match[2]) };
-    };
-    const undo = () => screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
-    const redo = () => screen.getByRole("button", { name: "Redo" }) as HTMLButtonElement;
-    const start = at();
-
+  it("does not nudge business nodes",async()=>{
+    const onChange=vi.fn();
+    await renderCanvas([],nodeGraph,{onChange});
+    const node=document.querySelector('[data-id="nd_1"]')!;
     fireEvent.click(node);
-    node.focus();
-    fireEvent.keyDown(node, { key: "ArrowRight" });
-    fireEvent.keyDown(node, { key: "ArrowLeft" });
-    expect(at()).toEqual(start);
-    expect(undo().disabled).toBe(true);
-    expect(redo().disabled).toBe(true);
-
-    fireEvent.keyDown(node, { key: "ArrowRight" });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 520)));
-    fireEvent.click(undo());
-    expect(at()).toEqual(start);
-    expect(redo().disabled).toBe(false);
-
-    fireEvent.click(node);
-    node.focus();
-    fireEvent.keyDown(node, { key: "ArrowRight" });
-    expect(at()).toEqual({ x: start.x + 8, y: start.y });
-    expect(redo().disabled).toBe(true);
-    fireEvent.keyDown(node, { key: "z", code: "KeyZ", ctrlKey: true, shiftKey: true });
-    expect(at()).toEqual({ x: start.x + 8, y: start.y });
-    expect(redo().disabled).toBe(true);
-
-    fireEvent.keyDown(node, { key: "ArrowLeft" });
-    expect(at()).toEqual(start);
-    expect(undo().disabled).toBe(true);
-    expect(redo().disabled).toBe(false);
-    fireEvent.click(redo());
-    expect(at()).toEqual({ x: start.x + 8, y: start.y });
+    fireEvent.keyDown(node,{key:"ArrowRight"});
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("selects every node and edge from ctrl or cmd A and ignores that chord in a field", async () => {
@@ -2148,7 +1883,7 @@ describe("canvas selection", () => {
             ref: "step",
             type: "step",
             name: "Next",
-            position: { x: 280, y: 40 },
+            execution_order: 0,
             config: {},
             on_error: "stop",
             retry: null,
@@ -2335,7 +2070,7 @@ function placed(
     ref: id,
     type,
     name,
-    position: { x, y: 40 },
+    execution_order: x,
     config: {},
     on_error: "stop",
     retry: null,
@@ -2676,12 +2411,6 @@ describe("channel ports", () => {
     return found;
   }
 
-  function translationOf(id: string) {
-    const match = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(flowNode(id).style.transform);
-    if (!match) throw new Error(`missing transform for ${id}`);
-    return { x: Number(match[1]), y: Number(match[2]) };
-  }
-
   function clientFor(flow: { x: number; y: number }) {
     const viewport = document.querySelector(".react-flow__viewport");
     if (!(viewport instanceof HTMLElement)) throw new Error("missing viewport");
@@ -2696,29 +2425,6 @@ describe("channel ports", () => {
       x: flow.x * zoom + Number(match[1]) + rect.left,
       y: flow.y * zoom + Number(match[2]) + rect.top,
     };
-  }
-
-  function pointer(type: string, target: EventTarget, client: { x: number; y: number }) {
-    const event = new MouseEvent(type, {
-      button: 0,
-      clientX: client.x,
-      clientY: client.y,
-      bubbles: true,
-      cancelable: true,
-    });
-    Object.defineProperty(event, "view", { value: window });
-    target.dispatchEvent(event);
-  }
-
-  function dragNode(id: string, points: { x: number; y: number }[]) {
-    const node = flowNode(id);
-    const [start, ...rest] = points;
-    if (!start) throw new Error("missing drag start");
-    act(() => {
-      pointer("mousedown", node, clientFor(start));
-      for (const point of rest) pointer("mousemove", window, clientFor(point));
-      pointer("mouseup", window, clientFor(rest.at(-1) ?? start));
-    });
   }
 
   async function measured(id: string) {
@@ -2741,12 +2447,40 @@ describe("channel ports", () => {
     fireEvent.mouseUp(document, { clientX: client.x, clientY: client.y });
   }
 
-  it("stamps a late catalog onto a moved For and keeps that position", async () => {
+  it("previews branch order before drop and restores it on Escape without editing", async () => {
+    const onChange = vi.fn();
+    await renderCanvas([], {
+      ...EMPTY_GRAPH,
+      nodes: ["start", "first", "second"].map((id, i) => placed(id, "read.sql", id, i)),
+      edges: ["first", "second"].map((id) => ({
+        id: "edge_" + id,
+        source: { node_id: "start", port: "main" },
+        target: { node_id: id, port: "main" },
+      })),
+    }, { catalog: [READ_SPEC], onChange });
+    await measured("first");
+    const rank = () => flowNode("first").querySelector(".channel-branch-rank")?.textContent;
+    expect(rank()).toContain("1");
+    vi.spyOn(flowNode("second"), "getBoundingClientRect").mockReturnValue(new DOMRect(300, 200, 208, 60));
+    const pointer = (type: string, x: number, y: number) =>
+      new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+    fireEvent(flowNode("first"), pointer("pointerdown", 400, 100));
+    fireEvent(window, pointer("pointermove", 400, 230));
+    await waitFor(() => expect(rank()).toContain("2"));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent(window, pointer("pointerup", 400, 230));
+    await waitFor(() => expect(rank()).toContain("1"));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("applies a late container declaration without changing the draft", async () => {
     const { ChannelCanvas } = await import("@/features/channels/definitions/ChannelCanvas");
     const graph: Graph = {
       ...EMPTY_GRAPH,
-      nodes: [{ ...placed("walk", "volume.for", "Walk", 0), position: { x: 80, y: 80 } }],
+      nodes: [{ ...placed("walk", "volume.for", "Walk", 0) }],
     };
+    const onChange = vi.fn();
     const element = (catalog: NodeTypeSpec[]) =>
       createElement(
         MantineProvider,
@@ -2757,403 +2491,17 @@ describe("channel ports", () => {
           appearance: "edit",
           mutable: true,
           problems: [],
-          onChange: vi.fn(),
+          onChange,
         }),
       );
     const view = render(element([{ ...FOR_SPEC, container: null }]));
     await measured("walk");
     expect(flowNode("walk").querySelector(".channel-flow-node--frame")).toBeNull();
-    dragNode("walk", [
-      { x: 80, y: 80 },
-      { x: 120, y: 80 },
-      { x: 240, y: 160 },
-    ]);
-    const moved = translationOf("walk");
-    expect(moved).not.toEqual({ x: 80, y: 80 });
     view.rerender(element([FOR_SPEC]));
     await waitFor(() => {
       expect(flowNode("walk").querySelector(".channel-flow-node--frame")).not.toBeNull();
     });
-    expect(translationOf("walk")).toEqual(moved);
-  });
-
-  it("keeps a body's parent and relative position when the body is nudged", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 80, y: 100 }, parent: "walk" },
-        placed("walk", "volume.for", "Walk", 100),
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-
-    const frame = flowNode("walk");
-    expect(frame.classList.contains("parent")).toBe(true);
-    expect(frame.style.width).toBe("336px");
-    expect(frame.style.height).toBe("204px");
-    expect(translationOf("step")).toEqual({ x: 180, y: 140 });
-
-    fireEvent.click(flowNode("step"));
-    flowNode("step").focus();
-    fireEvent.keyDown(flowNode("step"), { key: "ArrowRight" });
-    const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-    expect(saved.nodes.find((item) => item.id === "step")).toMatchObject({
-      parent: "walk",
-      position: { x: 88, y: 100 },
-    });
-    const walk = saved.nodes.find((item) => item.id === "walk");
-    expect(walk).not.toHaveProperty("parent");
-    expect(walk).not.toHaveProperty("width");
-    expect(walk).not.toHaveProperty("height");
-  });
-
-  it("draws a nested For inside the outer frame", async () => {
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 200, y: 200 }, parent: "inner" },
-        {
-          ...placed("inner", "volume.for", "Inner", 0),
-          position: { x: 40, y: 48 },
-          parent: "outer",
-        },
-        { ...placed("outer", "volume.for", "Outer", 0), position: { x: 10, y: 20 } },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC] });
-
-    const outer = flowNode("outer");
-    const inner = flowNode("inner");
-    expect(outer.classList.contains("parent")).toBe(true);
-    expect(inner.classList.contains("parent")).toBe(true);
-    expect(inner.querySelector(".channel-flow-node--frame")).not.toBeNull();
-    expect(outer.style.width).toBe("544px");
-    expect(outer.style.height).toBe("400px");
-    expect(inner.style.width).toBe("456px");
-    expect(inner.style.height).toBe("304px");
-    expect(translationOf("inner")).toEqual({ x: 50, y: 68 });
-    expect(translationOf("step")).toEqual({ x: 250, y: 268 });
-  });
-
-  it("drops the each edge when a child leaves the frame and restores it on undo", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 80), position: { x: 80, y: 80 } },
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 48, y: 48 }, parent: "walk" },
-      ],
-      edges: [
-        {
-          id: "each",
-          source: { node_id: "walk", port: "each" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-
-    dragNode("step", [
-      { x: 128, y: 128 },
-      { x: 160, y: 128 },
-      { x: 520, y: 360 },
-    ]);
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(saved.nodes.find((item) => item.id === "step")).not.toHaveProperty("parent");
-      expect(saved.edges).toEqual([]);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    await waitFor(() => {
-      const restored = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(restored.nodes.find((item) => item.id === "step")).toMatchObject({
-        parent: "walk",
-        position: { x: 48, y: 48 },
-      });
-      expect(restored.edges.map((item) => item.id)).toEqual(["each"]);
-    });
-  });
-
-  it("drops the done edge when a node enters the frame", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 80), position: { x: 80, y: 80 } },
-        { ...placed("step", "read.sql", "Step", 520), position: { x: 520, y: 360 } },
-      ],
-      edges: [
-        {
-          id: "done",
-          source: { node_id: "walk", port: "done" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-
-    dragNode("step", [
-      { x: 520, y: 360 },
-      { x: 480, y: 320 },
-      { x: 120, y: 120 },
-    ]);
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      const step = saved.nodes.find((item) => item.id === "step");
-      expect(step?.parent).toBe("walk");
-      expect(saved.edges).toEqual([]);
-    });
-  });
-
-  it("materializes the complete legacy graph before a manual drag crosses its old execution order", async () => {
-    const onChange = vi.fn();
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [placed("first", "read.sql", "First", 0), placed("second", "read.sql", "Second", 400)] };
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    await renderCanvas([], graph, { catalog: [READ_SPEC], onChange });
-    await measured("first");
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    // Keep this gesture inside a real-sized pane: jsdom's zero bounds otherwise
-    // start React Flow auto-pan, whose awaited pan can update nodes after mouseup.
-    const pane = document.querySelector(".react-flow") as HTMLElement;
-    vi.spyOn(pane, "getBoundingClientRect").mockReturnValue({ x: -10000, y: -10000, left: -10000, top: -10000, right: 10000, bottom: 10000, width: 20000, height: 20000, toJSON: () => ({}) });
-    dragNode("first", [{ x: 0, y: 40 }, { x: 40, y: 40 }, { x: 800, y: 800 }]);
-    const dragged = onChange.mock.lastCall![0] as Graph;
-    expect(dragged.nodes[0].position).toEqual({ x: 760, y: 800 });
-    expect(dragged.nodes.map((node) => node.execution_order)).toEqual([0, 1]);
-    expect(dragged.layout).toEqual({ mode: "manual" });
-    expect(dragged.nodes[0].position.y).toBeGreaterThan(dragged.nodes[1].position.y);
-    await act(async () => { resolve({ status: "laid-out", nodes: graph.nodes.map((node) => ({ id: node.id, position: { x: 1, y: 1 }, width: 160, height: 88 })) }); });
-    expect(onChange.mock.lastCall![0]).toEqual(dragged);
-    await waitFor(() => expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(onChange.mock.lastCall![0].nodes.map((node: Graph["nodes"][number]) => node.execution_order)).toEqual([undefined, undefined]);
-    planner.mockRestore();
-  });
-
-  it("rejects an explicit layout result after a structural deletion", async () => {
-    const onChange = vi.fn();
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [placed("first", "read.sql", "First", 0), placed("second", "read.sql", "Second", 400)] };
-    let resolve!: (result: layoutEngine.LayoutResult) => void;
-    const planner = vi.spyOn(layoutEngine, "layoutGraph").mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    await renderCanvas([], graph, { catalog: [READ_SPEC], onChange });
-    await measured("first");
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    const card = flowNode("first");
-    fireEvent.click(card);
-    card.focus();
-    fireEvent.keyDown(card, { key: "Delete", code: "Delete" });
-    await waitFor(() => expect(onChange.mock.lastCall![0].nodes).toHaveLength(1));
-    const deleted = onChange.mock.lastCall![0];
-    await act(async () => { resolve({ status: "laid-out", nodes: graph.nodes.map((node) => ({ id: node.id, position: { x: 1, y: 1 }, width: 160, height: 88 })) }); });
-    expect(onChange.mock.lastCall![0]).toEqual(deleted);
-    expect(deleted.nodes[0].position).toEqual(graph.nodes[1].position);
-    planner.mockRestore();
-  });
-
-  it("shrinks an arranged frame after its child is removed and restores it on undo", async () => {
-    const onChange = vi.fn();
-    const graph: Graph = { ...EMPTY_GRAPH, nodes: [placed("walk", "volume.for", "Walk", 0), { ...placed("step", "read.sql", "Step", 800), parent: "walk" }, { ...placed("step2", "read.sql", "Step 2", 1200), parent: "walk" }], edges: [{ id: "chain", source: { node_id: "step2", port: "main" }, target: { node_id: "step", port: "main" } }] };
-    await renderCanvas([], graph, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-    const legacyWidth = Number.parseFloat(flowNode("walk").style.width);
-    fireEvent.click(screen.getByRole("button", { name: "Arrange" }));
-    await waitFor(() => expect(onChange).toHaveBeenCalled());
-    const arranged = onChange.mock.lastCall![0] as Graph;
-    // onChange runs before React Flow commits the controlled nodes to its DOM.
-    await waitFor(() => expect(Number.parseFloat(flowNode("walk").style.width)).toBeLessThan(legacyWidth));
-    const expanded = Number.parseFloat(flowNode("walk").style.width);
-    const card = flowNode("step");
-    fireEvent.click(card);
-    card.focus();
-    fireEvent.keyDown(card, { key: "Delete", code: "Delete" });
-    await waitFor(() => expect(onChange.mock.lastCall![0].nodes).toHaveLength(2));
-    await waitFor(() => expect(Number.parseFloat(flowNode("walk").style.width)).toBeLessThan(expanded));
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(onChange.mock.lastCall![0]).toEqual(arranged);
-    await waitFor(() => expect(Number.parseFloat(flowNode("walk").style.width)).toBe(expanded));
-  });
-
-  function dragThrough(
-    id: string,
-    points: { x: number; y: number }[],
-    visit: (index: number) => void,
-  ) {
-    const node = flowNode(id);
-    const [start, ...rest] = points;
-    const [first, ...later] = rest;
-    if (!start || !first) throw new Error("missing drag points");
-    // The pointer leads the node by this much: the opening move only starts the gesture.
-    const shift = 40;
-    const lead = (point: { x: number; y: number }) => clientFor({ x: point.x + shift, y: point.y });
-    act(() => {
-      pointer("mousedown", node, clientFor(start));
-      pointer("mousemove", window, lead(start));
-      pointer("mousemove", window, lead(first));
-    });
-    try {
-      visit(0);
-      later.forEach((point, index) => {
-        act(() => {
-          pointer("mousemove", window, lead(point));
-        });
-        visit(index + 1);
-      });
-    } finally {
-      act(() => {
-        pointer("mouseup", window, lead(rest.at(-1) ?? start));
-      });
-    }
-  }
-
-  it("keeps a child that sits in the grown frame, and the frame keeps hugging it", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 0), position: { x: 0, y: 0 } },
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 200, y: 40 }, parent: "walk" },
-      ],
-      edges: [
-        {
-          id: "each",
-          source: { node_id: "walk", port: "each" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-    expect(flowNode("walk").style.width).toBe("408px");
-
-    dragThrough("step", [
-      { x: 200, y: 40 },
-      { x: 216, y: 40 },
-    ], () => {
-      expect(translationOf("step")).toEqual({ x: 216, y: 40 });
-      expect(flowNode("walk").style.width).toBe("424px");
-      expect(screen.getByRole("group", { name: "Each to Main" })).toBeTruthy();
-    });
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(saved.nodes.find((item) => item.id === "step")).toMatchObject({
-        parent: "walk",
-        position: { x: 216, y: 40 },
-      });
-      expect(saved.edges.map((item) => item.id)).toEqual(["each"]);
-    });
-  });
-
-  it("previews leaving and restores the each edge when the center comes back", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 0), position: { x: 0, y: 0 } },
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 48, y: 48 }, parent: "walk" },
-      ],
-      edges: [
-        {
-          id: "each",
-          source: { node_id: "walk", port: "each" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-
-    dragThrough("step", [
-      { x: 48, y: 48 },
-      { x: 400, y: 40 },
-      { x: 48, y: 48 },
-    ], (index) => {
-      if (index === 0) {
-        expect(flowNode("walk").style.width).toBe("320px");
-        expect(flowNode("walk").style.height).toBe("180px");
-        expect(screen.queryByRole("group", { name: "Each to Main" })).toBeNull();
-        return;
-      }
-      expect(screen.getByRole("group", { name: "Each to Main" })).toBeTruthy();
-    });
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(saved.nodes.find((item) => item.id === "step")).toMatchObject({
-        parent: "walk",
-        position: { x: 48, y: 48 },
-      });
-      expect(saved.edges.map((item) => item.id)).toEqual(["each"]);
-    });
-  });
-
-  it("does not adopt a card whose center stays outside the frame", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 0), position: { x: 0, y: 0 } },
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 220, y: 40 } },
-      ],
-      edges: [
-        {
-          id: "done",
-          source: { node_id: "walk", port: "done" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-
-    dragThrough("step", [
-      { x: 220, y: 40 },
-      { x: 230, y: 40 },
-    ], () => {
-      expect(flowNode("walk").style.width).toBe("320px");
-      expect(flowNode("walk").style.height).toBe("180px");
-      expect(screen.getByRole("group", { name: "Done to Main" })).toBeTruthy();
-    });
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(saved.nodes.find((item) => item.id === "step")).not.toHaveProperty("parent");
-      expect(saved.edges.map((item) => item.id)).toEqual(["done"]);
-    });
-    expect(flowNode("walk").style.width).toBe("320px");
-  });
-
-  it("grows the frame while a card's center is inside, then parents it on release", async () => {
-    const onChange = vi.fn();
-    await renderCanvas([], {
-      ...EMPTY_GRAPH,
-      nodes: [
-        { ...placed("walk", "volume.for", "Walk", 0), position: { x: 80, y: 80 } },
-        { ...placed("step", "read.sql", "Step", 0), position: { x: 300, y: 100 } },
-      ],
-      edges: [
-        {
-          id: "done",
-          source: { node_id: "walk", port: "done" },
-          target: { node_id: "step", port: "main" },
-        },
-      ],
-    }, { catalog: [FOR_SPEC, READ_SPEC], onChange });
-    await measured("step");
-
-    dragThrough("step", [
-      { x: 300, y: 100 },
-      { x: 270, y: 100 },
-    ], () => {
-      expect(Number.parseFloat(flowNode("walk").style.width)).toBeGreaterThan(320);
-      expect(screen.queryByRole("group", { name: "Done to Main" })).toBeNull();
-    });
-
-    await waitFor(() => {
-      const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
-      expect(saved.nodes.find((item) => item.id === "step")?.parent).toBe("walk");
-      expect(saved.edges).toEqual([]);
-    });
-    expect(Number.parseFloat(flowNode("walk").style.width)).toBeGreaterThan(320);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("parents a node created from each inside the frame", async () => {
@@ -3163,7 +2511,7 @@ describe("channel ports", () => {
       [],
       {
         ...EMPTY_GRAPH,
-        nodes: [{ ...placed("walk", "volume.for", "Walk", 0), position: { x: 40, y: 40 } }],
+        nodes: [{ ...placed("walk", "volume.for", "Walk", 0) }],
       },
       { catalog: [FOR_SPEC, sql], onChange },
     );
@@ -3175,10 +2523,6 @@ describe("channel ports", () => {
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "walk");
     expect(created?.parent).toBe("walk");
-    expect(created?.position.x).toBeGreaterThanOrEqual(0);
-    expect(created?.position.y).toBeGreaterThanOrEqual(0);
-    expect(created!.position.x + 208).toBeLessThanOrEqual(320);
-    expect(created!.position.y + 56).toBeLessThanOrEqual(180);
     expect(saved.edges).toEqual([
       expect.objectContaining({
         source: { node_id: "walk", port: "each" },
@@ -3194,7 +2538,7 @@ describe("channel ports", () => {
       [],
       {
         ...EMPTY_GRAPH,
-        nodes: [{ ...placed("walk", "volume.for", "Walk", 0), position: { x: 40, y: 40 } }],
+        nodes: [{ ...placed("walk", "volume.for", "Walk", 0) }],
       },
       { catalog: [FOR_SPEC, sql], onChange },
     );
@@ -3206,7 +2550,7 @@ describe("channel ports", () => {
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "walk");
     expect(created).not.toHaveProperty("parent");
-    expect(created?.position).toEqual({ x: 480, y: 40 });
+    expect(created).not.toHaveProperty("position");
   });
 
   it("names the done port in Chinese and drops the loop port label", () => {
@@ -3991,7 +3335,7 @@ function codeGraph(): Graph {
         ref: "code",
         type: "transform.code",
         name: "Normalize",
-        position: { x: 40, y: 40 },
+        execution_order: 0,
         config: { code: "return 1" },
         on_error: "stop",
         retry: null,
@@ -4111,7 +3455,7 @@ describe("node picker", () => {
     expect(saved.edges).toEqual([]);
   });
 
-  it("wires a node placed beside the single selection from the first output that can reach it", async () => {
+  it("wires a node placed beside the single selection after an explicit choice of output", async () => {
     const onChange = vi.fn();
     await renderCanvas(
       [],
@@ -4127,10 +3471,12 @@ describe("node picker", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect(screen.getByRole("option", { name: /transform.if/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /SQL/ }));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button",{name:"True"}));
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.type === "read.sql");
-    expect(created?.position).toEqual({ x: 320, y: 40 });
+    expect(created).not.toHaveProperty("position");
     expect(saved.edges).toEqual([
       expect.objectContaining({
         source: { node_id: "check", port: "true" },
@@ -4161,7 +3507,7 @@ describe("node picker", () => {
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     expect(saved.edges).toEqual([]);
-    expect(saved.nodes.find((item) => item.type === "manual")?.position).toEqual({ x: 320, y: 40 });
+    expect(saved.nodes.find((item) => item.type === "manual")).not.toHaveProperty("position");
     expect(document.querySelector(".channel-node-config")).toBeNull();
   });
 
@@ -4242,7 +3588,7 @@ describe("node picker", () => {
 
     fireEvent.mouseEnter(card);
     expect(screen.getByRole("button", { name: "Add the next step from False" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add the next step from True" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add the next step from True" })).toBeTruthy();
     fireEvent.mouseLeave(card);
     expect(screen.getByRole("button", { name: "Add the next step from False" })).toBeTruthy();
 
@@ -4252,7 +3598,7 @@ describe("node picker", () => {
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "check" && item.id !== "read");
-    expect(created?.position).toEqual({ x: 320, y: 40 });
+    expect(created).not.toHaveProperty("position");
     expect(saved.edges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -4342,13 +3688,15 @@ describe("node picker", () => {
     const path = edge.querySelector(".react-flow__edge-path");
     if (path) fireEvent.mouseOver(path);
     fireEvent.click(edge);
-    fireEvent.click(screen.getByRole("button", { name: "Insert node" }));
+    const insert = screen.getByRole("button", { name: "Insert node" });
+    expect(canvasPlus(insert).querySelector("path")?.getAttribute("d")).toBe(CANVAS_PLUS_PATH);
+    fireEvent.click(insert);
     expect(screen.queryByRole("option", { name: /Manual/ })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: /SQL/ }));
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "left" && item.id !== "right");
-    expect(created?.position).toEqual({ x: 160, y: 40 });
+    expect(created).not.toHaveProperty("position");
     expect(saved.edges).toHaveLength(2);
     expect(saved.edges.map((item) => [item.source.node_id, item.target.node_id])).toEqual([
       ["left", created?.id],
@@ -4420,7 +3768,7 @@ function installClipboard(readText = vi.fn().mockResolvedValue("")) {
 function fragmentText(item: Graph["nodes"][number]): string {
   return JSON.stringify({
     kind: "refraq.channel.fragment",
-    version: 1,
+    version: 2,
     nodes: [item],
     edges: [],
     notes: [],
@@ -4447,7 +3795,7 @@ const brought: Graph["nodes"][number] = {
   ref: "read_sql",
   type: "read.sql",
   name: "Load",
-  position: { x: 10, y: 20 },
+  execution_order: 0,
   config: { sql: "select 1" },
   on_error: "stop",
   retry: null,
@@ -4515,9 +3863,9 @@ describe("channel canvas clipboard and menus", () => {
     expect(saved.nodes.map((item) => item.id)).toContain("load");
     const created = saved.nodes.find((item) => item.id !== "load");
     expect(created?.name).toBe("Brought");
-    expect(created?.position).toEqual({ x: 50, y: 60 });
+    expect(created).not.toHaveProperty("position");
     expect(created?.config).toEqual({ sql: "select 1" });
-    expect(saved.nodes.find((item) => item.id === "load")?.position).toEqual({ x: 40, y: 40 });
+    expect(saved.nodes.find((item) => item.id === "load")).not.toHaveProperty("position");
     expect(document.querySelectorAll(".react-flow__node.selected")).toHaveLength(1);
     expect(document.querySelector(".react-flow__node.selected")?.getAttribute("data-id")).toBe(
       created?.id,
@@ -4547,8 +3895,8 @@ describe("channel canvas clipboard and menus", () => {
     const created = saved.nodes.find((item) => item.id !== "load");
     expect(created?.name).toBe("Load 2");
     expect(created?.ref).toBe("load_2");
-    expect(created?.position).toEqual({ x: 80, y: 80 });
-    expect(saved.nodes.find((item) => item.id === "load")?.position).toEqual({ x: 40, y: 40 });
+    expect(created).not.toHaveProperty("position");
+    expect(saved.nodes.find((item) => item.id === "load")).not.toHaveProperty("position");
     expect(document.querySelector(".react-flow__node.selected")?.getAttribute("data-id")).toBe(
       created?.id,
     );
@@ -4635,7 +3983,7 @@ describe("channel canvas clipboard and menus", () => {
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     expect(saved.nodes.map((item) => item.name).sort()).toEqual(["Load", "Load 2"]);
-    expect(saved.nodes.find((item) => item.id === "load")?.position).toEqual({ x: 40, y: 40 });
+    expect(saved.nodes.find((item) => item.id === "load")).not.toHaveProperty("position");
   });
 
   it("opens a node menu that selects the node and runs its actions", async () => {
@@ -4894,7 +4242,7 @@ describe("canvas notes", () => {
       expect(moved?.notes?.[0]?.position).toEqual({ x: keptNote.position.x + 8, y: keptNote.position.y });
     });
 
-    fireEvent.keyDown(document, { key: "Delete", code: "Delete" });
+    fireEvent.keyDown(note, { key: "Delete", code: "Delete" });
     await waitFor(() => {
       const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
       expect(saved.notes).toBeUndefined();
@@ -4988,7 +4336,7 @@ describe("canvas notes", () => {
     expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull();
     expect(document.querySelector(".react-flow__resize-control")).toBeNull();
 
-    fireEvent.keyDown(document, { key: "Delete", code: "Delete" });
+    fireEvent.keyDown(note, { key: "Delete", code: "Delete" });
     expect(onChange).not.toHaveBeenCalled();
     expect(document.querySelector(".react-flow__node-note")?.textContent).toContain("keep this");
   });
@@ -5342,8 +4690,8 @@ describe("adding inside a frame", () => {
       {
         ...EMPTY_GRAPH,
         nodes: [
-          { ...placed("walk", "volume.for", "Walk", 0), position: { x: 100, y: 40 } },
-          { ...placed("step", "read.sql", "Step", 0), position: { x: 40, y: 80 }, parent: "walk" },
+          { ...placed("walk", "volume.for", "Walk", 0) },
+          { ...placed("step", "read.sql", "Step", 0), parent: "walk" },
         ],
       },
       { catalog: [FOR_SPEC, sql], onChange },
@@ -5356,7 +4704,7 @@ describe("adding inside a frame", () => {
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "walk" && item.id !== "step");
-    expect(created).toMatchObject({ parent: "walk", position: { x: 320, y: 80 } });
+    expect(created).toMatchObject({ parent: "walk" });
     expect(saved.edges).toEqual([
       expect.objectContaining({
         source: { node_id: "step", port: "main" },
@@ -5372,10 +4720,9 @@ describe("adding inside a frame", () => {
       {
         ...EMPTY_GRAPH,
         nodes: [
-          { ...placed("outer", "volume.for", "Outer", 0), position: { x: 100, y: 80 } },
+          { ...placed("outer", "volume.for", "Outer", 0) },
           {
             ...placed("inner", "volume.for", "Inner", 0),
-            position: { x: 40, y: 48 },
             parent: "outer",
           },
         ],
@@ -5390,7 +4737,7 @@ describe("adding inside a frame", () => {
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "outer" && item.id !== "inner");
-    expect(created).toMatchObject({ parent: "outer", position: { x: 432, y: 48 } });
+    expect(created).toMatchObject({ parent: "outer" });
     expect(saved.edges).toEqual([
       expect.objectContaining({
         source: { node_id: "inner", port: "done" },
@@ -5406,8 +4753,8 @@ describe("adding inside a frame", () => {
       {
         ...EMPTY_GRAPH,
         nodes: [
-          { ...placed("walk", "volume.for", "Walk", 0), position: { x: 100, y: 40 } },
-          { ...placed("step", "read.sql", "Step", 0), position: { x: 80, y: 60 }, parent: "walk" },
+          { ...placed("walk", "volume.for", "Walk", 0) },
+          { ...placed("step", "read.sql", "Step", 0), parent: "walk" },
         ],
         edges: [
           {
@@ -5428,7 +4775,7 @@ describe("adding inside a frame", () => {
 
     const saved = onChange.mock.calls.at(-1)?.[0] as Graph;
     const created = saved.nodes.find((item) => item.id !== "walk" && item.id !== "step");
-    expect(created).toMatchObject({ parent: "walk", position: { x: 40, y: 30 } });
+    expect(created).toMatchObject({ parent: "walk" });
     expect(saved.edges.map((item) => [item.source.node_id, item.source.port, item.target.node_id])).toEqual([
       ["walk", "each", created?.id],
       [created?.id, "main", "step"],
@@ -5442,9 +4789,9 @@ describe("adding inside a frame", () => {
       {
         ...EMPTY_GRAPH,
         nodes: [
-          { ...placed("walk", "volume.for", "Walk", 0), position: { x: 40, y: 40 } },
-          { ...placed("step", "read.sql", "Step", 0), position: { x: 48, y: 48 }, parent: "walk" },
-          { ...placed("out", "read.sql", "Out", 0), position: { x: 600, y: 40 } },
+          { ...placed("walk", "volume.for", "Walk", 0) },
+          { ...placed("step", "read.sql", "Step", 0), parent: "walk" },
+          { ...placed("out", "read.sql", "Out", 0) },
         ],
         edges: [
           {
