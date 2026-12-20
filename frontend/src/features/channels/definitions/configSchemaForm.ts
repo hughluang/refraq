@@ -153,46 +153,40 @@ export function fieldVisible(
   return when.values.includes(text);
 }
 
-/** Write null for a property whose schema branch forces null. Absent stays absent. */
-export function nullForcedProperties(
+/** Apply the catalog rules to one editor object, including each independently controlled row. */
+export function normalizeConfig(
   config: Record<string, unknown>,
-  fields: readonly { key: string; when?: FieldWhen }[],
+  fields: readonly FieldSpec[],
 ): Record<string, unknown> {
-  let next = config;
+  const next = { ...config };
   for (const field of fields) {
-    const when = field.when;
-    if (when?.kind !== "nullWhile" || !nullWhileMatches(when, next)) continue;
-    if (!Object.prototype.hasOwnProperty.call(next, field.key) || next[field.key] === null) {
-      continue;
+    const { key, when } = field;
+    if (!Object.hasOwn(config, key)) continue;
+    const value = config[key];
+    if (when?.kind === "nullWhile" && nullWhileMatches(when, config)) {
+      next[key] = null;
+    } else if (field.kind === "integer" && !field.nullable && value === null) {
+      delete next[key];
+    } else if (field.kind === "template" && when?.kind === "equals" && !fieldVisible(field, config)) {
+      // Preserve incomplete drafts until the controlling operation is known.
+      const control = fields.find((other) => other.key === when.key);
+      const choice = config[when.key];
+      if (control?.kind === "enum" && typeof choice === "string" && control.options.includes(choice)) {
+        delete next[key];
+      }
+    } else if (field.kind === "objectList" && Array.isArray(value)) {
+      next[key] = value.map((row) =>
+        row && typeof row === "object" && !Array.isArray(row)
+          ? normalizeConfig(row, field.fields)
+          : row,
+      );
     }
-    if (next === config) next = { ...config };
-    next[field.key] = null;
   }
   return next;
 }
 
 export function defaultConfig(schema: SchemaObject): Record<string, unknown> {
-  const config: Record<string, unknown> = {};
-  for (const field of fieldsFromSchema(schema)) {
-    if (field.kind === "integer" && !field.nullable) continue;
-    if (field.kind === "boolean" && !field.required) continue;
-    config[field.key] = defaultValue(field);
-  }
-  return config;
-}
-
-export function omitUnsetIntegers(
-  config: Record<string, unknown>,
-  schema: SchemaObject,
-): Record<string, unknown> {
-  const fields = fieldsFromSchema(schema);
-  const next = { ...nullForcedProperties(config, fields) };
-  for (const field of fields) {
-    if (field.kind === "integer" && !field.nullable && next[field.key] === null) {
-      delete next[field.key];
-    }
-  }
-  return next;
+  return emptyRow(fieldsFromSchema(schema).filter((field) => field.kind !== "boolean" || field.required));
 }
 
 function fieldFor(key: string, schema: SchemaObject, required: boolean): FieldSpec {
@@ -422,7 +416,7 @@ export function emptyRow(fields: FieldSpec[]): Record<string, unknown> {
     if (field.kind === "integer" && !field.nullable) continue;
     row[field.key] = defaultValue(field);
   }
-  return row;
+  return normalizeConfig(row, fields);
 }
 
 function defaultValue(field: FieldSpec): unknown {

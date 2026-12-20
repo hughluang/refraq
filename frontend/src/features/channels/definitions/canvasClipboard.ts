@@ -1,3 +1,4 @@
+import { fieldsFromSchema, normalizeConfig } from "@/features/channels/definitions/configSchemaForm";
 import { descendants } from "./graphEdit";
 import { canAuthorNodeType } from "@/features/channels/definitions/nodePermission";
 import type {
@@ -36,7 +37,7 @@ export type PasteResult = {
   skipped: PasteSkip;
 };
 
-type CatalogItem = Pick<NodeTypeSpec, "type" | "trigger" | "permission">;
+type CatalogItem = Pick<NodeTypeSpec, "type" | "trigger" | "permission" | "config_schema">;
 
 const DUPLICATE_OFFSET = 40;
 
@@ -140,6 +141,7 @@ export function pasteFragment(
     }
     if (spec.trigger) triggerTaken = true;
     const copy = structuredClone(source);
+    copy.config = normalizeConfig(copy.config, fieldsFromSchema(spec.config_schema));
     copy.id = newGraphId("nd");
     copy.ref = nodeRef(source.ref, usedRefs);
     copy.name = nextName(source.name, usedNames);

@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { variableSchema } from "./configSchemaForm.testFixtures";
 import { inspectNode, listExecutions, nodeSample } from "@/features/channels/definitions/api";
 import { CANVAS_PLUS_PATH } from "@/features/channels/definitions/CanvasPlusIcon";
 import * as layoutEngine from "./graphLayout";
@@ -164,9 +165,12 @@ vi.mock("@refinedev/core", () => ({
 }));
 
 const nodeMeasurements = { width: 160, height: 88 };
+let paneRect: DOMRect | undefined;
 const resizeCallbacks = new Map<Element, () => void>();
 
 function stubDomApis() {
+  paneRect = undefined;
+  nodeMeasurements.height = 88;
   nodeMeasurements.width = 160;
   resizeCallbacks.clear();
   sessionPermissions.current = [];
@@ -206,6 +210,9 @@ function stubDomApis() {
   globalThis.ResizeObserver = ResizeObserverStub;
   const layoutSize = (element: Element): { width: number; height: number } | null => {
     if (!(element instanceof HTMLElement)) return null;
+    if (element.classList.contains("react-flow__renderer") && paneRect) {
+      return { width: paneRect.width, height: Math.round(paneRect.height) };
+    }
     if (element.classList.contains("react-flow__node")) return nodeMeasurements;
     if (element.classList.contains("react-flow__handle")) return { width: 8, height: 8 };
     return null;
@@ -689,6 +696,32 @@ describe("ChannelCanvas controls", () => {
     await waitFor(() => {
       expect(document.querySelectorAll(".react-flow__node")).toHaveLength(1);
     });
+  });
+
+  it("undoes a variable operation change and its template removal in one step", async () => {
+    const onChange = vi.fn<(graph: Graph) => void>();
+    const main = [{ port: "main", description: "" }];
+    const variable = {
+      ...catalogSpec("state.variable", main, main),
+      config_schema: variableSchema,
+    };
+    const config = { operation: "compare_and_set", name: "dispatch", value: "1", expected: "0" };
+    const graph = {
+      ...EMPTY_GRAPH,
+      nodes: [{ ...placed("write", variable.type, "Write", 0), config }],
+    };
+    await renderCanvas([], graph, { catalog: [variable], onChange });
+    openSettings(document.querySelector<HTMLElement>('.react-flow__node[data-id="write"]')!);
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "operation" }));
+    fireEvent.click(screen.getByRole("option", { name: "get", hidden: true }));
+    const read = { operation: "get", name: config.name };
+    expect(onChange.mock.lastCall?.[0].nodes[0].config).toEqual(read);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(document.querySelector(".channel-node-config")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(onChange.mock.lastCall?.[0].nodes[0].config).toEqual(config);
+    fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+    expect(onChange.mock.lastCall?.[0].nodes[0].config).toEqual(read);
   });
 
   it("puts the problem control in the panel with a count badge", async () => {
@@ -2447,6 +2480,157 @@ describe("channel ports", () => {
     fireEvent.mouseUp(document, { clientX: client.x, clientY: client.y });
   }
 
+  it.each([
+    [1264, 710.21875, 243.78125],
+    [1008, 498.21875, 285.78125],
+  ])(
+    "keeps the Batch Read landing visible in a %ipx pane without moving hit targets",
+    async (width, height, top) => {
+      const rect = new DOMRect(256, top, width, height);
+      paneRect = rect;
+      Object.assign(nodeMeasurements, { width: 208, height: 59 });
+      const link = (source: string, port: string, target: string) => ({
+        id: "to_" + target,
+        source: { node_id: source, port },
+        target: { node_id: target, port: "main" },
+      });
+      const graph: Graph = {
+        ...EMPTY_GRAPH,
+        nodes: [
+          placed("start", spec.type, "Start", 0),
+          placed("data", READ_SPEC.type, "Materialize", 1),
+          placed("batch", BATCH_SPEC.type, "Batch", 2),
+          { ...placed("normal", READ_SPEC.type, "Normal", 3), parent: "batch" },
+          { ...placed("urgent", READ_SPEC.type, "Urgent", 4), parent: "batch" },
+          placed("tail", READ_SPEC.type, "Tail", 5),
+        ],
+        edges: [
+          link("start", "out", "data"),
+          link("data", "main", "batch"),
+          link("batch", "each", "normal"),
+          link("batch", "each", "urgent"),
+          link("batch", "done", "tail"),
+        ],
+      };
+      const onChange = vi.fn();
+      const canvas = await renderCanvas([], graph, {
+        catalog: [spec, READ_SPEC, BATCH_SPEC],
+        onChange,
+      });
+      vi.spyOn(document.querySelector(".react-flow")!, "getBoundingClientRect").mockReturnValue(
+        rect,
+      );
+      const point = (id: string, dx = 0, dy = 0) => {
+        const [, x, y] = /translate\(([-\d.]+)px,\s*([-\d.]+)px/.exec(
+          flowNode(id).style.transform,
+        )!;
+        return clientFor({ x: Number(x) + dx, y: Number(y) + dy });
+      };
+      await waitFor(() => {
+        expect(point("tail").x).toBeGreaterThan(rect.left + width * 0.75);
+        expect(point("tail", 208).x).toBeLessThan(rect.right);
+        expect(point("tail", 280).x).toBeGreaterThan(rect.right);
+      });
+      const original = point("start");
+      const tail = point("tail", 208, 30);
+      const done = point("batch", parseFloat(flowNode("batch").style.width), 139);
+      for (const [name, at] of [
+        ["Tail Main output", tail],
+        ["Batch Done output", done],
+      ] as const) {
+        vi.spyOn(await port(name), "getBoundingClientRect").mockReturnValue(
+          new DOMRect(at.x - 4, at.y - 4, 8, 8),
+        );
+      }
+      const pointer = (type: string, at: { x: number; y: number }) =>
+        new MouseEvent(type, { bubbles: true, clientX: at.x, clientY: at.y, button: 0 });
+      const drag = async () => {
+        fireEvent(flowNode("urgent"), pointer("pointerdown", point("urgent")));
+        fireEvent(window, pointer("pointermove", done));
+        fireEvent(window, pointer("pointermove", tail));
+        await waitFor(() => {
+          expect(document.querySelector("[data-layout-preview]")).toBeTruthy();
+          expect(point("urgent").x).toBeGreaterThan(point("tail", 208).x);
+          for (const id of ["urgent", "tail"]) {
+            expect(point(id).x).toBeGreaterThan(rect.left);
+            expect(point(id).y).toBeGreaterThan(rect.top);
+            expect(point(id, 208, 59).x).toBeLessThan(rect.right);
+            expect(point(id, 208, 59).y).toBeLessThan(rect.bottom);
+          }
+          expect(
+            document.querySelector(".channel-preview-edge .react-flow__edge-path"),
+          ).toBeTruthy();
+        });
+      };
+      const pending = Promise.withResolvers<Map<string, layoutEngine.LayoutPlacement>>();
+      const layout = vi.spyOn(layoutEngine, "layoutGraph").mockReturnValueOnce(pending.promise);
+      try {
+        await drag();
+        const held = point("urgent");
+        expect(
+          layout.mock.calls[0][0].edges.some(
+            (edge) => edge.source.port === "done" && edge.target.node_id === "urgent",
+          ),
+        ).toBe(true);
+        vi.useFakeTimers();
+        try {
+          await act(async () => {
+            pending.resolve(new Map());
+            await vi.advanceTimersByTimeAsync(2100);
+          });
+        } finally {
+          vi.useRealTimers();
+        }
+        expect(point("urgent")).toEqual(held);
+        expect(point("tail", 208).x).toBeLessThan(tail.x);
+      } finally {
+        layout.mockRestore();
+      }
+      fireEvent(window, pointer("pointermove", done));
+      await waitFor(() => {
+        expect(document.querySelector("[data-layout-preview]")).toBeTruthy();
+        expect(point("start")).toEqual(original);
+      });
+      fireEvent.keyDown(window, { key: "Escape" });
+      await drag();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(point("start")).toEqual(original);
+      await drag();
+      const failed = vi.spyOn(layoutEngine, "layoutGraph").mockRejectedValueOnce(new Error("preview"));
+      try {
+        fireEvent(window, pointer("pointermove", done));
+        expect(await screen.findByText("channels.canvas.layoutFailed")).toBeTruthy();
+        expect(point("start")).toEqual(original);
+      } finally {
+        failed.mockRestore();
+      }
+      fireEvent(window, pointer("pointercancel", done));
+      await drag();
+      fireEvent(window, pointer("pointermove", { x: 20, y: 20 }));
+      expect(point("start")).toEqual(original);
+      fireEvent(window, pointer("pointercancel", tail));
+      await drag();
+      canvas.adoptGraph(graph);
+      expect(point("start")).toEqual(original);
+      await drag();
+      canvas.setMutable(false);
+      expect(point("start")).toEqual(original);
+      canvas.setMutable(true);
+      await drag();
+      fireEvent(window, pointer("pointerup", tail));
+      expect(point("start")).toEqual(original);
+      expect(onChange).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole("button", { name: "channels.canvas.apply" }));
+      const saved = onChange.mock.lastCall![0] as Graph;
+      expect(saved.edges.find((e) => e.target.node_id === "urgent")?.source.node_id).toBe("tail");
+      expect(saved.nodes.find((n) => n.id === "urgent")?.parent).toBeUndefined();
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      expect(onChange.mock.lastCall![0].edges).toEqual(graph.edges);
+      fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+      expect(onChange.mock.lastCall![0].edges).toEqual(saved.edges);
+    },
+  );
+
   it("previews branch order before drop and restores it on Escape without editing", async () => {
     const onChange = vi.fn();
     await renderCanvas([], {
@@ -2464,14 +2648,123 @@ describe("channel ports", () => {
     vi.spyOn(flowNode("second"), "getBoundingClientRect").mockReturnValue(new DOMRect(300, 200, 208, 60));
     const pointer = (type: string, x: number, y: number) =>
       new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 });
+    const layout = vi.spyOn(layoutEngine, "layoutGraph").mockRejectedValueOnce(new Error("preview"));
     fireEvent(flowNode("first"), pointer("pointerdown", 400, 100));
     fireEvent(window, pointer("pointermove", 400, 230));
+    expect(await screen.findByText("channels.canvas.layoutFailed")).toBeTruthy();
+    expect(rank()).toContain("1");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByText("channels.canvas.layoutFailed")).toBeNull();
+    layout.mockRestore();
+
+    fireEvent(flowNode("first"), pointer("pointerdown", 400, 100));
+    fireEvent(window, pointer("pointermove", 400, 230));
+    expect(screen.queryByText("channels.canvas.layoutFailed")).toBeNull();
     await waitFor(() => expect(rank()).toContain("2"));
     expect(onChange).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent(window, pointer("pointerup", 400, 230));
     await waitFor(() => expect(rank()).toContain("1"));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { frame: FOR_SPEC, destination: "Walk Done output" },
+    { frame: BATCH_SPEC, destination: "Tail Main output" },
+    {
+      frame: { ...BATCH_SPEC, type: "volume.until", container: { round_templates: ["until"] } },
+      destination: "Done to Main",
+    },
+  ])("previews a move out of $frame.type to $destination before confirmation", async ({
+    frame,
+    destination,
+  }) => {
+    const onChange = vi.fn<(graph: Graph) => void>();
+    const link = (source: string, port: string, target: string) => ({
+      id: "to_" + target,
+      source: { node_id: source, port },
+      target: { node_id: target, port: "main" },
+    });
+    const graph: Graph = {
+      ...EMPTY_GRAPH,
+      nodes: [
+        placed("start", spec.type, "Start", 0),
+        placed("walk", frame.type, "Walk", 1),
+        { ...placed("stay", READ_SPEC.type, "Stay", 2), parent: "walk" },
+        { ...placed("move", READ_SPEC.type, "Move", 3), parent: "walk" },
+        placed("tail", READ_SPEC.type, "Tail", 4),
+        placed("loose", READ_SPEC.type, "Loose", 5),
+      ],
+      edges: [
+        link("start", "out", "walk"),
+        link("walk", "each", "stay"),
+        link("walk", "each", "move"),
+        link("walk", "done", "tail"),
+      ],
+    };
+    await renderCanvas([], graph, { catalog: [spec, frame, READ_SPEC], onChange });
+    const rank = (id: string) =>
+      flowNode(id).querySelector(".channel-branch-rank")?.textContent ?? "";
+    const x = (id: string) =>
+      Number(/translate\(([-\d.]+)px/.exec(flowNode(id).style.transform)?.[1]);
+    const frameRight = () => x("walk") + parseFloat(flowNode("walk").style.width);
+    await waitFor(() => expect(rank("loose")).toBe("channels.canvas.waiting"));
+    expect(rank("move")).toBe("2");
+    expect(x("move")).toBeLessThan(frameRight());
+    const pointer = (type: string, y: number) =>
+      new MouseEvent(type, { bubbles: true, clientX: 400, clientY: y, button: 0 });
+    const drag = async () => {
+      if (destination === "Done to Main") {
+        const edge = await screen.findByRole("group", { name: destination });
+        Object.assign(edge.querySelector(".react-flow__edge-path")!, {
+          getScreenCTM: () => ({}),
+          getTotalLength: () => 100,
+          getPointAtLength: () => ({ matrixTransform: () => ({ x: 400, y: 230 }) }),
+        });
+      } else {
+        vi.spyOn(await port(destination), "getBoundingClientRect").mockReturnValue(
+          new DOMRect(396, 226, 8, 8),
+        );
+      }
+      fireEvent(flowNode("move"), pointer("pointerdown", 100));
+      fireEvent(window, pointer("pointermove", 230));
+      await waitFor(() => expect(document.querySelector("[data-layout-preview]")).not.toBeNull());
+    };
+    await drag();
+    expect(rank("move")).not.toContain("channels.canvas.waiting");
+    expect(rank("tail")).not.toContain("channels.canvas.waiting");
+    expect(rank("loose")).toBe("channels.canvas.waiting");
+    expect(x("move")).toBeGreaterThan(frameRight());
+    expect(x("stay")).toBeLessThan(frameRight());
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent(window, pointer("pointerup", 230));
+    const cancel = await screen.findByRole("button", { name: "actions.cancel" });
+    fireEvent.click(cancel);
+    await waitFor(() => expect(x("move")).toBeLessThan(frameRight()));
+    expect(onChange).not.toHaveBeenCalled();
+
+    await drag();
+    fireEvent(window, pointer("pointerup", 230));
+    fireEvent.click(await screen.findByRole("button", { name: "channels.canvas.apply" }));
+    await waitFor(() => expect(x("move")).toBeGreaterThan(frameRight()));
+    const saved = onChange.mock.lastCall![0];
+    expect(saved.nodes.find((node) => node.id === "move")).not.toHaveProperty("parent");
+    expect(saved.edges.find((edge) => edge.target.node_id === "move")?.source).toEqual(
+      destination === "Tail Main output"
+        ? { node_id: "tail", port: "main" }
+        : { node_id: "walk", port: "done" },
+    );
+    if (destination === "Done to Main") {
+      expect(saved.edges.find((edge) => edge.target.node_id === "tail")?.source).toEqual({
+        node_id: "move",
+        port: "main",
+      });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    const restored = onChange.mock.lastCall![0];
+    expect(restored.nodes.find((node) => node.id === "move")?.parent).toBe("walk");
+    expect(restored.edges).toEqual(graph.edges);
   });
 
   it("applies a late container declaration without changing the draft", async () => {

@@ -237,7 +237,6 @@ NODE_TYPE = NodeType(
             },
             "source": {
                 "type": "string",
-                "minLength": 1,
                 "title": "Source",
                 "description": (
                     "Template whose value is a list of objects or a dataset reference. "
@@ -253,7 +252,10 @@ NODE_TYPE = NodeType(
                     "properties": {"operation": {"const": "append"}},
                     "required": ["operation"],
                 },
-                "then": {"required": ["source"]},
+                "then": {
+                    "required": ["source"],
+                    "properties": {"source": {"minLength": 1}},
+                },
             }
         ],
     },

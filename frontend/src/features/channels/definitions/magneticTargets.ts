@@ -3,7 +3,7 @@ import type { Graph, GraphNode } from "./types";
 
 type Point = { x: number; y: number };
 export type Magnet = Point & {
-  edit: Edit;
+  edit: Extract<Edit, { kind: "place" | "order" }>;
   label: string;
   card?: Pick<DOMRect, "left" | "right" | "top" | "bottom">;
 };
@@ -65,7 +65,7 @@ export function targets(root: HTMLElement, graph: Graph, node: GraphNode) {
   }
   return points;
 }
-export function snap(points: Magnet[], at: Point) {
+export function snap<T extends Magnet>(points: T[], at: Point): T | undefined {
   const distance = (p: Point) => Math.hypot(p.x - at.x, p.y - at.y);
   const close = points.filter((p) => distance(p) <= 24).sort((a, b) => distance(a) - distance(b));
   if (!close.length) {
@@ -78,46 +78,7 @@ export function snap(points: Magnet[], at: Point) {
     close.find(
       (p) =>
         distance(p) === distance(close[0]) &&
-        (p.edit.kind === "order" || (p.edit.kind === "place" && p.edit.at.kind === "port")),
+        (p.edit.kind === "order" || p.edit.at.kind === "port"),
     ) ?? close[0]
   );
-}
-
-// Draw in screen coordinates so the preview stays aligned at any zoom.
-export function previewLinks(
-  root: HTMLElement,
-  before: Graph,
-  after: Graph,
-  moving: string,
-  ghost: Point,
-) {
-  const endpoint = (
-    end: Graph["edges"][number]["source"],
-    side: "source" | "target",
-    added: boolean,
-  ) => {
-    if (added && end.node_id === moving) return ghost;
-    const port = root.querySelector(
-      `.react-flow__node[data-id="${CSS.escape(end.node_id)}"] .react-flow__handle.${side}[data-handleid="${CSS.escape(end.port)}"]`,
-    );
-    const box = port?.getBoundingClientRect();
-    return box && { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  };
-  const diff = (a: Graph, b: Graph, added: boolean) => {
-    const retained = new Set(b.edges.map((e) => e.id));
-    return a.edges.flatMap((edge) => {
-      if (retained.has(edge.id)) return [];
-      const start = endpoint(edge.source, "source", added),
-        end = endpoint(edge.target, "target", added);
-      if (!start || !end) return [];
-      const bend = Math.max(20, Math.abs(end.x - start.x) / 2);
-      return [
-        {
-          added,
-          path: `M${start.x} ${start.y} C${start.x + bend} ${start.y} ${end.x - bend} ${end.y} ${end.x} ${end.y}`,
-        },
-      ];
-    });
-  };
-  return [...diff(before, after, false), ...diff(after, before, true)];
 }

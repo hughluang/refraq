@@ -5,7 +5,7 @@ import {
   flowFromGraph,
   graphFromFlow,
   graphKey,
-  graphWithoutUnsetIntegers,
+  normalizeDraftGraph,
   insertableTypes,
   newGraphId,
   outputTargetTypes,
@@ -198,7 +198,7 @@ const CATALOG: ConnectionCatalogItem[] = [
   },
 ];
 
-describe("graphWithoutUnsetIntegers", () => {
+describe("normalizeDraftGraph", () => {
   it("clears a stored run expiry when the draft enters the editor", () => {
     const graph: Graph = {
       nodes: [
@@ -214,7 +214,7 @@ describe("graphWithoutUnsetIntegers", () => {
       edges: [],
       settings: { run_timeout_sec: null, error_channel_id: null },
     };
-    const next = graphWithoutUnsetIntegers(graph, [
+    const next = normalizeDraftGraph(graph, [
       {
         type: "state.variable",
         config_schema: {

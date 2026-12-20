@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { variableSchema } from "./configSchemaForm.testFixtures";
 import type { SchemaObject } from "@/features/channels/definitions/configSchemaForm";
 import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
@@ -44,6 +45,8 @@ const LABELS: Record<string, string> = {
   "channels.config.fields.filters": "Filters",
   "channels.config.fields.attribute": "Attribute",
   "channels.config.fields.op": "Operator",
+  "channels.config.fields.operation": "Operation",
+  "channels.config.fields.expected": "Expected",
   "channels.config.fields.value": "Value",
   "channels.config.fields.mode": "Mode",
   "channels.config.fields.match_key": "Match key",
@@ -1023,6 +1026,59 @@ describe("NodeConfigPanel display mode", () => {
 
 const ANY_TEMPLATE = { type: "string", "x-refraq-template": { type: "string" } } as const;
 
+function chooseOption(field: string, option: string) {
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: field }));
+  fireEvent.click(screen.getByRole("option", { name: option, hidden: true }));
+}
+
+describe("variable node configuration", () => {
+  beforeEach(stubDomApis);
+  afterEach(cleanup);
+
+  it("removes inactive templates when switching variable operations and never restores stale text", async () => {
+    const config = {
+      operation: "compare_and_set",
+      name: "dispatch",
+      value: '"normal"',
+      expected: '"urgent"',
+    };
+    const evaluate = vi.fn().mockResolvedValue({ state: "ok", value: null });
+    const onChange = await renderPanel(
+      variableSchema,
+      node(config, "state.variable"),
+      vi.fn(),
+      [],
+      true,
+      null,
+      { run: { key: "run-1", evaluate } },
+      { liveEdits: true, baselineConfig: config },
+    );
+    const text = (name: string) => {
+      const field = screen.getByText(name).closest<HTMLElement>(".channel-template-field");
+      if (!field) throw new Error(`Missing template field ${name}`);
+      return within(field).getByRole("textbox").textContent;
+    };
+    expect(text("Expected")).toBe(config.expected);
+    chooseOption("Operation", "set");
+    expect(onChange.mock.lastCall?.[1].config).toEqual({
+      operation: "set",
+      name: config.name,
+      value: config.value,
+    });
+    expect(screen.queryByText("Expected")).toBeNull();
+    expect(text("Value")).toBe(config.value);
+    chooseOption("Operation", "get");
+    expect(onChange.mock.lastCall?.[1].config).toEqual({ operation: "get", name: config.name });
+    expect(screen.queryByText("Value")).toBeNull();
+    expect(screen.queryByText("Expected")).toBeNull();
+    chooseOption("Operation", "compare_and_set");
+    expect(text("Value")).toBe("");
+    expect(text("Expected")).toBe("");
+    expect(screen.queryByText("Preview")).toBeNull();
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+});
+
 const FILTER_SCHEMA: SchemaObject = {
   type: "object",
   properties: {
@@ -1086,7 +1142,7 @@ describe("reshape node configuration", () => {
   beforeEach(stubDomApis);
   afterEach(cleanup);
 
-  it("edits filter conditions and hides the value for an emptiness check", async () => {
+  it("edits filter conditions and removes the value for an emptiness check", async () => {
     const onChange = await renderPanel(
       FILTER_SCHEMA,
       node(
@@ -1097,6 +1153,7 @@ describe("reshape node configuration", () => {
         },
         "transform.filter",
       ),
+      vi.fn(), [], true, null, null, { liveEdits: true },
     );
 
     expect(screen.getByRole("combobox", { name: "Combinator" })).toBeTruthy();
@@ -1108,28 +1165,13 @@ describe("reshape node configuration", () => {
       expect(screen.getByRole("textbox", { name: "Value" })).toBeTruthy();
     });
 
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Operator" }));
-    const lists = screen.getAllByRole("listbox", { hidden: true });
-    const list = lists.find((item) => within(item).queryByRole("option", { name: "Is empty", hidden: true }));
-    if (!list) throw new Error("missing operator list");
-    fireEvent.click(within(list).getByRole("option", { name: "Is empty", hidden: true }));
+    chooseOption("Operator", "Is empty");
     const changed = onChange.mock.calls.at(-1)?.[1] as FlowNodeData;
-    expect(changed.config.conditions).toEqual([{ key: "code", operator: "is_null", value: '"A"' }]);
-
-    cleanup();
-    await renderPanel(
-      FILTER_SCHEMA,
-      node(
-        {
-          items: "{{ self.read.output.rows }}",
-          combinator: "all",
-          conditions: [{ key: "code", operator: "is_null" }],
-        },
-        "transform.filter",
-      ),
-    );
+    expect(changed.config.conditions).toEqual([{ key: "code", operator: "is_null" }]);
     expect(screen.queryByRole("textbox", { name: "Value" })).toBeNull();
     expect(screen.getByRole("textbox", { name: "Field" })).toBeTruthy();
+    chooseOption("Operator", "Equals");
+    expect(screen.getByRole("textbox", { name: "Value" }).textContent).toBe("");
   });
 
   it("gives a nested template the same insert control and recorded value", async () => {

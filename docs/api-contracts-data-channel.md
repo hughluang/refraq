@@ -252,8 +252,8 @@ Variable configuration (`state.variable`):
 | `scope` | `site`, `channel`, or `run`. Omitted is `site`. `site` is a **Global Variable**, `channel` is a **Channel Variable**, and `run` is a **Run Variable** |
 | `operation` | `get`, `set`, `delete`, `set_if_absent`, or `compare_and_set` |
 | `name` | A string template. The result matches `^[A-Za-z0-9_.:-]{1,128}$` |
-| `value` | A JSON template for `set`, `set_if_absent`, and `compare_and_set` |
-| `expected` | A JSON template for `compare_and_set` |
+| `value` | Required JSON template for `set`, `set_if_absent`, and `compare_and_set` only |
+| `expected` | Required JSON template for `compare_and_set` only |
 | `ttl_sec` | Optional positive integer seconds on a `site` or `channel` write, or `null`. A non-null value with `scope` `run` is `CHANNEL_NODE_CONFIG_INVALID` |
 
 Manual trigger configuration (`trigger.manual`):
@@ -435,6 +435,25 @@ Return configuration (`action.return`): `value` is a required template evaluated
 
 Call Channel configuration (`action.call_channel`): `channel_id` is a required Data Channel id (`x-refraq-ref: "subchannel"`) whose target must exist and whose current published trigger must be `trigger.subchannel`, with no static or runtime sub-channel cycle. `inputs` is an object mapping declared parameter names to template strings (`x-refraq-template: { "from": "subchannel_input" }`), where required parameters without defaults must be present and undeclared keys are rejected. Ports: input `main`, outputs `main` and `error`. May be a direct child of a container. Output is `{job_id, channel_id, version, outcome, result}`. `permission` is `null`.
 
+HTTP request headers (`action.http`):
+
+`headers` takes up to 32 pairs of string templates. Both `name` and `value` accept literal text, expressions and combinations of the two. For example, a Call Channel node with ref `auth` can return the fields used in this request:
+
+```json
+{
+  "method": "GET",
+  "url": "https://api.example.com/orders",
+  "headers": [
+    { "name": "Authorization", "value": "Bearer {{ self.auth.output.result.token }}" },
+    { "name": "{{ self.auth.output.result.header }}", "value": "{{ self.auth.output.result.tenant }}" }
+  ]
+}
+```
+
+An HTTP Account is optional. Header names match case-insensitively. The last node entry wins over earlier entries and account headers, including account-generated `Authorization`. A body sets its Content-Type last. The transport header restrictions in `docs/business-data-channel.md` §4.3 apply to literal and rendered names.
+
+Execution Input records rendered node header names and values, including `Authorization`. Account credentials added by the transport stay out of Execution Input. A cross-origin redirect removes `Authorization` for the rest of the chain. Other node headers, including custom API keys, follow redirects. Set `max_redirects` to 0 to prevent forwarding them.
+
 `config_schema` may carry the custom keyword `x-refraq-ref`. It is ignored by JSON Schema validation and tells the Console which control to render, and tells validation how to resolve the value:
 
 | Value | Meaning |
@@ -450,6 +469,8 @@ Call Channel configuration (`action.call_channel`): `channel_id` is a required D
 `x-refraq-resolve` set to `execution` on a field that also has `x-refraq-ref` keeps the Console picker (alongside expression mode when `{{ }}` is used) and skips the publish-time existence check. The node resolves that reference when it runs. `read.changes` and `volume.changes_dataset` set it on `entity_id`. Other entity references, including Write Entity, and every Source reference, stay publish-time checks.
 
 `config_schema` may also carry `x-refraq-template`. It is ignored by JSON Schema validation. Its value is the declared value type as a JSON Schema object, `{ "from": "entity_attribute" }` when the type is the sibling attribute's **Attribute Type**, or `{ "from": "subchannel_input" }` when each key's type comes from the target sub-channel's published `trigger.subchannel` parameter declaration. The stored value is always the template text. A template that does not parse is `CHANNEL_EXPRESSION_INVALID`. Text with no `{{ }}` that does not match the declared type is `CHANNEL_TEMPLATE_TYPE_MISMATCH`. A `self.<ref>` or `self.nodes["<name>"]` that is missing or not upstream is `CHANNEL_TEMPLATE_REF_INVALID`. A result whose type cannot be known until run time is `CHANNEL_TEMPLATE_TYPE_UNKNOWN` with severity `warning`.
+
+A template listed only in `then.required` of an `allOf` clause applies when its `if` matches a single sibling field by `const` or `enum`. The condition is local to the object, including each row of a list. Draft save accepts incomplete configurations. Validation, publish and draft runs report a missing active template as `CHANNEL_NODE_CONFIG_INVALID`. They ignore inactive template text, including empty strings in older drafts. Inactive text contributes no upstream references to Node Sample. Requesting Template Preview for an inactive field returns `422` `REQUEST_INVALID`. An ordinary optional template is checked whenever its text is supplied.
 
 ### 3.3 Channel Version
 

@@ -307,6 +307,22 @@ def test_preview_refuses_what_is_not_a_template_of_this_channels_run(client: Tes
     assert_problem(foreign, status=404, code="CHANNEL_RUN_NOT_FOUND")
 
 
+def test_conditional_template_preview_and_sample_use_the_same_fields(client: TestClient) -> None:
+    channel_id, job_id = _run_trigger_only(client)
+    graph = _graph(value="0", expected="{{ self.run_manually.output.count }}")
+    args = (client, channel_id, job_id, graph, "nd_keep")
+    sample = _sample(*args)
+    assert sample.status_code == 200, sample.text
+    assert _upstream(sample.json(), "nd_trigger")["referenced"] is False
+    assert_problem(_preview(*args, ["expected"]), status=422, code="REQUEST_INVALID")
+
+    graph["nodes"][1]["config"]["operation"] = "compare_and_set"
+    sample = _sample(*args)
+    assert sample.status_code == 200, sample.text
+    assert _upstream(sample.json(), "nd_trigger")["referenced"] is True
+    assert _result(*args, ["expected"])["value"] == 3
+
+
 def test_preview_requires_channel_write(client: TestClient) -> None:
     channel_id, job_id = _run_trigger_only(client)
     role = create_role(

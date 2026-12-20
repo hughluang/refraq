@@ -43,7 +43,6 @@ _METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE")
 _NO_BODY = frozenset({"GET", "HEAD"})
 _FORBIDDEN = frozenset(
     {
-        "authorization",
         "host",
         "content-length",
         "transfer-encoding",
@@ -300,12 +299,12 @@ def _prepare(
 def _request_headers(
     account: HttpAccountRecord | None,
     *,
-    drop_account: bool,
+    crossed_origin: bool,
     node_headers: list[tuple[str, str]],
     content_type: str | None,
 ) -> list[tuple[str, str]]:
     headers = _HeaderMap()
-    if account is not None and not drop_account:
+    if account is not None and not crossed_origin:
         for name, value in account.headers:
             headers.set(name, value)
         if account.auth_type == "bearer" and account.secret:
@@ -320,6 +319,8 @@ def _request_headers(
             ).decode("ascii")
             headers.set("Authorization", f"Basic {token}")
     for name, value in node_headers:
+        if crossed_origin and name.lower() == "authorization":
+            continue
         headers.set(name, value)
     if content_type is not None:
         headers.set("Content-Type", content_type)
@@ -547,7 +548,7 @@ def _exchange(
     timeout_sec = int(prepared["timeout_sec"])
     max_redirects = int(prepared["max_redirects"])
     deadline = time.monotonic() + timeout_sec
-    drop_account = False
+    crossed_origin = False
     followed = 0
     while True:
         host = _host(url)
@@ -556,7 +557,7 @@ def _exchange(
             return _transport("timeout", host)
         headers = _request_headers(
             account,
-            drop_account=drop_account,
+            crossed_origin=crossed_origin,
             node_headers=node_headers,
             content_type=content_type if body is not None else None,
         )
@@ -603,7 +604,7 @@ def _exchange(
                 )
             target_origin = _origin(target)
             if target_origin != recorded_origin:
-                drop_account = True
+                crossed_origin = True
             if status == 303:
                 method = "GET"
                 body = None

@@ -3,7 +3,8 @@ import {
   subchannelParamSchema,
 } from "@/features/channels/definitions/CallChannelFields";
 import {
-  omitUnsetIntegers,
+  fieldsFromSchema,
+  normalizeConfig,
   type SchemaObject,
 } from "@/features/channels/definitions/configSchemaForm";
 import {
@@ -132,7 +133,7 @@ export function flowFromGraph(
   };
 }
 
-export function graphWithoutUnsetIntegers(
+export function normalizeDraftGraph(
   graph: Graph,
   types: readonly Pick<NodeTypeSpec, "type" | "config_schema">[],
 ): Graph {
@@ -142,7 +143,7 @@ export function graphWithoutUnsetIntegers(
     nodes: graph.nodes.map((node) => {
       const schema = schemas.get(node.type);
       if (!schema) return node;
-      return { ...node, config: omitUnsetIntegers(node.config, schema as SchemaObject) };
+      return { ...node, config: normalizeConfig(node.config, fieldsFromSchema(schema)) };
     }),
   };
 }

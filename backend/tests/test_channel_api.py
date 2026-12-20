@@ -2127,6 +2127,42 @@ def _run_draft(client: TestClient, channel_id: str, graph: dict) -> str:
     return started.json()["run"]["job_id"]
 
 
+def test_variable_draft_publishes_and_runs_with_unused_expected(client: TestClient) -> None:
+    channel_id = client.post("/channels", json={"name": "Dispatch"}).json()["channel"]["id"]
+    path = f"/channels/{channel_id}"
+    config = {
+        "scope": "channel",
+        "operation": "set",
+        "name": "dispatch",
+        "value": '"normal"',
+        "expected": "",
+        "ttl_sec": None,
+    }
+    graph = {
+        "nodes": [
+            *TRIGGER_GRAPH["nodes"],
+            _api_node("nd_set", "state.variable", "Normal", config, 1),
+        ],
+        "edges": [_api_edge("ed_set", "nd_trigger", "nd_set")],
+        "settings": _settings(),
+    }
+    job_id = _run_draft(client, channel_id, graph)
+    saved = client.get(f"{path}/draft").json()
+    assert saved["draft_revision"] == 2
+    assert saved["graph"]["nodes"][1]["config"] == config
+    assert client.get(f"{path}/runs/{job_id}").json()["run"]["status"] == "succeeded"
+    assert client.get(f"{path}/variables").json()["items"][0]["value"] == "normal"
+    executions = client.get(f"{path}/runs/{job_id}/executions").json()["items"]
+    assert executions[1]["input_preview"] == {
+        "name": {"value": "dispatch"},
+        "value": {"value": "normal"},
+    }
+    published = client.post(f"{path}/publish", json={"draft_revision": 2})
+    assert published.status_code == 201, published.text
+    assert published.json()["version"]["graph"] == saved["graph"]
+    assert client.get(f"{path}/draft").json() == saved
+
+
 def test_execution_list_includes_rendered_input(
     client: TestClient, monkeypatch
 ) -> None:

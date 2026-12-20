@@ -76,6 +76,27 @@ const read = spec("read.sql");
 const code = spec("transform.code", { permission: "channel:code_write" });
 
 describe("canvasClipboard", () => {
+  it("drops the inactive source from a pasted dataset buffer read", () => {
+    const buffer = spec("volume.dataset_buffer", {
+      config_schema: {
+        properties: {
+          operation: { type: "string", enum: ["append", "get"] },
+          source: { type: "string", "x-refraq-template": { type: "array" } },
+        },
+        allOf: [{
+          if: { properties: { operation: { const: "append" } }, required: ["operation"] },
+          then: { required: ["source"] },
+        }],
+      },
+    });
+    const config = { operation: "get", name: "orders", source: "{{ self.old.output }}" };
+    const original = graph([node({ id: "buffer", type: buffer.type, config })]);
+    const fragment = serializeFragment(original, ["buffer"]);
+    const pasted = pasteFragment(fragment, EMPTY_GRAPH, [buffer], [], null);
+    expect(pasted.nodes[0].config).toEqual({ operation: "get", name: "orders" });
+    expect(fragment.nodes[0].config).toEqual(config);
+  });
+
   it("round-trips execution priorities and remaps copied parent membership without translating children", () => {
     const original = graph([node({ id: "frame", type: read.type, execution_order: 4 }), node({ id: "child", type: read.type, parent: "frame", execution_order: 5 })]);
     const fragment = parseFragment(JSON.stringify(serializeFragment(original, ["frame", "child"])))!;

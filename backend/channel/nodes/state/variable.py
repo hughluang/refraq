@@ -25,6 +25,7 @@ from backend.core.time import format_instant
 __all__ = ["NODE_TYPE"]
 
 _JSON = {"type": ["object", "array", "string", "number", "boolean", "null"]}
+_WRITES = ("set", "set_if_absent", "compare_and_set")
 
 
 def _refine(
@@ -88,7 +89,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
         )
     value = None
     expected = None
-    writes = operation in {"set", "set_if_absent", "compare_and_set"}
+    writes = operation in _WRITES
     if writes:
         value, error = render_field(hooks, config.get("value"), _JSON, path="value")
         if error is not None:
@@ -135,6 +136,8 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
             "expires_at": expires,
         },
     )
+
+
 NODE_TYPE = NodeType(
     type_id="state.variable",
     family="state",
@@ -194,6 +197,20 @@ NODE_TYPE = NodeType(
         },
         "required": ["operation", "name"],
         "allOf": [
+            {
+                "if": {
+                    "properties": {"operation": {"enum": list(_WRITES)}},
+                    "required": ["operation"],
+                },
+                "then": {"required": ["value"]},
+            },
+            {
+                "if": {
+                    "properties": {"operation": {"const": "compare_and_set"}},
+                    "required": ["operation"],
+                },
+                "then": {"required": ["expected"]},
+            },
             {
                 "if": {
                     "properties": {"scope": {"const": "run"}},

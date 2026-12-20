@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from backend.channel.graph import ancestor_closure, refine_ports, validate
 from backend.channel.schemas.channels import NodeIn
 from backend.channel.nodes import list_node_types
@@ -611,6 +613,86 @@ def test_template_problem_names_each_property() -> None:
     }
     assert named["CHANNEL_EXPRESSION_INVALID"] == ("name",)
     assert named["CHANNEL_TEMPLATE_TYPE_MISMATCH"] == ("value",)
+
+
+@pytest.mark.parametrize(
+    ("operation", "active"),
+    [
+        ("get", ()),
+        ("delete", ()),
+        ("set", ("value",)),
+        ("set_if_absent", ("value",)),
+        ("compare_and_set", ("value", "expected")),
+    ],
+)
+def test_variable_template_requirements_follow_operation(
+    operation: str, active: tuple[str, ...]
+) -> None:
+    config = {"operation": operation, "name": "dispatch", "scope": "channel"}
+    graph = _graph(
+        [
+            _node("nd_trigger", "trigger.manual", "Run"),
+            _node("nd_var", "state.variable", "Variable", config),
+        ],
+        [_edge("ed_1", "nd_trigger", "nd_var")],
+    )
+    assert {(p.code, p.path) for p in validate(graph, FakeResolver())} == {
+        ("CHANNEL_NODE_CONFIG_INVALID", (key,)) for key in active
+    }
+    config.update(value="", expected="")
+    assert {(p.code, p.path) for p in validate(graph, FakeResolver())} == {
+        ("CHANNEL_TEMPLATE_TYPE_MISMATCH", (key,)) for key in active
+    }
+    config.update({key: "null" for key in active})
+    assert validate(graph, FakeResolver()) == []
+    for key in ("value", "expected"):
+        if key not in active:
+            config[key] = "{{ self.missing.output }}"
+    assert validate(graph, FakeResolver()) == []
+
+
+@pytest.mark.parametrize(
+    ("node_type", "config", "field", "operator", "target"),
+    [
+        ("transform.filter", {"items": "[]"}, "conditions", "operator", {"key": "sku"}),
+        ("read.entity", {"entity_id": "ent_src"}, "filters", "op", {"attribute": "sku"}),
+    ],
+)
+def test_only_active_filter_templates_are_checked_per_row(
+    node_type: str, config: dict, field: str, operator: str, target: dict
+) -> None:
+    rows = [
+        {**target, operator: "is_null", "value": "{{"},
+        {**target, operator: "eq", "value": "{{"},
+        {**target, operator: "is_not_null", "value": "{{ self.missing.output }}"},
+    ]
+    graph = _graph(
+        [
+            _node("nd_trigger", "trigger.manual", "Run"),
+            _node("nd_filter", node_type, "Filter", {**config, field: rows}),
+        ],
+        [_edge("ed_1", "nd_trigger", "nd_filter")],
+    )
+    problems = validate(graph, FakeResolver({"ent_src": SKU}))
+    assert [(p.code, p.path) for p in problems] == [
+        ("CHANNEL_EXPRESSION_INVALID", (field, 1, "value")),
+    ]
+
+
+def test_buffer_source_only_applies_to_append() -> None:
+    config = {"name": "rows", "operation": "get", "source": ""}
+    graph = _graph(
+        [
+            _node("nd_trigger", "trigger.manual", "Run"),
+            _node("nd_buffer", "volume.dataset_buffer", "Buffer", config),
+        ],
+        [_edge("ed_1", "nd_trigger", "nd_buffer")],
+    )
+    assert validate(graph, FakeResolver()) == []
+    config["operation"] = "append"
+    assert _codes(graph) == {"CHANNEL_NODE_CONFIG_INVALID", "CHANNEL_TEMPLATE_TYPE_MISMATCH"}
+    config["source"] = "[]"
+    assert validate(graph, FakeResolver()) == []
 
 
 def test_template_problem_path_includes_a_list_index() -> None:

@@ -453,6 +453,77 @@ def test_return_rejected_outside_subchannel_and_call_channel_validation_and_guar
     assert pub_b.json()["code"] == "CHANNEL_IN_USE"
 
 
+def test_http_headers_from_subchannel_result(client: TestClient) -> None:
+    from backend.tests.test_action_http import header_values, origin_of, reply, serve
+
+    child = _create_channel(client, "Header values")
+    _save_and_publish(
+        client,
+        child,
+        _graph(
+            [
+                _node("t", "start", "trigger.subchannel", "Start"),
+                _node(
+                    "r",
+                    "ret",
+                    "action.return",
+                    "Return",
+                    {
+                        "value": "{{ {'token': 'example', 'header': 'X-Tenant', 'tenant': 'north'} }}",
+                    },
+                ),
+            ],
+            [_edge("e", "t", "r")],
+        ),
+    )
+    parent = _create_channel(client, "HTTP caller")
+    with serve() as httpd:
+        httpd.script = lambda handler, index: reply(handler, 204)
+        _save_and_publish(
+            client,
+            parent,
+            _graph(
+                [
+                    _node("t", "start", "trigger.manual", "Start"),
+                    _node(
+                        "a",
+                        "auth",
+                        "action.call_channel",
+                        "Call",
+                        {"channel_id": child},
+                    ),
+                    _node(
+                        "h",
+                        "request",
+                        "action.http",
+                        "Request",
+                        {
+                            "method": "GET",
+                            "url": origin_of(httpd),
+                            "headers": [
+                                {
+                                    "name": "Authorization",
+                                    "value": "Bearer {{ self.auth.output.result.token }}",
+                                },
+                                {
+                                    "name": "{{ self.auth.output.result.header }}",
+                                    "value": "{{ self.auth.output.result.tenant }}",
+                                },
+                            ],
+                        },
+                    ),
+                ],
+                [_edge("e1", "t", "a"), _edge("e2", "a", "h")],
+            ),
+        )
+        response = client.post(f"/channels/{parent}/runs", json={"target": "published"})
+        assert response.status_code == 202, response.text
+        assert response.json()["run"]["status"] == "succeeded"
+    assert len(httpd.seen) == 1
+    assert header_values(httpd.seen[0], "authorization") == ["Bearer example"]
+    assert header_values(httpd.seen[0], "x-tenant") == ["north"]
+
+
 def test_nested_inline_execution_frame_isolation_and_run_links(
     client: TestClient,
 ) -> None:

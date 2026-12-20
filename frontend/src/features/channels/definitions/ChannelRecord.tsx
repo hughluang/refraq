@@ -95,7 +95,7 @@ import type {
   SourceDisplay,
 } from "@/features/channels/definitions/types";
 import {
-  graphWithoutUnsetIntegers,
+  normalizeDraftGraph,
   validationContentKey,
   validationDelay,
   refusedProblems,
@@ -407,7 +407,7 @@ function ChannelExisting({
         loadedChannelRef.current = channelId;
         arrivalRef.current = true;
         setChannel(channelBody.channel);
-        const initialGraph = graphWithoutUnsetIntegers(draft.graph, types.items);
+        const initialGraph = normalizeDraftGraph(draft.graph, types.items);
         setGraph(initialGraph);
         setSourceDisplays(draft.source_displays ?? []);
         setDraftEpoch((epoch) => epoch + 1);
@@ -646,7 +646,7 @@ function ChannelExisting({
         graph: nextGraph,
       });
       nextRevision = saved.draft_revision;
-      nextGraph = graphWithoutUnsetIntegers(saved.graph, catalog);
+      nextGraph = normalizeDraftGraph(saved.graph, catalog);
       setRevision(saved.draft_revision);
       setGraph(nextGraph);
       setSourceDisplays(saved.source_displays ?? []);

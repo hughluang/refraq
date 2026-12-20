@@ -346,6 +346,17 @@ def _template_problems(
     return problems
 
 
+def _template_active(
+    schema: Mapping[str, Any], config: Mapping[str, Any], key: str
+) -> bool:
+    """Only conditionally required templates follow the catalog selector."""
+    if key not in schema.get("required", ()):
+        for clause in schema.get("allOf", ()):
+            if key in clause.get("then", {}).get("required", ()):
+                return Draft202012Validator(clause["if"]).is_valid(config)
+    return True
+
+
 def _template_fields(
     schema: Mapping[str, Any],
     value: Any,
@@ -394,6 +405,8 @@ def _template_fields(
                     continue
                 nested_marker = subschema.get("x-refraq-template")
                 if isinstance(nested_marker, dict) and isinstance(item, str):
+                    if not _template_active(schema, value, key):
+                        continue
                     next_path = (*path, str(key))
                     found.append(
                         (
@@ -524,8 +537,6 @@ def _declared_schema(
         base = attribute_value_schema(named.value_type)
     op = parent.get("op")
     if isinstance(op, str):
-        if op in ("is_null", "is_not_null"):
-            return None
         if op in ("in", "not_in"):
             return {"type": "array", "items": base}
         if op == "between":

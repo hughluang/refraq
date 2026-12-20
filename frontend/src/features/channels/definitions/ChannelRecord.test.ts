@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { variableSchema } from "./configSchemaForm.testFixtures";
 import {
   getChannel,
   getDraft,
@@ -318,6 +319,57 @@ describe("ChannelRecord draft access", () => {
     await waitFor(() => {
       expect(saveDraft).not.toHaveBeenCalled();
     });
+  });
+
+  it("validates a legacy variable draft without an inactive expected field or a new revision", async () => {
+    const config = { name: "dispatch", operation: "set", value: '"normal"' };
+    const graph = triggerGraph();
+    const variable = {
+      ...graph.nodes[0],
+      id: "nd_2",
+      ref: "dispatch",
+      type: "state.variable",
+      name: "Write",
+      execution_order: 1,
+      config: { ...config, expected: "" },
+    };
+    vi.mocked(getDraft).mockResolvedValue({
+      draft_revision: 1,
+      draft_updated_at: now,
+      graph: {
+        ...graph,
+        nodes: [...graph.nodes, variable],
+        edges: [
+          {
+            id: "ed_1",
+            source: { node_id: "nd_1", port: "main" },
+            target: { node_id: "nd_2", port: "main" },
+          },
+        ],
+      },
+    });
+    const main = [{ port: "main", description: "" }];
+    vi.mocked(listNodeTypes).mockResolvedValue({
+      items: [
+        { ...spec, type: "trigger.manual", outputs: main },
+        {
+          ...spec,
+          type: variable.type,
+          family: "state",
+          trigger: false,
+          inputs: main,
+          outputs: main,
+          config_schema: variableSchema,
+        },
+      ],
+    });
+    vi.mocked(previewPublish).mockResolvedValue(publishPreview);
+    await renderRecord("edit");
+    fireEvent.click(await screen.findByRole("button", { name: "channels.actions.publish" }));
+    await screen.findByRole("dialog");
+    expect(vi.mocked(validateDraft).mock.lastCall?.[1].nodes[1].config).toEqual(config);
+    expect(saveDraft).not.toHaveBeenCalled();
+    expect(variable.config.expected).toBe("");
   });
 
   it("saves a draft note beside the nodes", async () => {

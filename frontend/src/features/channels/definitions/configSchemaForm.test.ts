@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { variableSchema } from "./configSchemaForm.testFixtures";
 import {
   defaultConfig,
+  emptyRow,
   enumListOptions,
   fieldVisible,
   fieldsFromSchema,
-  nullForcedProperties,
-  omitUnsetIntegers,
+  normalizeConfig,
   type SchemaObject,
 } from "@/features/channels/definitions/configSchemaForm";
 
@@ -400,7 +401,7 @@ describe("reshape config schemas", () => {
   });
 
   it("hides a property the schema forces to null and keeps it when that if does not match", () => {
-    const ttl = fieldsFromSchema(VARIABLE).find((field) => field.key === "ttl_sec") ?? {};
+    const ttl = fieldsFromSchema(variableSchema).find((field) => field.key === "ttl_sec") ?? {};
     expect(fieldVisible(ttl, { scope: "run" })).toBe(false);
     expect(fieldVisible(ttl, { scope: "site" })).toBe(true);
     expect(fieldVisible(ttl, { scope: "channel" })).toBe(true);
@@ -614,52 +615,97 @@ describe("action.http config", () => {
   });
 });
 
-describe("omitUnsetIntegers", () => {
+describe("normalizeConfig", () => {
   it("drops a stored null on a non-nullable integer and keeps null where the type allows it", () => {
     expect(
-      omitUnsetIntegers(
+      normalizeConfig(
         { statement_timeout_sec: null, interval_seconds: null, sql: "select 1" },
-        TIMEOUT,
+        fieldsFromSchema(TIMEOUT),
       ),
     ).toEqual({ interval_seconds: null, sql: "select 1" });
   });
 
   it("writes null for a run expiry and leaves a site or omitted scope alone", () => {
-    const fields = fieldsFromSchema(VARIABLE);
-    expect(nullForcedProperties({ scope: "run", ttl_sec: 5 }, fields)).toEqual({
+    const fields = fieldsFromSchema(variableSchema);
+    expect(normalizeConfig({ scope: "run", ttl_sec: 5 }, fields)).toEqual({
       scope: "run",
       ttl_sec: null,
     });
-    expect(nullForcedProperties({ scope: "run" }, fields)).toEqual({ scope: "run" });
-    expect(nullForcedProperties({ scope: "site", ttl_sec: 5 }, fields)).toEqual({
+    expect(normalizeConfig({ scope: "run" }, fields)).toEqual({ scope: "run" });
+    expect(normalizeConfig({ scope: "site", ttl_sec: 5 }, fields)).toEqual({
       scope: "site",
       ttl_sec: 5,
     });
-    expect(nullForcedProperties({ ttl_sec: 5 }, fields)).toEqual({ ttl_sec: 5 });
-    expect(omitUnsetIntegers({ scope: "run", ttl_sec: 5, name: "step" }, VARIABLE)).toEqual({
-      scope: "run",
-      ttl_sec: null,
-      name: "step",
-    });
+    expect(normalizeConfig({ ttl_sec: 5 }, fields)).toEqual({ ttl_sec: 5 });
   });
 });
 
-const VARIABLE: SchemaObject = {
-  type: "object",
-  required: ["operation", "name"],
-  properties: {
-    scope: { type: "string", enum: ["site", "channel", "run"], default: "site" },
-    operation: { type: "string" },
-    name: { type: "string" },
-    ttl_sec: { type: ["integer", "null"], minimum: 1 },
-  },
-  allOf: [
-    {
-      if: { properties: { scope: { const: "run" } }, required: ["scope"] },
-      then: { properties: { ttl_sec: { type: "null" } } },
-    },
-  ],
-};
+describe("conditional templates", () => {
+  it("creates a variable read without write fields", () => {
+    expect(defaultConfig(variableSchema)).toEqual({
+      scope: "site",
+      operation: "get",
+      name: "",
+      ttl_sec: null,
+    });
+  });
+
+  it.each([
+    ["get", {}],
+    ["delete", {}],
+    ["set", { value: "null" }],
+    ["set_if_absent", { value: "null" }],
+    ["compare_and_set", { value: "null", expected: "" }],
+  ] as const)("retains only active variable templates for %s", (operation, active) => {
+    const input = { operation, name: "dispatch", value: "null", expected: "" };
+    expect(normalizeConfig(input, fieldsFromSchema(variableSchema))).toEqual({
+      operation,
+      name: "dispatch",
+      ...active,
+    });
+    expect(input.expected).toBe("");
+  });
+
+  it("keeps input in incomplete drafts until the controlling selection is known", () => {
+    for (const config of [{ value: "1" }, { operation: "unknown", expected: "2" }]) {
+      expect(normalizeConfig(config, fieldsFromSchema(variableSchema))).toEqual(config);
+    }
+  });
+
+  it("applies the operator of each filter row without touching unrelated fields", () => {
+    const filters: SchemaObject = {
+      type: "object",
+      required: ["attribute", "op"],
+      properties: {
+        attribute: { type: "string" },
+        op: { type: "string", enum: ["is_null", "eq", "is_not_null"] },
+        value: { type: "string", "x-refraq-template": { from: "entity_attribute" } },
+      },
+      allOf: [{
+        if: { properties: { op: { enum: ["eq"] } }, required: ["op"] },
+        then: { required: ["value"] },
+      }],
+    };
+    expect(emptyRow(fieldsFromSchema(filters))).toEqual({ attribute: "", op: "is_null" });
+    const schema: SchemaObject = {
+      properties: {
+        filters: { type: "array", items: filters },
+        where: { type: ["string", "null"], "x-refraq-template": { type: "object" } },
+      },
+    };
+    const rows = [
+      { attribute: "sku", op: "is_not_null", value: "{{" },
+      { attribute: "sku", op: "eq", value: '"A"' },
+    ];
+    expect(normalizeConfig({ filters: rows, where: "" }, fieldsFromSchema(schema))).toEqual({
+      filters: [{ attribute: "sku", op: "is_not_null" }, rows[1]],
+      where: "",
+    });
+    expect(rows[0].value).toBe("{{");
+    const merge = { mode: "append", key: "sku" };
+    expect(normalizeConfig(merge, fieldsFromSchema(MERGE))).toEqual(merge);
+  });
+});
 
 describe("boolean schema fields", () => {
   it("parses boolean schema properties and omits optional boolean defaults from defaultConfig", () => {

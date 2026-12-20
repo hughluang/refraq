@@ -37,6 +37,7 @@ import {
   type Node,
   type NodeChange,
   type NodeProps,
+  type Viewport,
 } from "@xyflow/react";
 import {
   Fragment,
@@ -59,9 +60,10 @@ import "./ChannelCanvas.css";
 import { EmptyState } from "@/components/feedback/EmptyState";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 import { CanvasToolbar } from "@/features/channels/definitions/CanvasToolbar";
+import { previewViewport } from "./previewViewport";
 import { useGraphLayout } from "./useGraphLayout";
 import { appendNodes, branches, linkProblem, planEdit, type Edit } from "./graphEdit";
-import { snap, targets, previewLinks, type Magnet } from "./magneticTargets";
+import { snap, targets, type Magnet } from "./magneticTargets";
 import type { GraphNode } from "./types";
 import {
   formatShortcutChord,
@@ -99,6 +101,7 @@ import {
   newGraphId,
   outputTargetTypes,
   type FlowNodeData,
+  type FlowNodeShape,
   type FlowNoteShape,
   graphKey,
 } from "@/features/channels/definitions/graphValidation";
@@ -158,10 +161,7 @@ import {
   PlayIcon,
 } from "@/components/icons";
 import { CanvasPlusIcon } from "@/features/channels/definitions/CanvasPlusIcon";
-import {
-  problemIdentity,
-  type ProblemGraph,
-} from "@/features/channels/definitions/problemLabel";
+import { problemIdentity, type ProblemGraph } from "@/features/channels/definitions/problemLabel";
 import {
   completionSamples,
   templateInsertion,
@@ -205,6 +205,8 @@ type ChannelNode = Node<FlowNodeData, "channel">;
 type NoteData = { text: string };
 type NoteCanvasNode = Node<NoteData, "note"> & { width: number; height: number };
 type CanvasNode = ChannelNode | NoteCanvasNode;
+type PlannedMagnet = Magnet & { change: NonNullable<ReturnType<typeof planEdit>> };
+type PreviewSize = { id: string; width: number; height: number };
 
 const NOTE_WIDTH = 240;
 const NOTE_HEIGHT = 120;
@@ -218,6 +220,27 @@ function isChannelNode(node: CanvasNode): node is ChannelNode {
 
 function isNoteNode(node: CanvasNode): node is NoteCanvasNode {
   return node.type === "note";
+}
+
+function candidateNodes(
+  nodes: readonly FlowNodeShape[],
+  previous: readonly CanvasNode[],
+  isSelected: (id: string) => boolean,
+  previewSize?: PreviewSize,
+): ChannelNode[] {
+  // Only measurements survive an edit. A new root node omits its old parentId.
+  const measurements = new Map(previous.map((node) => [node.id, node.measured]));
+  if (previewSize) {
+    const { id, width, height } = previewSize;
+    measurements.set(id, { width, height });
+  }
+  return nodes.map((node) => ({
+    ...node,
+    type: "channel",
+    zIndex: 1,
+    selected: isSelected(node.id),
+    measured: measurements.get(node.id),
+  }));
 }
 
 function noteCanvasNode(note: FlowNoteShape, selected: boolean): NoteCanvasNode {
@@ -479,8 +502,10 @@ function ChannelCanvasBody({
   const showInstant = useShowInstant();
   const colorScheme = useComputedColorScheme("light", { getInitialValueInEffect: false });
   const { data: heldPermissions } = usePermissions<string[]>({});
-  const { screenToFlowPosition, flowToScreenPosition, setCenter, getInternalNode, fitView } =
-    useReactFlow();
+  const {
+    screenToFlowPosition, flowToScreenPosition, setCenter, getInternalNode,
+    fitView, getViewport, setViewport,
+  } = useReactFlow();
   const store = useStoreApi();
   const triggerTypes = useMemo(
     () => new Set(catalog.filter((item) => item.trigger).map((item) => item.type)),
@@ -726,19 +751,96 @@ function ChannelCanvasBody({
     restore(next.present);
   };
 
+  const [magnet, setMagnet] = useState<{
+    points: Magnet[];
+    nodeId: string;
+    over?: PlannedMagnet;
+    name: string;
+    x: number;
+    y: number;
+    detail: string;
+  } | null>(null);
   const reveal = useRef<string | null>(null);
   const currentGraph = useMemo(() => graphOf(nodes, edges), [nodes, edges, graph.settings]);
-  const { positions, error: layoutError } = useGraphLayout(
+  const landing = magnet?.over;
+  const [previewSize, setPreviewSize] = useState<PreviewSize>();
+  const projection = useMemo(() => {
+    if (!landing || landing.change.choices) return;
+    const graph = landing.change.graph;
+    const flow = flowFromGraph(graph, triggerTypes, containers);
+    const projectedNodes: CanvasNode[] = [
+      ...nodes.filter(isNoteNode),
+      ...candidateNodes(flow.nodes, nodes, (id) => id === magnet?.nodeId, previewSize),
+    ];
+    return { graph, edit: landing.edit, nodes: projectedNodes, edges: channelEdges(flow.edges) };
+  }, [landing, previewSize, magnet?.nodeId, nodes, triggerTypes, containers]);
+  const {
+    positions,
+    projected,
+    error: layoutError,
+  } = useGraphLayout(
     nodes.filter(isChannelNode),
     currentGraph.edges,
     catalog,
     flowRootRef,
+    projection && { nodes: projection.nodes.filter(isChannelNode), edges: projection.graph.edges },
   );
-  const groups = useMemo(() => branches(currentGraph), [currentGraph]);
+  const view = projected && projection;
+  const gestureViewport = useRef<Viewport | null>(null);
+  const showViewport = useCallback((next: Viewport) => {
+    const current = getViewport();
+    if (current.x !== next.x || current.y !== next.y || current.zoom !== next.zoom) {
+      void setViewport(next, { duration: 0 });
+    }
+  }, [getViewport, setViewport]);
+  useLayoutEffect(() => {
+    const base = gestureViewport.current;
+    if (!base) return;
+    const pane = flowRootRef.current?.querySelector(".react-flow");
+    let next = base;
+    if (pane && projected && view) {
+      const rect = pane.getBoundingClientRect();
+      const panels = Array.from(
+        pane.querySelectorAll(".channel-canvas-toolbar, .react-flow__minimap"),
+        (element) => {
+          const { left, top, width, height } = element.getBoundingClientRect();
+          return { x: left - rect.left, y: top - rect.top, width, height };
+        },
+      ).filter((panel) => panel.width && panel.height);
+      const frames = new Set(
+        view.nodes.flatMap((node) => (isChannelNode(node) && node.data.container ? [node.id] : [])),
+      );
+      next = previewViewport(
+        base,
+        { x: 0, y: 0, width: rect.width, height: rect.height },
+        panels,
+        projected,
+        view.graph.edges,
+        view.edit,
+        CANVAS_MIN_ZOOM,
+        frames,
+      );
+    }
+    showViewport(next);
+  }, [projected, view, showViewport]);
+
+  const viewEdges = view?.edges ?? edges;
+  const existingEdges = new Set(edges.map((e) => e.id));
+  const measurePreview = (changes: NodeChange<CanvasNode>[]) => {
+    for (const c of changes) {
+      if (c.type !== "dimensions" || c.id !== magnet?.nodeId || !c.dimensions) continue;
+      const { width, height } = c.dimensions;
+      if (width && height && (previewSize?.width !== width || previewSize.height !== height)) {
+        setPreviewSize({ id: c.id, width, height });
+      }
+    }
+  };
+  const viewGraph = view?.graph ?? currentGraph;
+  const groups = useMemo(() => branches(viewGraph), [viewGraph]);
   const badges = new Map<string, string>();
-  const flowNodes = parentsFirst(nodes).map((node): CanvasNode => {
+  const flowNodes = parentsFirst(view?.nodes ?? nodes).map((node): CanvasNode => {
     if (isNoteNode(node)) return { ...node, draggable: mutable };
-    const box = positions.get(node.id);
+    const box = (projected ?? positions).get(node.id);
     const group = groups.get(node.id);
     const labels = [];
     if (box?.waiting) labels.push(t("channels.canvas.waiting"));
@@ -909,15 +1011,6 @@ function ChannelCanvasBody({
     detail: string;
     actions: { label: string; run: () => void }[];
   } | null>(null);
-  const [magnet, setMagnet] = useState<{
-    points: Magnet[];
-    links: ReturnType<typeof previewLinks>;
-    over?: Magnet;
-    name: string;
-    x: number;
-    y: number;
-    detail: string;
-  } | null>(null);
   const stopGesture = useRef<(() => void) | null>(null);
   useEffect(() => {
     setPrompt(null);
@@ -940,16 +1033,9 @@ function ChannelCanvasBody({
     const prior = nodesRef.current,
       priorEdges = edgesRef.current;
     const flow = flowFromGraph(next, triggerTypes, containers);
-    const byId = new Map(prior.map((n) => [n.id, n]));
     const updated: CanvasNode[] = [
       ...flow.notes.map((n) => noteCanvasNode(n, selected.includes(n.id))),
-      ...flow.nodes.map((n) => ({
-        ...n,
-        type: "channel" as const,
-        zIndex: 1,
-        selected: selected.includes(n.id),
-        measured: byId.get(n.id)?.measured,
-      })),
+      ...candidateNodes(flow.nodes, prior, (id) => selected.includes(id)),
     ];
     const links = channelEdges(flow.edges);
     nodesRef.current = updated;
@@ -989,10 +1075,11 @@ function ChannelCanvasBody({
       y: picker?.anchor.y ?? 12,
       message: "channels.canvas.addRejected",
     });
-  const submit = (edit: Edit, cut = false) => {
+  const submit = (request: Edit | PlannedMagnet, cut = false) => {
     if (!mutable) return;
     const current = guard();
-    const result = planEdit(graphNow(), catalog, edit);
+    const { edit, change: result } =
+      "change" in request ? request : { edit: request, change: planEdit(graphNow(), catalog, request) };
     setPicker(null);
     if (!result) {
       reject();
@@ -1064,7 +1151,7 @@ function ChannelCanvasBody({
     const source = (event.target as Element).closest<HTMLElement>(".react-flow__node-channel");
     const box = source?.getBoundingClientRect();
     const scale = source && box?.width ? source.offsetWidth / box.width : 1;
-    let points: Magnet[] | undefined;
+    let points: PlannedMagnet[] | undefined;
     const move = (e: PointerEvent) => {
       if (e.pointerId !== event.pointerId) return;
       if (!points) {
@@ -1073,29 +1160,29 @@ function ChannelCanvasBody({
           stop();
           return;
         }
-        points = targets(flowRootRef.current, original, node).filter((p) =>
-          planEdit(original, catalog, p.edit),
-        );
+        gestureViewport.current = getViewport();
+        points = targets(flowRootRef.current, original, node).flatMap((point) => {
+          const change = planEdit(original, catalog, point.edit);
+          return change ? [{ ...point, change }] : [];
+        });
         setPicker(null);
       }
       const at = { x: e.clientX, y: e.clientY };
-      if (source && points.length) {
-        source.classList.add("channel-node-moving");
-        source.style.translate = `${(at.x - start.x) * scale}px ${(at.y - start.y) * scale}px`;
-      }
       const over = snap(points, at);
-      const candidate = over && planEdit(original, catalog, over.edit);
+      const preview = over && !over.change.choices ? over.change.graph : undefined;
+      if (source && points.length) {
+        source.classList.toggle("channel-node-moving", !preview);
+        source.style.translate = preview
+          ? ""
+          : `${(at.x - start.x) * scale}px ${(at.y - start.y) * scale}px`;
+      }
       const detail =
         over?.edit.kind === "order"
           ? t("channels.canvas.reorder") + " " + over.label
-          : candidate && !candidate.choices
-            ? summary(candidate.graph)
+          : preview
+            ? summary(preview)
             : (over?.label ?? "");
-      const links =
-        candidate && !candidate.choices && over && flowRootRef.current
-          ? previewLinks(flowRootRef.current, original, candidate.graph, node.id, over)
-          : [];
-      setMagnet({ ...at, name: node.name, points, over, detail, links });
+      setMagnet({ ...at, name: node.name, nodeId: node.id, points, over, detail });
     };
     const finish = (e: PointerEvent) => {
       if (e.pointerId !== event.pointerId) return;
@@ -1109,7 +1196,7 @@ function ChannelCanvasBody({
         setTimeout(() => window.removeEventListener("click", suppress, true), 0);
       }
       stop();
-      if (hit && current()) submit(hit.edit);
+      if (hit && current()) submit(hit);
     };
     const cancel = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -1122,7 +1209,11 @@ function ChannelCanvasBody({
         source.classList.remove("channel-node-moving");
         source.style.removeProperty("translate");
       }
+      const base = gestureViewport.current;
+      gestureViewport.current = null;
+      if (base) showViewport(base);
       setMagnet(null);
+      setPreviewSize(undefined);
       stopGesture.current = null;
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", finish, true);
@@ -2259,7 +2350,9 @@ function ChannelCanvasBody({
 
   const selectedNodes = nodes.filter((node) => node.selected);
   const adjacentTo = selectedNodes.length === 1 ? selectedNodes[0]!.id : null;
-  const busyOutputs = new Set(edges.map((edge) => `${edge.source}:${edge.sourceHandle || "main"}`));
+  const busyOutputs = new Set(
+    viewEdges.map((edge) => `${edge.source}:${edge.sourceHandle || "main"}`),
+  );
   const onErrorByNode = new Map(
     nodes.filter(isChannelNode).map((node) => [node.id, node.data.onError] as const),
   );
@@ -2289,6 +2382,7 @@ function ChannelCanvasBody({
               <div
                 ref={flowRootRef}
                 data-magnet-active={magnet != null || undefined}
+                data-layout-preview={view ? true : undefined}
                 className={
                   appearance === "edit"
                     ? "channel-canvas-stage"
@@ -2323,7 +2417,7 @@ function ChannelCanvasBody({
                 <ReactFlow
                   colorMode={colorScheme}
                   nodes={flowNodes}
-                  edges={edges.map((edge) => {
+                  edges={viewEdges.map((edge) => {
                     const connection = t("channels.canvas.edge", {
                       source: portLabel(t, edge.sourceHandle || "main"),
                       target: portLabel(t, edge.targetHandle || "main"),
@@ -2339,6 +2433,7 @@ function ChannelCanvasBody({
                       className:
                         [
                           edge.className,
+                          view && !existingEdges.has(edge.id) ? "channel-preview-edge" : "",
                           dormant ? "channel-flow-edge--dormant" : "",
                           phases.get(edge.target) === "running" ? "channel-flow-edge--live" : "",
                           drawingIds.has(edge.id) && phases.get(edge.target) !== "running"
@@ -2359,8 +2454,8 @@ function ChannelCanvasBody({
                   nodeTypes={nodeTypes}
                   edgeTypes={edgeTypes}
                   defaultEdgeOptions={{ type: CHANNEL_EDGE_TYPE, markerEnd: CHANNEL_EDGE_MARKER }}
-                  onNodesChange={onNodesChange}
-                  onEdgesChange={onEdgesChange}
+                  onNodesChange={view ? measurePreview : onNodesChange}
+                  onEdgesChange={view ? undefined : onEdgesChange}
                   onNodeClick={(event, node) => {
                     if (isNoteNode(node)) return;
                     if (event.shiftKey) return;
@@ -2483,23 +2578,7 @@ function ChannelCanvasBody({
                 {magnet &&
                   createPortal(
                     <div className="channel-magnets">
-                      <svg width="100%" height="100%" aria-hidden>
-                        {magnet.links.map(({ added, path }, index) => (
-                          <path
-                            key={index}
-                            d={path}
-                            fill="none"
-                            stroke={
-                              added
-                                ? "var(--mantine-primary-color-filled)"
-                                : "var(--mantine-color-red-6)"
-                            }
-                            strokeWidth={3}
-                            strokeDasharray="7 4"
-                          />
-                        ))}
-                      </svg>
-                      {magnet.points.map((p, i) => (
+                      {(!view ? magnet.points : []).map((p, i) => (
                         <span
                           key={i}
                           className="channel-magnet"
@@ -2515,8 +2594,14 @@ function ChannelCanvasBody({
                         p="xs"
                         style={{
                           position: "fixed",
-                          left: Math.max(0, Math.min(window.innerWidth - 300, magnet.x + 18)),
-                          top: Math.max(0, Math.min(window.innerHeight - 160, magnet.y + 18)),
+                          left: view
+                            ? magnet.x < window.innerWidth / 2
+                              ? window.innerWidth - 296
+                              : 16
+                            : Math.max(0, Math.min(window.innerWidth - 300, magnet.x + 18)),
+                          top: view
+                            ? 16
+                            : Math.max(0, Math.min(window.innerHeight - 160, magnet.y + 18)),
                           width: 280,
                         }}
                       >
@@ -2524,7 +2609,12 @@ function ChannelCanvasBody({
                           {magnet.name}
                         </Text>
                         <Text size="xs" style={{ whiteSpace: "pre-line" }}>
-                          {magnet.detail || t(magnet.points.length ? "channels.canvas.snap" : "channels.canvas.noDrop")}
+                          {magnet.detail ||
+                            t(
+                              magnet.points.length
+                                ? "channels.canvas.snap"
+                                : "channels.canvas.noDrop",
+                            )}
                         </Text>
                       </Paper>
                     </div>,

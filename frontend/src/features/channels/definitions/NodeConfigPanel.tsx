@@ -32,7 +32,7 @@ import {
   enumListOptions,
   fieldVisible,
   fieldsFromSchema,
-  nullForcedProperties,
+  normalizeConfig,
   type FieldSpec,
   type SchemaObject,
 } from "@/features/channels/definitions/configSchemaForm";
@@ -136,7 +136,7 @@ function templateBinding(
   return {
     recorded,
     edited: fieldWasEdited(current, baseline),
-    runPreview: runtime?.templatePreview
+    runPreview: typeof value === "string" && runtime?.templatePreview
       ? bindTemplatePreview(
           runtime.templatePreview,
           runtime.nodeId,
@@ -197,7 +197,8 @@ export function NodeConfigPanel({
     data.nodeType === "trigger.inbound" ||
     data.nodeType === "trigger.subchannel" ||
     data.nodeType === "action.call_channel";
-  const fields = (schema && !customEditor ? fieldsFromSchema(schema) : []).filter((field) => {
+  const configFields = schema && !customEditor ? fieldsFromSchema(schema) : [];
+  const fields = configFields.filter((field) => {
     if (
       data.nodeType === "trigger.scheduled" &&
       ["cron", "interval_seconds", "start_at"].includes(field.key)
@@ -283,9 +284,7 @@ export function NodeConfigPanel({
     const next = { ...data.config };
     if (value === undefined) delete next[key];
     else next[key] = value;
-    update({
-      config: schema ? nullForcedProperties(next, fieldsFromSchema(schema)) : next,
-    });
+    update({ config: normalizeConfig(next, configFields) });
   };
 
   const allowsErrorOutput = spec?.outputs.some((port) => port.port === "error") ?? false;
@@ -1330,7 +1329,7 @@ function ListRow({
         const copy = { ...item };
         if (next === undefined) delete copy[key];
         else copy[key] = next;
-        return nullForcedProperties(copy, field.fields);
+        return copy;
       }),
     );
   };

@@ -37,7 +37,6 @@ from backend.tests.channel_hooks_fake import FakeHooks
 from backend.worker.parameters import assemble_system_parameters
 
 _FORBIDDEN = (
-    "authorization",
     "host",
     "content-length",
     "transfer-encoding",
@@ -600,6 +599,26 @@ def test_header_line_breaks_fail_before_connect() -> None:
     assert httpd.seen == []
 
 
+def test_node_authorization_overrides_account_and_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_account(monkeypatch, account(auth_type="bearer", secret="account-only"))
+    with serve() as httpd:
+        httpd.script = lambda handler, index: reply(handler, 204)
+        config = {
+            "method": "GET",
+            "url": origin_of(httpd),
+            "http_account_id": "hac_1",
+            "headers": [{"name": "aUtHoRiZaTiOn", "value": "Custom example"}],
+        }
+        assert NODE_TYPE.check(config, _Resolver()) == []
+        result, capture = run(config)
+    assert result.status == "succeeded"
+    assert header_values(httpd.seen[0], "authorization") == ["Custom example"]
+    assert capture.fields["headers.0.value"]["value"] == "Custom example"
+    assert "account-only" not in hidden(result, capture)
+
+
 def test_rendered_forbidden_header_fails_before_connect() -> None:
     with serve() as httpd:
         httpd.script = lambda handler, index: reply(handler, 204)
@@ -609,7 +628,7 @@ def test_rendered_forbidden_header_fails_before_connect() -> None:
                 "url": origin_of(httpd) + "/",
                 "headers": [{"name": "{{ name }}", "value": "x"}],
             },
-            {"name": "Authorization"},
+            {"name": "Host"},
         )
     assert httpd.seen == []
     assert result.error_message == "Header name is not allowed"
@@ -705,6 +724,41 @@ def test_303_retries_as_get_without_the_body() -> None:
     assert second.seen[0].target == "/other"
     assert header_values(second.seen[0], "content-type") == []
     assert header_values(second.seen[0], "x-node") == ["kept"]
+
+
+def test_node_authorization_follows_only_same_origin_redirects() -> None:
+    with serve() as origin, serve() as other:
+
+        def start(handler: _Handler, index: int) -> None:
+            if index == 2:
+                reply(handler, 204)
+                return
+            location = "/next" if index == 0 else origin_of(other) + "/away"
+            reply(handler, 302, [("Location", location)])
+
+        origin.script = start
+        other.script = lambda handler, index: reply(
+            handler, 302, [("Location", origin_of(origin) + "/back")]
+        )
+        result, _capture = run(
+            {
+                "method": "GET",
+                "url": origin_of(origin) + "/start",
+                "headers": [
+                    {"name": "{{ name }}", "value": "Bearer {{ token }}"},
+                    {"name": "X-Trace", "value": "trace"},
+                ],
+            },
+            {"name": "aUtHoRiZaTiOn", "token": "example"},
+        )
+    assert result.status == "succeeded"
+    assert [header_values(req, "authorization") for req in origin.seen] == [
+        ["Bearer example"],
+        ["Bearer example"],
+        [],
+    ]
+    assert header_values(other.seen[0], "authorization") == []
+    assert header_values(other.seen[0], "x-trace") == ["trace"]
 
 
 def test_cross_origin_redirect_drops_account_material_for_the_rest_of_the_chain(

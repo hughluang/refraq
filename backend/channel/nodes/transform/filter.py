@@ -42,19 +42,7 @@ _OPERATORS = [
     "is_null",
     "is_not_null",
 ]
-_NEEDS_VALUE = [
-    "eq",
-    "ne",
-    "gt",
-    "gte",
-    "lt",
-    "lte",
-    "in",
-    "not_in",
-    "contains",
-    "starts_with",
-    "ends_with",
-]
+_NEEDS_VALUE = [op for op in _OPERATORS if op not in ("is_null", "is_not_null")]
 
 _ROWS: dict[str, Any] = {
     "type": "object",
@@ -166,7 +154,7 @@ def _execute(node: Mapping[str, Any], hooks: EngineHooks) -> NodeResult:
     for index, condition in enumerate(conditions):
         operator = str(condition["operator"])
         value = None
-        if operator not in {"is_null", "is_not_null"}:
+        if operator in _NEEDS_VALUE:
             value, error = render_field(
                 hooks,
                 condition.get("value"),
@@ -337,7 +325,10 @@ def _facts(
     conditions = config.get("conditions") or []
     if isinstance(conditions, list):
         for condition in conditions:
-            if not isinstance(condition, Mapping):
+            if (
+                not isinstance(condition, Mapping)
+                or condition.get("operator") not in _NEEDS_VALUE
+            ):
                 rights.append(None)
                 continue
             value = condition.get("value")

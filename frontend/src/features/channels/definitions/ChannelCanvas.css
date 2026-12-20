@@ -1154,3 +1154,18 @@
   border-color: var(--mantine-primary-color-filled);
   box-shadow: var(--mantine-shadow-md);
 }
+
+.channel-canvas-stage[data-layout-preview] .channel-node-toolbar {
+  visibility: hidden;
+}
+
+.channel-canvas-stage[data-layout-preview] .channel-flow-node--selected {
+  box-shadow: none;
+  outline: 2px dashed var(--mantine-primary-color-filled);
+  outline-offset: 3px;
+}
+
+.channel-canvas-stage .channel-preview-edge .react-flow__edge-path {
+  stroke: var(--mantine-primary-color-filled);
+  stroke-dasharray: 6 4;
+}
