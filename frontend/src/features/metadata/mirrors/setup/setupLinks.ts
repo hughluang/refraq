@@ -1,8 +1,8 @@
-export type SetupStep = "source" | "transport" | "target" | "gateway" | "config" | "runtime" | "verify";
+export type SetupStep = "source" | "transport" | "target" | "gateway" | "runtime" | "verify";
 
 const READINESS_STEP: Record<string, SetupStep> = {
   capture_admission: "runtime",
-  table_unqualified: "config",
+  table_unqualified: "runtime",
   mirror_permission_blocked: "source",
   mirror_schema_blocked: "source",
   mirror_continuity_blocked: "gateway",

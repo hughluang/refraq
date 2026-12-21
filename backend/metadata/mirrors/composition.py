@@ -85,9 +85,7 @@ def reload_site_target(settings, revision):
 
 
 def compose_mirrors(settings: Settings, *, target) -> MirrorAdapters | None:
-    if settings.store_backend != "persistent":
-        return None
-    if not target:
+    if settings.store_backend != "persistent" or not target:
         return None
     material = TemporaryDirectory()
     try:

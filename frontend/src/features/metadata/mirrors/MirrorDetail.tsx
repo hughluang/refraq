@@ -94,7 +94,7 @@ function MirrorRecord({ id }: { id: string }) {
     try {
       const accepted = await setMirrorEnabled(id, enabled, signal);
       if (signal.aborted) return;
-      if ("mirror" in accepted) setAcceptedSetting({ enabled: accepted.mirror.enabled, revision: accepted.mirror.control.control_revision });
+      setAcceptedSetting({ enabled: accepted.mirror.enabled, revision: accepted.mirror.control.control_revision });
       presentConsoleNotification({ type: "success", title: t("mirrors.acceptedForTable", { table: mirror.qualified_table }) });
       setPending(null);
     } catch (error) {

@@ -20,10 +20,8 @@ it("keeps the chart window out of fleet totals and applies Inventory filters bef
   expect(api).toHaveBeenLastCalledWith("/mirrors?source_id=source%2Fa&grouped_state=attention&published_only=true&cause=continuity&sort=priority&q=PUBLIC.Order&limit=12&offset=24");
 });
 
-it.each([
-  { mirror: { status: "disable_pending", enabled: false }, operation_id: "op-1" },
-  { enabled: false, operation_id: "op-1" },
-])("returns the authorized disable receipt", async (receipt) => {
+it("returns the authorized disable receipt", async () => {
+  const receipt = { mirror: { status: "disable_pending", enabled: false }, operation_id: "op-1" };
   api.mockResolvedValue(receipt);
   const result = await setMirrorEnabled("m1", false);
   expect(result).toEqual(receipt);

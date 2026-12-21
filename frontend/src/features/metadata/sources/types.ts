@@ -26,7 +26,7 @@ type VerificationSettings = {
 };
 
 export type TransportEvidence = CaptureTransport & {
-  expected_class: string | null;
+  expected_class: string;
   expected_version: string;
   kafka: VerificationSettings & {
     brokers: number | null;

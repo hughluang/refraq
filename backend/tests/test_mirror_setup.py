@@ -163,7 +163,7 @@ def test_signed_checks_installation_restart_and_rotation(client, configured, tmp
         cluster_ids["kafka"] = cluster
         return TransportCheck(
             checked_at=utc_now(),
-            evidence={**FIELDS, "expected_version": CONNECTOR_VERSION, "expected_class": None,
+            evidence={**FIELDS, "expected_version": CONNECTOR_VERSION, "expected_class": "io.debezium.connector.postgresql.PostgresConnector",
                       "kafka": {"brokers": 2}, "connect": {"root": {"status": 403, "issue": None}}},
             kafka="reachable",
             connect="denied",

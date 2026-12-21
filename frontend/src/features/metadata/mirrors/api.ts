@@ -19,7 +19,7 @@ export function deleteMirror(id: string, revision: number, signal: AbortSignal) 
 }
 
 export function setMirrorEnabled(id: string, enabled: boolean, signal?: AbortSignal) {
-  return apiClient<{ mirror: Mirror; operation_id: string } | { enabled: boolean; operation_id: string }>(`/mirrors/${encodeURIComponent(id)}`, {
+  return apiClient<{ mirror: Mirror; operation_id: string }>(`/mirrors/${encodeURIComponent(id)}`, {
     method: "PATCH", signal, headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled }),
   });
 }

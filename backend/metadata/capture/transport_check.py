@@ -61,7 +61,7 @@ class TransportEvidence(BaseModel):
     connect_origin: str
     topic_prefix: str
     connector_name: str
-    expected_class: str | None
+    expected_class: str
     expected_version: str
     kafka: KafkaEvidence
     connect: ConnectEvidence
@@ -233,7 +233,7 @@ def _connect(settings, profile, expected, evidence):
         elif code == 200 and not evidence.root.issue:
             evidence.root.issue = "invalid"
         plugins = _read(client, "/connector-plugins", deadline, evidence.plugins)
-        if isinstance(plugins, list) and expected and all(
+        if isinstance(plugins, list) and all(
             isinstance(item, dict) and isinstance(item.get("class"), str) for item in plugins
         ):
             versions = [item.get("version") for item in plugins if item["class"] == expected]
@@ -258,7 +258,7 @@ def _connect(settings, profile, expected, evidence):
 
 def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
                     runtime=False, cluster_ids=None) -> TransportCheck:
-    expected = _REGISTRY[engine].profile.connector_class if engine in _REGISTRY else None
+    expected = _REGISTRY[engine].profile.connector_class
     evidence = TransportEvidence(bootstrap_servers=settings.bootstrap_servers, connect_origin=settings.connect_origin,
                                  topic_prefix=settings.topic_prefix, connector_name=settings.connector_name,
                                  expected_class=expected, expected_version=CONNECTOR_VERSION,

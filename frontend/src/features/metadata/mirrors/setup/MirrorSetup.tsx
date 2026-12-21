@@ -105,7 +105,7 @@ function SourceEditor({ sid, saved, step, setSaved }: {
   const knownStates = ["pending", "applied", "unconfigured", "idle", "waiting_capacity", "prepared", "verified",
     "stopped", "offline", "readiness_unknown_or_failed"];
   const stateLabel = knownStates.includes(status.state) ? status.state : "blocked";
-  const active = step === "config" ? "runtime" : steps.includes(step ?? "") ? step! : "source";
+  const active = steps.includes(step ?? "") ? step! : "source";
   useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     const controller = new AbortController();

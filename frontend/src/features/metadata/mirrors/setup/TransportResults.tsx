@@ -70,7 +70,7 @@ function Evidence({ item, data }: { item: Check; data: TransportEvidence }) {
   }
   return <dl className={classes.evidence}>
     <dt>{label("criterion")}</dt>
-    <dd>{t("mirrorEvidence.rule." + item, { prefix: data.topic_prefix + ".", plugin: data.expected_class ?? label("absent"),
+    <dd>{t("mirrorEvidence.rule." + item, { prefix: data.topic_prefix + ".", plugin: data.expected_class,
       version: data.expected_version })}</dd>
     {rows.map(([key, value], index) => <Fragment key={index}><dt>{label(key)}</dt><dd>{value}</dd></Fragment>)}
   </dl>;
