@@ -780,7 +780,7 @@ The call is allowed while a draft run is queued or running, and while the channe
 
 ### 5.5 `DELETE /channels/{id}`
 
-`204`. Refused with `409 CHANNEL_IN_USE` when another Data Channel's draft or any published version references `{id}` via `action.call_channel` or `error_channel_id`. Otherwise withdraws schedule rows whose `owner_ref` is `channel:{id}`, withdraws the published inbound path, requests cancel of the channel's other unfinished runs, and removes the channel, its draft, its versions, its checkpoints, its run records, its **Channel Variable**s, and its Tag assignments. A refused delete leaves the assignments. Historical Jobs remain. Rows already written to Entity Tables stay. **Global Variable**s stay.
+`204`. Refused with `409 CHANNEL_IN_USE` when another Data Channel's draft or latest published version references `{id}` via `action.call_channel` or `error_channel_id`. A superseded published version does not block. Otherwise withdraws schedule rows whose `owner_ref` is `channel:{id}`, withdraws the published inbound path, requests cancel of the channel's other unfinished runs, and removes the channel, its draft, its versions, its checkpoints, its run records, its **Channel Variable**s, and its Tag assignments. A refused delete leaves the assignments. Historical Jobs remain. Rows already written to Entity Tables stay. **Global Variable**s stay.
 
 ### 5.6 `GET` and `PUT /channels/{id}/draft`
 
@@ -1247,7 +1247,7 @@ An unknown run, missing snapshot node, missing execution or mismatched node and 
 | `REQUEST_INVALID` | 422 | Unknown fields, malformed identifiers, out-of-range fields, a Template Preview `node_id` and `path` that name no template field, a Node Sample `node_id` that is not in `graph`, a Node Sample or Template Preview `scope` that is not that node's outer-to-inner container chain, a rounds `seq` that is not a container execution, or a body that contains `pinned` |
 | `CHANNEL_RUN_NOT_RERUNNABLE` | 422 | Rerun of a run that is not `failed` or whose `target` is not `published` |
 | `CHANNEL_INBOUND_PATH_TAKEN` | 409 | Publish of an **Inbound Trigger** whose path another channel holds. Refused before the version is stored |
-| `CHANNEL_IN_USE` | 409 | Delete of a channel referenced by another channel's draft or any published version (`action.call_channel` or `error_channel_id`), or publish that replaces `trigger.subchannel` or `trigger.error` while another published channel still depends on that trigger |
+| `CHANNEL_IN_USE` | 409 | Delete of a channel referenced by another channel's draft or latest published version (`action.call_channel` or `error_channel_id`), or publish that replaces `trigger.subchannel` or `trigger.error` while another published channel still depends on that trigger |
 | `CHANNEL_INBOUND_CREDENTIAL_NOT_FOUND` | 422 | Publish of an Inbound Trigger whose **Inbound Credential** does not exist. Distinct from a catalog `404`. Refused before the version is stored |
 | `CHANNEL_INBOUND_INACTIVE` | 503 | The public hook's channel is inactive |
 | `CHANNEL_INBOUND_BUSY` | 503 | The public hook is at `max_in_flight`. The response carries `Retry-After: 5` |

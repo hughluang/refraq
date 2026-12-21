@@ -398,6 +398,22 @@ def test_delete_conflicts_for_a_draft_and_for_a_published_version(client: TestCl
     published_refused = client.delete(f"/http-accounts/{published_account['id']}")
     assert_problem(published_refused, status=409, code="HTTP_ACCOUNT_IN_USE")
     assert _events("http_account.delete", published_account["id"]) == []
+
+    older_account = _create(client, name="Older version")
+    older_channel = _plant(older_account["id"], publish=True)
+    now = utc_now()
+    get_channel_store().publish_version(
+        older_channel,
+        draft_revision=2,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    older_deleted = client.delete(f"/http-accounts/{older_account['id']}")
+    assert older_deleted.status_code == 204
+    assert older_deleted.content == b""
+    _assert_audit("http_account.delete", older_account["id"], "Older version")
+    get_channel_store().delete(older_channel)
+
     get_channel_store().delete(channel_id)
     deleted = client.delete(f"/http-accounts/{published_account['id']}")
     assert deleted.status_code == 204

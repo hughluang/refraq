@@ -37,6 +37,7 @@ __all__ = [
     "ChannelVersionRecord",
     "MemoryChannelStore",
     "SqlChannelStore",
+    "any_live_channel_graph",
     "empty_graph",
     "get_channel_store",
     "reset_channel_store",
@@ -1738,3 +1739,26 @@ def reset_channel_store() -> None:
     with _memory_lock:
         _memory_singleton = None
     get_channel_store.cache_clear()
+
+
+def any_live_channel_graph(
+    predicate: Callable[[dict[str, Any] | None], bool],
+    *,
+    exclude_channel_id: str | None = None,
+) -> bool:
+    """True when a channel draft or its latest published graph matches ``predicate``."""
+    store = get_channel_store()
+    offset = 0
+    while True:
+        rows, total = store.list_channels(q=None, active=None, limit=200, offset=offset)
+        for row in rows:
+            if exclude_channel_id is not None and row.id == exclude_channel_id:
+                continue
+            if predicate(row.draft_graph):
+                return True
+            versions, _version_total = store.list_versions(row.id, limit=1, offset=0)
+            if versions and predicate(versions[0].graph):
+                return True
+        offset += len(rows)
+        if not rows or offset >= total:
+            return False

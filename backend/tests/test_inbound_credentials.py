@@ -617,7 +617,9 @@ def test_create_and_update_write_one_audit_event_without_the_secret(client: Test
     assert _events("inbound_credential.update") == before_update
 
 
-def test_delete_conflicts_while_a_draft_or_published_version_names_it(client: TestClient) -> None:
+def test_delete_conflicts_while_a_draft_or_latest_published_version_names_it(
+    client: TestClient,
+) -> None:
     draft = _create(client, name="Draft use")
     _plant(draft["id"], publish=False)
     before = _events("inbound_credential.delete", draft["id"])
@@ -643,9 +645,10 @@ def test_delete_conflicts_while_a_draft_or_published_version_names_it(client: Te
         published_at=now,
         published_by_user_id="usr_test",
     )
-    older_refused = client.delete(f"/inbound-credentials/{older['id']}")
-    assert_problem(older_refused, status=409, code="INBOUND_CREDENTIAL_IN_USE")
-    assert _events("inbound_credential.delete", older["id"]) == []
+    older_deleted = client.delete(f"/inbound-credentials/{older['id']}")
+    assert older_deleted.status_code == 204
+    assert older_deleted.content == b""
+    _assert_audit("inbound_credential.delete", older["id"], "Older version", "token")
     get_channel_store().delete(older_channel)
 
     deleted = client.delete(f"/inbound-credentials/{published['id']}")

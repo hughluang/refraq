@@ -453,6 +453,56 @@ def test_return_rejected_outside_subchannel_and_call_channel_validation_and_guar
     assert pub_b.json()["code"] == "CHANNEL_IN_USE"
 
 
+def test_delete_succeeds_when_only_a_superseded_version_calls_the_channel(
+    client: TestClient,
+) -> None:
+    sub_id = _create_channel(client, "Superseded sub")
+    _save_and_publish(
+        client,
+        sub_id,
+        _graph(
+            [
+                _node(
+                    "nd_t",
+                    "sub_in",
+                    "trigger.subchannel",
+                    "Sub Trigger",
+                    {"input": []},
+                )
+            ]
+        ),
+    )
+    caller_id = _create_channel(client, "Superseded caller")
+    _save_and_publish(
+        client,
+        caller_id,
+        _graph(
+            [
+                _node("nd_t", "trig", "trigger.manual", "Manual"),
+                _node(
+                    "nd_c",
+                    "call_sub",
+                    "action.call_channel",
+                    "Call",
+                    {"channel_id": sub_id, "inputs": {}},
+                ),
+            ],
+            [_edge("e1", "nd_t", "nd_c")],
+        ),
+    )
+    refused = client.delete(f"/channels/{sub_id}")
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "CHANNEL_IN_USE"
+
+    _save_and_publish(
+        client,
+        caller_id,
+        _graph([_node("nd_t", "trig", "trigger.manual", "Manual")]),
+    )
+    deleted = client.delete(f"/channels/{sub_id}")
+    assert deleted.status_code == 204
+
+
 def test_http_headers_from_subchannel_result(client: TestClient) -> None:
     from backend.tests.test_action_http import header_values, origin_of, reply, serve
 

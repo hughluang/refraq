@@ -105,17 +105,17 @@ Avoid env as the home of these keys; avoid Settings Override as a second entity;
 
 ### Email Account
 
-A site-wide saved SMTP account. An `action.email` node sends one plain-text message through it when that node executes. The catalog test sends one fixed message to an address supplied with the test. The platform does not send mail for any other reason. The password is optional and is not returned by the API. Deleting one that a Data Channel draft or published version still names is refused.
+A site-wide saved SMTP account. An `action.email` node sends one plain-text message through it when that node executes. The catalog test sends one fixed message to an address supplied with the test. The platform does not send mail for any other reason. The password is optional and is not returned by the API. Deleting one that a Data Channel draft or latest published version still names is refused.
 Avoid the User contact `email`, an inbox, **Data Channel**, a per-workflow mail route, Cc, Bcc, HTML, attachments, **System Parameter**, **Management Audit Event**, and a platform event bus.
 
 ### Webhook
 
-A site-wide saved HTTPS endpoint. An `action.webhook` node POSTs one JSON body to it when that node executes. The catalog test POSTs a fixed body. The platform does not call a Webhook for any other reason. A bearer secret is optional and is not returned by the API. Deleting one that a Data Channel draft or published version still names is refused.
+A site-wide saved HTTPS endpoint. An `action.webhook` node POSTs one JSON body to it when that node executes. The catalog test POSTs a fixed body. The platform does not call a Webhook for any other reason. A bearer secret is optional and is not returned by the API. Deleting one that a Data Channel draft or latest published version still names is refused.
 Avoid **Data Channel**, a per-workflow route, chat integrations, **Email Account**, **System Parameter**, **Management Audit Event**, a platform event bus, and an inbound URL.
 
 ### HTTP Account
 
-A site-wide credential an `action.http` node may reference. It holds an optional bearer or basic auth, static headers, secret query parameters, and an optional list of allowed origins, and it has no URL of its own. The bearer token, the basic password, header values, and query values are not returned by the API. There is no catalog test. Deleting one that a Data Channel draft or published version still names is refused.
+A site-wide credential an `action.http` node may reference. It holds an optional bearer or basic auth, static headers, secret query parameters, and an optional list of allowed origins, and it has no URL of its own. The bearer token, the basic password, header values, and query values are not returned by the API. There is no catalog test. Deleting one that a Data Channel draft or latest published version still names is refused.
 Avoid a saved base URL, a per-workflow secret, **Webhook**, **Email Account**, **System Parameter**, **Management Audit Event**, and a platform event bus.
 
 ### Settings Override
@@ -695,7 +695,7 @@ Avoid **Webhook**, an outbound call, a **User Session**, a **User PAT**, and a s
 
 ### Inbound Credential
 
-A site-wide secret an **Inbound Trigger** names. The secret is not returned by the API. Deleting one that a Data Channel draft or published **Channel Version** still names is refused. The credential has no URL of its own.
+A site-wide secret an **Inbound Trigger** names. The secret is not returned by the API. Deleting one that a Data Channel draft or latest published **Channel Version** still names is refused. The credential has no URL of its own.
 Avoid **HTTP Account**, a **Webhook** bearer secret, a secret stored on the graph, and a per-channel catalog.
 
 ### Respond

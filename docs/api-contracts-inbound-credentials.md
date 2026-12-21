@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-This document defines the HTTP API for a site-wide Inbound Credential: a secret a `trigger.inbound` node may name. It defines the resource shape, list and record verbs, and deletion while a **Data Channel** draft or published **Channel Version** still names the id. The credential has no URL of its own.
+This document defines the HTTP API for a site-wide Inbound Credential: a secret a `trigger.inbound` node may name. It defines the resource shape, list and record verbs, and deletion while a **Data Channel** draft or latest published **Channel Version** still names the id. A superseded Channel Version does not block deletion. The credential has no URL of its own.
 
 It does not check a presented token or signature, and it does not define Data Channel graphs or run records (`docs/api-contracts-data-channel.md`, `docs/business-data-channel.md`).
 
@@ -93,14 +93,14 @@ Same fields as create. Every field is optional. An omitted `secret` leaves the s
 
 ### 4.4 `DELETE /inbound-credentials/{id}`
 
-`204` with no body when no Data Channel draft and no published Channel Version names this id from a `trigger.inbound` node `config.credential_id`. The node type does not have to be registered. Another node type, a `credential_id` outside `config`, or a different id does not block. Otherwise `409` `INBOUND_CREDENTIAL_IN_USE`. The credential remains.
+`204` with no body when no Data Channel draft and no latest published Channel Version names this id from a `trigger.inbound` node `config.credential_id`. A superseded Channel Version does not block. The node type does not have to be registered. Another node type, a `credential_id` outside `config`, or a different id does not block. Otherwise `409` `INBOUND_CREDENTIAL_IN_USE`. The credential remains.
 
 ## 5. Errors
 
 | Code | HTTP | When |
 | --- | --- | --- |
 | `INBOUND_CREDENTIAL_NOT_FOUND` | 404 | No Inbound Credential for this id |
-| `INBOUND_CREDENTIAL_IN_USE` | 409 | Delete while a draft or published version names the id |
+| `INBOUND_CREDENTIAL_IN_USE` | 409 | Delete while a draft or the latest published version names the id |
 | `REQUEST_INVALID` | 422 | Unknown fields, a name outside 1 to 200 characters, a type other than `token` or `hmac_sha256`, a secret outside the rules above, or a config outside the rules above |
 
 Catalog request errors stay `REQUEST_INVALID`. There is no separate inbound problem code for a bad body.

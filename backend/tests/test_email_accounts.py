@@ -278,6 +278,62 @@ def test_referenced_delete_is_conflict_and_a_failed_test_keeps_the_account(
     assert deleted.status_code == 204
 
 
+def test_delete_succeeds_when_only_a_superseded_version_names_the_account(
+    client: TestClient,
+) -> None:
+    account = _create(client, name="Older mail")
+    now = utc_now()
+    channel = get_channel_store().create(
+        ChannelRecord(
+            id=new_channel_id(),
+            name="Uses mail then drops it",
+            description=None,
+            active=False,
+            draft_graph={
+                "nodes": [
+                    {
+                        "id": "nd_mail",
+                        "type": "action.email",
+                        "config": {
+                            "email_account_id": account["id"],
+                            "to": "ops@example.com",
+                            "subject": "Hi",
+                            "body": "Body",
+                        },
+                    }
+                ],
+                "edges": [],
+                "settings": {},
+            },
+            draft_revision=1,
+            draft_updated_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    get_channel_store().publish_version(
+        channel.id,
+        draft_revision=1,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    get_channel_store().replace_draft(
+        channel.id,
+        base_revision=1,
+        graph={"nodes": [], "edges": [], "settings": {}},
+        now=now,
+    )
+    get_channel_store().publish_version(
+        channel.id,
+        draft_revision=2,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    deleted = client.delete(f"/email-accounts/{account['id']}")
+    assert deleted.status_code == 204
+    get_channel_store().delete(channel.id)
+
+
 def test_operator_cannot_list_email_accounts(client: TestClient) -> None:
     roles = get_role_store()
     operator = roles.get_by_key("operator")

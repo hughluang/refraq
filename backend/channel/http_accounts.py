@@ -22,7 +22,7 @@ from backend.channel.errors import (
     HttpAccountNotFound,
 )
 from backend.channel.models import HttpAccountRow
-from backend.channel.store import get_channel_store
+from backend.channel.store import any_live_channel_graph
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.secrets import decrypt_secret, encrypt_secret
@@ -212,27 +212,7 @@ def delete_http_account(
 
 
 def http_account_referenced(account_id: str) -> bool:
-    store = get_channel_store()
-    offset = 0
-    while True:
-        rows, total = store.list_channels(q=None, active=None, limit=200, offset=offset)
-        for row in rows:
-            if _graph_uses(row.draft_graph, account_id):
-                return True
-            version_offset = 0
-            while True:
-                versions, version_total = store.list_versions(
-                    row.id, limit=200, offset=version_offset
-                )
-                for version in versions:
-                    if _graph_uses(version.graph, account_id):
-                        return True
-                version_offset += len(versions)
-                if not versions or version_offset >= version_total:
-                    break
-        offset += len(rows)
-        if not rows or offset >= total:
-            return False
+    return any_live_channel_graph(lambda graph: _graph_uses(graph, account_id))
 
 
 def _graph_uses(graph: dict[str, Any] | None, account_id: str) -> bool:

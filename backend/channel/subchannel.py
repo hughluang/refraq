@@ -13,7 +13,7 @@ from jsonschema import Draft202012Validator
 from backend.channel.dataset_ref import DATASET_REFERENCE_SCHEMA
 from backend.channel.dataset_registry import DatasetRegistry, get_dataset_store
 from backend.channel.nodes.spec import SubchannelContract
-from backend.channel.store import ChannelRecord, get_channel_store
+from backend.channel.store import ChannelRecord, any_live_channel_graph, get_channel_store
 
 __all__ = [
     "MAX_SUBCHANNEL_CALL_DEPTH",
@@ -300,23 +300,11 @@ def _graph_references_channel(
 
 
 def channel_referenced_for_delete(target_channel_id: str) -> bool:
-    """True when another channel's draft or published version references ``target_channel_id``."""
-    store = get_channel_store()
-    for row in _iter_other_channels(target_channel_id):
-        if _graph_references_channel(row.draft_graph, target_channel_id):
-            return True
-        version_offset = 0
-        while True:
-            versions, version_total = store.list_versions(
-                row.id, limit=200, offset=version_offset
-            )
-            for version in versions:
-                if _graph_references_channel(version.graph, target_channel_id):
-                    return True
-            version_offset += len(versions)
-            if not versions or version_offset >= version_total:
-                break
-    return False
+    """True when another channel's draft or latest published version references ``target_channel_id``."""
+    return any_live_channel_graph(
+        lambda graph: _graph_references_channel(graph, target_channel_id),
+        exclude_channel_id=target_channel_id,
+    )
 
 
 def channel_referenced_by_published_callers(target_channel_id: str) -> bool:

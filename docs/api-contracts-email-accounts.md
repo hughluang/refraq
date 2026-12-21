@@ -105,7 +105,7 @@ Same fields as create. Every field is optional. An omitted `password` leaves the
 
 ### 4.4 `DELETE /email-accounts/{id}`
 
-`204` with no body when no Data Channel draft and no published version names this id from an `action.email` node. Otherwise `409` `EMAIL_ACCOUNT_IN_USE`.
+`204` with no body when no Data Channel draft and no latest published version names this id from an `action.email` node. A superseded published version does not block. Otherwise `409` `EMAIL_ACCOUNT_IN_USE`.
 
 ### 4.5 `POST /email-accounts/{id}/test`
 
@@ -132,7 +132,7 @@ An `action.email` node sends one plain-text message through the selected Email A
 | Code | HTTP | When |
 | --- | --- | --- |
 | `EMAIL_ACCOUNT_NOT_FOUND` | 404 | No Email Account for this id |
-| `EMAIL_ACCOUNT_IN_USE` | 409 | Delete while a draft or published version references the id |
+| `EMAIL_ACCOUNT_IN_USE` | 409 | Delete while a draft or the latest published version references the id |
 | `REQUEST_INVALID` | 422 | Unknown fields, an empty name, a host or port outside the rules, an unknown `encryption`, a mailbox that is not one address, or a password outside 1 to 512 characters |
 
 ## 7. Non-Goals

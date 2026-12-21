@@ -196,6 +196,57 @@ def test_referenced_delete_is_conflict_and_a_failed_test_keeps_the_url(
     assert deleted.status_code == 204
 
 
+def test_delete_succeeds_when_only_a_superseded_version_names_the_webhook(
+    client: TestClient,
+) -> None:
+    webhook = _create(client, name="Older hook")
+    now = utc_now()
+    channel = get_channel_store().create(
+        ChannelRecord(
+            id=new_channel_id(),
+            name="Uses hook then drops it",
+            description=None,
+            active=False,
+            draft_graph={
+                "nodes": [
+                    {
+                        "id": "nd_hook",
+                        "type": "action.webhook",
+                        "config": {"webhook_id": webhook["id"], "body": "{}"},
+                    }
+                ],
+                "edges": [],
+                "settings": {},
+            },
+            draft_revision=1,
+            draft_updated_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    get_channel_store().publish_version(
+        channel.id,
+        draft_revision=1,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    get_channel_store().replace_draft(
+        channel.id,
+        base_revision=1,
+        graph={"nodes": [], "edges": [], "settings": {}},
+        now=now,
+    )
+    get_channel_store().publish_version(
+        channel.id,
+        draft_revision=2,
+        published_at=now,
+        published_by_user_id="usr_test",
+    )
+    deleted = client.delete(f"/webhooks/{webhook['id']}")
+    assert deleted.status_code == 204
+    get_channel_store().delete(channel.id)
+
+
 def test_webhook_node_posts_the_rendered_body_and_a_delivery_failure_fails_the_node() -> None:
     previous_resolver = set_resolver(_resolve)
     previous_dispatcher = set_dispatcher(lambda _job_id: None)

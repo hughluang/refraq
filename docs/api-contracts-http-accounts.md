@@ -99,14 +99,14 @@ Same fields as create. Every field is optional. An omitted `auth` leaves the sto
 
 ### 4.4 `DELETE /http-accounts/{id}`
 
-`204` with no body when no Data Channel draft and no published version names this id from an `action.http` node. Otherwise `409` `HTTP_ACCOUNT_IN_USE`.
+`204` with no body when no Data Channel draft and no latest published version names this id from an `action.http` node. A superseded published version does not block. Otherwise `409` `HTTP_ACCOUNT_IN_USE`.
 
 ## 5. Errors
 
 | Code | HTTP | When |
 | --- | --- | --- |
 | `HTTP_ACCOUNT_NOT_FOUND` | 404 | No HTTP Account for this id |
-| `HTTP_ACCOUNT_IN_USE` | 409 | Delete while a draft or published version references the id |
+| `HTTP_ACCOUNT_IN_USE` | 409 | Delete while a draft or the latest published version references the id |
 | `REQUEST_INVALID` | 422 | Unknown fields, a name outside 1 to 200 characters, an auth object outside the rules above, a header or query entry outside the rules above, or an origin outside the rules above |
 
 ## 6. Non-Goals

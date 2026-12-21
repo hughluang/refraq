@@ -84,7 +84,7 @@ Same fields as create. All three are optional. A omitted `secret` leaves the sto
 
 ### 4.4 `DELETE /webhooks/{id}`
 
-`204` with no body when no Data Channel draft and no published version names this id from an `action.webhook` node. Otherwise `409` `WEBHOOK_IN_USE`.
+`204` with no body when no Data Channel draft and no latest published version names this id from an `action.webhook` node. A superseded published version does not block. Otherwise `409` `WEBHOOK_IN_USE`.
 
 ### 4.5 `POST /webhooks/{id}/test`
 
@@ -108,7 +108,7 @@ An `action.webhook` node POSTs the JSON value of its body template to the select
 | --- | --- | --- |
 | `WEBHOOK_NOT_FOUND` | 404 | No Webhook for this id |
 | `WEBHOOK_URL_REJECTED` | 422 | The URL is not `https`, has userinfo, or names a refused address |
-| `WEBHOOK_IN_USE` | 409 | Delete while a draft or published version references the id |
+| `WEBHOOK_IN_USE` | 409 | Delete while a draft or the latest published version references the id |
 | `REQUEST_INVALID` | 422 | Unknown fields, an empty name, or a secret outside 1 to 512 characters |
 
 ## 7. Non-Goals
