@@ -22,6 +22,15 @@ MAX_TRANSPORT_TIMEOUT_SECONDS = 120
 MAX_TRANSPORT_RESPONSE_BYTES = 1048576
 
 
+def private_tls_context(ca_file, cert_file, key_file):
+    protected_read(ca_file)
+    protected_read(cert_file)
+    protected_read(key_file)
+    context = ssl.create_default_context(cafile=str(ca_file))
+    context.load_cert_chain(str(cert_file), str(key_file))
+    return context
+
+
 class PrivateHTTP:
     def __init__(self, *, origin, ca_file, cert_file, key_file, timeout_seconds,
                  max_response_bytes, transport=None):
@@ -32,11 +41,7 @@ class PrivateHTTP:
         if (not 0 < timeout_seconds <= MAX_TRANSPORT_TIMEOUT_SECONDS
                 or not 0 < max_response_bytes <= MAX_TRANSPORT_RESPONSE_BYTES):
             raise RuntimeBlocked("invalid_transport_bounds")
-        protected_read(ca_file)
-        protected_read(cert_file)
-        protected_read(key_file)
-        context = ssl.create_default_context(cafile=str(ca_file))
-        context.load_cert_chain(str(cert_file), str(key_file))
+        context = private_tls_context(ca_file, cert_file, key_file)
         self.client = httpx.Client(
             base_url=origin.rstrip("/"), verify=context, timeout=timeout_seconds,
             follow_redirects=False, trust_env=False, transport=transport,

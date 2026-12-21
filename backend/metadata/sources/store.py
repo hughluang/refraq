@@ -52,6 +52,7 @@ class SourceRecord:
     capture_credential_updated_at: datetime | None = None
     capture_revision: int = 0
     snapshot_window: dict[str, str] | None = None
+    capture_transport: dict[str, str] | None = field(default=None, repr=False)
 
     @property
     def has_access(self) -> bool:
@@ -319,6 +320,7 @@ class SqlSourceStore:
             capture_credential_updated_at=record.capture_credential_updated_at,
             capture_revision=record.capture_revision,
             snapshot_window=record.snapshot_window,
+            capture_transport=record.capture_transport,
             created_at=record.created_at,
             updated_at=record.updated_at,
         )
@@ -351,6 +353,7 @@ class SqlSourceStore:
         row.capture_credential_updated_at = record.capture_credential_updated_at
         row.capture_revision = record.capture_revision
         row.snapshot_window = record.snapshot_window
+        row.capture_transport = record.capture_transport
         row.updated_at = record.updated_at
         try:
             session.flush()
@@ -388,6 +391,7 @@ def _row_to_source(row: object) -> SourceRecord:
         capture_credential_updated_at=row.capture_credential_updated_at,
         capture_revision=row.capture_revision,
         snapshot_window=row.snapshot_window,
+        capture_transport=row.capture_transport,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )

@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Button, Drawer, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { Button, Drawer, Group, Stack, Table, Text, Title } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 import { CheckIcon, ClockIcon, CloseIcon, InfoIcon } from "@/components/icons";
@@ -17,12 +17,7 @@ import { FleetDiagnosticExplorer } from "./FleetDiagnostics";
 import { OperationsNavigation, operationsHref, operationsScope } from "./OperationsNavigation";
 import { mirrorDetailHref, mirrorReturnHref, rememberMirrorPosition, restoreMirrorPosition } from "./mirrorNavigation";
 import { useDiagnosticRead } from "./useDiagnosticRead";
-import "./diagnostics.css";
-
-function HealthLabel({ health }: { health: Health }) {
-  const t = useTranslate();
-  return <Badge className="diagnostic-health" data-health={health} color={{ healthy: "green", failed: "red", stale: "orange", unobserved: "gray" }[health]} variant="light">{t(`diagnostics.health.${health}`)}</Badge>;
-}
+import { HealthLabel } from "./HealthLabel";
 
 function Pages({ offset, size, total, change, label }: { offset: number; size: number; total: number; change: (offset: number) => void; label: string }) {
   const t = useTranslate();

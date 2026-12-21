@@ -36,6 +36,7 @@ def _connect(*, host, port, database, username, password, tls, timeout):
 
 
 class MySQLCaptureProfile(CaptureProfileBase):
+    connector_class = "io.debezium.connector.mysql.MySqlConnector"
     engine_code = "mysql"
     prerequisites = (
         "engine_version", "binlog_enabled", "row_format", "full_row_image", "server_identity",
@@ -154,7 +155,7 @@ class MySQLCaptureProfile(CaptureProfileBase):
     def _connector(self, tables):
         p, tls = self.scope, self.tls
         config = {
-            "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+            "connector.class": self.connector_class,
             "database.server.id": str(p["connector_server_id"]),
             "database.include.list": re.escape(p["database"]),
             "table.include.list": ",".join(re.escape(t) for t in tables),

@@ -156,6 +156,9 @@ class Settings(BaseSettings):
         ),
         validation_alias="CHANNEL_DATASET_STORAGE_URI",
     )
+    capture_transport_check_file: Path | None = Field(
+        default=None, validation_alias="REFRAQ_CAPTURE_TRANSPORT_CHECK_FILE", repr=False,
+    )
     mirror_target: MirrorTargetSettings | None = Field(
         default=None, validation_alias="REFRAQ_MIRROR_TARGET", repr=False,
     )

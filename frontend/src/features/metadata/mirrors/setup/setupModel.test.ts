@@ -4,7 +4,7 @@ import zh from "@/locales/zh-CN/common.json";
 import {
   acceptedSite, agentInstruction, directoryTreePreview, gatewayPreview, httpsOrigin,
   instructionVariables, resolveActiveStep, runtimeConfig, shellCommand, sourceRequirements, stepInputStats,
-  stepSiteInputs, transportPreview, type SetupGuide, type SetupSelection, type Translate,
+  stepSiteInputs, transportCommands, transportPreview, type SetupGuide, type SetupSelection, type Translate,
 } from "./setupModel";
 
 const patterns = {
@@ -189,6 +189,22 @@ it.each([
   const sel = selection(engine, { TOPIC_PREFIX: "sales" }, { database: "Shop" }, [table]);
   expect(transportPreview(sel)).toMatchObject({ dataTopic: topic, historyTopic: "sales.schema" });
   expect(agentInstruction(translate, sel)).toContain("sales.schema");
+});
+
+it("only offers host checks with both addresses and keeps non-topic identifiers out of commands", () => {
+  const sel = selection("postgresql", {
+    CONNECT_ORIGIN: "https://connect.internal/",
+    KAFKA_BOOTSTRAP_SERVERS: "kafka:9093",
+    TOPIC_PREFIX: "west",
+  }, null, ["public.orders (old)"]);
+  expect(transportCommands({}, transportPreview(sel))).toBeNull();
+  expect(transportCommands(sel.site, transportPreview(sel))?.after).toBe("");
+  sel.site.CONNECTOR_NAME = "orders";
+  const checks = transportCommands(sel.site, transportPreview(sel));
+  expect(checks?.after).toContain("/connectors/orders/status");
+  expect(checks?.after).not.toMatch(/kafka-topics|public.orders/);
+  expect(checks?.before).toContain("KAFKA_CLIENT_CONFIG");
+  expect(checks?.before).toContain("CONNECT_DIR");
 });
 
 it("resolves active step and builds live previews for transport, gateway, and directory tree", () => {

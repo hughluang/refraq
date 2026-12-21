@@ -86,6 +86,21 @@ Replacement preserves stable Source-id-derived capture identity, topics, slots, 
 
 Malformed capture credentials or windows return `422 REQUEST_INVALID` with secret-free details. Capture/window-only mutations participate in the same missing-default-schedule ensure as other mutating Source updates. Capture changes are audited through Source create/update using field names and retain/replace/clear intent only, never either credential member or ciphertext.
 
+### Capture transport settings
+
+Source detail and PATCH responses include `capture_transport` (initially null). List and identity projections omit the values. PATCH omission retains the settings, null clears them and an object replaces all four fields. The object contains only the following strings.
+
+```json
+{
+  "bootstrap_servers": "broker-1:9093,broker-2:9093",
+  "connect_origin": "https://connect.example:8443",
+  "connector_name": "orders-cdc",
+  "topic_prefix": "west"
+}
+```
+
+Use comma-separated Kafka host and port pairs, an HTTPS origin without credentials, path, query or fragment, and the deployment guide's connector and prefix patterns. The API trims surrounding whitespace and removes a trailing origin slash. Invalid settings return 422. These non-secret settings belong to the Source. A transport-only patch leaves capture revision, bindings and schedules unchanged. Source update audit records the field name without its contents.
+
 ### Error
 
 HTTP protocol failures use Problem Details ([`docs/conventions-errors.md`](conventions-errors.md)):
@@ -117,6 +132,7 @@ Source probe completed-failure remains HTTP 200 `{ "ok": false, "code", "message
 | `POST` | `/sources/{id}/test` | `sources:write` | Reachability probe for a stored Source |
 | `POST` | `/sources/capture-check` | `sources:write` | **Capture Precheck** for a draft Source (not persisted) |
 | `POST` | `/sources/{id}/capture-check` | `sources:write` | **Capture Precheck** for a stored Source |
+| `POST` | `/sources/{id}/transport-check` | `sources:write` and `mirror:read` | Test the submitted Kafka and Connect settings with Source instance write access |
 
 There is **no** `PUT /sources/{id}/secret`. Ordinary access credential changes are a full `access` replace via create/patch (or probe override). Capture credential changes use the independent write-only `capture_credential` field, never a probe override.
 
@@ -165,7 +181,7 @@ Rules: for `kind=database`, `engine` and `access` are required (`SOURCE_ACCESS_R
 
 ### `PATCH /sources/{id}`
 
-Partial update of name, description, status, engine, `access`, `capture_credential`, and/or `snapshot_window` (§2 Capture Configuration). When business fields actually change on a database Source, the product inserts a default **Scheduled Task** for each missing work kind (`structure`, `join_detection`; disabled schedules of that kind count as present). The success body is `{ "source": { … }, "schedules": [ … ] }` only when at least one insert happened; otherwise `{ "source": { … } }` with the `schedules` key omitted. GET and `POST /sources` never include `schedules`.
+Partial update of name, description, status, engine, `access`, `capture_credential`, `snapshot_window` and/or `capture_transport` (§2). When business fields actually change on a database Source, the product inserts a default **Scheduled Task** for each missing work kind (`structure`, `join_detection`; disabled schedules of that kind count as present). The success body is `{ "source": { … }, "schedules": [ … ] }` only when at least one insert happened; otherwise `{ "source": { … } }` with the `schedules` key omitted. GET and `POST /sources` never include `schedules`.
 
 ### `GET /sources/{id}/access`
 
@@ -246,6 +262,22 @@ Rules:
 - Validation / missing Source: 400 / 404 with stable codes as elsewhere.
 - Admission pool full or this actor's share full: `ADMISSION_CAPACITY_EXCEEDED` (`503`) / `ADMISSION_ACTOR_LIMIT_EXCEEDED` (`429`), same as Controlled Query (`docs/business-metadata.md` §10.5).
 - Probe does not block save; results are not persisted on the Source.
+
+### `POST /sources/{id}/transport-check`
+
+Send the four-field object in §2 directly. The API uses the Source engine and the submitted values, with the same admission pool as Source reachability. The check does not save settings, deploy a connector, create topics or consume records. See `docs/env.md` §1.4 for API network and TLS settings.
+
+A completed request returns HTTP 200 with UTC `checked_at` and these observations.
+
+| Field | Values |
+| --- | --- |
+| `kafka`, `connect` | `reachable`, `unavailable`, `denied`, `timeout`, `invalid`, `profileMismatch` or `profileError` |
+| `plugin` | `installed` for the expected engine class and pinned version, `missingPlugin`, `wrongVersion` or `unknown` |
+| `connector` | `running`, `failed`, `paused`, `stopped`, `noTasks`, `notRunning`, `notCreated` (HTTP 404) or `unknown` |
+| `topic` | `prefixSeen` for a visible topic beginning with the prefix and a dot, `prefixMissing` or `unknown` |
+| `cluster_mismatch` | True only when both services report a cluster ID and the IDs differ |
+
+The API requests broker metadata and reads Connect `/`, `/connector-plugins` and `/connectors/{name}/status`. Missing evidence stays unknown. The `source.transport_check` audit detail contains only the status fields above. Responses and audit omit credentials, raw errors, topic inventory and cluster IDs.
 
 ### Capture precheck
 

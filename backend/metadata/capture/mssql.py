@@ -33,6 +33,7 @@ def _connect(*, host, port, database, username, password, tls, timeout):
 
 
 class MSSQLCaptureProfile(CaptureProfileBase):
+    connector_class = "io.debezium.connector.sqlserver.SqlServerConnector"
     engine_code = "mssql"
     prerequisites = ("engine_version", "cdc_enabled", "agent_running", "retention")
     extra_scope = frozenset({"minimum_retention_seconds"})
@@ -112,7 +113,7 @@ class MSSQLCaptureProfile(CaptureProfileBase):
     def _connector(self, tables):
         p, tls = self.scope, self.tls
         return {
-            "connector.class": "io.debezium.connector.sqlserver.SqlServerConnector",
+            "connector.class": self.connector_class,
             "database.names": p["database"],
             "table.include.list": ",".join(re.escape(t) for t in tables),
             "driver.encrypt": "true", "driver.trustServerCertificate": "false",

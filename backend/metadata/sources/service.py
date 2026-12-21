@@ -64,6 +64,7 @@ from backend.metadata.source_schedules import (
 from backend.metadata.capture.control import record_source_intent, source_control_transaction
 from backend.metadata.capture.store import load_binding
 from backend.metadata.errors import SourceCaptureResourcesRetained
+from backend.metadata.capture.transport_config import CaptureTransport
 from backend.metadata.capture.configuration import (
     CaptureCredential,
     SnapshotWindow,
@@ -396,12 +397,15 @@ def update_source(
     access: dict[str, Any] | None | object = ...,
     capture_credential: CaptureCredential | None | object = ...,
     snapshot_window: SnapshotWindow | None | object = ...,
+    capture_transport: CaptureTransport | None | object = ...,
     actor_user_id: str | None = None,
     actor_token_id: str | None = None,
     patch_fields: set[str] | None = None,
 ) -> tuple[SourceRecord, list[ScheduleOut]]:
     if capture_credential is not ... and capture_credential is not None:
         capture_credential = CaptureCredential.model_validate(capture_credential)
+    if capture_transport is not ... and capture_transport is not None:
+        capture_transport = CaptureTransport.model_validate(capture_transport)
     if snapshot_window is not ... and snapshot_window is not None:
         snapshot_window = SnapshotWindow.model_validate(snapshot_window)
     with source_control_transaction(source_id) as (session, existing):
@@ -414,6 +418,7 @@ def update_source(
             access=access,
             capture_credential=capture_credential,
             snapshot_window=snapshot_window,
+            capture_transport=capture_transport,
             patch_fields=patch_fields,
             actor_user_id=actor_user_id,
             actor_token_id=actor_token_id,
@@ -431,6 +436,7 @@ def _update_source_on(
     access: dict[str, Any] | None | object,
     capture_credential: CaptureCredential | None | object,
     snapshot_window: SnapshotWindow | None | object,
+    capture_transport: CaptureTransport | None | object,
     patch_fields: set[str] | None,
     actor_user_id: str | None,
     actor_token_id: str | None,
@@ -481,6 +487,8 @@ def _update_source_on(
         )
         updated.capture_credential_updated_at = utc_now()
         updated.capture_revision += 1
+    if capture_transport is not ...:
+        updated.capture_transport = capture_transport.model_dump() if capture_transport else None
     if snapshot_window is not ...:
         updated.snapshot_window = (
             snapshot_window.model_dump() if snapshot_window else None

@@ -5,14 +5,15 @@ import { useTranslate } from "@refinedev/core";
 import { CopyIcon } from "@/components/icons";
 import { engineLabel } from "@/features/metadata/sources/engineLabel";
 import classes from "./MirrorSetup.module.css";
-import { stepSiteInputs, transportPreview, type SetupSelection } from "./setupModel";
+import { TransportActions, type TransportActionsProps } from "./TransportActions";
+import { stepSiteInputs, transportCommands, transportPreview, type SetupSelection } from "./setupModel";
 
 type TransportProps = {
   selection: SetupSelection;
   onCopy: (text: string) => void;
 };
 
-export function TransportPreparation({ selection, onCopy }: TransportProps) {
+function TransportPreparation({ selection, onCopy }: TransportProps) {
   const t = useTranslate();
   const { guide, engine, site, sourceName } = selection;
   const connector = {
@@ -43,28 +44,16 @@ export function TransportPreparation({ selection, onCopy }: TransportProps) {
 
   return (
     <Stack gap="xs">
-      <div className={classes.transportTools}>
-        <Text className={classes.transportLead} size="xs" c="dimmed">
-          {t("mirrorSetup.transport.prepare")}
+      {steps.map(({ title, body }) => (
+        <Text key={title} size="sm">
+          <Text span fw={600}>{title}</Text>
+          {" "}
+          <Text span c="dimmed">{body}</Text>
         </Text>
-        <Button size="xs" variant="default" leftSection={<CopyIcon />} onClick={copyChecklist}>
-          {t("mirrorSetup.transport.copyChecklist")}
-        </Button>
-      </div>
-      <details className={classes.disclosure}>
-        <summary className={classes.disclosureSummary}>
-          {steps.map(step => step.title).join(" · ")}
-        </summary>
-        <Stack gap="xs" pt="sm">
-          {steps.map(({ title, body }) => (
-            <Text key={title} size="sm">
-              <Text span fw={600}>{title}</Text>
-              {" "}
-              <Text span c="dimmed">{body}</Text>
-            </Text>
-          ))}
-        </Stack>
-      </details>
+      ))}
+      <Button size="xs" variant="default" w="fit-content" leftSection={<CopyIcon />} onClick={copyChecklist}>
+        {t("mirrorSetup.transport.copyChecklist")}
+      </Button>
       <details className={classes.disclosure}>
         <summary className={classes.disclosureSummary}>{t("mirrorSetup.transport.installTitle")}</summary>
         <Stack component="ol" gap="xs" mt="xs" mb="xs" pl="lg">
@@ -85,13 +74,15 @@ export function TransportPreparation({ selection, onCopy }: TransportProps) {
   );
 }
 
-export function TransportReview({ selection, onCopy }: TransportProps) {
+export function TransportReview({ selection, onCopy, transport, writable }: TransportProps & TransportActionsProps) {
   const t = useTranslate();
   const { guide, engine, site, tables } = selection;
   const missing = stepSiteInputs(guide, "transport")
     .filter(({ token }) => !site[token])
     .map(({ token }) => t(`mirrorSetup.input.${token}`));
-  const { statusUrl, dataTopic, historyTopic, connectTls } = transportPreview(selection);
+  const facts = transportPreview(selection);
+  const { statusUrl, dataTopic, historyTopic, connectTls } = facts;
+  const commands = transportCommands(site, facts);
   const topicRule = t("mirrorSetup.transport.topicRule", { partition: guide.transport.data_partition });
   const history = historyTopic && t("mirrorSetup.transport.history", { historyTopic });
   const tlsPreview = connectTls ? JSON.stringify({ connect_tls: connectTls }, null, 2) : "";
@@ -104,56 +95,51 @@ export function TransportReview({ selection, onCopy }: TransportProps) {
     tlsPreview,
   ].filter(Boolean).join("\n");
 
-  function topicHint() {
-    if (!engine) return t("mirrorSetup.transport.selectSource");
-    if (!tables.length) return t("mirrorSetup.transport.noTable");
-    return t("mirrorSetup.transport.needDatabase");
-  }
-
-  const showHint = !dataTopic && (!engine || missing.length === 0);
+  const missingDatabase = engine === "mssql" && tables.length > 0 && site.TOPIC_PREFIX && !dataTopic;
   return (
     <Stack gap="xs" className={classes.transportReview}>
-      <Text size="sm" role="status">
-        {missing.length ? t("mirrorSetup.transport.missing", { missing: missing.join(" · ") })
-          : t(engine ? "mirrorSetup.transport.next" : "mirrorSetup.transport.formatOnly")}
-      </Text>
-      {showHint && <Text size="sm" c="dimmed">{topicHint()}</Text>}
-      {(dataTopic || statusUrl) && (
-        <div className={classes.transportFacts}>
-          {dataTopic && (
-            <Stack gap={2}>
-              <Text size="xs" c="dimmed">{t("mirrorSetup.transport.topicTitle")}</Text>
-              <Code className={classes.transportFact}>{dataTopic}</Code>
-              {history && <Text size="xs" c="dimmed">{history}</Text>}
-            </Stack>
-          )}
-          {statusUrl && (
-            <Stack gap={2}>
-              <Text size="xs" c="dimmed">{t("mirrorSetup.transport.statusTitle")}</Text>
-              <Code className={classes.transportFact}>{`GET ${statusUrl}`}</Code>
-            </Stack>
-          )}
-        </div>
+      {missing.length > 0 && (
+        <Text size="sm" role="status">{t("mirrorSetup.transport.missing", { missing: missing.join(" · ") })}</Text>
       )}
+      <TransportActions selection={selection} transport={transport} writable={writable} />
+      {!engine && <Text size="sm" c="dimmed">{t("mirrorSetup.transport.selectSource")}</Text>}
+      {missingDatabase && <Text size="sm">{t("mirrorSetup.transport.needDatabase")}</Text>}
       <details className={classes.disclosure}>
-        <summary className={classes.disclosureSummary}>{t("mirrorSetup.transport.previewTitle")}</summary>
+        <summary className={classes.disclosureSummary}>{t("mirrorSetup.transport.guideTitle")}</summary>
         <Stack gap="xs" pt="sm">
-          <Text size="sm">{topicRule}</Text>
-          {statusUrl
-            ? <Text size="sm">{t("mirrorSetup.transport.verify")}</Text>
-            : <Text size="sm" c="dimmed">{t("mirrorSetup.transport.needAddress")}</Text>}
-          <Text size="sm">{t("mirrorSetup.transport.tls")}</Text>
-          <Text size="sm">{t("mirrorSetup.transport.bounds", {
-            timeoutMax: guide.bounds.timeout_seconds_max,
-            responseMax: guide.bounds.max_response_bytes_max,
-          })}</Text>
-          <Text size="sm">{t("mirrorSetup.transport.delivery")}</Text>
+          <TransportPreparation selection={selection} onCopy={onCopy} />
           {preview && (
             <>
               <Code block>{preview}</Code>
-              <Button size="xs" variant="default" w="fit-content" onClick={() => onCopy(preview)}>
+              {connectTls && <Text size="xs" c="dimmed">{t("mirrorSetup.transport.bounds", {
+                timeoutMax: guide.bounds.timeout_seconds_max,
+                responseMax: guide.bounds.max_response_bytes_max,
+              })}</Text>}
+              <Button size="xs" variant="default" w="fit-content" leftSection={<CopyIcon />} onClick={() => onCopy(preview)}>
                 {t("mirrorSetup.transport.previewCopy")}
               </Button>
+            </>
+          )}
+          {commands && (
+            <>
+              <Text size="sm">{t("mirrorSetup.transport.checkTools")}</Text>
+              <Text size="sm">{t("mirrorSetup.transport.before", {
+                engine: engine ? engineLabel(t, engine) : t("mirrorSetup.transport.sourceEngine"),
+                connectorVersion: guide.connector_version,
+              })}</Text>
+              <Code block>{commands.before}</Code>
+              <Button size="xs" variant="default" w="fit-content" leftSection={<CopyIcon />} onClick={() => onCopy(commands.before)}>
+                {t("mirrorSetup.transport.copyBefore")}
+              </Button>
+              {commands.after && (
+                <>
+                  <Text size="sm">{t("mirrorSetup.transport.after", { partition: guide.transport.data_partition })}</Text>
+                  <Code block>{commands.after}</Code>
+                  <Button size="xs" variant="default" w="fit-content" leftSection={<CopyIcon />} onClick={() => onCopy(commands.after)}>
+                    {t("mirrorSetup.transport.copyAfter")}
+                  </Button>
+                </>
+              )}
             </>
           )}
         </Stack>

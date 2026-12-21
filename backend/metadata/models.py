@@ -65,6 +65,7 @@ class SourceRow(Base):
         UtcDateTime, nullable=True
     )
     capture_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    capture_transport: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     snapshot_window: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)

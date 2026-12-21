@@ -57,6 +57,7 @@ _SIGNAL_SQL = """
 
 
 class PostgreSQLCaptureProfile:
+    connector_class = "io.debezium.connector.postgresql.PostgresConnector"
     scope_keys = frozenset({
         "source_id", "connector_name", "host", "port", "database", "tables",
         "publication", "slot", "topic_prefix", "server_version_num",
@@ -183,7 +184,7 @@ class PostgreSQLCaptureProfile:
         if self.snapshot:
             tables.append(self.snapshot["signal_table"])
         config = {
-            "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+            "connector.class": self.connector_class,
             "tasks.max": "1", "database.hostname": p["host"], "database.port": str(p["port"]),
             "database.dbname": p["database"], "database.user": refs["username"],
             "database.password": refs["password"], "database.sslmode": "verify-full",

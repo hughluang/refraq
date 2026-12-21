@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.worker.schemas.schedules import ScheduleOut
+from backend.metadata.capture.transport_config import CaptureTransport
 from backend.metadata.capture.configuration import CaptureCredential, SnapshotWindow
 
 
@@ -48,6 +49,7 @@ class SourceOut(BaseModel):
     access_updated_at: Instant | None = None
     capture_credential_set: bool | None = None
     capture_credential_updated_at: Instant | None = None
+    capture_transport: CaptureTransport | None = None
     capture_state: Literal["disabled", "configured"] | None = None
     snapshot_window: SnapshotWindow | None = None
     schedule_timezone: str | None = None
@@ -89,6 +91,7 @@ class CreateSourceRequest(BaseModel):
 
 
 class PatchSourceRequest(BaseModel):
+    capture_transport: CaptureTransport | None = None
     name: str | None = Field(default=None, min_length=1, max_length=256)
     description: str | None = None
     status: Literal["active", "disabled"] | None = None

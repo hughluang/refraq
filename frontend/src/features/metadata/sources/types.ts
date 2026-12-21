@@ -5,6 +5,25 @@ export type Engine = "postgresql" | "mssql" | "oracle" | "mysql";
 
 export type SourceAccess = Record<string, unknown>;
 
+export type CaptureTransport = {
+  bootstrap_servers: string;
+  connect_origin: string;
+  connector_name: string;
+  topic_prefix: string;
+};
+
+type TransportService = "reachable" | "unavailable" | "denied" | "timeout" | "invalid" | "profileMismatch" | "profileError";
+
+export type TransportCheck = {
+  checked_at: string;
+  kafka: TransportService;
+  connect: TransportService;
+  plugin: "installed" | "missingPlugin" | "wrongVersion" | "unknown";
+  connector: "running" | "failed" | "paused" | "stopped" | "noTasks" | "notRunning" | "notCreated" | "unknown";
+  topic: "prefixSeen" | "prefixMissing" | "unknown";
+  cluster_mismatch: boolean;
+};
+
 export type CaptureCredential = { username: string; password: string };
 export type SnapshotWindow = { start: string; end: string };
 
@@ -96,6 +115,7 @@ export type Source = {
   can_write?: boolean;
   has_access?: boolean;
   access_updated_at?: string | null;
+  capture_transport?: CaptureTransport | null;
   capture_credential_set?: boolean;
   capture_credential_updated_at?: string | null;
   capture_state?: "disabled" | "configured";

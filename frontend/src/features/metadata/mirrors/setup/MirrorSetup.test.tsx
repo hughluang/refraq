@@ -4,6 +4,7 @@ import { MantineProvider } from "@mantine/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import en from "@/locales/en-US/common.json";
+import { observed } from "../diagnostics.testFixtures";
 import { MirrorSetup } from "./MirrorSetup";
 import type { SetupGuide } from "./setupModel";
 
@@ -12,9 +13,12 @@ const state = vi.hoisted(() => ({
   guide: vi.fn(),
   source: vi.fn(),
   inventory: vi.fn(),
+  diagnostics: vi.fn(),
   checkCapture: vi.fn(),
+  checkTransport: vi.fn(),
   patchSource: vi.fn(),
   canWrite: true,
+  userId: "user-1",
   push: vi.fn(),
   replace: vi.fn(),
   open: vi.fn(),
@@ -41,12 +45,18 @@ vi.mock("@/components/layout/PageChrome", () => ({
   PageChrome: ({ title, description, actions, tabs, children }: { title: string; description?: string; actions?: ReactNode; tabs?: ReactNode; children?: ReactNode }) =>
     createElement("section", null, createElement("h1", null, title), description, actions, tabs, children),
 }));
+vi.mock("@/providers/session-store", () => ({
+  useSessionStore: (selector: (value: { user: { id: string } }) => unknown) => selector({ user: { id: state.userId } }),
+}));
 vi.mock("@/lib/copy-text", () => ({ copyText: state.copyText }));
-vi.mock("../api", () => ({ getMirrorSetup: state.guide, listMirrorInventory: state.inventory, listFleetSources: vi.fn() }));
+vi.mock("@/hooks/useFormatInstant", () => ({ useFormatInstant: () => (value: string) => value }));
+vi.mock("@/components/feedback/presentProblemNotification", () => ({ presentProblemNotification: vi.fn() }));
+vi.mock("../api", () => ({ getSourceDiagnostics: state.diagnostics, getMirrorSetup: state.guide, listMirrorInventory: state.inventory, listFleetSources: vi.fn() }));
 vi.mock("@/features/metadata/sources/api/sources", () => ({
   getSource: state.source,
   listSources: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   checkCapture: state.checkCapture,
+  checkTransport: state.checkTransport,
   patchSource: state.patchSource,
 }));
 
@@ -110,6 +120,10 @@ afterEach(() => {
   vi.clearAllMocks();
   location.search = "source_id=source-1&step=target";
   state.canWrite = true;
+  state.userId = "user-1";
+  localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
@@ -133,7 +147,11 @@ function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
 it("guides a first-time operator from requesting missing transport values to checking a populated preview", async () => {
   location.search = "source_id=source-1&step=transport";
   renderSetup();
-  const checklist = await screen.findByRole("button", { name: "Copy checklist for operations" });
+  const summary = await screen.findByText(en["mirrorSetup.transport.guideTitle"]);
+  const details = summary.closest("details")!;
+  expect(details.open).toBe(false);
+  fireEvent.click(summary);
+  const checklist = within(details).getByRole("button", { name: "Copy checklist for operations" });
   expect(screen.getByText(/does not install Kafka/)).toBeTruthy();
   expect(screen.getByLabelText("Topic prefix").getAttribute("placeholder")).toContain("Example");
   fireEvent.click(screen.getByText("Installing the services yourself"));
@@ -155,18 +173,180 @@ it("guides a first-time operator from requesting missing transport values to che
   fill("Kafka Connect HTTPS address", "https://connect.internal:8443/");
   fill("Connector name", "orders-cdc");
   fill("Topic prefix", "west");
-  expect(screen.getByText("west.public.orders")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toContain("Target DB");
-  fireEvent.click(screen.getByText(/connect_tls/, { selector: "summary" }));
+  expect(details.textContent).toContain("west.public.orders");
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByText(en["mirrorSetup.check.scope"])).toBeTruthy();
+  expect(details.open).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Copy preview" }));
   const preview = state.copyText.mock.calls[1][0];
   expect(preview).toContain("https://connect.internal:8443/connectors/orders-cdc/status");
   expect(preview).toContain("west.public.orders");
   expect(preview).toContain("<CONFIG_DIRECTORY>/ca.pem");
   expect(preview).not.toMatch(/west\.schema|secret/);
+  fireEvent.click(screen.getByRole("button", { name: "Copy service checks" }));
+  expect(state.copyText.mock.calls[2][0]).toContain("--bootstrap-server 'kafka1:9093,kafka2:9093'");
+  expect(state.copyText.mock.calls[2][0]).toContain("https://connect.internal:8443/connector-plugins");
+  fireEvent.click(screen.getByRole("button", { name: "Copy post-start checks" }));
+  expect(state.copyText.mock.calls[3][0]).toContain("https://connect.internal:8443/connectors/orders-cdc/status");
+  expect(state.copyText.mock.calls[3][0]).toContain("west\\.public\\.orders");
   fill("Topic prefix", "invalid prefix");
-  expect(screen.queryByText("west.public.orders")).toBeNull();
+  expect(screen.queryByText(/kafka-topics.sh/)).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Test connection" }).disabled).toBe(true);
+  expect(state.diagnostics).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
+  expect(details.textContent).not.toContain("west.public.orders");
   expect(screen.getByRole("status").textContent).toContain("Topic prefix");
+});
+
+function fillTransport() {
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("Kafka bootstrap servers", " kafka1:9093 ");
+  fill("Kafka Connect HTTPS address", "https://connect.internal:8443");
+  fill("Connector name", "orders-cdc");
+  fill("Topic prefix", "west");
+}
+
+const transport = {
+  bootstrap_servers: "kafka1:9093", connect_origin: "https://connect.internal:8443",
+  connector_name: "orders-cdc", topic_prefix: "west",
+};
+
+const report = {
+  checked_at: observed, kafka: "reachable", connect: "reachable", plugin: "installed",
+  connector: "running", topic: "prefixSeen", cluster_mismatch: true,
+};
+
+it("tests the four current fields on the API before saving and clears stale results", async () => {
+  location.search = "source_id=source-1&step=transport";
+  state.checkTransport.mockResolvedValueOnce(report);
+  renderSetup();
+  const test = await screen.findByRole<HTMLButtonElement>("button", { name: "Test connection" });
+  expect(test.disabled).toBe(true);
+  fillTransport();
+  expect(state.checkTransport).not.toHaveBeenCalled();
+  fireEvent.click(test);
+  expect(await screen.findByText("All running")).toBeTruthy();
+  expect(screen.getAllByText("Connected")).toHaveLength(2);
+  expect(screen.getByText(en["mirrorSetup.check.mismatch"])).toBeTruthy();
+  expect(state.checkTransport).toHaveBeenCalledWith("source-1", transport, expect.any(AbortSignal));
+  expect(state.patchSource).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Topic prefix"), { target: { value: "east" } });
+  expect(screen.queryByText("All running")).toBeNull();
+  let finish!: (result: typeof report) => void;
+  state.checkTransport.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  fireEvent.click(test);
+  fireEvent.change(screen.getByLabelText("Connector name"), { target: { value: "inventory" } });
+  await act(async () => finish(report));
+  expect(screen.queryByText("All running")).toBeNull();
+});
+
+it("ignores a late save and check after the operator changes Source", async () => {
+  location.search = "source_id=source-1&step=transport";
+  const page = renderSetup();
+  let finishSave!: (result: unknown) => void;
+  let finishCheck!: (result: unknown) => void;
+  state.patchSource.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve; }));
+  state.checkTransport.mockReturnValueOnce(new Promise(resolve => { finishCheck = resolve; }));
+  const save = await screen.findByRole("button", { name: "Save" });
+  fillTransport();
+  fireEvent.click(save);
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  const signal = state.checkTransport.mock.calls[0]![2] as AbortSignal;
+  state.source.mockResolvedValue({ source: {
+    id: "source-2", name: "Other", engine: "mysql", can_write: true,
+    capture_transport: { ...transport, topic_prefix: "east" },
+  } });
+  location.search = "source_id=source-2&step=transport";
+  page.rerender(createElement(MirrorSetup));
+  expect(await screen.findByDisplayValue("east")).toBeTruthy();
+  expect(signal.aborted).toBe(true);
+  await act(async () => {
+    finishSave({ source: { capture_transport: transport } });
+    finishCheck(report);
+  });
+  expect(screen.queryByText("All running")).toBeNull();
+  expect(screen.getByText(en["mirrorSetup.transport.saved"])).toBeTruthy();
+  expect(screen.getByDisplayValue("east")).toBeTruthy();
+  expect(state.open).not.toHaveBeenCalled();
+});
+
+it("saves only the four fields on the Source and restores the server values across users", async () => {
+  location.search = "source_id=source-1&step=transport";
+  const page = renderSetup();
+  const save = await screen.findByRole<HTMLButtonElement>("button", { name: "Save" });
+  expect(save.disabled).toBe(true);
+  fillTransport();
+  state.patchSource.mockResolvedValueOnce({ source: { capture_transport: transport } });
+  fireEvent.click(save);
+  expect(await screen.findByText(en["mirrorSetup.transport.saved"])).toBeTruthy();
+  expect(state.patchSource).toHaveBeenCalledWith("source-1", { capture_transport: transport });
+  expect(save.disabled).toBe(true);
+  expect(localStorage.length).toBe(0);
+  fireEvent.change(screen.getByLabelText("Kafka Connect HTTPS address"), { target: { value: "https://user:secret@connect.internal" } });
+  expect(save.disabled).toBe(true);
+  expect(screen.queryByText(en["mirrorSetup.transport.saved"])).toBeNull();
+  page.unmount();
+
+  state.userId = "user-2";
+  const restored = renderSetup({ capture_transport: transport });
+  expect(await screen.findByDisplayValue("kafka1:9093")).toBeTruthy();
+  expect(await screen.findByText(/west[.]public[.]orders/, { selector: "pre, code" })).toBeTruthy();
+  expect(screen.getByDisplayValue("orders-cdc")).toBeTruthy();
+  expect(screen.getByDisplayValue("https://connect.internal:8443")).toBeTruthy();
+  state.source.mockResolvedValue({ source: { id: "source-2", name: "Other", engine: "mysql" } });
+  location.search = "source_id=source-2&step=transport";
+  restored.rerender(createElement(MirrorSetup));
+  expect(await screen.findByText(/Other/, { selector: "p" })).toBeTruthy();
+  expect(screen.queryByDisplayValue("orders-cdc")).toBeNull();
+});
+
+it("uses previous local values only as a draft and keeps it on API failure", async () => {
+  location.search = "source_id=source-1&step=transport";
+  const key = "refraq.mirrorSetup.transport.user-1:source-1";
+  localStorage.setItem(key, JSON.stringify({
+    KAFKA_BOOTSTRAP_SERVERS: "kafka1:9093", CONNECT_ORIGIN: "https://connect.internal:8443",
+    CONNECTOR_NAME: "orders-cdc", TOPIC_PREFIX: "west", GATEWAY_ORIGIN: "https://gateway.internal",
+  }));
+  renderSetup();
+  expect(await screen.findByDisplayValue("orders-cdc")).toBeTruthy();
+  expect(state.patchSource).not.toHaveBeenCalled();
+  expect(screen.queryByText(en["mirrorSetup.transport.saved"])).toBeNull();
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+  state.patchSource.mockRejectedValueOnce(new Error("unavailable"));
+  fireEvent.click(save);
+  await waitFor(() => expect(save.disabled).toBe(false));
+  expect(localStorage.getItem(key)).toBeTruthy();
+  state.patchSource.mockResolvedValueOnce({ source: { capture_transport: transport } });
+  fireEvent.click(save);
+  expect(await screen.findByText(en["mirrorSetup.transport.saved"])).toBeTruthy();
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("allows read-only users to see saved values without testing or saving", async () => {
+  location.search = "source_id=source-1&step=transport";
+  renderSetup({ capture_transport: transport, can_write: false });
+  expect(await screen.findByDisplayValue("orders-cdc")).toBeTruthy();
+  expect(screen.getByText(en["mirrorSetup.check.readOnly"])).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Test connection" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+it("keeps a first draft until a Source is selected and never saves other site values", async () => {
+  location.search = "step=transport";
+  const page = renderSetup();
+  await screen.findByLabelText("Topic prefix");
+  fillTransport();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  location.search = "source_id=source-1&step=transport";
+  page.rerender(createElement(MirrorSetup));
+  await screen.findByRole("button", { name: "Save" });
+  fireEvent.click(screen.getByRole("button", { name: "Step 4 of 7: Gateway" }));
+  fireEvent.change(screen.getByLabelText(en["mirrorSetup.input.GATEWAY_ORIGIN"]), { target: { value: "https://gateway.internal" } });
+  fireEvent.click(screen.getByRole("button", { name: "Step 2 of 7: Kafka" }));
+  state.patchSource.mockResolvedValueOnce({ source: { capture_transport: transport } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(en["mirrorSetup.transport.saved"])).toBeTruthy();
+  expect(state.patchSource).toHaveBeenCalledWith("source-1", { capture_transport: transport });
 });
 
 it("lets an operator prepare services before choosing a Source without inventing a plugin or topic", async () => {
@@ -174,13 +354,50 @@ it("lets an operator prepare services before choosing a Source without inventing
   renderSetup();
   expect(await screen.findByText(en["mirrorSetup.transport.selectSource"])).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Topic prefix"), { target: { value: "west" } });
+  fireEvent.click(screen.getByText(en["mirrorSetup.transport.guideTitle"]));
   fireEvent.click(screen.getByRole("button", { name: "Copy checklist for operations" }));
   const request = state.copyText.mock.calls[0][0];
+  expect(state.diagnostics).not.toHaveBeenCalled();
   expect(request).toContain("Confirm the database engine");
   expect(request).not.toMatch(/No Source selected|PostgreSQL|west\.schema|<QUALIFIED_TABLE>/);
 });
 
-it("renders the component map, navigates setup steps, updates previews, and copies the instruction", async () => {
+it("keeps the topology out of step navigation and preserves the current draft when inspecting it", async () => {
+  location.search = "source_id=source-1&step=transport";
+  renderSetup();
+  const steps = within(await screen.findByRole("navigation", { name: "Deployment steps" }));
+  expect(steps.getAllByRole("button")).toHaveLength(guide.steps.length);
+  const current = steps.getByRole("button", { name: "Step 2 of 7: Kafka", current: "step" });
+  expect(screen.queryByRole("group", { name: "Mirror data flow" })).toBeNull();
+
+  const brokers = screen.getByLabelText("Kafka bootstrap servers");
+  fireEvent.change(brokers, { target: { value: "kafka1:9093" } });
+  fireEvent.change(screen.getByLabelText("Kafka Connect HTTPS address"), { target: { value: "https://user:secret@connect.internal" } });
+  expect(current.textContent).toContain("1/4");
+  expect(current.getAttribute("aria-description")).toBe("1 / 4 site inputs");
+  fireEvent.click(screen.getByRole("button", { name: "Deployment topology" }));
+  const drawer = within(await screen.findByRole("dialog", { name: "Deployment topology" }));
+  const flow = drawer.getByRole("group", { name: "Mirror data flow" });
+  expect(flow.textContent).toContain("db.example:5432/app");
+  expect(flow.textContent).toContain("kafka1:9093");
+  expect(flow.textContent).not.toContain("secret");
+  expect(drawer.getByRole("group", { name: "Runtime control connection" }).textContent).toContain("mTLS");
+  fireEvent.click(drawer.getByRole("button", { name: en["mirrors.closeDrawer"] }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(steps.getByRole("button", { current: "step" })).toBe(current);
+  expect(screen.getByDisplayValue("kafka1:9093")).toBe(brokers);
+  expect(state.replace).not.toHaveBeenCalled();
+});
+
+it("returns focus to the selected step when moving from the footer", async () => {
+  renderSetup();
+  fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Step 4 of 7: Gateway", current: "step" }));
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Step 3 of 7: Target DB", current: "step" }));
+});
+
+it("navigates setup steps, updates previews, and copies the instruction", async () => {
   renderSetup();
 
   // 1. Source overview renders endpoint & table without leaking username
@@ -189,8 +406,6 @@ it("renders the component map, navigates setup steps, updates previews, and copi
   expect(document.body.textContent).not.toContain("secretuser");
   expect(screen.queryByRole("button", { name: "Find Source" })).toBeNull();
   expect(state.checkCapture).not.toHaveBeenCalled();
-  expect(screen.getByText("Source DB")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Source DB" })).toBeNull();
   expect(screen.getByRole("button", { name: "Step 3 of 7: Target DB", current: "step" })).toBeTruthy();
 
   // 2. Deep-linking ?step=target opens #setup-target with bootstrap command & REFRAQ_MIRROR_TARGET

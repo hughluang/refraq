@@ -39,6 +39,7 @@ def _connect(*, host, port, database, username, password, tls, timeout, service_
 
 
 class OracleCaptureProfile(CaptureProfileBase):
+    connector_class = "io.debezium.connector.oracle.OracleConnector"
     engine_code = "oracle"
     prerequisites = ("engine_version", "archivelog", "supplemental_logging", "retention", "privileges")
     extra_scope = frozenset({"service_name", "cdb", "minimum_retention_seconds"})
@@ -136,7 +137,7 @@ class OracleCaptureProfile(CaptureProfileBase):
     def _connector(self, tables):
         p, tls = self.scope, self.tls
         return {
-            "connector.class": "io.debezium.connector.oracle.OracleConnector",
+            "connector.class": self.connector_class,
             "database.dbname": p["cdb"], "database.pdb.name": p["database"],
             "database.connection.adapter": "logminer", "log.mining.strategy": "online_catalog",
             "table.include.list": ",".join(re.escape(t) for t in tables),

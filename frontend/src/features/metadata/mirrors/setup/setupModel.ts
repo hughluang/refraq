@@ -445,6 +445,27 @@ export function transportPreview(selection: SetupSelection) {
   };
 }
 
+export function transportCommands(site: SetupSelection["site"], { statusUrl, dataTopic }: ReturnType<typeof transportPreview>) {
+  const origin = site.CONNECT_ORIGIN?.replace(/\/$/, "");
+  const brokers = site.KAFKA_BOOTSTRAP_SERVERS;
+  if (!origin || !brokers) return null;
+  const kafka = `--bootstrap-server ${quote(brokers)} --command-config "\${KAFKA_CLIENT_CONFIG:?}"`;
+  const curl = 'curl -q -fsS --globoff --cacert "${CONNECT_DIR:?}/ca.pem" --cert "$CONNECT_DIR/client.pem" --key "$CONNECT_DIR/client.key"';
+  // Kafka treats --topic as a regular expression. Only emit a literal Kafka topic.
+  const topic = dataTopic && /^[A-Za-z0-9._-]{1,249}$/.test(dataTopic)
+    ? quote(dataTopic.replaceAll(".", "\\.")) : null;
+  return {
+    before: [
+      `kafka-broker-api-versions.sh ${kafka}`,
+      `${curl} ${quote(origin + "/connector-plugins")}`,
+    ].join("\n"),
+    after: statusUrl ? [
+      `${curl} ${quote(statusUrl)} | jq '{connector: .connector.state, tasks: [.tasks[].state]}'`,
+      topic && `kafka-topics.sh ${kafka} --describe --topic ${topic}`,
+    ].filter(Boolean).join("\n") : "",
+  };
+}
+
 export function gatewayPreview(selection: SetupSelection): string {
   const config = runtimeConfig(selection);
   const firstSource = config.sources[0] as Record<string, unknown> | undefined;

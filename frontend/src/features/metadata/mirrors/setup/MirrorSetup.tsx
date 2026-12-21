@@ -20,19 +20,20 @@ import { useConsoleLocation, useConsoleNavigation } from "@/components/navigatio
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { getSource } from "@/features/metadata/sources/api/sources";
-import { selectedEngine } from "@/features/metadata/sources/engineLabel";
-import type { Engine, SourceAccess } from "@/features/metadata/sources/types";
+import { engineLabel, selectedEngine } from "@/features/metadata/sources/engineLabel";
+import type { CaptureTransport, Engine, SourceAccess } from "@/features/metadata/sources/types";
 import { copyText } from "@/lib/copy-text";
 import { ApiError } from "@/lib/api";
 import { getMirrorSetup, listMirrorInventory } from "../api";
 import { OperationsNavigation, operationsHref } from "../OperationsNavigation";
 import classes from "./MirrorSetup.module.css";
 import { SetupSourcePrecheck } from "./SetupSourcePrecheck";
-import { TransportPreparation, TransportReview } from "./SetupTransport";
+import { SetupTopology } from "./SetupTopology";
+import { TransportReview } from "./SetupTransport";
+import { useSetupValues } from "./useSetupValues";
 import { setupHref, type SetupStep } from "./setupLinks";
 import {
   acceptSiteValue,
-  acceptedSite,
   agentInstruction,
   directoryTreePreview,
   endpointText,
@@ -52,6 +53,8 @@ import {
 
 type LoadStatus = "loading" | "ready" | "forbidden" | "unloaded";
 type LoadedSource = {
+  id: string;
+  transport: CaptureTransport | null;
   engine: Engine | null;
   name: string;
   access: SourceAccess | null;
@@ -78,8 +81,9 @@ export function MirrorSetup() {
   const [source, setSource] = useState<LoadedSource | null>(null);
   const [sourceStatus, setSourceStatus] = useState<LoadStatus>("ready");
   const [sourceAttempt, setSourceAttempt] = useState(0);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const { values, setValues, site, transport } = useSetupValues(guide, sourceId, source);
   const [localStep, setLocalStep] = useState<SetupStep | null>(null);
+  const stepsRef = useRef<HTMLElement>(null);
   const [promptOpen, setPromptOpen] = useState(false);
 
   useEffect(() => {
@@ -121,6 +125,8 @@ export function MirrorSetup() {
       if (controller.signal.aborted) return;
       const tables = page.items.map(item => item.qualified_table);
       setSource({
+        id: sourceId,
+        transport: record.source.capture_transport ?? null,
         engine: selectedEngine(record.source.engine ?? "") ?? null,
         name: record.source.name,
         access: record.source.access ?? null,
@@ -146,11 +152,13 @@ export function MirrorSetup() {
   const activeStep: SetupStep = guide ? (localStep ?? resolveActiveStep(rawStep, guide.steps)) : "source";
 
   useEffect(() => {
-    if (!rawStep || status !== "ready") return;
-    document.getElementById(`setup-${activeStep}`)?.scrollIntoView?.({ block: "nearest" });
-  }, [rawStep, activeStep, status]);
+    if (status !== "ready" || (!rawStep && !localStep)) return;
+    if (localStep) {
+      stepsRef.current?.querySelector<HTMLButtonElement>('[aria-current="step"]')?.focus({ preventScroll: true });
+    }
+    stepsRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [rawStep, localStep, status]);
 
-  const site = guide ? acceptedSite(guide, values) : {};
   const selection: SetupSelection | null = guide ? {
     guide,
     engine: source?.engine ?? null,
@@ -238,23 +246,18 @@ export function MirrorSetup() {
       )
     : "";
 
-  const endpointValue = source ? endpointText(source.access) || t("mirrorSetup.endpointUnknown") : t("mirrorSetup.noSource");
-  const transportNodeValue = site.CONNECT_ORIGIN || site.KAFKA_BOOTSTRAP_SERVERS || "<CONNECT_ORIGIN>";
-  const gatewayNodeValue = site.GATEWAY_ORIGIN || "<GATEWAY_ORIGIN>";
-  const runtimeNodeValue = site.CONFIG_DIRECTORY || site.RUNTIME_INSTANCE_ID || "<CONFIG_DIRECTORY>";
-  const targetNodeValue = guide ? `${guide.target.schemas.join(", ")} · v${guide.target.schema_version}` : "";
-
   return (
     <PageChrome
       title={t("mirrorSetup.title")}
-      description={t("mirrorSetup.description")}
+      titleBasis="max-content"
+      actions={status === "ready" && selection && <SetupTopology selection={selection} />}
       status={status}
       forbiddenReason="mirror:read"
       onRetry={() => setAttempt(value => value + 1)}
       tabs={<OperationsNavigation view="setup" scope={sourceId ? { source_id: sourceId } : {}} />}
     >
       {guide && selection && built && (
-        <Stack gap="lg">
+        <Stack gap="md" className={classes.setup}>
           <div className={classes.overviewCard}>
             <Stack gap="sm">
               <Group justify="space-between" align="flex-end" wrap="wrap" gap="md">
@@ -269,14 +272,9 @@ export function MirrorSetup() {
                     onChange={id => selectSource(id)}
                   />
                 </div>
-                <Group gap="xs" wrap="wrap">
-                  <Badge variant="light" color={built.vars.remainingInputs === 0 ? "green" : "blue"}>
-                    {t("mirrorSetup.handover.progress", built.vars)}
-                  </Badge>
-                  <Text size="xs" c="dimmed">
-                    {t("mirrorSetup.inputs.help")}
-                  </Text>
-                </Group>
+                <Text size="xs" c="dimmed">
+                  {t("mirrorSetup.inputs.help")}
+                </Text>
               </Group>
 
               {sourceId && sourceStatus === "loading" && <Text size="sm">{t("common.loading")}</Text>}
@@ -297,15 +295,15 @@ export function MirrorSetup() {
               )}
               {source && (
                 <Group gap="xs" wrap="wrap">
-                  <Badge variant="outline">
-                    {t("mirrorSetup.overview.engine")}: {source.engine ?? t("mirrorSetup.noSource")}
-                  </Badge>
-                  <Badge variant="outline">
+                  <Text size="xs" c="dimmed">
+                    {t("mirrorSetup.overview.engine")}: {engineLabel(t, source.engine ?? "")}
+                  </Text>
+                  <Text size="xs" c="dimmed">
                     {t("mirrorSetup.overview.endpoint")}: {endpointText(source.access) || t("mirrorSetup.endpointUnknown")}
-                  </Badge>
-                  <Badge variant="outline">
+                  </Text>
+                  <Text size="xs" c="dimmed" truncate>
                     {t("mirrorSetup.overview.tables")}: {built.vars.tables}
-                  </Badge>
+                  </Text>
                   {source.tables.length === 0 && sourceId && (
                     <ConsoleLink href={`/console/catalog?source=${encodeURIComponent(sourceId)}`}>
                       {t("mirrorSetup.openCatalog")}
@@ -316,89 +314,7 @@ export function MirrorSetup() {
             </Stack>
           </div>
 
-          <div className={classes.topologyCard}>
-            <Stack gap="sm">
-              <Group justify="space-between" wrap="wrap" gap="xs">
-                <Text fw={600} size="sm">
-                  {t("mirrorSetup.topology.title")}
-                </Text>
-                <Text size="xs" c="dimmed">
-                  {t("mirrorSetup.topology.hint")}
-                </Text>
-              </Group>
-
-              <div
-                className={classes.controlPlane}
-                role="group"
-                aria-label={t("mirrorSetup.topology.controlPlaneLabel")}
-              >
-                <div className={classes.controlPlaneSlot}>
-                  <div className={classes.topologyNode}>
-                    <Text size="sm" fw={600}>
-                      {t("mirrorSetup.topology.node.gateway.title")}
-                    </Text>
-                    <span className={classes.nodeValue} data-filled={site.GATEWAY_ORIGIN ? "true" : undefined}>
-                      {gatewayNodeValue}
-                    </span>
-                  </div>
-                  <span className={classes.controlLink}>
-                    <span className={classes.controlLine} aria-hidden="true" />
-                    {t("mirrorSetup.topology.mtls")}
-                  </span>
-                </div>
-              </div>
-
-              <div className={classes.dataPlane} role="group" aria-label={t("mirrorSetup.topology.dataPlaneLabel")}>
-                <div className={classes.topologyNode}>
-                  <Text size="sm" fw={600}>
-                    {t("mirrorSetup.topology.node.source.title")}
-                  </Text>
-                  <span className={classes.nodeValue} data-filled={source ? "true" : undefined}>
-                    {endpointValue}
-                  </span>
-                </div>
-
-                <span className={classes.pipeArrow} aria-hidden="true" />
-
-                <div className={classes.topologyNode}>
-                  <Text size="sm" fw={600}>
-                    {t("mirrorSetup.topology.node.transport.title")}
-                  </Text>
-                  <span
-                    className={classes.nodeValue}
-                    data-filled={site.CONNECT_ORIGIN || site.KAFKA_BOOTSTRAP_SERVERS ? "true" : undefined}
-                  >
-                    {transportNodeValue}
-                  </span>
-                </div>
-
-                <span className={classes.pipeArrow} aria-hidden="true" />
-
-                <div className={classes.topologyNode}>
-                  <Text size="sm" fw={600}>
-                    {t("mirrorSetup.topology.node.runtime.title")}
-                  </Text>
-                  <span
-                    className={classes.nodeValue}
-                    data-filled={site.CONFIG_DIRECTORY || site.RUNTIME_INSTANCE_ID ? "true" : undefined}
-                  >
-                    {runtimeNodeValue}
-                  </span>
-                </div>
-
-                <span className={classes.pipeArrow} aria-hidden="true" />
-
-                <div className={classes.topologyNode}>
-                  <Text size="sm" fw={600}>
-                    {t("mirrorSetup.topology.node.target.title")}
-                  </Text>
-                  <span className={classes.nodeValue}>{targetNodeValue}</span>
-                </div>
-              </div>
-            </Stack>
-          </div>
-
-          <nav aria-label={t("mirrorSetup.steps.label")}>
+          <nav ref={stepsRef} aria-label={t("mirrorSetup.steps.label")}>
             <ol className={classes.stepper}>
               {guide.steps.map((id, index) => {
                 const stats = stepInputStats(guide, site, id);
@@ -409,26 +325,19 @@ export function MirrorSetup() {
                       type="button"
                       aria-current={activeStep === id ? "step" : undefined}
                       aria-label={t("mirrorSetup.steps.itemLabel", { index: index + 1, total: guide.steps.length, title })}
+                      aria-description={stats.total ? t("mirrorSetup.handover.progress", {
+                        filledInputs: stats.filled, totalInputs: stats.total,
+                      }) : undefined}
                       className={classes.stepButton}
                       onClick={() => selectStep(id)}
                     >
-                      <Group justify="space-between" gap={4} wrap="nowrap">
-                        <Text size="xs" c="dimmed" fw={600}>
-                          {index + 1}
-                        </Text>
-                        {stats.total > 0 && (
-                          <Badge
-                            size="xs"
-                            variant="light"
-                            color={stats.filled === stats.total ? "green" : "gray"}
-                          >
-                            {`${stats.filled}/${stats.total}`}
-                          </Badge>
-                        )}
-                      </Group>
-                      <Text size="xs" fw={600} truncate>
+                      <span className={classes.stepNumber}>{index + 1}</span>
+                      <span className={classes.stepLabel}>
                         {title}
-                      </Text>
+                        {stats.total > 0 && (
+                          <span className={classes.stepCount}>{`${stats.filled}/${stats.total}`}</span>
+                        )}
+                      </span>
                     </button>
                   </li>
                 );
@@ -440,7 +349,7 @@ export function MirrorSetup() {
             <Stack gap="lg">
               <Stack gap={4}>
                 <Group gap="sm" align="center" wrap="wrap">
-                  <Text fw={700} size="lg">
+                  <Text component="h2" fw={700} size="lg">
                     {t(`mirrorSetup.step.${activeStep}.title`)}
                   </Text>
                   <Badge variant="light">{t(`mirrorSetup.step.${activeStep}.owner`)}</Badge>
@@ -454,13 +363,17 @@ export function MirrorSetup() {
 
               {activeStep === "transport" ? (
                 <Stack gap="sm">
-                  <TransportPreparation selection={selection} onCopy={copy} />
                   <FieldDisclosureContext.Provider value="quiet">
                     <div className={classes.transportFields}>
                       {stepSiteInputs(guide, "transport").map(renderInput)}
                     </div>
                   </FieldDisclosureContext.Provider>
-                  <TransportReview selection={selection} onCopy={copy} />
+                  <TransportReview
+                    selection={selection}
+                    onCopy={copy}
+                    transport={transport}
+                    writable={sourceWritable && source?.id === sourceId}
+                  />
                 </Stack>
               ) : (
               <div className={classes.workbenchGrid}>
@@ -698,9 +611,12 @@ export function MirrorSetup() {
 
                   {activeStep === "verify" && (
                     <Stack gap="md">
-                      <Text fw={600} size="sm">
-                        {t("mirrorSetup.handover.title")}
-                      </Text>
+                      <Group gap="sm">
+                        <Text fw={600} size="sm">{t("mirrorSetup.handover.title")}</Text>
+                        <Badge variant="light" color={built.vars.remainingInputs === 0 ? "green" : "blue"}>
+                          {t("mirrorSetup.handover.progress", built.vars)}
+                        </Badge>
+                      </Group>
                       <Stack gap="xs">
                         <Text size="xs" c="dimmed" fw={500}>
                           {t("mirrorSetup.handover.entered")}
