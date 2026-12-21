@@ -68,7 +68,7 @@ class MemoryMirrorStore:
         return next((deepcopy(row) for row in self.mirrors.values()
                      if row["source_id"] == source_id and row["table_identity"] == object_id), None)
 
-    def catalog_tables(self, session, *, visible_ids, object_id, q, include_bound, limit, offset):
+    def catalog_tables(self, session, *, visible_ids, object_id, q, limit, offset):
         sources, _ = get_source_store().list_sources(visible_ids=visible_ids)
         items = []
         for source in sources:
@@ -78,7 +78,7 @@ class MemoryMirrorStore:
                 bound = mirrors.get(obj.id)
                 eligible = mirror_eligible(source_kind=source.kind, engine=source.engine,
                                            object_type=obj.object_type, is_present=obj.is_present)
-                if not (eligible or (bound and include_bound)):
+                if not (eligible or bound):
                     continue
                 if object_id is not None and obj.id != object_id:
                     continue
@@ -144,8 +144,9 @@ class MemoryMirrorStore:
                                 if op["kind"] == "open" and op["state"] == "pending"])
         return rows, bindings, pending
 
-    def fleet(self, diagnostic_store, *, source_store, catalog_store, now):
-        return MemoryFleetStore(self, diagnostic_store, source_store=source_store, catalog_store=catalog_store, now=now)
+    def fleet(self, diagnostic_store, *, source_store, catalog_store, now, visible_ids=None):
+        return MemoryFleetStore(self, diagnostic_store, source_store=source_store, catalog_store=catalog_store, now=now,
+                                visible_ids=visible_ids)
 
 
 class SqlMirrorStore:
@@ -191,11 +192,11 @@ class SqlMirrorStore:
             MirrorRow.source_id == source_id, MirrorRow.table_identity == object_id
         ))
 
-    def catalog_tables(self, session, *, visible_ids, object_id, q, include_bound, limit, offset):
+    def catalog_tables(self, session, *, visible_ids, object_id, q, limit, offset):
         obj = CatalogObjectRow
         eligible = and_(SourceRow.engine.in_(CAPTURE_ENGINE_CODES), SourceRow.kind == "database",
                         obj.is_present.is_(True), obj.object_type == "table")
-        filters = [or_(eligible, MirrorRow.id.is_not(None)) if include_bound else eligible]
+        filters = [or_(eligible, MirrorRow.id.is_not(None))]
         if visible_ids is not None:
             filters.append(SourceRow.id.in_(visible_ids))
         if object_id is not None:
@@ -287,8 +288,8 @@ class SqlMirrorStore:
                 MirrorOperationRow.command["state"].as_string() == "pending")))
         return rows, bindings, pending
 
-    def fleet(self, diagnostic_store, *, source_store, catalog_store, now):
-        return SqlFleetStore(self, now=now)
+    def fleet(self, diagnostic_store, *, source_store, catalog_store, now, visible_ids=None):
+        return SqlFleetStore(self, now=now, visible_ids=visible_ids)
 
 
 def catalog_binding(obj, source):

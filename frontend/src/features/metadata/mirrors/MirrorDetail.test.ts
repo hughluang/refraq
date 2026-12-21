@@ -35,6 +35,7 @@ vi.mock("@mantine/core", () => ({
 }));
 
 const mirror = {
+  can_write: true,
   id: "m1", source_id: "source-1", source_name: "Sales", source_engine: "mysql", qualified_table: "public.orders",
   storage_destination: "source_mirror", source_size_bytes: null, estimated_rows: null,
   enabled: false, status: "disable_pending", published_generation_id: null, capture_generation: "capture-1", history_epoch: 7,

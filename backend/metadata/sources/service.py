@@ -444,7 +444,9 @@ def _update_source_on(
 ) -> tuple[SourceRecord, list[ScheduleOut]]:
     store = get_source_store()
     source_id = existing.id
-    bound = load_binding(session, source_id) is not None
+    from backend.metadata.capture.setup_store import read
+    managed = read(session, source_id).revision > 0
+    bound = managed or load_binding(session, source_id) is not None
     updated = replace(existing)
     if name is not None:
         updated.name = name
@@ -488,6 +490,8 @@ def _update_source_on(
         updated.capture_credential_updated_at = utc_now()
         updated.capture_revision += 1
     if capture_transport is not ...:
+        if managed or (load_binding(session, source_id) or {}).get("owner_epoch"):
+            raise SourceCaptureScopeLocked()
         updated.capture_transport = capture_transport.model_dump() if capture_transport else None
     if snapshot_window is not ...:
         updated.snapshot_window = (

@@ -48,7 +48,7 @@ export function MirrorInventory() {
   }, [scope.source_id, scope.runtime_id, state, published, cause, sort, q, key]);
   const list = useConsolePagedList({ fetch, pageSize: 12, page: query.page, onPageChange: query.setPage, filtered: query.isFiltered });
   useEffect(() => { if (!list.loading) restoreMirrorPosition(href); }, [href, list.loading]);
-  if (list.accessDenied) return <ForbiddenState reason="mirror:read" />;
+  if (list.accessDenied) return <ForbiddenState reason="metadata:read" />;
   const attention = state === "attention";
   const controls = <Stack gap="sm"><ListToolbar query={query} searchPlaceholder={t("fleet.searchMirrors")}
       filters={[{ key: "grouped_state", label: t("fleet.stateFilter"), options: FLEET_STATES.map(value => ({ value, label: t(`fleet.state.${value}`) })) }]}

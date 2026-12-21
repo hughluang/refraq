@@ -880,7 +880,7 @@ function CaptureSettings({ form, source, editable }: {
   editable: boolean;
 }) {
   const t = useTranslate();
-  const { data: mirrorAccess } = useCan({ resource: ModuleId.mirrors, action: ModuleAction.show });
+  const { data: mirrorAccess } = useCan({ resource: ModuleId.sources, action: ModuleAction.edit });
   const [expanded, setExpanded] = useState(Boolean(source?.capture_credential_set || source?.snapshot_window));
   useEffect(() => {
     if (form.errors.windowStart || form.errors.windowEnd) {
@@ -910,7 +910,7 @@ function CaptureSettings({ form, source, editable }: {
         <Stack id="source-capture-settings" gap="lg" hidden={!expanded} style={!expanded ? { display: "none" } : undefined}>
           <Stack gap="xs">
             <DisplayField label={t("sources.capture.credential")} value={credential} helper={t("sources.capture.helper")} />
-            {source?.id && mirrorAccess?.can && (
+            {source?.id && source.can_write && mirrorAccess?.can && (
               <ConsoleLink href={setupHref(source.id, "source")}>
                 {t("mirrorSetup.openStep")}
               </ConsoleLink>

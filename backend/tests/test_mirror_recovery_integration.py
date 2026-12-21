@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import get_current_user
+from backend.admin.deps import get_current_principal
 from backend.admin.models import AuditEventRow
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY
@@ -198,7 +198,11 @@ def test_recovery_admission_requires_replacement_to_own_epoch(recovery_store, mo
     app = FastAPI()
     app.add_exception_handler(AppError, app_error_handler)
     app.include_router(router.router)
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="user", role_id="role")
+    from backend.metadata import source_access
+    app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id="user", role_id="role"), effective_permissions=["metadata:read", "sources:write"])
+    monkeypatch.setattr(source_access, "allows", lambda *_: True)
+    monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(all_sources=True))
     app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(
         get_by_id=lambda _: SimpleNamespace(key=SUPER_ADMIN_KEY))
 

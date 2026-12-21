@@ -51,6 +51,17 @@ def _ref(name):
     return "sha256:" + sha256(name.encode()).hexdigest()
 
 
+def _consume_replacement(runtime, request_file):
+    request = json.loads(request_file.read_text())
+    with runtime.journal.source_lock(SOURCE):
+        control.replace_owner(
+            source_id=SOURCE, operation_id=request["recovery_operation_id"],
+            signed_proof=request["signature"], signals=runtime.signals,
+            before_observation=runtime.delivery.retire if runtime.delivery is not None else None,
+        )
+    return runtime.poll_once(SOURCE)
+
+
 def _prove_snapshot_delivery(monkeypatch, *, dsn, journal, signals, command, key, request_file):
     submission = command["replacement"]["scope"]["submission"]
     mirror_id = submission["mirror_id"]
@@ -139,7 +150,7 @@ def _prove_snapshot_delivery(monkeypatch, *, dsn, journal, signals, command, key
 
     snapshot.reconcile.side_effect = recheck
     try:
-        assert runtime.poll_once(SOURCE, replacement_owner_file=request_file) == "idle"
+        assert _consume_replacement(runtime, request_file) == "idle"
         snapshot.reconcile.assert_called_once()
         assert events.index(("lease",)) < events.index(("ack", 1)) < events.index(("release",))
         with psycopg.connect(dsn) as connection:
@@ -290,8 +301,8 @@ def test_runtime_replacement_owner_consumes_committed_recovery(
     connect, delivery = Mock(), Mock()
     runtime = CaptureRuntime(journal=journal, connect=connect, signals=signals, delivery=delivery)
     try:
-        with pytest.raises(RuntimeBlocked, match="replacement_owner_blocked"):
-            runtime.poll_once(SOURCE, replacement_owner_file=request_file)
+        with pytest.raises(SourceCaptureControlConflict):
+            _consume_replacement(runtime, request_file)
         with transaction() as session:
             state = load_binding(session, SOURCE)
             assert {name: state[name] for name in previous} == previous
@@ -310,15 +321,15 @@ def test_runtime_replacement_owner_consumes_committed_recovery(
         with pytest.raises(SourceCaptureControlConflict):
             control.allocate_owner(source_id=SOURCE, operation_id="ordinary", signed_proof=proof, signals=signals)
         if case == "inventory_changed_after_reserve":
-            with pytest.raises(RuntimeBlocked, match="replacement_owner_blocked"):
-                runtime.poll_once(SOURCE, replacement_owner_file=request_file)
+            with pytest.raises(SourceCaptureControlConflict):
+                _consume_replacement(runtime, request_file)
             assert len(observed) == 1
         if case not in {"response_lost", "audit_rollback"}:
             return
 
         monkeypatch.setattr(control, "persist_audit_event", persist_audit_event)
-        assert runtime.poll_once(SOURCE, replacement_owner_file=request_file) == "applied"
-        assert runtime.poll_once(SOURCE, replacement_owner_file=request_file) == "applied"
+        assert _consume_replacement(runtime, request_file) == "applied"
+        assert _consume_replacement(runtime, request_file) == "applied"
         assert observed == [operation["command"], operation["command"]]
         with pytest.raises(RuntimeBlocked, match="replacement_owner_requires_recovery"):
             runtime.poll_once(SOURCE)
@@ -352,7 +363,7 @@ def test_runtime_replacement_owner_consumes_committed_recovery(
             return Mock(state="catching_up")
 
         snapshot.reconcile.side_effect = recheck
-        assert runtime.poll_once(SOURCE, replacement_owner_file=request_file) == "idle"
+        assert _consume_replacement(runtime, request_file) == "idle"
         prepare.assert_called_once_with(applied["command"])
         snapshot.reconcile.assert_called_once_with(snapshot_binding)
         build_delivery.poll_once.assert_called_once_with()
@@ -384,7 +395,7 @@ def test_runtime_replacement_owner_consumes_committed_recovery(
 
         monkeypatch.setattr(signals, "observation", stop_observation)
         build_connect.stopped.side_effect = [False, True]
-        assert runtime.poll_once(SOURCE, replacement_owner_file=request_file) == "applied"
+        assert _consume_replacement(runtime, request_file) == "applied"
         build_connect.stop.assert_called_once_with()
         snapshot.reconcile.assert_called_once_with(snapshot_binding)
         with transaction() as session:

@@ -1,733 +1,290 @@
 "use client";
 
-import { Badge, Button, Code, Drawer, Group, Paper, Stack, Text } from "@mantine/core";
+import { Button, Group, Paper, SimpleGrid, Stack, Tabs, Text } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useEffect, useRef, useState } from "react";
-import { FieldDisclosureContext } from "@/components/form/FieldChrome";
-import { sourceRecordAdapter } from "@/components/form/recordPickerAdapters";
+import { Instant } from "@/components/display/Instant";
+import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import { MultiSelectField } from "@/components/form/MultiSelectField";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import { TextField } from "@/components/form/TextField";
-import {
-  CheckIcon,
-  CopyIcon,
-  EyeIcon,
-  NavCollapseIcon,
-  NavExpandIcon,
-} from "@/components/icons";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { useConsoleLocation, useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { ModuleAction, ModuleId } from "@/features/console/module-identity";
-import { getSource } from "@/features/metadata/sources/api/sources";
-import { engineLabel, selectedEngine } from "@/features/metadata/sources/engineLabel";
-import type { CaptureTransport, Engine, SourceAccess } from "@/features/metadata/sources/types";
-import { copyText } from "@/lib/copy-text";
-import { ApiError } from "@/lib/api";
-import { getMirrorSetup, listMirrorInventory } from "../api";
+import { apiClient, ApiError } from "@/lib/api";
+import { problemMessage } from "@/lib/problem";
+import { patchSource } from "../../sources/api/sources";
+import type { CaptureTransport, TransportCheck } from "../../sources/types";
 import { OperationsNavigation, operationsHref } from "../OperationsNavigation";
-import classes from "./MirrorSetup.module.css";
+import { CaLibrary, useCaOptions } from "./CaLibrary";
+import { TransportPanel } from "./TransportPanel";
+import { Results } from "./TransportResults";
+import { IdentityEditor } from "./ConnectionFields";
 import { SetupSourcePrecheck } from "./SetupSourcePrecheck";
-import { SetupTopology } from "./SetupTopology";
-import { TransportReview } from "./SetupTransport";
-import { useSetupValues } from "./useSetupValues";
-import { setupHref, type SetupStep } from "./setupLinks";
-import {
-  acceptSiteValue,
-  agentInstruction,
-  directoryTreePreview,
-  endpointText,
-  gatewayObserverInputs,
-  gatewayPreview,
-  instructionVariables,
-  resolveActiveStep,
-  runtimeConfig,
-  siteInputMeta,
-  sourceRequirements,
-  stepInputStats,
-  stepSiteInputs,
-  type SetupGuide,
-  type SetupInputKind,
-  type SetupSelection,
-} from "./setupModel";
-
-type LoadStatus = "loading" | "ready" | "forbidden" | "unloaded";
-type LoadedSource = {
-  id: string;
-  transport: CaptureTransport | null;
-  engine: Engine | null;
-  name: string;
-  access: SourceAccess | null;
-  canWrite: boolean;
-  captureCredentialSet: boolean;
-  captureCredentialUpdatedAt: string | null;
-  tables: string[];
-  truncated: boolean;
-};
+import { SiteSettings } from "./SiteSettings";
+import { setupHref } from "./setupLinks";
+import { endpointChanged, observers, picker, transportPatch, transportRoles, type CaUpdates, validOrigin, validTransport, type Draft,
+  type Identity, type TransportRole, type Setup, type RuntimeStatus } from "./setupModel";
+import classes from "./MirrorSetup.module.css";
 
 export function MirrorSetup() {
   const t = useTranslate();
-  const translate = useRef(t);
-  translate.current = t;
-  const { open } = useNotification();
-  const { data: canWriteSources } = useCan({ resource: ModuleId.sources, action: ModuleAction.edit });
   const { search } = useConsoleLocation();
   const { push, replace } = useConsoleNavigation();
-  const sourceId = search.get("source_id") ?? "";
-  const rawStep = search.get("step") ?? "";
-  const [guide, setGuide] = useState<SetupGuide | null>(null);
-  const [status, setStatus] = useState<LoadStatus>("loading");
-  const [attempt, setAttempt] = useState(0);
-  const [source, setSource] = useState<LoadedSource | null>(null);
-  const [sourceStatus, setSourceStatus] = useState<LoadStatus>("ready");
-  const [sourceAttempt, setSourceAttempt] = useState(0);
-  const { values, setValues, site, transport } = useSetupValues(guide, sourceId, source);
-  const [localStep, setLocalStep] = useState<SetupStep | null>(null);
-  const stepsRef = useRef<HTMLElement>(null);
-  const [promptOpen, setPromptOpen] = useState(false);
-
-  useEffect(() => {
-    setLocalStep(null);
-  }, [rawStep]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setStatus("loading");
-    void getMirrorSetup(controller.signal).then(value => {
-      if (!controller.signal.aborted) {
-        setGuide(value);
-        setStatus("ready");
-      }
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) setStatus("forbidden");
-      else {
-        setStatus("unloaded");
-        presentProblemNotification(translate.current, error, { onRetry: () => setAttempt(value => value + 1) });
-      }
-    });
-    return () => controller.abort();
-  }, [attempt]);
-
-  useEffect(() => {
-    if (!sourceId) {
-      setSource(null);
-      setSourceStatus("ready");
-      return;
-    }
-    const controller = new AbortController();
-    setSource(null);
-    setSourceStatus("loading");
-    void Promise.all([
-      getSource(sourceId, { signal: controller.signal }),
-      listMirrorInventory({ source_id: sourceId, limit: 100, offset: 0 }),
-    ]).then(([record, page]) => {
-      if (controller.signal.aborted) return;
-      const tables = page.items.map(item => item.qualified_table);
-      setSource({
-        id: sourceId,
-        transport: record.source.capture_transport ?? null,
-        engine: selectedEngine(record.source.engine ?? "") ?? null,
-        name: record.source.name,
-        access: record.source.access ?? null,
-        canWrite: Boolean(record.source.can_write),
-        captureCredentialSet: Boolean(record.source.capture_credential_set),
-        captureCredentialUpdatedAt: record.source.capture_credential_updated_at ?? null,
-        tables,
-        truncated: page.total > tables.length,
-      });
-      setSourceStatus("ready");
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      setSource(null);
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) setSourceStatus("forbidden");
-      else {
-        setSourceStatus("unloaded");
-        presentProblemNotification(translate.current, error, { onRetry: () => setSourceAttempt(value => value + 1) });
-      }
-    });
-    return () => controller.abort();
-  }, [sourceId, sourceAttempt]);
-
-  const activeStep: SetupStep = guide ? (localStep ?? resolveActiveStep(rawStep, guide.steps)) : "source";
-
-  useEffect(() => {
-    if (status !== "ready" || (!rawStep && !localStep)) return;
-    if (localStep) {
-      stepsRef.current?.querySelector<HTMLButtonElement>('[aria-current="step"]')?.focus({ preventScroll: true });
-    }
-    stepsRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [rawStep, localStep, status]);
-
-  const selection: SetupSelection | null = guide ? {
-    guide,
-    engine: source?.engine ?? null,
-    access: source?.access ?? null,
-    tables: source?.tables ?? [],
-    tablesTruncated: source?.truncated ?? false,
-    sourceId,
-    sourceName: source?.name ?? "",
-    site,
-  } : null;
-  const built = selection ? instructionVariables(t, selection) : null;
-  const instruction = selection ? agentInstruction(t, selection) : "";
-  const configuration = selection ? JSON.stringify(runtimeConfig(selection), null, 2) : "";
-
-  function selectSource(id: string | null) {
-    push(setupHref(id, search.get("step")));
-  }
-
-  function selectStep(next: SetupStep) {
-    setLocalStep(next);
-    replace(setupHref(sourceId || null, next));
-  }
-
-  async function copy(text: string) {
-    try {
-      await copyText(text);
-      open?.({ type: "success", message: t("common.copy.success") });
-    } catch {
-      open?.({ type: "error", message: t("common.copy.failed") });
-    }
-  }
-
-  function renderInput(input: { token: string; kind: SetupInputKind }) {
-    if (!guide) return null;
-    const raw = values[input.token] ?? "";
-    const invalid = raw.trim() !== "" && !acceptSiteValue(input.kind, raw, guide.patterns);
-    const meta = siteInputMeta(input.token);
-    const errorKey = meta.errorKey ?? (input.kind === "https_origin" ? "mirrorSetup.inputs.invalidOrigin" : "mirrorSetup.inputs.invalid");
-    const error = invalid ? t(errorKey) : undefined;
-    const transport = activeStep === "transport";
-    const guidance = meta.helperKey ? t(meta.helperKey) : undefined;
-    return (
-      <div key={input.token} className={classes.fieldWrap}>
-        <Badge size="xs" variant="light" className={classes.fieldOriginBadge}>
-          {t(meta.originTagKey)}
-        </Badge>
-        <TextField
-          editable
-          label={t(`mirrorSetup.input.${input.token}`)}
-          description={transport ? guidance : undefined}
-          placeholder={transport ? t("mirrorSetup.transport.example", { value: meta.placeholder }) : meta.placeholder || undefined}
-          value={raw}
-          helper={transport
-            ? (error ? <Text component="span" size="xs" c="red">{error}</Text> : undefined)
-            : guidance}
-          error={transport && error ? <span className={classes.fieldError}>{error}</span> : error}
-          onChange={event => {
-            const value = event.currentTarget.value;
-            setValues(current => ({ ...current, [input.token]: value }));
-          }}
-        />
-      </div>
-    );
-  }
-
-  const activeIndex = guide ? Math.max(0, guide.steps.indexOf(activeStep)) : 0;
-  const prevStep = guide?.steps[activeIndex - 1];
-  const nextStep = guide?.steps[activeIndex + 1];
-  const activeEngine = guide ? guide.engines.find(item => item.code === selection?.engine) : undefined;
-  const sourceWritable = Boolean(canWriteSources?.can && source?.canWrite);
-  const requirementsTitle = t(sourceWritable ? "mirrorSetup.source.manual" : "mirrorSetup.source.requirements");
-  const observerInputs = guide ? gatewayObserverInputs(guide) : [];
-  const observerOpen = observerInputs.some(item => (values[item.token] ?? "").trim() !== "");
-
-  const sourceScopeText = selection && built
-    ? JSON.stringify(
-        {
-          source_id: selection.sourceId || "<SOURCE_ID>",
-          engine: selection.engine || "<ENGINE>",
-          endpoint: endpointText(selection.access) || "<ENDPOINT>",
-          tables: selection.tables.length > 0 ? selection.tables : ["<QUALIFIED_TABLE>"],
-        },
-        null,
-        2,
-      )
-    : "";
-
-  return (
-    <PageChrome
-      title={t("mirrorSetup.title")}
-      titleBasis="max-content"
-      actions={status === "ready" && selection && <SetupTopology selection={selection} />}
-      status={status}
-      forbiddenReason="mirror:read"
-      onRetry={() => setAttempt(value => value + 1)}
-      tabs={<OperationsNavigation view="setup" scope={sourceId ? { source_id: sourceId } : {}} />}
-    >
-      {guide && selection && built && (
-        <Stack gap="md" className={classes.setup}>
-          <div className={classes.overviewCard}>
-            <Stack gap="sm">
-              <Group justify="space-between" align="flex-end" wrap="wrap" gap="md">
-                <div style={{ flex: "1 1 260px", maxWidth: 420 }}>
-                  <RecordPicker
-                    editable
-                    clearable
-                    label={t("mirrorSetup.source")}
-                    placeholder={t("mirrorSetup.noSource")}
-                    adapter={sourceRecordAdapter()}
-                    value={sourceId || null}
-                    onChange={id => selectSource(id)}
-                  />
-                </div>
-                <Text size="xs" c="dimmed">
-                  {t("mirrorSetup.inputs.help")}
-                </Text>
-              </Group>
-
-              {sourceId && sourceStatus === "loading" && <Text size="sm">{t("common.loading")}</Text>}
-              {sourceStatus === "forbidden" && (
-                <Text size="sm" role="status">
-                  {t("mirrorSetup.sourceForbidden")}
-                </Text>
-              )}
-              {sourceStatus === "unloaded" && (
-                <Button
-                  variant="subtle"
-                  size="xs"
-                  w="fit-content"
-                  onClick={() => setSourceAttempt(value => value + 1)}
-                >
-                  {t("common.retry")}
-                </Button>
-              )}
-              {source && (
-                <Group gap="xs" wrap="wrap">
-                  <Text size="xs" c="dimmed">
-                    {t("mirrorSetup.overview.engine")}: {engineLabel(t, source.engine ?? "")}
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {t("mirrorSetup.overview.endpoint")}: {endpointText(source.access) || t("mirrorSetup.endpointUnknown")}
-                  </Text>
-                  <Text size="xs" c="dimmed" truncate>
-                    {t("mirrorSetup.overview.tables")}: {built.vars.tables}
-                  </Text>
-                  {source.tables.length === 0 && sourceId && (
-                    <ConsoleLink href={`/console/catalog?source=${encodeURIComponent(sourceId)}`}>
-                      {t("mirrorSetup.openCatalog")}
-                    </ConsoleLink>
-                  )}
-                </Group>
-              )}
-            </Stack>
-          </div>
-
-          <nav ref={stepsRef} aria-label={t("mirrorSetup.steps.label")}>
-            <ol className={classes.stepper}>
-              {guide.steps.map((id, index) => {
-                const stats = stepInputStats(guide, site, id);
-                const title = t(`mirrorSetup.step.${id}.short`);
-                return (
-                  <li key={id}>
-                    <button
-                      type="button"
-                      aria-current={activeStep === id ? "step" : undefined}
-                      aria-label={t("mirrorSetup.steps.itemLabel", { index: index + 1, total: guide.steps.length, title })}
-                      aria-description={stats.total ? t("mirrorSetup.handover.progress", {
-                        filledInputs: stats.filled, totalInputs: stats.total,
-                      }) : undefined}
-                      className={classes.stepButton}
-                      onClick={() => selectStep(id)}
-                    >
-                      <span className={classes.stepNumber}>{index + 1}</span>
-                      <span className={classes.stepLabel}>
-                        {title}
-                        {stats.total > 0 && (
-                          <span className={classes.stepCount}>{`${stats.filled}/${stats.total}`}</span>
-                        )}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </nav>
-
-          <section id={`setup-${activeStep}`} className={classes.workbench}>
-            <Stack gap="lg">
-              <Stack gap={4}>
-                <Group gap="sm" align="center" wrap="wrap">
-                  <Text component="h2" fw={700} size="lg">
-                    {t(`mirrorSetup.step.${activeStep}.title`)}
-                  </Text>
-                  <Badge variant="light">{t(`mirrorSetup.step.${activeStep}.owner`)}</Badge>
-                </Group>
-                <Text size="sm" c="dimmed">
-                  {activeStep === "source" && !sourceWritable
-                    ? t("mirrorSetup.source.reviewGoal")
-                    : t(`mirrorSetup.step.${activeStep}.goal`, built.vars)}
-                </Text>
-              </Stack>
-
-              {activeStep === "transport" ? (
-                <Stack gap="sm">
-                  <FieldDisclosureContext.Provider value="quiet">
-                    <div className={classes.transportFields}>
-                      {stepSiteInputs(guide, "transport").map(renderInput)}
-                    </div>
-                  </FieldDisclosureContext.Provider>
-                  <TransportReview
-                    selection={selection}
-                    onCopy={copy}
-                    transport={transport}
-                    writable={sourceWritable && source?.id === sourceId}
-                  />
-                </Stack>
-              ) : (
-              <div className={classes.workbenchGrid}>
-                <Stack gap="md" miw={0}>
-                  {activeStep === "source" && !sourceId && (
-                    <Text size="sm" c="dimmed">{t("mirrorSetup.source.selectHint")}</Text>
-                  )}
-                  {activeStep === "source" && sourceId && source?.engine && (
-                    <SetupSourcePrecheck
-                      key={`${sourceId}:${sourceWritable}`}
-                      sourceId={sourceId}
-                      sourceName={source.name}
-                      access={source.access}
-                      credentialSet={source.captureCredentialSet}
-                      credentialUpdatedAt={source.captureCredentialUpdatedAt}
-                      writable={sourceWritable}
-                      onSaved={() => setSourceAttempt(value => value + 1)}
-                    />
-                  )}
-
-                  {activeStep === "target" && (
-                    <Stack gap="xs">
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Text size="sm">{t("mirrorSetup.target.item1", built.vars)}</Text>
-                      </div>
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Text size="sm">{t("mirrorSetup.target.item2", built.vars)}</Text>
-                      </div>
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Text size="sm">{t("mirrorSetup.target.item3", built.vars)}</Text>
-                      </div>
-                    </Stack>
-                  )}
-
-                  {activeStep === "gateway" && (
-                    <Stack gap="md">
-                      {stepSiteInputs(guide, "gateway").map(renderInput)}
-                      {observerInputs.length > 0 && (
-                        <details className={classes.disclosure} open={observerOpen}>
-                          <summary className={classes.disclosureSummary}>
-                            {t("mirrorSetup.gateway.observersTitle")}
-                          </summary>
-                          <Stack gap="md" pt="sm">
-                            {observerInputs.map(renderInput)}
-                          </Stack>
-                        </details>
-                      )}
-                    </Stack>
-                  )}
-
-                  {activeStep === "config" && (
-                    <Stack gap="md">
-                      {stepSiteInputs(guide, "config").map(renderInput)}
-                      <Stack gap="xs">
-                        <Text fw={500} size="sm">
-                          {t("mirrorSetup.config.treeTitle")}
-                        </Text>
-                        <Code block style={{ whiteSpace: "pre" }}>
-                          {directoryTreePreview(site)}
-                        </Code>
-                      </Stack>
-                      <details className={classes.disclosure}>
-                        <summary className={classes.disclosureSummary}>
-                          {t("mirrorSetup.config.ownedDetails")}
-                        </summary>
-                        <Stack gap="xs" pt="sm">
-                          {guide.deployment_owned.map(key => (
-                            <Text size="sm" key={key}>
-                              {t(`mirrorSetup.owned.${key}`)}
-                            </Text>
-                          ))}
-                        </Stack>
-                      </details>
-                    </Stack>
-                  )}
-
-                  {activeStep === "runtime" && (
-                    <Stack gap="md">
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Stack gap={2}>
-                          <Text size="sm" fw={600}>
-                            {t("mirrorSetup.runtime.stage1Title")}
-                          </Text>
-                          <Text size="sm" c="dimmed">
-                            {t("mirrorSetup.runtime.stage1Body", built.vars)}
-                          </Text>
-                        </Stack>
-                      </div>
-                      <div className={classes.checkRow}>
-                        <CheckIcon size={16} />
-                        <Stack gap={2}>
-                          <Text size="sm" fw={600}>
-                            {t("mirrorSetup.runtime.stage2Title")}
-                          </Text>
-                          <Text size="sm" c="dimmed">
-                            {t("mirrorSetup.runtime.stage2Body")}
-                          </Text>
-                        </Stack>
-                      </div>
-                      <details className={classes.disclosure}>
-                        <summary className={classes.disclosureSummary}>
-                          {t("mirrorSetup.runtime.faultDetails")}
-                        </summary>
-                        <Stack gap="xs" pt="sm">
-                          {guide.runtime.fault_codes.map(code => (
-                            <Text size="sm" key={code}>
-                              <Text component="span" ff="monospace" size="sm">
-                                {code}
-                              </Text>{" "}
-                              {t(`mirrorSetup.fault.${code}`)}
-                            </Text>
-                          ))}
-                        </Stack>
-                      </details>
-                    </Stack>
-                  )}
-
-                  {activeStep === "verify" && (
-                    <div className={classes.checkRow}>
-                      <CheckIcon size={16} />
-                      <Stack gap="xs">
-                        <Text size="sm">{t("mirrorSetup.step.verify.body")}</Text>
-                        {sourceId && (
-                          <Group gap="md">
-                            <ConsoleLink href={`/console/catalog?source=${encodeURIComponent(sourceId)}`}>
-                              {t("mirrorSetup.openCatalog")}
-                            </ConsoleLink>
-                            <ConsoleLink href={operationsHref("inventory", { source_id: sourceId })}>
-                              {t("mirrorSetup.openInventory")}
-                            </ConsoleLink>
-                          </Group>
-                        )}
-                      </Stack>
-                    </div>
-                  )}
-                </Stack>
-
-                <Stack gap="md" miw={0}>
-                  {activeStep === "source" && activeEngine && (
-                    <Paper withBorder p="md" radius="sm" role="region" aria-label={requirementsTitle}>
-                      <Text fw={600} size="sm">{requirementsTitle}</Text>
-                      <Stack component="ul" gap="xs" mt="xs" mb={0} pl="lg">
-                        {sourceRequirements(activeEngine, sourceWritable ? "manual" : "all").map(name => (
-                          <Text component="li" key={name} size="sm">
-                            {t(`mirrorSetup.prerequisite.${activeEngine.code}.${name}`)}
-                          </Text>
-                        ))}
-                      </Stack>
-                    </Paper>
-                  )}
-                  {activeStep === "source" && (
-                    <Copyable
-                      label={t("mirrorSetup.source.scopeTitle")}
-                      text={sourceScopeText}
-                      copyLabel={t("mirrorSetup.config.copy")}
-                      onCopy={() => void copy(sourceScopeText)}
-                    />
-                  )}
-
-                  {activeStep === "target" && (
-                    <Stack gap="md">
-                      <Copyable
-                        label={t("mirrorSetup.target.bootstrapCommand")}
-                        text={built.commands.bootstrap ?? ""}
-                        copyLabel={t("mirrorSetup.command.copy")}
-                        onCopy={() => void copy(built.commands.bootstrap ?? "")}
-                      />
-                      <Copyable
-                        label={t("mirrorSetup.target.settingLabel", built.vars)}
-                        text={built.setting}
-                        copyLabel={t("mirrorSetup.target.settingCopy")}
-                        onCopy={() => void copy(built.setting)}
-                      />
-                    </Stack>
-                  )}
-
-                  {activeStep === "gateway" && (
-                    <Stack gap="md">
-                      <Copyable
-                        label={t("mirrorSetup.gateway.previewTitle")}
-                        text={gatewayPreview(selection)}
-                        copyLabel={t("mirrorSetup.gateway.previewCopy")}
-                        onCopy={() => void copy(gatewayPreview(selection))}
-                      />
-                      <details className={classes.disclosure}>
-                        <summary className={classes.disclosureSummary}>
-                          {t("mirrorSetup.gateway.contractDetails")}
-                        </summary>
-                        <Stack gap="xs" pt="sm">
-                          <Text size="sm">{t("mirrorSetup.gateway.requiredChecks", built.vars)}</Text>
-                          <Text size="sm">{t("mirrorSetup.gateway.pathsLabel", built.vars)}</Text>
-                        </Stack>
-                      </details>
-                    </Stack>
-                  )}
-
-                  {activeStep === "config" && (
-                    <Stack gap="md">
-                      <Copyable
-                        label={t("mirrorSetup.config.dirCommand")}
-                        text={built.commands.directories ?? ""}
-                        copyLabel={t("mirrorSetup.command.copy")}
-                        onCopy={() => void copy(built.commands.directories ?? "")}
-                      />
-                      <Copyable
-                        label={t("mirrorSetup.config.title")}
-                        help={t("mirrorSetup.config.help")}
-                        text={configuration}
-                        copyLabel={t("mirrorSetup.config.copy")}
-                        onCopy={() => void copy(configuration)}
-                      />
-                    </Stack>
-                  )}
-
-                  {activeStep === "runtime" && (
-                    <Stack gap="md">
-                      <Copyable
-                        label={t("mirrorSetup.runtime.checkCommand")}
-                        text={built.commands.check ?? ""}
-                        copyLabel={t("mirrorSetup.command.copy")}
-                        onCopy={() => void copy(built.commands.check ?? "")}
-                      />
-                      <Copyable
-                        label={t("mirrorSetup.runtime.startCommand")}
-                        text={built.commands.start ?? ""}
-                        copyLabel={t("mirrorSetup.command.copy")}
-                        onCopy={() => void copy(built.commands.start ?? "")}
-                      />
-                    </Stack>
-                  )}
-
-                  {activeStep === "verify" && (
-                    <Stack gap="md">
-                      <Group gap="sm">
-                        <Text fw={600} size="sm">{t("mirrorSetup.handover.title")}</Text>
-                        <Badge variant="light" color={built.vars.remainingInputs === 0 ? "green" : "blue"}>
-                          {t("mirrorSetup.handover.progress", built.vars)}
-                        </Badge>
-                      </Group>
-                      <Stack gap="xs">
-                        <Text size="xs" c="dimmed" fw={500}>
-                          {t("mirrorSetup.handover.entered")}
-                        </Text>
-                        <Code block style={{ whiteSpace: "pre-wrap" }}>
-                          {built.vars.siteValues}
-                        </Code>
-                      </Stack>
-                      <Stack gap="xs">
-                        <Text size="xs" c="dimmed" fw={500}>
-                          {t("mirrorSetup.handover.missing", built.vars)}
-                        </Text>
-                        <Code block style={{ whiteSpace: "pre-wrap" }}>
-                          {built.vars.missing}
-                        </Code>
-                      </Stack>
-                      <Group gap="xs" wrap="wrap">
-                        <Button variant="default" leftSection={<EyeIcon />} onClick={() => setPromptOpen(true)}>
-                          {t("mirrorSetup.prompt.preview")}
-                        </Button>
-                        <Button leftSection={<CopyIcon />} onClick={() => void copy(instruction)}>
-                          {t("mirrorSetup.prompt.copy")}
-                        </Button>
-                      </Group>
-                    </Stack>
-                  )}
-                </Stack>
-              </div>
-              )}
-
-              <div className={classes.workbenchFooter}>
-                <Button
-                  variant="default"
-                  size="sm"
-                  leftSection={<NavCollapseIcon />}
-                  disabled={!prevStep}
-                  onClick={() => prevStep && selectStep(prevStep)}
-                >
-                  {t("mirrorSetup.nav.prev")}
-                </Button>
-                <Text size="sm" c="dimmed" fw={500}>
-                  {`${activeIndex + 1} / ${guide.steps.length}`}
-                </Text>
-                <Button
-                  variant="default"
-                  size="sm"
-                  rightSection={<NavExpandIcon />}
-                  disabled={!nextStep}
-                  onClick={() => nextStep && selectStep(nextStep)}
-                >
-                  {t("mirrorSetup.nav.next")}
-                </Button>
-              </div>
-            </Stack>
-          </section>
-        </Stack>
-      )}
-
-      <Drawer
-        opened={promptOpen}
-        onClose={() => setPromptOpen(false)}
-        position="right"
-        size="xl"
-        title={t("mirrorSetup.prompt.title")}
-      >
-        <Stack gap="md">
-          <Text size="sm" c="dimmed">
-            {t("mirrorSetup.prompt.help")}
-          </Text>
-          {built && (
-            <Text size="sm">
-              {t("mirrorSetup.prompt.missing", built.vars)}
-            </Text>
-          )}
-          <Copyable
-            label={t("mirrorSetup.prompt.title")}
-            text={instruction}
-            copyLabel={t("mirrorSetup.prompt.copy")}
-            onCopy={() => void copy(instruction)}
-          />
-        </Stack>
-      </Drawer>
-    </PageChrome>
-  );
+  const sid = search.get("source_id");
+  const step = search.get("step");
+  const source = useCan({ resource: "sources", action: "edit" }).data?.can;
+  const read = useCan({ resource: "settings", action: "list" }).data?.can;
+  const write = useCan({ resource: "settings", action: "edit" }).data?.can;
+  const site = Boolean(read || write);
+  const siteOpen = site && (!source || step === "target");
+  return <PageChrome title={t("mirrorSetup.title")} tabs={<OperationsNavigation view="setup" scope={sid ? { source_id: sid } : {}} />}>
+    <Stack gap="md" className={classes.setup}>
+      <Group justify="space-between" align="flex-end">
+        {source && <div style={{ flex: "1 1 16rem", maxWidth: "28rem" }}>
+          <RecordPicker editable clearable label={t("mirrorSetup.source")} adapter={picker}
+            placeholder={t("mirrorSetup.noSource")} value={sid} onChange={id => push(setupHref(id, "source"))} />
+        </div>}
+        {site && <Button variant={siteOpen ? "light" : "default"} size="sm"
+          onClick={() => replace(setupHref(sid, siteOpen ? "source" : "target"))}>{t(siteOpen && source ? "mirrorConfig.back" : "mirrorConfig.site")}</Button>}
+      </Group>
+      {siteOpen ? <><CaLibrary editable={Boolean(write)} /><SiteSettings editable={Boolean(write)} /></> : !source ? <Text>{t("mirrorSetup.precheck.forbidden")}</Text>
+        : sid ? <SourceConnection key={sid} sid={sid} step={step} /> : <Text c="dimmed">{t("mirrorConfig.intro")}</Text>}
+    </Stack>
+  </PageChrome>;
 }
 
-function Copyable({ label, help, text, copyLabel, onCopy }: {
-  label: string;
-  help?: string;
-  text: string;
-  copyLabel: string;
-  onCopy: () => void;
+function SourceConnection({ sid, step }: {sid: string; step: string | null}) {
+  const t = useTranslate();
+  const [saved, setSaved] = useState<Setup>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    apiClient<Setup>("/sources/" + encodeURIComponent(sid) + "/mirror-setup", { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setSaved(data); })
+      .catch(e => { if (!controller.signal.aborted) setError(e instanceof ApiError && [403, 404].includes(e.status) ?
+        "mirrorSetup.precheck.forbidden" : "mirrorConfig.loadFailed"); });
+    return () => controller.abort();
+  }, [sid, attempt]);
+  if (error) return <Group><Text role="alert">{t(error)}</Text><Button variant="default" onClick={() => {
+    setError(""); setAttempt(n => n + 1);
+  }}>{t("common.retry")}</Button></Group>;
+  if (!saved) return <Text>{t("common.loading")}</Text>;
+  return <SourceEditor sid={sid} saved={saved} step={step} setSaved={setSaved} />;
+}
+
+const steps = ["source", "transport", "gateway", "runtime", "verify"];
+
+function SourceEditor({ sid, saved, step, setSaved }: {
+  sid: string; saved: Setup; step: string | null; setSaved: (setup: Setup) => void;
 }) {
-  return (
-    <Stack gap="xs" miw={0}>
-      <Group justify="space-between" wrap="wrap">
-        <Text fw={500} size="sm">
-          {label}
-        </Text>
-        <Button size="xs" variant="default" onClick={onCopy}>
-          {copyLabel}
-        </Button>
-      </Group>
-      {help && (
-        <Text size="sm" c="dimmed">
-          {help}
-        </Text>
-      )}
-      <Code block style={{ maxWidth: "100%", overflowX: "auto", whiteSpace: "pre-wrap" }}>
-        {text}
-      </Code>
-    </Stack>
-  );
+  const t = useTranslate();
+  const { replace } = useConsoleNavigation();
+  const { open } = useNotification();
+  const metadata = useCan({ resource: "catalog", action: "list" }).data?.can;
+  const base = "/sources/" + encodeURIComponent(sid);
+  const [values, setValues] = useState<CaptureTransport>(saved.transport?.bootstrap_servers ? saved.transport : {
+    bootstrap_servers: "", connect_origin: "", connector_name: sid + "-cdc", topic_prefix: sid,
+  });
+  const [endpoints, setEndpoints] = useState(saved.endpoints ?? {});
+  const [signal, setSignal] = useState(saved.signal_table ?? "");
+  const [instances, setInstances] = useState(saved.instances ?? []);
+  const [window, setWindow] = useState(saved.snapshot_window ?? { start: "", end: "" });
+  const [draft, setDraft] = useState<Draft>({});
+  const [rotations, setRotations] = useState<CaUpdates>({});
+  const [reuse, setReuse] = useState(false);
+  const [busy, setBusy] = useState("");
+  const [probe, setProbe] = useState<TransportCheck | string>();
+  const [status, setStatus] = useState(saved.status);
+  const [pollFailed, setPollFailed] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [upload, setUpload] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+  const edit = useRef(0);
+  const knownStates = ["pending", "applied", "unconfigured", "idle", "waiting_capacity", "prepared", "verified",
+    "stopped", "offline", "readiness_unknown_or_failed"];
+  const stateLabel = knownStates.includes(status.state) ? status.state : "blocked";
+  const active = step === "config" ? "runtime" : steps.includes(step ?? "") ? step! : "source";
+  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    const id = setInterval(() => {
+      if (document.hidden || busy) return;
+      void apiClient<RuntimeStatus>(base + "/mirror-runtime-check", { signal: controller.signal })
+        .then(next => { if (!controller.signal.aborted) { setStatus(next); setPollFailed(false); } })
+        .catch(() => { if (!controller.signal.aborted) setPollFailed(true); });
+    }, 5000);
+    return () => { controller.abort(); clearInterval(id); };
+  }, [base, busy]);
+  function invalidate() {
+    edit.current++;
+    setProbe(undefined);
+    setDirty(true);
+  }
+  const locked = saved.locked || status.locked;
+  const identities = transportPatch(draft, reuse, saved, values);
+  const options = useCaOptions(base, active === "transport");
+  const transportIssue = transportRoles.map(role => {
+    const identity = identities[role];
+    if (endpointChanged(role, saved, values) && identity === undefined) return "problems.MIRROR_REPLACE_IDENTITY";
+    if (!identity && rotations[role] === undefined) return;
+    if (!validTransport(values)) return "mirrorGuide.addressRequired";
+    const id = rotations[role] ?? identity?.ca_id;
+    if (!id) return "mirrorCa.choose";
+    if (options.state === "ready" && !options.items.some(ca => ca.id === id)) return "problems.MIRROR_CA_UNAVAILABLE";
+    if (identity && (role === "connect" || "cert" in identity || identity.key)
+        && (!identity.cert || !identity.key)) return "mirrorGuide.pairRequired";
+    if (identity?.mechanism && (!identity.username || !identity.password)) return "mirrorGuide.saslRequired";
+  }).find(Boolean);
+  const invalid = Boolean(transportIssue)
+    || Boolean(saved.transport?.bootstrap_servers && !values.bootstrap_servers)
+    || (Boolean(values.bootstrap_servers || values.connect_origin) && !validTransport(values))
+    || Object.values(endpoints).some(origin => origin && !validOrigin(origin))
+    || Object.values(identities).some(v => v && (!Object.keys(v).length
+      || [v.ca, v.cert, v.key].includes("pending") || (v.key_password && !v.key) || Boolean(v.key) !== Boolean(v.cert)
+      || (v.mechanism && (!v.username || !v.password))));
+  function identity(role: Exclude<Identity, TransportRole>) {
+    return <IdentityEditor key={role + upload} role={role} value={draft[role]} summary={saved.identities[role]}
+      update={change => { invalidate(); setDraft(prev => ({ ...prev, [role]: change(prev[role]) })); }} />;
+  }
+  async function run(action: string) {
+    const controller = new AbortController();
+    pending.current?.abort();
+    pending.current = controller;
+    const token = edit.current;
+    const current = () => !controller.signal.aborted && token === edit.current;
+    setBusy(action);
+    try {
+      if (action === "transport") {
+        setProbe(undefined);
+        const roles = [...transportRoles, "api_kafka", "api_connect"] as const;
+        const result = await apiClient<TransportCheck>(base + "/transport-check?identity=runtime", {
+          method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            revision: saved.revision, transport: values, ca_updates: rotations,
+            identities: Object.fromEntries(roles.map(role => [role, identities[role]])),
+          }),
+        });
+        if (current()) setProbe(result);
+      } else if (action === "runtime") {
+        const result = await apiClient<RuntimeStatus>(base + "/mirror-runtime-check", {
+          method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+        });
+        if (current()) setStatus(result);
+      } else {
+        if (action === "window") await patchSource(sid, { snapshot_window: window.start || window.end ? window : null });
+        const url = base + "/mirror-setup";
+        const payload = {
+          revision: saved.revision, ...(validTransport(values) && { transport: values }),
+          endpoints: Object.fromEntries(Object.entries(endpoints).map(([k, v]) => [k, v || null])),
+          identities, ca_updates: rotations, instances, signal_table: signal || null,
+        };
+        const next = action === "save" ? await apiClient<Setup>(url, {
+          method: "PATCH", signal: controller.signal, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }) : await apiClient<Setup>(url, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setProbe(undefined);
+        setSaved(next);
+        setStatus(next.status);
+        if (action === "save" && current()) {
+          setDirty(false); setDraft({}); setRotations({}); setReuse(false); setUpload(n => n + 1);
+          if (next.transport?.bootstrap_servers) setValues(next.transport);
+        }
+        if (action !== "refresh") open?.({ type: "success", message: t("mirrorSetup.transport.saved") });
+      }
+    } catch (e) {
+      if (current()) {
+        if (e instanceof ApiError && e.code.startsWith("MIRROR_CA_")) options.refresh();
+        if (action === "transport") setProbe(problemMessage(t, e, t("problems.unknown")));
+        else presentProblemNotification(t, e);
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy("");
+    }
+  }
+  return <Stack gap="md">
+    <Group justify="space-between">
+      <Stack gap={2}><Text fw={600}>{saved.name} · {saved.engine}</Text>
+        <Text size="sm" c="dimmed">{Object.values(saved.access).join(" · ")}</Text></Stack>
+      <Text size="sm" role="status">{t("mirrorConfig.state")} · {t("mirrorConfig.state." + stateLabel)}</Text>
+      {pollFailed && <Text size="sm" role="alert">{t("mirrorConfig.loadFailed")}</Text>}
+    </Group>
+    <Tabs value={active} onChange={v => replace(setupHref(sid, v))} keepMounted>
+      <Tabs.List>{steps.map(s => <Tabs.Tab key={s} value={s}>{t("mirrorConfig.tab." + s)}</Tabs.Tab>)}</Tabs.List>
+      <Tabs.Panel value="source" pt="md"><Stack gap="md">
+        <SetupSourcePrecheck sourceId={sid} sourceName={saved.name} access={saved.access}
+          credentialSet={saved.capture_credential_set} credentialUpdatedAt={saved.capture_credential_updated_at}
+          onSaved={() => void run("refresh")} />
+        <Paper withBorder p="md"><Stack gap="sm">
+          <Text size="sm">{t("sources.capture.windowHelper")}</Text>
+          <Group align="flex-end">
+            {(["start", "end"] as const).map(k => <TextField key={k} editable type="time" label={t("mirrorConfig." + k)}
+              value={window[k]} onChange={e => setWindow({ ...window, [k]: e.currentTarget.value })} />)}
+            <Button size="sm" variant="default" disabled={Boolean(busy)} onClick={() => run("window")}>{t("mirrorConfig.window")}</Button>
+          </Group>
+        </Stack></Paper>
+        {identity("source")}
+      </Stack></Tabs.Panel>
+      <Tabs.Panel value="transport" pt="md">
+        <Paper withBorder p="md" mb="md"><Stack gap="sm">
+          <Group gap="sm">
+            <Button size="sm" loading={busy === "transport"} disabled={Boolean(busy)}
+              onClick={() => run("transport")}>{t("mirrorSetup.check.run")}</Button>
+            <Text size="sm" c="dimmed">{t("mirrorSetup.check.draft")}</Text>
+          </Group>
+          {typeof probe === "string" ? <Text size="sm" c="red" role="alert">{probe}</Text>
+            : probe && <Results key={probe.checked_at} report={probe} version={saved.connector_version} />}
+        </Stack></Paper>
+        <TransportPanel key={upload} options={options} saved={saved}
+          editable={!locked || !saved.transport?.bootstrap_servers} values={values}
+          setValues={next => { invalidate(); setValues(next); }}
+          draft={draft} update={(role, change) => {
+            invalidate();
+            if (role === "kafka") setReuse(false);
+            setDraft(prev => ({ ...prev, [role]: change(prev[role]) }));
+          }}
+          rotations={rotations} rotate={(role, id) => {
+            invalidate();
+            setRotations(prev => ({ ...prev, [role]: id }));
+          }}
+          reuse={reuse} setReuse={next => { invalidate(); setReuse(next); }} />
+      </Tabs.Panel>
+      <Tabs.Panel value="gateway" pt="md"><Stack gap="md">
+        {observers.map(role => <Stack key={role} gap="xs">
+          <TextField editable={!locked || !saved.endpoints?.[role]} label={t("mirrorConfig." + role) + " · HTTPS"} value={endpoints[role] ?? ""}
+            onChange={e => { invalidate(); setEndpoints({ ...endpoints, [role]: e.currentTarget.value.trim() }); }} />
+          {identity(role)}
+        </Stack>)}
+      </Stack></Tabs.Panel>
+      <Tabs.Panel value="runtime" pt="md"><Stack gap="md">
+        <MultiSelectField editable label={t("mirrorConfig.instances")} description={t("mirrorConfig.capacity")}
+          data={Array.from(new Set([...instances, ...(status.online_instances ?? saved.online_instances)]))} value={instances}
+          onChange={v => { invalidate(); setInstances(v); }} />
+        <TextField editable label={t("mirrorConfig.signal")} value={signal}
+          onChange={e => { invalidate(); setSignal(e.currentTarget.value); }} />
+        <Text size="sm">{t("mirrorConfig.assigned")} · {status.instance ?? "—"}</Text>
+      </Stack></Tabs.Panel>
+      <Tabs.Panel value="verify" pt="md"><Stack gap="md">
+        <Group><Button size="sm" variant="default" disabled={dirty || !saved.revision || !instances.length || Boolean(busy)}
+          onClick={() => run("runtime")}>{t("mirrorConfig.runtimeCheck")}</Button>
+          <Text size="sm">{t("mirrorConfig.savedOnly")}</Text></Group>
+        <Text size="sm">{t("mirrorConfig.revision", { revision: saved.revision, applied: status.applied?.[0] ?? "—" })}
+          {status.observed_at && <> · <Instant value={status.observed_at} /></>}</Text>
+        {status.report?.transport && <Results key={status.report.transport.checked_at} report={status.report.transport} version={saved.connector_version} />}
+        <SimpleGrid cols={{ base: 1, sm: 2 }}>{(["source", "target", ...observers] as const).map(k =>
+          <Text key={k} size="sm">{t(k === "source" ? "mirrorSetup.source" : "mirrorConfig." + k)} · {t("mirrorSetup.check." + (status.report?.[k] ?? "unknown"))}</Text>)}</SimpleGrid>
+        {metadata && <Group>
+          <ConsoleLink href={"/console/catalog?source=" + encodeURIComponent(sid)}>{t("catalog.title")}</ConsoleLink>
+          {(["inventory", "diagnostics"] as const).map(view =>
+          <ConsoleLink key={view} href={operationsHref(view, { source_id: sid })}>{t("fleet." + view)}</ConsoleLink>)}</Group>}
+      </Stack></Tabs.Panel>
+    </Tabs>
+    {invalid && <Text c="red" size="sm" role="alert">{t(transportIssue ?? "mirrorConfig.invalid")}</Text>}
+    <Group justify="space-between">
+      <Text size="sm" c="dimmed">{saved.enabled_count ? t("mirrorConfig.resume", { count: saved.enabled_count }) : t("mirrorConfig.wait")}</Text>
+      <Button size="sm" disabled={!dirty || Boolean(busy) || invalid} loading={busy === "save"} onClick={() => run("save")}>{t("common.save")}</Button>
+    </Group>
+  </Stack>;
 }

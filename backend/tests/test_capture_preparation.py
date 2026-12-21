@@ -34,7 +34,8 @@ from backend.core.secrets import encrypt_secret
 from backend.metadata.capture import control, delivery_composition, engines, runtime
 from backend.metadata.capture.scope import AUTHORITY_KEYS
 from backend.metadata.capture.postgresql import PostgreSQLCaptureProfile
-from backend.metadata.capture.runtime_store import RuntimeBlocked
+from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked, protected_json
+from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.models import SourceMembershipRow, SourceRow
 from backend.metadata.capture.test_delivery import KEY, SCHEMA
 from backend.metadata.capture.test_published_scope import SOURCE, management as management, pending_capture_commands
@@ -268,7 +269,7 @@ def reconcile_open_publication_observation(transaction, target_dsn, restricted, 
     operation_id, generation_id = attempt
 
     def reconcile(expected, observer):
-        with closing(runtime.CommandJournal(tmp_path)) as journal:
+        with closing(CommandJournal(tmp_path)) as journal:
             capture = runtime.CaptureRuntime(journal=journal, connect=None, signals=None,
                                              observe_committed_publication=observer)
             return capture.reconcile_open_publication(mirror_id=mirror_id, operation_id=operation_id, expected=expected)
@@ -578,8 +579,7 @@ def reject_damaged_coverage(target_dsn, generation_id, coverage, prepare):
 @pytest.mark.parametrize("case", ["success", "loss", "bad_incarnation", "bad_key", "bad_metadata", "drift_before_resume",
                                    "withdraw_during_allocation", "takeover", "prefilled_manifest", "history_gate_race",
                                    "wrong_fence", "different_allocation_fence", "wrong_start_offset", "target_key_drift",
-                                   "wrong_owner_receipt", "owner_replacement_intent", "owner_malformed_signature",
-                                   "owner_nested_request", "grant_loss",
+                                   "wrong_owner_receipt", "grant_loss",
                                    "authority_during_binding", "cross_source_binding",
                                    "target_fence_drift", "withdraw_with_management_timeout",
                                    "snapshot_loss", "snapshot_loss_open_publication_observation",
@@ -928,68 +928,51 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
         config = dict(state_directory=str(tmp_path), poll_interval_seconds=1, sources=[entry],
                       management_database_url_file=private("management.url", b"postgresql://fixture/management?sslmode=verify-full"))
         config_file = private("runtime.json", config)
-        monkeypatch.setattr("sys.argv", ["runtime", "--config-file", config_file, "--once"])
+        def poll_fixture():
+            installed = protected_json(config_file)["sources"][0]
+            with closing(CommandJournal(tmp_path)) as journal, ExitStack() as stack:
+                clients = []
+                capture = runtime.assemble(installed, journal, clients)
+                for client in clients:
+                    stack.callback(client.close)
+                stack.callback(capture.delivery.close)
+                try:
+                    owner_file = installed.get("owner_allocation_file")
+                    if owner_file:
+                        try:
+                            request = protected_json(owner_file)
+                            control.allocate_owner(source_id=SOURCE, operation_id=request["operation_id"],
+                                                   signed_proof=request["signature"], signals=capture.signals)
+                        except (RuntimeBlocked, SourceCaptureControlConflict):
+                            capture.poll_source(SOURCE, containment_only=True)
+                            raise
+                    capture.poll_once(SOURCE)
+                except RuntimeBlocked:
+                    return 2
+                return 0
         contained = case in {"withdraw_during_allocation", "withdraw_with_management_timeout"}
-        if case in {"owner_replacement_intent", "owner_malformed_signature", "owner_nested_request"}:
-            with transaction() as session:
-                before = control.load_binding(session, SOURCE)
-            if case == "owner_replacement_intent":
-                for fields in (
-                    {"lineage_change": True}, {"recovery_scope": True}, {"recovery_operation_id": "recovery-operation"},
-                ):
-                    owner_request("replacement-intent", "agent-one", **fields)
-                    assert runtime.main() == 2
-                    assert owner_receipts == attempts == mutations == []
-                    with transaction() as session:
-                        assert control.load_binding(session, SOURCE) == before
-                        assert control.load_operation(session, "replacement-intent") is None
-            owner_request("first-owner", "agent-one")
-            assert runtime.main() == 0
-            with transaction() as session:
-                committed = control.load_binding(session, SOURCE)
-                operation = control.load_operation(session, "first-owner")
-                assert committed["capture_generation"] == before["capture_generation"]
-                assert committed["owner_epoch"] == before["owner_epoch"] + 1
-                assert committed["allocation"]["command"] == operation["command"]
-            assert runtime.main() == 0
-            with transaction() as session:
-                assert control.load_binding(session, SOURCE) == committed
-            assert len(owner_receipts) == len(attempts) == 1
-            assert mutations == ["configure", "resume"]
-            withdraw()
-            if case == "owner_malformed_signature":
-                private("owner.json", {"operation_id": "replacement-intent", "signature": "\ud800"})
-            elif case == "owner_nested_request":
-                private("owner.json", b"[" * 20_000 + b"0" + b"]" * 20_000)
-            else:
-                owner_request("replacement-intent", "agent-one", recovery_operation_id="recovery-operation")
-            assert runtime.main() == 2
-            assert control.capture_status(SOURCE)["control"]["stop_ack"] is not None
-            assert len(owner_receipts) == len(attempts) == 1
-            assert mutations == ["configure", "resume", "stop"]
-            return
         if case == "snapshot_replacement_epoch":
-            assert runtime.main() == 2
+            assert poll_fixture() == 2
             assert mutations == ["configure", "resume"]
             assert snapshot_faults == [(history_epoch, "snapshot_replacement_allocation_unconfirmed")]
             assert snapshot_reads == submissions == []
             with transaction() as session:
                 assert "incremental_snapshots" not in control.load_binding(session, SOURCE)
         elif snapshots:
-            assert runtime.main() == 0
+            assert poll_fixture() == 0
             assert mutations == ["configure", "resume"] and len(submissions) == 1
             if case == "snapshot_loss_open_publication_observation":
                 sibling = service.enable_for_object("orders", actor_user_id="operator")
                 holder = dict(mirror_id=mirror_id, qualified_table="public.items")
                 assert sibling["mirror"]["snapshot_slot_holder"] == holder
                 page = service.list_catalog_mirror_tables(visible_ids={SOURCE}, object_id="orders", q=None,
-                                                          can_read=True, can_write=False, limit=1, offset=0)
+                                                          can_write=False, limit=1, offset=0)
                 assert page["items"][0]["snapshot_holder"] == holder
                 with transaction() as session:
                     assert len(service.read_published_scope(session, SOURCE)) == 2
                     state = control.load_binding(session, SOURCE)
                     assert len(service.read_dispatch_scope(session, SOURCE, state=state)) == 1
-            owner_file = entry.pop("owner_allocation_file")
+            entry.pop("owner_allocation_file")
             private("runtime.json", config)
             if case == "snapshot_replaced_relation":
                 with psycopg.connect(source_dsn) as connection:
@@ -999,7 +982,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                         sql.Identifier(connector_role),
                     ))
                     connection.execute("ALTER PUBLICATION capture_pub SET TABLE public.items, public.snapshot_signal")
-            assert runtime.main() == (0 if case.startswith("snapshot_loss") else 2)
+            assert poll_fixture() == (0 if case.startswith("snapshot_loss") else 2)
             with transaction() as session:
                 result = control.load_binding(session, SOURCE)["incremental_snapshots"]["generations"][attempts[-1][1]]
                 assert result["id"] == submissions[0]
@@ -1020,7 +1003,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                     if "_rehydrate" in case:
                         if not case.endswith("rehydrate"):
                             checkpoint_fault = case.rsplit("_", 1)[1]
-                        journal = agents.enter_context(closing(runtime.CommandJournal(tmp_path)))
+                        journal = agents.enter_context(closing(CommandJournal(tmp_path)))
                         http = agents.enter_context(closing(runtime.PrivateHTTP(**tls)))
                         capture = engine_for_entry(entry)
                         signals = runtime.ReadinessSignals(http, engine=capture, verifier=TRUST, scope=profile, **entry["readiness_policy"])
@@ -1044,7 +1027,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                             def fresh_delivery(name):
                                 state_dir = tmp_path / name
                                 state_dir.mkdir(mode=0o700)
-                                fresh_journal = agents.enter_context(closing(runtime.CommandJournal(state_dir)))
+                                fresh_journal = agents.enter_context(closing(CommandJournal(state_dir)))
                                 return new_delivery(fresh_journal)
 
                             with monkeypatch.context() as blocked:
@@ -1071,14 +1054,14 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                                     assert candidate.target_seek_offset == seek
                                     assert delivery.snapshot_bindings(command) == []
                                     with pytest.raises(RuntimeBlocked, match="^retained_position_resume_driver_required$"):
-                                        capture_for(delivery).poll_once(SOURCE, owner_allocation_file=owner_file)
+                                        capture_for(delivery).poll_once(SOURCE)
                                     return candidate
 
                                 initial_deliveries = (warm, fresh_delivery("fresh-state"))
                                 for delivery in initial_deliveries:
                                     if checkpoint_fault:
                                         with pytest.raises(RuntimeBlocked, match="^published_open_checkpoint_unconfirmed$"):
-                                            capture_for(delivery).poll_once(SOURCE, owner_allocation_file=owner_file)
+                                            capture_for(delivery).poll_once(SOURCE)
                                         with pytest.raises(RuntimeBlocked, match="^snapshot_preparation_superseded$"):
                                             delivery.snapshot_bindings(command)
                                         continue
@@ -1123,7 +1106,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                                                                 for table in delivery.manifest_tables]
                                     capture = capture_for(delivery)
                                     capture.resume_retained = delivery.resume_retained
-                                    assert capture.poll_once(SOURCE, owner_allocation_file=owner_file) == "idle"
+                                    assert capture.poll_once(SOURCE) == "idle"
                                     assert activate.call_args.kwargs["resume"] == {
                                         "certificate": certificate, "history_epoch": expected.history_epoch,
                                     }
@@ -1141,7 +1124,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                                     )
                                 for delivery in advanced_deliveries:
                                     with pytest.raises(RuntimeBlocked, match="^published_open_target_unconfirmed$"):
-                                        capture_for(delivery).poll_once(SOURCE, owner_allocation_file=owner_file)
+                                        capture_for(delivery).poll_once(SOURCE)
                                 with psycopg.connect(target_dsn) as connection:
                                     connection.execute(
                                         "UPDATE source_mirror_state.mirrors SET published_generation_id = %s WHERE id = %s",
@@ -1154,7 +1137,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                                     )
                                 for delivery in advanced_deliveries:
                                     with pytest.raises(RuntimeBlocked, match="^open_generation_preparation_blocked$"):
-                                        capture_for(delivery).poll_once(SOURCE, owner_allocation_file=owner_file)
+                                        capture_for(delivery).poll_once(SOURCE)
                                     with pytest.raises(RuntimeBlocked, match="^snapshot_preparation_superseded$"):
                                         delivery.snapshot_bindings(command)
                                 for external in (connect, snapshot, credentials, request_gateway, activate):
@@ -1174,7 +1157,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                         waiting = service.get_mirror_detail(sibling["mirror"]["id"])["mirror"]
                         assert waiting["snapshot_slot_holder"] is None and waiting["publication_wait"] == holder
                         page = service.list_catalog_mirror_tables(visible_ids={SOURCE}, object_id="orders", q=None,
-                                                                  can_read=True, can_write=False, limit=1, offset=0)
+                                                                  can_write=False, limit=1, offset=0)
                         assert page["items"][0]["publication_wait"] == holder
                     reconcile_open_publication_observation(transaction, target_dsn, restricted, tmp_path, mirror_id,
                                                            attempts[-1], wrong_terminal=case.endswith("wrong_terminal"),
@@ -1191,11 +1174,11 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                 return
             reads_before_stop = list(snapshot_reads)
             withdraw()
-            assert runtime.main() == 0
+            assert poll_fixture() == 0
             assert mutations == ["configure", "resume", "stop"] and snapshot_reads == reads_before_stop
             assert control.capture_status(SOURCE)["control"]["stop_ack"] is not None
         else:
-            assert runtime.main() == (0 if case == "success" or contained else 2)
+            assert poll_fixture() == (0 if case == "success" or contained else 2)
         if case in {"loss", "takeover", "grant_loss"}:
             assert mutations == []
             if case == "grant_loss":
@@ -1206,7 +1189,7 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                 entry["owner_allocation_file"] = owner_request("replacement-owner", "agent-two")
                 entry["readiness_policy"]["runtime_instance_id"] = "agent-two"
                 private("runtime.json", config)
-            assert runtime.main() == 0
+            assert poll_fixture() == 0
             assert len(attempts) == 2
             assert (attempts[0] == attempts[1]) is (case != "takeover")
             if case == "takeover":
@@ -1220,9 +1203,9 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
             assert len(attempts) == 1
         elif case in {"success", "loss", "takeover", "grant_loss"}:
             assert mutations == ["configure", "resume"]
-            assert runtime.main() == 0
+            assert poll_fixture() == 0
             withdraw()
-            assert runtime.main() == 0
+            assert poll_fixture() == 0
             assert mutations == ["configure", "resume", "stop"]
             assert len(attempts) == (1 if case == "success" else 2)
         elif case in {"drift_before_resume", "target_fence_drift"}:

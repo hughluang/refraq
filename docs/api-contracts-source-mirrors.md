@@ -13,22 +13,22 @@ Related boundaries:
 
 ## 2. Management HTTP
 
-All paths are API-relative, authenticated by Session or User PAT. Failures use Problem Details with request ids, and timestamps use UTC Instants. For endpoints with a request schema, unknown fields return `422 REQUEST_INVALID`. There is no public connector configuration, secret read, target SQL, source offset mutation or snapshot REST endpoint.
+All paths are API-relative, authenticated by Session or User PAT. Failures use Problem Details with request ids, and timestamps use UTC Instants. For endpoints with a request schema, unknown fields return `422 REQUEST_INVALID`. There is no public raw connector configuration, secret read, target SQL, source offset mutation or snapshot REST endpoint.
 
 | Method And Path | Permission | Contract |
 | --- | --- | --- |
-| `PUT /objects/{object_id}/mirror` | `metadata:read` on Source and global `mirror:write` | Set `{enabled: boolean}` by Catalog id or locator. Returns 200 `{mirror: {enabled, can_enable, can_disable, mirror_id}, operation_id}`. Setting an eligible, unregistered table to off returns a null operation id. |
-| `POST /objects/{object_id}/mirror` | `metadata:read` on Source and global `mirror:write` | Resolve the table by Catalog id or locator. Send no body. Returns 202 after durable acceptance. A reader receives `{mirror: Mirror, operation_id}`. A write-only caller receives `{enabled, operation_id}` |
-| `GET /mirrors` | `mirror:read` | Offset Page, `limit` default 100/max 500, `offset` default 0; optional `source_id`, `status`, `q` literal Source/object-name substring; order Source key, qualified table, mirror id |
-| `GET /mirrors/{id}` | `mirror:read` | `{mirror: Mirror}` including redacted evidence, and a top-level `can_enable` flag reflecting current table eligibility |
-| `PATCH /mirrors/{id}` | `mirror:write` | `{enabled: boolean}` durable intent. Returns `{mirror: Mirror, operation_id}` to a reader or `{enabled, operation_id}` to a write-only caller |
-| `GET /mirror-diagnostics` | `mirror:read` | Operational observations for optional `source_id`/`runtime_id`; nonnegative `source_offset`, `runtime_offset`, `assignment_offset` default 0. Preview sizes 8/3/8; assignments describe the entire runtime, including Sources outside the selected scope. |
-| `GET /mirror-setup` | `mirror:read` | Deployment guide projection. No Source id, no secrets, and no generated connector properties. |
-| `GET /mirrors/{id}/measurements` | `mirror:read` | Current scoped interval sample, catalog estimate, current-publication row sample, and runtime/check context. |
-| `GET /mirrors/{id}/journal` | `mirror:read` | Newest first. Pass `before` from `next_cursor` and an optional `limit` (1 to 100, default 20). Returns `{items, next_cursor}`. |
-| `DELETE /mirrors/{id}` | `mirror:write` | Delete a disabled Mirror. An optional `expected_control_revision` guards an earlier confirmation. Returns 204 after cleanup or 202 with the pending operation. |
-| `DELETE /objects/{object_id}/mirror` | `metadata:read` on Source and global `mirror:write` | Supply the disabled Catalog setting's opaque `delete_token` as a query parameter. It binds confirmation to the selected enrollment and revision. Returns the same deletion outcome as Mirror detail. |
-| `POST /mirrors/{id}/recovery-requests` | `mirror:write` | `{action: retry\|run_now\|postpone\|manual, expected_history_epoch, reason?}` scoped to the path Mirror. Run now, postpone and manual require a nonblank reason. Returns 202 `{operation_id, state: pending}` |
+| `PUT /objects/{object_id}/mirror` | `metadata:read` on Source and maintainer access with `sources:write` | Set `{enabled: boolean}` by Catalog id or locator. Returns 200 `{mirror: {enabled, can_enable, can_disable, mirror_id}, operation_id}`. Setting an eligible, unregistered table to off returns a null operation id. |
+| `POST /objects/{object_id}/mirror` | `metadata:read` on Source and maintainer access with `sources:write` | Resolve the table by Catalog id or locator. Send no body. Returns 202 after durable acceptance. The caller receives `{mirror: Mirror, operation_id}` |
+| `GET /mirrors` | `metadata:read` | Offset Page, `limit` default 100/max 500, `offset` default 0; optional `source_id`, `status`, `q` literal Source/object-name substring; order Source key, qualified table, mirror id |
+| `GET /mirrors/{id}` | `metadata:read` | `{mirror: Mirror}` including redacted evidence, and a top-level `can_enable` flag reflecting current table eligibility |
+| `PATCH /mirrors/{id}` | `metadata:read` and `sources:write` | `{enabled: boolean}` durable intent. Returns `{mirror: Mirror, operation_id}` |
+| `GET /mirror-diagnostics` | `metadata:read` | Operational observations for optional `source_id`/`runtime_id`; nonnegative `source_offset`, `runtime_offset`, `assignment_offset` default 0. Preview sizes 8/3/8; assignments describe the visible part of the runtime, including Sources outside the selected scope. |
+| `GET /mirror-setup` | `sources:write` | Writable Source options, see §2.4 |
+| `GET /mirrors/{id}/measurements` | `metadata:read` | Current scoped interval sample, catalog estimate, current-publication row sample, and runtime/check context. |
+| `GET /mirrors/{id}/journal` | `metadata:read` | Newest first. Pass `before` from `next_cursor` and an optional `limit` (1 to 100, default 20). Returns `{items, next_cursor}`. |
+| `DELETE /mirrors/{id}` | `metadata:read` and `sources:write` | Delete a disabled Mirror. An optional `expected_control_revision` guards an earlier confirmation. Returns 204 after cleanup or 202 with the pending operation. |
+| `DELETE /objects/{object_id}/mirror` | `metadata:read` on Source and maintainer access with `sources:write` | Supply the disabled Catalog setting's opaque `delete_token` as a query parameter. It binds confirmation to the selected enrollment and revision. Returns the same deletion outcome as Mirror detail. |
+| `POST /mirrors/{id}/recovery-requests` | `metadata:read` and `sources:write` | `{action: retry\|run_now\|postpone\|manual, expected_history_epoch, reason?}` scoped to the path Mirror. Run now, postpone and manual require a nonblank reason. Returns 202 `{operation_id, state: pending}` |
 | `GET /sources/{id}/capture-status` | `sources:read` on Source | `{source_id, profile_id, availability, control, readiness, operations}`; no secrets; availability `disabled\|available\|degraded\|unknown` distinct from Source configuration `capture_state` |
 
 `Mirror` includes `id`, immutable `source_id`/table binding, qualified table name, `enabled`, `status`, `published_generation_id` (nullable), `capture_generation`, `history_epoch`, `retained_lower_bound`, `committed_upper_bound`, `control`, `progress`, `profile`, `readiness`, `fault` (currently null), and `operations`. Status is `waiting|snapshotting|catching_up|ready|stale|rebuilding|paused|needs_attention|disable_pending|unknown|disabled|source_fault`. A correlated snapshot notification projects `progress` with `stage` (scan or catching_up), `generation_id`, `notification_offset` and nullable `observed_at`. Until the current allocation has a verified notification, progress is null. `profile.qualification` reports `qualified` or `unverified`. Readiness items have `key`, `result` (`pass|fail|unknown|not_applicable`), `expected`, `observed`, `observed_at`, `owner`, `action`. Unknown required items block admission.
@@ -37,7 +37,7 @@ Mirror detail includes the storage schema, latest source size and row estimate, 
 
 Detail, list items and the list's status filter use the same current lifecycle evidence. The SQL store updates an indexed effective status in the transaction that records its evidence. It uses the same filter for the count and the ordered page. A passing admission for a pending Open requires the current table allocation under the applied Source command, matching the Mirror revision and capture generation. A blocked snapshot correlated to the current Open reports `needs_attention` and failed `incremental_snapshot_blocked` readiness while retaining its snapshot reservation. Capture admission can remain passed alongside that failure.
 
-The Catalog PUT and the compatible enable-only POST each accept one table. The global `mirror:write` check runs before Catalog object lookup. A missing permission returns `403 AUTH_FORBIDDEN`. An unknown or inaccessible Catalog object returns `404 CATALOG_OBJECT_NOT_FOUND`. A visible object that fails Mirror table eligibility returns `404 MIRROR_NOT_FOUND`. Concurrent or repeated enables of the same table converge on the same Mirror and accepted Open operation. Reopening a disabled Mirror retains its identity. A 202 records desired state. Snapshot progress and the published pointer depend on subsequent runtime evidence.
+The Catalog PUT and the compatible enable-only POST each accept one table. The Role permission check runs before Catalog object lookup. A missing permission returns `403 AUTH_FORBIDDEN`. An unknown or inaccessible Catalog object returns `404 CATALOG_OBJECT_NOT_FOUND`. A visible object that fails Mirror table eligibility returns `404 MIRROR_NOT_FOUND`. Concurrent or repeated enables of the same table converge on the same Mirror and accepted Open operation. Reopening a disabled Mirror retains its identity. A 202 records desired state. Snapshot progress and the published pointer depend on subsequent runtime evidence.
 
 `control` exposes `control_revision`, `credential_revision`, `owner_epoch`, `runtime_instance_id`, `applied_revision`, `observed_at` and nullable `stop_ack`. The redacted acknowledgment contains `operation_id` for the Mirror disable, `source_operation_id` for the observed Source stop, and `observed_at`. Confirmation requires a disabled Mirror, matching current and applied revisions and the matching applied disable journal entry. Until current stop evidence is accepted, a requested disable reports `disable_pending`. A qualified runtime may acknowledge the exclusion of an individual table while other tables are active. It binds independent connector exclusion, drained delivery and target fence evidence to the exact table revision. The published generation is retained.
 
@@ -47,7 +47,7 @@ A never-dispatched Mirror can be removed using durable Management evidence alone
 
 Operations include durable id, kind, revision, state (`pending|applied|superseded`), request time, evidence references and safe fault code. Recovery admission compares the expected History epoch and audits accepted intent transactionally. A retry cannot authorize destructive change. Reopening a published generation requires current target pointer, owner, fence, certificate and history observations before its open is applied.
 
-Global `mirror:read` authorizes management reads. Global `mirror:write` authorizes lifecycle actions. User-authorized target reads require `sources:data_read` and viewer-or-higher Source Membership. Hidden data bindings return `MIRROR_NOT_FOUND`. A held Source level without the data permission returns `AUTH_FORBIDDEN`. The HTTP surface exposes management metadata. Deployment verification reads the target rows and committed History through restricted paths.
+Management reads require `metadata:read` on the Source. Lifecycle actions additionally require `sources:write` and maintainer access. Scope filtering precedes totals, ranking, grouping and pagination. Detail returns `mirror.can_write`. User-authorized target reads require `sources:data_read` and viewer-or-higher Source Membership. Hidden data bindings return `MIRROR_NOT_FOUND`. A held Source level without the data permission returns `AUTH_FORBIDDEN`. The HTTP surface exposes management metadata. Deployment verification reads the target rows and committed History through restricted paths.
 
 ### 2.1 Diagnostic Read Shapes
 
@@ -59,11 +59,11 @@ Summary keys are `captured_events`, `committed_events`, `committed_batches`, `pe
 
 `GET /mirrors/{id}/measurements` returns `mirror_id`, `source_id`, nullable `sample`/`row_sample`, `row_sample_stale`, `estimated_rows`, `published_generation_id`, `runtime_instance_id`, `last_source_check_at` and `end_of_cycle_wait_seconds`. An interval sample carries Mirror/capture/target generation identity, interval start/end, observation/validity, `stale`, the six nullable metrics, `capture_state`/`write_state`, nullable `last_target_commit_at`, `freshness_ms` and `checkpoint_ref`. A row sample has `generation_id`, `row_count`, observation and validity; publication mismatch returns null. Samples require the current binding, owner, control/credential revisions and capture lineage. The target generation must be published or currently allocated. Freshness for an unpublished allocation is null. Raw authorities, connector responses, payloads and secrets are excluded from the read projection.
 
-These reads require only global `mirror:read`, the list permission for Source mirrors (`mirrors`, `/console/mirrors`) in Data access (`data-access`). Source data grants are not required. Read failure must retain an earlier UI snapshot as stale, while authorization failure clears it. No public write endpoint accepts observations.
+These reads require only Source-scoped `metadata:read`, the list permission for Source mirrors (`mirrors`, `/console/mirrors`) in Data access (`data-access`). Source data grants are not required. Read failure must retain an earlier UI snapshot as stale, while authorization failure clears it. No public write endpoint accepts observations.
 
 ### 2.2 Fleet Reads
 
-All fleet endpoints require global `mirror:read`. Fleet Sources own at least one registered Mirror, including stopped Mirrors. Contextual runtime assignments with zero Mirrors do not expand that universe. `source_id` selects one Source; `runtime_id` selects the group's fleet Sources, with `unassigned` identifying Sources without a runtime. Scope applies to counts before Inventory refinements or chart windows.
+All fleet endpoints require Source-scoped `metadata:read`. Fleet Sources own at least one registered Mirror, including stopped Mirrors. Contextual runtime assignments with zero Mirrors do not expand that universe. `source_id` selects one Source; `runtime_id` selects the group's fleet Sources, with `unassigned` identifying Sources without a runtime. Scope applies to counts before Inventory refinements or chart windows.
 
 | Method And Path | Query And Response |
 | --- | --- |
@@ -82,15 +82,44 @@ Inventory items add `grouped_state`, nullable `attention_cause`/`attention_since
 
 ### 2.3 Throughput History
 
-`GET /mirror-throughput` requires `mirror:read`. It accepts optional `source_id`/`runtime_id` and `hours=1|6|24` (default 6), which changes only the chart window. The response has `observed_at`, `window_start`, `window_end`, `hours`, `unit: MB/s`, `mirror_count`, `source_count` and bounded `points`. Each point has `at`, `bucket_start`, `received` and `committed`. Each rate has nullable `value`, `sampled`, `missing`, nullable `interval_start`/`interval_end`, nullable `oldest_observation`/`newest_observation`, and `measured_seconds`.
+`GET /mirror-throughput` requires `metadata:read`. It accepts optional `source_id`/`runtime_id` and `hours=1|6|24` (default 6), which changes only the chart window. The response has `observed_at`, `window_start`, `window_end`, `hours`, `unit: MB/s`, `mirror_count`, `source_count` and bounded `points`. Each point has `at`, `bucket_start`, `received` and `committed`. Each rate has nullable `value`, `sampled`, `missing`, nullable `interval_start`/`interval_end`, nullable `oldest_observation`/`newest_observation`, and `measured_seconds`.
 
 Rates compare measured eligible incremental payload bytes per measured second, divided by 1,000,000. The signed interval sample accepts nullable `captured_bytes` and `committed_bytes`; both use the uncompressed key/value/header byte definition in section 2.1. Snapshots, control records, tombstones and replay are excluded. Native committed byte deltas require complete target byte coverage at both interval boundaries; counter or lineage resets produce an unavailable interval. Captured bytes require an independent qualified capture observation. Neither field derives from event counts, Source size, snapshot progress, Kafka position distance or physical I/O.
 
 Durable bounded history retains at least 24 hours of completed measurement intervals, including their Source/runtime and generation lineage. A later authority or publication change does not erase valid historical observations. Sum measured per-Mirror rates with their actual intervals and explicit coverage. Missing series values remain null; a measured idle interval is zero. The Console labels both series accurately and inspects chart samples in UTC.
 
-### 2.4 Deployment Guide
+### 2.4 Console Connections And Signed Installation
 
-`GET /mirror-setup` requires `mirror:read` and takes no parameters. The body is a redacted reading of the capture and mirror-target contracts: connector version, site-input tokens and kinds, step ids, numeric bounds, validation patterns, target schema version, schemas, roles, `REFRAQ_MIRROR_TARGET` field names, bootstrap and runtime command argv, runtime configuration keys with placeholders, exit codes, reported fault codes, gateway and Connect paths, mandatory readiness checks, and one source-entry skeleton per registered engine. Placeholders use `<TOKEN>` form. The response contains no Source access, credentials, connector properties, or DDL. The Console fills same-named redacted access fields and registered tables in the browser. Source detail, PATCH and the read-only transport check are defined in `docs/api-contracts-sources.md` §§2–3. See `docs/business-source-mirrors.md` §6.3 and `docs/env.md` §1.4.
+`GET /mirror-setup` accepts optional `q` and `source_id` and lists up to 20 writable Source options. `GET /sources/{id}/mirror-setup` returns revision, engine, Source location, capture-login presence, snapshot window, transport, endpoints, signal table, allowed and online instances, enabled count, lock state, credential summaries and runtime status. These endpoints and their Source writes require `sources:write` on the Source.
+
+`PATCH /sources/{id}/mirror-setup` requires the current integer `revision` (initially zero). Omission retains values. Optional fields are `transport` (the four fields in the Sources contract), `instances`, `signal_table`, `endpoints` (HTTPS origins keyed by gateway, receipt or notification) and `identities`. An identity replaces a complete role or clears it with null. Roles are `api_kafka`, `api_connect`, `kafka`, `connect`, `history`, `source`, `gateway`, `receipt` and `notification`. A replacement for `kafka`, `connect` or `history` must supply a selectable site `ca_id` and rejects inline `ca`. Connect requires a matching PEM `cert` and `key` pair. Kafka and history optionally accept that pair. Encrypted keys require `key_password`. PostgreSQL has no history identity. Other roles use inline PEM `ca` and optional client material. The source role accepts CA only. Only `kafka` and `api_kafka` accept SASL `mechanism` (PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512), `username` and `password` over TLS.
+
+Optional `ca_updates` maps an existing transport role to a selectable CA ID. It preserves all other fields of that identity. A role cannot appear in both maps. Changed endpoints require full replacement or clearing of affected identities, including history when brokers change. Stale revisions return 409. Responses omit secrets and expose presence, mechanism, client certificate fingerprint and expiration, plus the bound CA summary as `authority`. Audit records field names and revisions.
+
+| Method And Path | Permission | Contract |
+| --- | --- | --- |
+| `GET /mirror-setup/cas` | `settings:read` or `settings:write` | Site CA summaries, including disabled and expired entries |
+| `GET /sources/{id}/mirror-setup/cas` | `sources:write` on Source | Selectable CA summaries only |
+| `POST /mirror-setup/cas` | `settings:write` | Import `{name, pem}`, return 201 with summary |
+| `PATCH /mirror-setup/cas/{ca_id}` | `settings:write` | Submit `{revision, name, enabled}`, return updated summary |
+| `GET /mirror-setup/cas/{ca_id}/usage` | `settings:read` or `settings:write` | Rows of `{source_id, name, role}` filtered by Source write access before counting, ordered by Source ID then role |
+
+All three GETs return an Offset Page with default `limit` 50, maximum 100. CA lists accept optional `q` for a case-insensitive literal name substring and order by name then ID. Summaries contain `id`, `name`, `revision`, `enabled`, `expired`, earliest `expires_at` and `certificates` with subject, issuer, SHA-256 fingerprint and expiry (`expires_at`). The initial revision is 1. Names are trimmed and contain 1 to 128 characters. Import accepts up to 64 KiB of PEM containing distinct valid CA certificates only. Matching certificate sets are duplicates regardless of order. No response or audit contains PEM or private keys.
+
+`POST /sources/{id}/mirror-runtime-check` queues the saved revision and returns 202. Poll GET on the same path for `state`, `instance`, `stamp` (Source setup, site and capture revisions), optional `observed_at`, `report` and `applied` stamp. The optional `report.transport` uses the Sources transport-check response including its redacted evidence, collected on the instance for the saved revision. A verified check alone does not establish application.
+
+`GET /mirror-setup/site` accepts settings read or write. PATCH and `POST /mirror-setup/site/check` require settings write and accept `revision`, optional `target` and `trust`. Target replacement supplies `host`, `port`, `database`, `ca`, `gateway_password`, `applier_password`, `timeout_ms` and `connect_timeout_seconds`. Trust entries keyed by gateway, receipt and notification each supply `issuer`, `audience`, `kid` and PEM `public_key`. A null entry removes that pin. A check tests both restricted roles without saving.
+
+Independent services accept mTLS POST requests under `/v1/capture/` and return `{signature}` as an EdDSA JWT with exact authority, scope, operation ID and purpose, pinned issuer, audience and key ID, jti, iat, nbf and exp (at most one hour). Each request supplies `authority`, `scope` and `operation_id`.
+
+| Route | Signed purpose and additional claims |
+| --- | --- |
+| `checks` | Each observer signs `observation:check` with `verified: true` for Source ID and scope including role, instance, revision tuple, engine, Source location, transport, endpoints, signal table, cluster ID and dispatch tables |
+| `installations` | Gateway signs `observation:installation` for current capture authority and the check scope without role, plus generated history references where applicable. Claims include `profile`, `tables`, `cluster_id`, `limits` and `max_age_seconds` (1..60). See `docs/env.md` §1.4 |
+| `assignment-authorizations` | Gateway signs `owner_allocation` for the proposed authority, profile and published scope, including the submitted `previous_authority` |
+| `replacement-authorizations` | Gateway signs `replacement_owner` with the submitted `previous_authority` and replacement scope bound to the recovery operation |
+
+Authorization retries must return the identical signed token for the same operation and request. The separate owner observation still has to prove exclusion and target fencing.
 
 ## 3. Management And Runtime Interfaces
 
@@ -154,6 +183,11 @@ Credential is `{header_name, secret}` used only for authenticated HTTPS delivery
 | `AUTH_FORBIDDEN` | 403 | Missing capability, missing current data grant or inactive User |
 | `MIRROR_READ_UNAVAILABLE` | 503 | Target unreachable or no complete eligible generation; retryable, no rows/progress |
 | `MIRROR_HISTORY_INVALID` | 409 | Epoch, retained bound or management/target gate mismatch; no implicit reset |
+| `MIRROR_CA_INVALID` | 422 | Invalid, out-of-date, repeated or non-CA certificate in the import |
+| `MIRROR_CA_DUPLICATE` | 409 | The same CA set already exists |
+| `MIRROR_CA_NOT_FOUND` | 404 | CA ID does not exist |
+| `MIRROR_CA_UNAVAILABLE` | 422 | Selected CA disabled or expired, or attempted reactivation after expiry |
+| `MIRROR_HISTORY_UNSUPPORTED` | 422 | PostgreSQL has no schema history connection |
 | `MIRROR_CONTROL_CONFLICT` | 409 | Stale expected epoch/control, contradictory command or unproven owner exclusion |
 | `MIRROR_PUBLICATION_BLOCKED` | 409 | Missing/invalid completion certificate, schema/key or coverage proof |
 | `MIRROR_IN_USE` | 409 | Disable synchronization before deleting the Mirror |

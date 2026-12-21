@@ -24,16 +24,17 @@ def policy(**changes):
     return MirrorTargetSettings(**(values | changes))
 
 
-def settings(target=None, *, backend="persistent"):
+def settings(*, backend="persistent"):
     return Settings(_env_file=None, REFRAQ_STORE_BACKEND=backend,
                     DATABASE_URL="postgresql+psycopg://manager:private@management/refraq",
-                    REDIS_URL="redis://unused", REFRAQ_MIRROR_TARGET=target)
+                    REDIS_URL="redis://unused")
 
 
 def test_absent_config_and_memory_never_construct_engine(monkeypatch):
+    monkeypatch.setattr(composition, "site_setup", lambda **_: (0, {}))
     monkeypatch.setattr(composition, "create_engine", lambda *a, **k: pytest.fail("Unexpected target connection"))
-    assert composition.compose_mirrors(settings()) is None
-    assert composition.compose_mirrors(settings(policy(), backend="memory")) is None
+    assert composition.compose_mirrors(settings(), target=None) is None
+    assert composition.compose_mirrors(settings(backend="memory"), target=None) is None
 
 
 def test_diagnostics_uses_bound_registry_stores_and_their_locks(monkeypatch):
@@ -120,7 +121,7 @@ def test_validated_history_target(monkeypatch):
     monkeypatch.setattr(composition, "create_engine", create)
     monkeypatch.setattr(composition, "validate_target", lambda connection, *, expected_role: roles.append(expected_role))
     monkeypatch.setattr(composition.SqlHistoryTarget, "validate", lambda self: None)
-    adapters = composition.compose_mirrors(settings(policy()))
+    adapters = composition.compose_policy(settings(), policy())
     assert isinstance(adapters.history_target, composition.SqlHistoryTarget)
     assert roles == ["refraq_mirror_gateway", "refraq_mirror_applier"]
     assert all(item["hide_parameters"] and not item["echo"] for item in options)
@@ -142,7 +143,7 @@ def test_invalid_target_disposes_and_redacts(monkeypatch):
 
     monkeypatch.setattr(composition, "validate_target", invalid)
     with pytest.raises(MirrorError) as caught:
-        composition.compose_mirrors(settings(policy()))
+        composition.compose_policy(settings(), policy())
     assert engine.disposed
     assert caught.value.code == "MIRROR_READ_UNAVAILABLE"
     assert "private" not in str(caught.value)
@@ -188,7 +189,7 @@ def test_bootstrap_and_history_version_checks_are_actually_executed(monkeypatch)
 
     roles = iter(("refraq_mirror_gateway", "refraq_mirror_applier"))
     monkeypatch.setattr(composition, "create_engine", lambda *a, **k: ValidEngine(next(roles)))
-    adapters = composition.compose_mirrors(settings(policy()))
+    adapters = composition.compose_policy(settings(), policy())
     assert calls.count("SELECT current_user") == 2
     assert calls.count("SELECT source_mirror_state.target_version()") == 2
     assert "SELECT source_mirror_state.history_version()" in calls
@@ -217,17 +218,17 @@ def test_catalog_matches_frontend_and_permission_filtered_navigation():
                                        aliases=({"path": "/console/mirrors/diagnostics", "action": "list"},
                                                 {"path": "/console/mirrors/inventory", "action": "list"},
                                                 {"path": "/console/mirrors/setup", "action": "list"}))
-    assert mirror.actions.list == mirror.actions.show == "mirror:read"
-    assert mirror.actions.edit == mirror.actions.delete == "mirror:write"
+    assert mirror.actions.show == "metadata:read" and "settings:read" in mirror.actions.list
+    assert mirror.actions.edit == mirror.actions.delete == "sources:write"
     assert identities["settings"].routes.aliases[0].path == "/console/settings/notification-channel"
     assert identities["settings"].routes.aliases[0].action == "list"
-    assert not build_navigation(["mirror:write"]).sections
-    (section,) = build_navigation(["mirror:read"]).sections
+    assert build_navigation(["sources:write"]).sections
+    (section,) = build_navigation(["metadata:read"]).sections
     assert section.id == "data-products"
     (workspace,) = section.workspaces
     assert workspace.id == "data-access"
-    assert workspace.route == "/console/mirrors"
-    assert [module.id for module in workspace.modules] == ["mirrors"]
+    assert workspace.route == "/console/catalog"
+    assert "mirrors" in [module.id for module in workspace.modules]
     generated = (Path(__file__).resolve().parents[2] / "frontend/src/features/console/module-identity/generated-catalog.ts").read_text()
     assert '"id": "mirrors"' in generated
     assert '"show": "/console/mirrors/:id"' in generated

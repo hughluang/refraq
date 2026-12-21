@@ -260,7 +260,7 @@ def test_fleet_diagnostics_batches_observation_reads(data, monkeypatch):
     assert len(calls) == 5
 
 
-def test_fleet_routes_validate_filters_and_authorize_operations_reader(data):
+def test_fleet_routes_validate_filters_and_authorize_operations_reader(data, monkeypatch):
     if data.engine:
         pytest.skip("The HTTP adapter uses the memory fixture; SQL projections have parity tests")
     import asyncio
@@ -268,9 +268,7 @@ def test_fleet_routes_validate_filters_and_authorize_operations_reader(data):
     from fastapi import FastAPI
     from fastapi.responses import JSONResponse
     from backend.core.errors import AppError
-    from backend.admin.deps import get_current_user
-    from backend.admin.role_store import get_role_store
-    from backend.admin.roles import SUPER_ADMIN_KEY
+    from backend.admin.deps import get_current_principal
     from backend.metadata.mirrors.router import router
 
     data.add_source("s1", "runtime")
@@ -284,8 +282,13 @@ def test_fleet_routes_validate_filters_and_authorize_operations_reader(data):
     app.state.mirror_fleet_reads = {name: partial(getattr(fleet, name), **data.dependencies)
                                   for name in ("overview", "inventory", "sources", "runtimes")}
     app.include_router(router)
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="reader", role_id="role")
-    app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: SimpleNamespace(key=SUPER_ADMIN_KEY))
+    from backend.metadata import source_access
+    permissions = ["metadata:read"]
+    app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id="operator", role_id="role"), effective_permissions=permissions)
+    monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(
+        all_sources=False, source_ids=frozenset(["s1"])))
+
 
     async def run():
         async def tick():
@@ -305,8 +308,24 @@ def test_fleet_routes_validate_filters_and_authorize_operations_reader(data):
             assert (await client.get("/mirror-throughput?hours=24")).status_code == 200
             assert (await client.get("/mirrors?grouped_state=invalid")).status_code == 422
             assert (await client.get("/mirror-fleet/sources?limit=101")).status_code == 422
-            app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: SimpleNamespace(key="custom", permissions=[]))
+            permissions.clear()
             for endpoint in ("/mirror-fleet", "/mirror-fleet/sources", "/mirror-fleet/runtimes", "/mirrors", "/mirror-throughput"):
                 assert (await client.get(endpoint)).status_code == 403
         ticker.cancel()
     asyncio.run(run())
+
+
+def test_membership_filters_apply_before_aggregation_and_paging(data):
+    data.add_source("s1", "shared")
+    data.add_source("s2", "shared")
+    data.add(mirror("visible", source="s1"))
+    data.add(mirror("hidden", source="s2", blocker="schema"))
+    context = dict(**data.dependencies, now=NOW, visible_ids={"s1"})
+    overview = fleet.overview(**context)
+    assert (overview["mirror_count"], overview["source_count"], overview["attention_count"]) == (1, 1, 0)
+    assert fleet.overview(**context, source_id="s2")["mirror_count"] == 0
+    result = fleet.inventory(**context, limit=1)
+    assert result["total"] == 1 and result["items"][0]["id"] == "visible"
+    assert fleet.inventory(**context, cause="schema")["total"] == 0
+    assert fleet.sources(**context, runtime_id="shared")["total"] == 1
+    assert fleet.runtimes(**data.dependencies, now=NOW, visible_ids=set())["total"] == 0

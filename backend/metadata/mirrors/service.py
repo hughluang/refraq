@@ -70,28 +70,27 @@ def catalog_mirror(object_id, *, source_id, can_read, can_write):
         return _catalog_setting(binding, mirror, can_read=can_read, can_write=can_write)
 
 
-def list_catalog_mirror_tables(*, visible_ids, object_id, q, can_read, can_write, limit, offset):
+def list_catalog_mirror_tables(*, visible_ids, object_id, q, can_write, limit, offset, writable_ids=None):
     store = storage()
     with store.transaction() as session:
         rows, total = store.catalog_tables(
             session, visible_ids=visible_ids, object_id=object_id, q=q,
-            include_bound=can_read or can_write, limit=limit, offset=offset,
+            limit=limit, offset=offset,
         )
         published = {mirror["id"] for _, _, mirror in rows
-                     if can_read and mirror and mirror["enabled"] and mirror.get("published_generation_id")}
+                     if mirror and mirror["enabled"] and mirror.get("published_generation_id")}
         pending_opens = store.pending_opens(session, published) if published else {}
         contexts = {}
         items = []
         for obj, source, mirror in rows:
             qualified_table = f"{obj.schema_name}.{obj.name}"
-            setting = None
-            if can_read or can_write:
-                binding = catalog_binding(obj, source)
-                setting = _catalog_setting(binding, mirror, can_read=can_read, can_write=can_write)
+            binding = catalog_binding(obj, source)
+            setting = _catalog_setting(binding, mirror, can_read=True,
+                                       can_write=can_write and (writable_ids is None or source.id in writable_ids))
             holder = None
             publication_wait = None
-            if can_read and (not mirror or not mirror.get("published_generation_id")
-                             or current_open(mirror, pending_opens.get(mirror["id"], ()))):
+            if (not mirror or not mirror.get("published_generation_id")
+                    or current_open(mirror, pending_opens.get(mirror["id"], ()))):
                 if source.id not in contexts:
                     contexts[source.id] = presentation.source_lifecycle(store, session, source.id)
                 context = contexts[source.id]
@@ -235,7 +234,7 @@ def add_operation(session, mirror, kind, operation_id, **extra):
     return op
 
 
-def enable_for_object(object_id, *, actor_user_id, actor_token_id=None, can_read=True):
+def enable_for_object(object_id, *, actor_user_id, actor_token_id=None):
     """Retain the full management response of the original enable endpoint."""
     store = storage()
     with store.transaction() as session:
@@ -245,13 +244,11 @@ def enable_for_object(object_id, *, actor_user_id, actor_token_id=None, can_read
             reject("MIRROR_NOT_FOUND", 404)
         mirror = store.get_by_object(session, binding["source_id"], binding["object_id"])
         mirror, operation_id = _set_object_intent(session, binding, mirror, True, actor_user_id, actor_token_id)
-        if not can_read:
-            return dict(enabled=mirror["enabled"], operation_id=operation_id)
         context = presentation.source_lifecycle(store, session, mirror["source_id"])
         return dict(mirror=presentation.present(store, session, mirror, context), operation_id=operation_id)
 
 
-def set_enabled_for_object(object_id, *, source_id, enabled, can_read, actor_user_id, actor_token_id=None):
+def set_enabled_for_object(object_id, *, source_id, enabled, actor_user_id, actor_token_id=None):
     store = storage()
     with store.transaction() as session:
         store.lock_registry(session)
@@ -261,7 +258,7 @@ def set_enabled_for_object(object_id, *, source_id, enabled, can_read, actor_use
             reject("MIRROR_NOT_FOUND", 404)
         mirror = store.get_by_object(session, source_id, object_id)
         mirror, operation_id = _set_object_intent(session, binding, mirror, enabled, actor_user_id, actor_token_id)
-        return dict(mirror=_catalog_setting(binding, mirror, can_read=can_read, can_write=True), operation_id=operation_id)
+        return dict(mirror=_catalog_setting(binding, mirror, can_read=True, can_write=True), operation_id=operation_id)
 
 
 def _require_enable_binding(binding, mirror):
@@ -407,15 +404,13 @@ def request_recheck(mirror_id, *, expected_epoch, expected_revision, actor_user_
         return dict(operation_id=op["id"], state="pending")
 
 
-def set_enabled(mirror_id, *, enabled, actor_user_id, actor_token_id=None, can_read=True):
+def set_enabled(mirror_id, *, enabled, actor_user_id, actor_token_id=None):
     store = storage()
     with store.transaction() as session:
         mirror = lock_mirror_source(session, mirror_id)
         if enabled and not mirror["enabled"]:
             _require_enable_binding(store.binding(session, mirror["object_id"]), mirror)
         operation_id = _apply_enabled(session, mirror, enabled, actor_user_id, actor_token_id)
-        if not can_read:
-            return dict(enabled=mirror["enabled"], operation_id=operation_id)
         context = presentation.source_lifecycle(store, session, mirror["source_id"])
         return dict(mirror=presentation.present(store, session, mirror, context), operation_id=operation_id)
 

@@ -19,7 +19,6 @@ type Props = {
   access: SourceAccess | null;
   credentialSet: boolean;
   credentialUpdatedAt: string | null;
-  writable: boolean;
   onSaved: () => void;
 };
 
@@ -34,7 +33,6 @@ export function SetupSourcePrecheck({
   access,
   credentialSet,
   credentialUpdatedAt,
-  writable,
   onSaved,
 }: Props) {
   const t = useTranslate();
@@ -138,7 +136,7 @@ export function SetupSourcePrecheck({
               label={t("sources.capture.credential")}
               value={credentialUpdatedAt ? `${credentialLabel} · ${credentialUpdatedAt}` : credentialLabel}
             />
-            {writable && intent === "retain" && (
+            {intent === "retain" && (
               <Group gap="xs">
                 <Button
                   type="button"
@@ -165,8 +163,8 @@ export function SetupSourcePrecheck({
             )}
           </Group>
 
-          {writable && <Text size="sm">{t(loginHint)}</Text>}
-          {writable && intent === "replace" && (
+          <Text size="sm">{t(loginHint)}</Text>
+          {intent === "replace" && (
             <SimpleGrid cols={{ base: 1, sm: 2 }}>
               <TextField
                 editable
@@ -195,42 +193,36 @@ export function SetupSourcePrecheck({
               />
             </SimpleGrid>
           )}
-          {writable ? (
-            <SourceCapturePrecheck
-              key={checkResetKey}
-              sourceId={sourceId}
-              sourceName={sourceName}
-              endpointAccess={access}
-              draft={intent === "replace" ? { credential: { username, password }, validate: validateEntered } : undefined}
-              credentialActions={intent === "replace" && (
-                <Group gap="xs" wrap="wrap">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="default"
-                    loading={saving}
-                    onClick={() => void saveCredential()}
-                  >
-                    {t("mirrorSetup.precheck.saveCredential")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="subtle"
-                    disabled={saving}
-                    onClick={resetDraft}
-                  >
-                    {t("sources.workflow.undoCredential")}
-                  </Button>
-                </Group>
-              )}
-              disabled={saving}
-            />
-          ) : (
-            <Text size="sm" c="dimmed" role="status">
-              {t("mirrorSetup.precheck.forbidden")}
-            </Text>
-          )}
+          <SourceCapturePrecheck
+            key={checkResetKey}
+            sourceId={sourceId}
+            sourceName={sourceName}
+            endpointAccess={access}
+            draft={intent === "replace" ? { credential: { username, password }, validate: validateEntered } : undefined}
+            credentialActions={intent === "replace" && (
+              <Group gap="xs" wrap="wrap">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="default"
+                  loading={saving}
+                  onClick={() => void saveCredential()}
+                >
+                  {t("mirrorSetup.precheck.saveCredential")}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="subtle"
+                  disabled={saving}
+                  onClick={resetDraft}
+                >
+                  {t("sources.workflow.undoCredential")}
+                </Button>
+              </Group>
+            )}
+            disabled={saving}
+          />
         </Stack>
       </Paper>
 

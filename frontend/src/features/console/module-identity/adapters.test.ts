@@ -381,20 +381,20 @@ describe("matchPath", () => {
 it("gates Mirror diagnostics with the same read permission as Mirror details", () => {
   const matched = matchPath("/console/mirrors/diagnostics", CATALOG);
   expect(matched).toEqual({ resource: "mirrors", action: "list" });
-  expect(evaluateCan(CATALOG, ["mirror:read"], matched!.resource, matched!.action).can).toBe(true);
+  expect(evaluateCan(CATALOG, ["metadata:read"], matched!.resource, matched!.action).can).toBe(true);
   expect(evaluateCan(CATALOG, [], matched!.resource, matched!.action).can).toBe(false);
 });
 
 it("gates Mirror deploy and connect as a collection rather than a Mirror ID", () => {
   const matched = matchPath("/console/mirrors/setup", CATALOG);
   expect(matched).toEqual({ resource: "mirrors", action: "list" });
-  expect(evaluateCan(CATALOG, ["mirror:read"], matched!.resource, matched!.action).can).toBe(true);
-  expect(evaluateCan(CATALOG, ["mirror:write"], matched!.resource, matched!.action).can).toBe(false);
+  expect(evaluateCan(CATALOG, ["metadata:read"], matched!.resource, matched!.action).can).toBe(true);
+  expect(evaluateCan(CATALOG, ["sources:write"], matched!.resource, matched!.action).can).toBe(true);
 });
 
 it("gates Mirror Inventory as a collection rather than a Mirror ID", () => {
   const matched = matchPath("/console/mirrors/inventory", CATALOG);
   expect(matched).toEqual({ resource: "mirrors", action: "list" });
-  expect(evaluateCan(CATALOG, ["mirror:read"], matched!.resource, matched!.action).can).toBe(true);
-  expect(evaluateCan(CATALOG, ["mirror:write"], matched!.resource, matched!.action).can).toBe(false);
+  expect(evaluateCan(CATALOG, ["metadata:read"], matched!.resource, matched!.action).can).toBe(true);
+  expect(evaluateCan(CATALOG, ["sources:write"], matched!.resource, matched!.action).can).toBe(true);
 });

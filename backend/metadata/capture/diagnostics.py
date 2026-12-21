@@ -21,7 +21,7 @@ from backend.metadata.mirrors.diagnostic_store import DiagnosticStore
 
 
 class RuntimeDiagnostics:
-    def __init__(self, *, policy: DiagnosticPolicy, runtimes, wait_seconds,
+    def __init__(self, *, policy: DiagnosticPolicy, wait_seconds,
                  store: DiagnosticStore, read_scope: Callable):
         self.policy = policy
         self.store = store
@@ -35,12 +35,11 @@ class RuntimeDiagnostics:
         self.pending = {}
         self.cycles = {}
         self.engines = {}
+        self.targets = {}
         self.started = None
         self.started_clock = None
         self.count_due = {}
         self.groups = {}
-        for sid, runtime, *_ in runtimes:
-            self.groups.setdefault(runtime.signals.runtime_instance_id, []).append(sid)
 
     def _window(self, seconds, *, now=None):
         now = now or utc_now()
@@ -108,12 +107,19 @@ class RuntimeDiagnostics:
                 with self.lock:
                     pending, self.pending = self.pending, {}
                     self.wake.clear()
+                active = {sid for group in self.groups.values() for sid in group}
+                for sid in self.engines.keys() - active:
+                    self.engines.pop(sid).dispose()
+                    self.targets.pop(sid, None)
                 for sid, (signals, delivery) in pending.items():
                     if self.stop.is_set():
                         break
                     try:
                         if delivery:
+                            if sid in self.engines and self.targets.get(sid) != delivery.settings["target"]:
+                                self.engines.pop(sid).dispose()
                             if sid not in self.engines:
+                                self.targets[sid] = delivery.settings["target"]
                                 self.engines[sid] = applier_engine(delivery.settings["target"])
                             delivery.engine = self.engines[sid]
                         self._sample_source(sid, signals, delivery)

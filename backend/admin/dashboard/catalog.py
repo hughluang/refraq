@@ -188,7 +188,7 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
         category="operations",
         title_key="dashboard.widgets.ops_mirror_replication.title",
         description_key="dashboard.widgets.ops_mirror_replication.desc",
-        any_permissions=("mirror:read",),
+        any_permissions=("metadata:read",),
         allow_multiple=True,
         default_w=6,
         default_h=4,
@@ -321,7 +321,7 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
     if "host:read" in perm_set and "channel:read" not in perm_set:
         entries.append(("ops_host_vitals", 6, 4, {"range": "hour"}))
 
-    if "mirror:read" in perm_set and "entity:data_read" not in perm_set:
+    if "metadata:read" in perm_set and "entity:data_read" not in perm_set:
         entries.append(("ops_mirror_replication", 6, 4, {"window": "1h"}))
 
     if "dashboard:read" in perm_set:

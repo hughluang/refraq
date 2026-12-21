@@ -171,7 +171,7 @@ Placement below identifies a workspace, `utilities` or `identity_only`; it is no
 | `dashboard` | `workbench` | `layout-dashboard` | `/console` | `dashboard:read` | None |
 | `sources` | `data-access` | `database` | `/console/sources` | `sources:read` or `sources:access_manage` | `show` `/console/sources/:id` and the two `show` aliases in §4.2; `create` `/console/sources/new`, `edit` `/console/sources/:id/edit` and `delete` require `sources:write` |
 | `catalog` | `data-access` | `table` | `/console/catalog` | `metadata:read` | `show` `/console/catalog/:id`; `edit` requires `metadata:write`; `sample` requires `catalog:sample` |
-| `mirrors` | `data-access` | `database` | `/console/mirrors` | `mirror:read` | `show` `/console/mirrors/:id`; `list` aliases `/console/mirrors/diagnostics`, `/console/mirrors/inventory`, `/console/mirrors/setup`; `edit` and `delete` require `mirror:write` |
+| `mirrors` | `data-access` | `database` | `/console/mirrors` | Any of `metadata:read`, `sources:write`, `settings:read`, `settings:write` | `show` requires `metadata:read` at `/console/mirrors/:id`; `list` aliases `/console/mirrors/diagnostics`, `/console/mirrors/inventory`, `/console/mirrors/setup`; `edit` and `delete` require `sources:write` |
 | `type-mappings` | `data-access` | `arrows-exchange` | `/console/type-mappings` | `metadata:read` | `edit` on the list page requires `metadata:write` |
 | `entities` | `business-entities` | `box` | `/console/entities` | `entity:read`, `entity:data_read` or `entity:access_manage` | `show` `/console/entities/:id`; `create` `/console/entities/new`, `edit` `/console/entities/:id/edit` and `delete` require `entity:write` |
 | `dictionaries` | `business-entities` | `book` | `/console/dictionaries` | `entity:read` | `show` `/console/dictionaries/:id`; `create` `/console/dictionaries/new`, `edit` `/console/dictionaries/:id/edit` and `delete` require `entity:write` |
@@ -221,7 +221,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
   - `biz_channel_watch` (multi-instance; `channel:read`; config `{ "channel_id"?: string }`; the window reads the last 24 hours)
   - `biz_domain_landscape` (single instance; `domain:read | entity:read`)
   - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)
-  - `ops_mirror_replication` (multi-instance; `mirror:read`; config `{ "source_id"?: string, "window"?: "1h" | "6h" | "24h" }`)
+  - `ops_mirror_replication` (multi-instance; `metadata:read`; config `{ "source_id"?: string, "window"?: "1h" | "6h" | "24h" }`)
   - `ops_host_vitals` (single instance; `host:read`; config `{ "range"?: "hour" | "day" }`)
   - `ops_service_health` (single instance; `host:read`; config `{ "window"?: "1h" | "24h" }`)
   - `admin_governance_feed` (multi-instance; `users:read | audit:read`; config `{ "resource_type"?: string }`)

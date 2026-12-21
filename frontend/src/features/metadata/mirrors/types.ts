@@ -101,6 +101,7 @@ export type MirrorDetail = Mirror & {
   continuity_check: JournalEvent | null;
   blocker: { cause: "permission" | "schema" | "continuity"; since: string; last_checked_at: string } | null;
   can_retry: boolean;
+  can_write?: boolean;
   allocated_generation_id: string | null;
   published_at: string | null;
 };

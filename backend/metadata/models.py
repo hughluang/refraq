@@ -386,3 +386,23 @@ class CatalogIndexStateRow(Base):
     progress: Mapped[str | None] = mapped_column(Text, nullable=True)
     failure_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     rebuild_owed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class MirrorCaRow(Base):
+    __tablename__ = "mirror_ca"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    revision: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    certificates: Mapped[list] = mapped_column(JSON)
+    ciphertext: Mapped[str] = mapped_column(Text, deferred=True)
+
+
+class MirrorCaBindingRow(Base):
+    __tablename__ = "mirror_ca_binding"
+
+    source_id: Mapped[str] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
+    ca_id: Mapped[str] = mapped_column(ForeignKey("mirror_ca.id"), index=True)

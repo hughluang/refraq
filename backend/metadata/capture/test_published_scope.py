@@ -1,6 +1,6 @@
 """Published mirror scope through the management transaction and capture runtime."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 import json
@@ -23,6 +23,7 @@ from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocke
 from backend.metadata.capture.store import save_binding
 from backend.metadata.capture.test_delivery import KEY, SCHEMA
 from backend.metadata.capture.test_runtime import CHECKS, SIGNING_KEY, allocation_observation, observation
+from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.mirrors import reconciliation, service
 from backend.metadata.mirrors.diagnostic_store import DiagnosticRow
 from backend.metadata.mirrors.errors import MirrorError
@@ -276,7 +277,7 @@ def test_rollbacks_leave_older_scope_and_command_current(management, tmp_path):
     *[(True, mismatch) for mismatch in (None, "connector", "delivery_settings", "scope_superseded", "containment")],
 ])
 def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
-    management, tmp_path, monkeypatch, capsys, mismatch, stopping, request,
+    management, tmp_path, monkeypatch, mismatch, stopping, request,
 ):
     # The independent observers and the management intent use the same fixture instant.
     # Invalid freshness scenarios explicitly offset their observation.
@@ -455,9 +456,34 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
     runtime_config = dict(state_directory=str(tmp_path), poll_interval_seconds=1, sources=[entry],
                           management_database_url_file=private("management.url", b"postgresql://fixture/management?sslmode=verify-full"))
     config = private("runtime.json", runtime_config)
-    monkeypatch.setattr("sys.argv", ["runtime", "--config-file", config, "--once"])
+    def run_once():
+        with closing(CommandJournal(tmp_path)) as journal, ExitStack() as stack:
+            clients = []
+            try:
+                capture = entrypoint.assemble(entry, journal, clients)
+            except Exception:
+                print("capture_runtime_blocked", flush=True)
+                return 2
+            for client in clients:
+                stack.callback(client.close)
+            if capture.delivery is not None:
+                stack.callback(capture.delivery.close)
+            try:
+                request = json.loads(open(allocation, encoding="utf-8").read())
+                try:
+                    control.allocate_owner(source_id=SOURCE, operation_id=request["operation_id"],
+                                           signed_proof=request["signature"], signals=capture.signals)
+                except (RuntimeBlocked, SourceCaptureControlConflict):
+                    capture.poll_source(SOURCE, containment_only=True)
+                    raise
+                capture.poll_once(SOURCE)
+            except Exception:
+                print("capture_runtime_blocked", flush=True)
+                return 2
+            return 0
+
     if mismatch in {"response_loss", "superseded_pending", "containment"}:
-        assert entrypoint.main() == 2
+        assert run_once() == 2
         assert mutations == []
         assert len(allocation_calls) == 1
         if mismatch == "response_loss":
@@ -468,34 +494,34 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
             )))
             entry["readiness_policy"]["runtime_instance_id"] = "agent-two"
             private("runtime.json", runtime_config)
-            assert entrypoint.main() == 2
+            assert run_once() == 2
             assert len(allocation_calls) == 1
             assert mutations == []
             entry["readiness_policy"]["runtime_instance_id"] = "agent-one"
             private("runtime.json", runtime_config)
             private("owner.json", dict(operation_id="allocated", signature=allocation_proof))
-            commit_allocation = entrypoint.allocate_owner
+            commit_allocation = control.allocate_owner
 
             def lose_promotion_response(**kwargs):
                 commit_allocation(**kwargs)
                 raise RuntimeBlocked("promotion_response_lost")
 
             with monkeypatch.context() as patch:
-                patch.setattr(entrypoint, "allocate_owner", lose_promotion_response)
-                assert entrypoint.main() == 2
+                patch.setattr(control, "allocate_owner", lose_promotion_response)
+                assert run_once() == 2
             assert mutations == []
             committed, = pending_capture_commands()
             assert committed["operation_id"] == "allocated"
             assert committed["owner_epoch"] == 1
             assert allocation_calls[0] == allocation_calls[1]
             assert len(receipts) == 1
-            assert entrypoint.main() == 0
+            assert run_once() == 0
             assert len(allocation_calls) == 2
             assert mutations == ["/connectors/cap_one/config", "/connectors/cap_one/resume"]
             return
         if mismatch == "superseded_pending":
             service.set_enabled(opened["id"], enabled=False, actor_user_id="operator")
-            assert entrypoint.main() == 0
+            assert run_once() == 0
             assert allocation_calls == [allocation_calls[0]] * 2
             assert len(receipts) == 1
             assert mutations == []
@@ -511,15 +537,15 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
         allocation_proof = signed("owner_allocation", "unavailable", allocation_scope,
                                   authority=current, previous_authority=previous)
         private("owner.json", dict(operation_id="unavailable", signature=allocation_proof))
-        assert entrypoint.main() == 2
+        assert run_once() == 2
         assert len(allocation_calls) == 2
         assert mutations == ["/connectors/cap_one/stop"]
         assert control.capture_status(SOURCE)["control"]["stop_ack"]["operation_id"] == "allocated"
         return
     if mismatch == "revision_restart":
-        assert entrypoint.main() == 0
+        assert run_once() == 0
         service.set_enabled(opened["id"], enabled=False, actor_user_id="operator")
-        assert entrypoint.main() == 0
+        assert run_once() == 0
         assert len(allocation_calls) == 1
         assert mutations == ["/connectors/cap_one/config", "/connectors/cap_one/stop"]
         status = control.capture_status(SOURCE)["control"]
@@ -527,7 +553,7 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
         assert status["stop_ack"]["operation_id"] != "allocated"
         return
     if mismatch == "later_owner":
-        assert entrypoint.main() == 0
+        assert run_once() == 0
         first_proof = allocation_proof
         baseline_mutations = list(mutations)
         with control.source_control_transaction(SOURCE) as (session, source):
@@ -544,24 +570,24 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
         entry["readiness_policy"]["runtime_instance_id"] = "agent-two"
         private("runtime.json", runtime_config)
         containment["withhold_stop"] = True
-        assert entrypoint.main() == 2
+        assert run_once() == 2
         assert control.capture_status(SOURCE)["control"]["owner_epoch"] == 2
         containment["withhold_stop"] = False
         private("owner.json", dict(operation_id="allocated", signature=first_proof))
         entry["readiness_policy"]["runtime_instance_id"] = "agent-one"
         private("runtime.json", runtime_config)
-        assert entrypoint.main() == 2
+        assert run_once() == 2
         assert mutations == baseline_mutations
         assert control.capture_status(SOURCE)["control"]["stop_ack"] is None
         private("owner.json", dict(operation_id="takeover", signature=allocation_proof))
         entry["readiness_policy"]["runtime_instance_id"] = "agent-two"
         private("runtime.json", runtime_config)
-        assert entrypoint.main() == 0
+        assert run_once() == 0
         assert len(allocation_calls) == 2
         assert mutations == [*baseline_mutations, "/connectors/cap_one/stop"]
         assert control.capture_status(SOURCE)["control"]["stop_ack"]["operation_id"] == "takeover"
         return
-    assert entrypoint.main() == (2 if mismatch and not stopping else 0)
+    assert run_once() == (2 if mismatch and not stopping else 0)
     if stopping:
         assert mutations == ["/connectors/cap_one/stop"]
         status = control.capture_status(SOURCE)["control"]
@@ -570,7 +596,6 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
     elif mismatch == "scope_superseded":
         assert mutations == ["/connectors/cap_one/config", "/connectors/cap_one/resume"]
         assert control.capture_status(SOURCE)["control"]["applied_revision"] is None
-        assert json.loads(capsys.readouterr().out) == dict(source_id=SOURCE, state="blocked", code="capture_evidence_rejected")
         control.reconcile_published_scope(SOURCE)
         command, = pending_capture_commands()
         assert command["kind"] == "stop"

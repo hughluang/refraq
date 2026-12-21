@@ -1,6 +1,10 @@
 """Assemble restricted Mirror adapters and explicit diagnostic dependencies."""
 
 from contextlib import contextmanager
+from tempfile import TemporaryDirectory
+
+from backend.metadata.capture.material import target_policy
+from backend.metadata.capture.setup_store import site_setup
 from dataclasses import dataclass
 from functools import partial
 
@@ -63,16 +67,39 @@ class MirrorAdapters:
     history_target: SqlHistoryTarget
     gateway: _ServingEngine
     applier: _ServingEngine
+    material: TemporaryDirectory | None = None
 
     def close(self):
         self.gateway.close()
         self.applier.close()
+        if self.material:
+            self.material.cleanup()
 
 
-def compose_mirrors(settings: Settings) -> MirrorAdapters | None:
-    policy = settings.mirror_target
-    if policy is None or settings.store_backend != "persistent":
+def reload_site_target(settings, revision):
+    current, data = site_setup(preview=True)
+    if current == revision:
+        return current, None
+    target = data.get("target")
+    return current, compose_mirrors(settings, target=target) if target else None
+
+
+def compose_mirrors(settings: Settings, *, target) -> MirrorAdapters | None:
+    if settings.store_backend != "persistent":
         return None
+    if not target:
+        return None
+    material = TemporaryDirectory()
+    try:
+        adapters = compose_policy(settings, target_policy(material.name, target))
+        adapters.material = material
+        return adapters
+    except Exception:
+        material.cleanup()
+        raise MirrorError("MIRROR_READ_UNAVAILABLE", 503) from None
+
+
+def compose_policy(settings, policy):
     engines = []
     try:
         urls = (policy.gateway_url.get_secret_value(), policy.applier_url.get_secret_value())

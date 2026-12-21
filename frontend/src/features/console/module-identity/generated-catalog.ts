@@ -28,11 +28,16 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       ]
     },
     "actions": {
-      "list": "mirror:read",
+      "list": [
+        "metadata:read",
+        "sources:write",
+        "settings:read",
+        "settings:write"
+      ],
       "create": null,
-      "edit": "mirror:write",
-      "delete": "mirror:write",
-      "show": "mirror:read",
+      "edit": "sources:write",
+      "delete": "sources:write",
+      "show": "metadata:read",
       "sample": null
     }
   },

@@ -313,7 +313,7 @@ def test_concurrent_catalog_enables_create_one_open(opened):
             result = service.enable_for_object("items", actor_user_id="operator")
             return result["mirror"]["id"], result["operation_id"]
         result = service.set_enabled_for_object("items", source_id=authority.source_id, enabled=True,
-                                                can_read=True, actor_user_id="operator")
+                                                actor_user_id="operator")
         return result["mirror"]["mirror_id"], result["operation_id"]
 
     with ThreadPoolExecutor(4) as workers:
@@ -369,11 +369,11 @@ def test_sql_inventory_and_catalog_picker_keep_observed_and_retained_bindings(op
                                      object_type="table", schema_name="sales", name="unbound",
                                      created_at=utc_now(), updated_at=utc_now()))
     tables = service.list_catalog_mirror_tables(visible_ids={authority.source_id}, object_id=None, q=None,
-                                                can_read=True, can_write=True, limit=10, offset=0)
+                                                can_write=True, limit=10, offset=0)
     assert tables["total"] == 1 and tables["items"][0]["object_id"] == "orders"
     assert tables["items"][0]["mirror"]["can_disable"] is True
     hidden = service.list_catalog_mirror_tables(visible_ids=set(), object_id=None, q=None,
-                                                can_read=True, can_write=True, limit=10, offset=0)
+                                                can_write=True, limit=10, offset=0)
     assert hidden["total"] == 0
 
 

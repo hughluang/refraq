@@ -99,7 +99,7 @@ Source detail and PATCH responses include `capture_transport` (initially null). 
 }
 ```
 
-Use comma-separated Kafka host and port pairs, an HTTPS origin without credentials, path, query or fragment, and the deployment guide's connector and prefix patterns. The API trims surrounding whitespace and removes a trailing origin slash. Invalid settings return 422. These non-secret settings belong to the Source. A transport-only patch leaves capture revision, bindings and schedules unchanged. Source update audit records the field name without its contents.
+Use comma-separated Kafka host and port pairs, an HTTPS origin without credentials, path, query or fragment, and the Mirror setup connector and prefix patterns. The API trims surrounding whitespace and removes a trailing origin slash. Invalid settings return 422. These non-secret settings belong to the Source. Once managed or allocated, update transport through Mirror setup. A legacy transport-only patch leaves capture revision, bindings and schedules unchanged. Source update audit records the field name without its contents.
 
 ### Error
 
@@ -132,7 +132,7 @@ Source probe completed-failure remains HTTP 200 `{ "ok": false, "code", "message
 | `POST` | `/sources/{id}/test` | `sources:write` | Reachability probe for a stored Source |
 | `POST` | `/sources/capture-check` | `sources:write` | **Capture Precheck** for a draft Source (not persisted) |
 | `POST` | `/sources/{id}/capture-check` | `sources:write` | **Capture Precheck** for a stored Source |
-| `POST` | `/sources/{id}/transport-check` | `sources:write` and `mirror:read` | Test the submitted Kafka and Connect settings with Source instance write access |
+| `POST` | `/sources/{id}/transport-check` | `sources:write` | Test the submitted Kafka and Connect settings with Source instance write access |
 
 There is **no** `PUT /sources/{id}/secret`. Ordinary access credential changes are a full `access` replace via create/patch (or probe override). Capture credential changes use the independent write-only `capture_credential` field, never a probe override.
 
@@ -265,17 +265,25 @@ Rules:
 
 ### `POST /sources/{id}/transport-check`
 
-Send the four-field object in §2 directly. The API uses the Source engine and the submitted values, with the same admission pool as Source reachability. The check does not save settings, deploy a connector, create topics or consume records. See `docs/env.md` §1.4 for API network and TLS settings.
+Send the revisioned Source setup patch in the Mirror API contract §2.4. The API merges it with stored check credentials in memory. The four-field object alone is supported only before the first managed save. The API uses the Source engine and the submitted values, with the same admission pool as Source reachability. The check does not save settings, deploy a connector, create topics or consume records. See `docs/env.md` §1.4 for API network and TLS settings.
 
 A completed request returns HTTP 200 with UTC `checked_at` and these observations.
 
 | Field | Values |
 | --- | --- |
-| `kafka`, `connect` | `reachable`, `unavailable`, `denied`, `timeout`, `invalid`, `profileMismatch` or `profileError` |
+| `kafka`, `connect` | `reachable`, `unavailable`, `denied`, `timeout`, `invalid` or `profileError` |
 | `plugin` | `installed` for the expected engine class and pinned version, `missingPlugin`, `wrongVersion` or `unknown` |
-| `connector` | `running`, `failed`, `paused`, `stopped`, `noTasks`, `notRunning`, `notCreated` (HTTP 404) or `unknown` |
-| `topic` | `prefixSeen` for a visible topic beginning with the prefix and a dot, `prefixMissing` or `unknown` |
+| `connector` | `running`, `failed`, `paused`, `stopped`, `noTasks`, `notRunning`, `notApplicable` (HTTP 404), `notCreated` in older reports, or `unknown` |
+| `topic` | `prefixSeen` for a visible topic beginning with the prefix and a dot; `notApplicable` when no matching topic is visible and the named connector is absent; `prefixMissing` when the connector exists and no matching topic is visible; `unknown` when Kafka metadata is unavailable. Older reports may still use `prefixMissing` for an absent match |
+| `kafka_tls`, `connect_tls` | `verified` or `unknown` |
+| `cluster` | `match`, `mismatch` or `unknown` |
 | `cluster_mismatch` | True only when both services report a cluster ID and the IDs differ |
+
+Optional `evidence` records the four submitted transport settings, `expected_class`, `expected_version` and two groups of observations from the same requests. Older reports may lack evidence. Do not reconstruct it from current settings.
+
+- `kafka` records the broker count, the count of visible error-free topics matching the prefix plus a dot, cluster ID availability and a bounded failure category. A null count means no measurement.
+- `connect` records individual `root`, `plugins` and `status` observations. Each includes the actual HTTP status when received and an optional issue code. A local timeout or skipped request has no synthetic HTTP status. Observations include root field validity, safe version tokens (up to eight distinct matching plugin versions), matched plugin count, connector state, task counts by state and cluster ID availability.
+- Both groups report certificate and hostname verification settings when known. ID availability indicates a usable comparison input. Only the top-level cluster result describes equality.
 
 The API requests broker metadata and reads Connect `/`, `/connector-plugins` and `/connectors/{name}/status`. Missing evidence stays unknown. The `source.transport_check` audit detail contains only the status fields above. Responses and audit omit credentials, raw errors, topic inventory and cluster IDs.
 

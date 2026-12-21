@@ -151,6 +151,9 @@ def _source_query_sql_filters(query_text: str | None) -> list:
 
 class MemorySourceStore:
     def __init__(self) -> None:
+        self.mirror_setup = {}
+        self.mirror_cas = {}
+        self.mirror_ca_bindings = {}
         self.capture_bindings: dict[str, dict] = {}
         self.capture_operations: dict[str, dict] = {}
         self.capture_lock = threading.RLock()
@@ -233,10 +236,12 @@ class MemorySourceStore:
             return record
 
     def delete_source(self, source_id: str) -> bool:
-        with self._lock:
+        with self.capture_lock, self._lock:
             existing = self._sources.pop(source_id, None)
             if existing is None:
                 return False
+            self.mirror_setup.pop(source_id, None)
+            self.mirror_ca_bindings.pop(source_id, None)
             if self._by_key.get(existing.key) == source_id:
                 del self._by_key[existing.key]
             if self._by_locator.get(existing.locator_key) == source_id:

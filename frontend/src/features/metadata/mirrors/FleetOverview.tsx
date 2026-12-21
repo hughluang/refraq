@@ -16,6 +16,7 @@ import { FleetThroughputChart } from "./FleetThroughputChart";
 import { OperationsNavigation, operationsHref, operationsScope } from "./OperationsNavigation";
 import { rememberMirrorPosition, restoreMirrorPosition } from "./mirrorNavigation";
 import { useDiagnosticRead } from "./useDiagnosticRead";
+import { MirrorSetup } from "./setup/MirrorSetup";
 import classes from "./Operations.module.css";
 
 const filters = [
@@ -24,6 +25,12 @@ const filters = [
 ] as const;
 
 export function FleetOverview() {
+  const { data } = useCan({ resource: "catalog", action: "list" });
+  if (!data) return null;
+  return data.can ? <MetadataOverview /> : <MirrorSetup />;
+}
+
+function MetadataOverview() {
   const t = useTranslate();
   const { href, search } = useConsoleLocation();
   const scope = operationsScope(search);
@@ -35,7 +42,7 @@ export function FleetOverview() {
   const { data: catalog } = useCan({ resource: "catalog", action: "list" });
   useEffect(() => { if (fleet.status === "ready") restoreMirrorPosition(href); }, [fleet.status, href]);
   return <PageChrome title={t("fleet.overview")} description={t("fleet.overviewHelp")} status={fleet.status}
-    forbiddenReason="mirror:read" onRetry={() => void fleet.refresh()}
+    forbiddenReason="metadata:read" onRetry={() => void fleet.refresh()}
     tabs={<OperationsNavigation view="overview" scope={scope} />}
     actions={<HeaderActions navigation={<>
       {catalog?.can && <Button component={ConsoleLink} href={`/console/catalog${scope.source_id ? `?source=${encodeURIComponent(scope.source_id)}` : ""}`} size="sm" variant="light">{t("catalog.title")}</Button>}

@@ -20,7 +20,7 @@ test("a Mirror reader restores the paged Catalog drawer and follows the Source s
     const response = await route.fetch();
     const body = await response.json();
     await route.fulfill({ response, json: { ...body, user: { ...body.user,
-      locale: "en-US", permissions: ["console:access", "metadata:read", "mirror:read"] } } });
+      locale: "en-US", permissions: ["console:access", "metadata:read"] } } });
   });
   await page.route("**/api/catalog/sources?**", route => route.fulfill({ json: { items: [source], total: 1, offset: 0, limit: 20 } }));
   await page.route("**/api/catalog/mirror-tables?**", route => {
@@ -95,12 +95,12 @@ test("a Catalog writer can enable a table on mobile and sees the accepted Open",
   const account = `mirror_writer_${suffix}`;
   const password = `Catalog-test-${suffix}`;
   const role = await createRole(request, {
-    key: account, name: account, permissions: ["console:access", "metadata:read", "mirror:write"],
+    key: account, name: account, permissions: ["console:access", "metadata:read", "sources:write"],
   });
   const user = await createUser(request, { account, display_name: account, password, role_id: role.id });
   const sourceId = "src_relations-author";
   const grant = await request.post(`/api/sources/${sourceId}/memberships`, {
-    data: { subject: { type: "user", id: user.id }, level: "viewer" },
+    data: { subject: { type: "user", id: user.id }, level: "maintainer" },
   });
   expect(grant.ok(), await grant.text()).toBeTruthy();
 
@@ -120,11 +120,11 @@ test("a Catalog writer can enable a table on mobile and sees the accepted Open",
   const response = await receipt;
   expect(response.ok(), await response.text()).toBeTruthy();
   const accepted = await response.json();
-  expect(accepted.mirror.mirror_id).toBeNull();
+  expect(accepted.mirror.mirror_id).toBeTruthy();
   await expect(drawer.getByText(accepted.operation_id, { exact: true })).toBeVisible();
   await expect(drawer.getByRole("switch")).toBeChecked();
-  await expect(drawer.getByRole("link", { name: "View mirror" })).toHaveCount(0);
-  expect((await page.request.get("/api/mirrors")).status()).toBe(403);
+  await expect(drawer.getByRole("link", { name: "View mirror" })).toBeVisible();
+  expect((await page.request.get("/api/mirrors")).status()).toBe(200);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 

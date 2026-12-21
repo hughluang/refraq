@@ -182,7 +182,7 @@ def test_native_commit_byte_coverage_never_creates_received_bytes(monkeypatch):
     store = DiagnosticStore(memory=True, transaction=None)
     now = datetime(2026, 11, 24, 12, tzinfo=UTC)
     monkeypatch.setattr("backend.metadata.capture.diagnostics.utc_now", lambda: now)
-    collector = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=store, read_scope=lambda: ([], {}))
+    collector = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=store, read_scope=lambda: ([], {}))
     progress = dict(mirror_id="first", generation_id="generation", authority={}, processed_events=10,
                     processed_batches=1, processed_bytes=100, applied_offset=15, last_target_commit_at=None)
     collector._activity(progress, None, {"capture_generation": "capture"}, SourceReceipt(), set())
@@ -198,10 +198,9 @@ def test_native_commit_byte_coverage_never_creates_received_bytes(monkeypatch):
     assert receipt.samples[0].committed_bytes is None
 
 
-def test_throughput_route_requires_only_operations_permission_and_valid_window(fleet):
+def test_throughput_route_requires_only_operations_permission_and_valid_window(fleet, monkeypatch):
     import asyncio
-    from backend.admin.deps import get_current_user
-    from backend.admin.role_store import get_role_store
+    from backend.admin.deps import get_current_principal
     from backend.core.errors import AppError
     from backend.main import app_error_handler
     from backend.metadata.mirrors.router import router
@@ -211,9 +210,13 @@ def test_throughput_route_requires_only_operations_permission_and_valid_window(f
     app.state.mirror_diagnostic_scope = fleet.read_scope
     app.include_router(router)
     app.add_exception_handler(AppError, app_error_handler)
-    permissions = ["mirror:read"]
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="operator", role_id="role")
-    app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: SimpleNamespace(key="custom", permissions=permissions))
+    from backend.metadata import source_access
+    permissions = ["metadata:read"]
+    app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id="operator", role_id="role"), effective_permissions=permissions)
+    monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(
+        all_sources=False, source_ids=frozenset(["sales"])))
+
     async def verify():
         async def clock_tick():
             # Keep this in-process loop responsive on hosts whose selector does

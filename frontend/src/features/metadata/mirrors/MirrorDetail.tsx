@@ -50,9 +50,10 @@ function MirrorRecord({ id }: { id: string }) {
   else if (originPath.pathname === "/console/mirrors/diagnostics") backKey = "diagnostics.back";
   else if (originPath.pathname.startsWith("/console/mirrors/")) backKey = "mirrors.backToWaiting";
   else if (originPath.searchParams.has("mirrorTable")) backKey = "mirrors.backToTable";
-  const { data: canWrite } = useCan({ resource: "mirrors", action: "edit" });
+  const { data: permission } = useCan({ resource: "mirrors", action: "edit" });
   const live = useMirrorStatus(id);
   const { mirror, canEnable, status, refresh } = live;
+  const canWrite = permission?.can && mirror?.can_write;
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [recovery, setRecovery] = useState<{ action: RecoveryAction; epoch: string | number; revision: number } | null>(null);
   const [reason, setReason] = useState("");
@@ -87,7 +88,7 @@ function MirrorRecord({ id }: { id: string }) {
   const stopPending = mirror !== null && getMirrorStopEvidence(mirror)?.state === "pending";
   async function toggle(enabled: boolean) {
     const signal = pageRequest.current?.signal;
-    if (!mirror || deletePending || !canWrite?.can || (enabled && !canEnable) || submitting || writePending.current || !signal || signal.aborted) return;
+    if (!mirror || deletePending || !canWrite || (enabled && !canEnable) || submitting || writePending.current || !signal || signal.aborted) return;
     writePending.current = true;
     setSubmitting(true);
     try {
@@ -109,7 +110,7 @@ function MirrorRecord({ id }: { id: string }) {
   }
   async function recover() {
     const signal = pageRequest.current?.signal;
-    if (!signal || signal.aborted || !mirror || deletePending || !recovery || !canWrite?.can || submitting || writePending.current ||
+    if (!signal || signal.aborted || !mirror || deletePending || !recovery || !canWrite || submitting || writePending.current ||
       (recovery.action === "retry" ? !mirror.can_retry : !reason.trim())) return;
     writePending.current = true;
     setSubmitting(true);
@@ -147,7 +148,7 @@ function MirrorRecord({ id }: { id: string }) {
       <Button component={ConsoleLink} href={origin} size="sm" variant="light">{t(backKey)}</Button>
       <Button size="sm" variant="light" disabled={submitting} onClick={() => void refresh()}>{t("common.refresh")}</Button>
     </>}
-      standard={mirror && canWrite?.can && <MirrorDelete key={mirror.control.control_revision} table={mirror.qualified_table}
+      standard={mirror && canWrite && <MirrorDelete key={mirror.control.control_revision} table={mirror.qualified_table}
         source={mirror.source_name} generation={mirror.published_generation_id} enabled={enabled}
         pending={deletePending} disabled={submitting || acceptedSetting !== null}
         remove={signal => deleteMirror(id, mirror.control.control_revision, signal)}
@@ -160,9 +161,9 @@ function MirrorRecord({ id }: { id: string }) {
       {deletePending && <Text role="status">{t("mirrors.deletePending", { table: mirror.qualified_table })}</Text>}
       <FormSection title={t("mirrors.synchronization")} columns={1}>
         <MirrorSwitch enabled={enabled}
-          disabled={deletePending || submitting || !canWrite?.can || (!enabled && !canEnable)}
+          disabled={deletePending || submitting || !canWrite || (!enabled && !canEnable)}
           table={mirror.qualified_table} onChange={enabled => void toggle(enabled)} />
-        {!deletePending && !enabled && canWrite?.can && <Text size="sm">{t("mirrors.resumePlan")}</Text>}
+        {!deletePending && !enabled && canWrite && <Text size="sm">{t("mirrors.resumePlan")}</Text>}
       </FormSection>
       <MirrorCopySummary mirror={mirror} origin={current} />
       <MirrorMeasurements id={id} origin={current} />
@@ -201,12 +202,12 @@ function MirrorRecord({ id }: { id: string }) {
           <FormSection title={t("mirrors.bounds")}><DisplayField label={t("mirrors.lower")} value={<Evidence value={mirror.retained_lower_bound} />} /><DisplayField label={t("mirrors.upper")} value={<Evidence value={mirror.committed_upper_bound} />} /></FormSection>
         </Stack>
       </details>
-      {canWrite?.can && !deletePending && <FormSection title={t("mirrors.controls")}>
+      {canWrite && !deletePending && <FormSection title={t("mirrors.controls")}>
         {(["retry", "run_now", "postpone", "manual"] as const).filter(action => action !== "retry" || mirror.can_retry)
           .map(action => <Button key={action} size="sm" variant="light" disabled={submitting || mirror.history_epoch == null} onClick={() => { if (mirror.history_epoch == null) return; setReason(""); setRecovery({ action, epoch: mirror.history_epoch, revision: mirror.control.control_revision }); }}>{t(`mirrors.recovery.${action}`)}</Button>)}
       </FormSection>}
     </Stack> : null}
-    <ConfirmActionModal opened={!!mirror && !!canWrite?.can && recovery !== null} onClose={() => { if (!submitting) setRecovery(null); }} title={t(`mirrors.recovery.${recovery?.action ?? "retry"}`)} body={`${scope} ${t(`mirrors.impact.${recovery?.action ?? "retry"}`)}`} loading={submitting}
+    <ConfirmActionModal opened={!!mirror && !!canWrite && recovery !== null} onClose={() => { if (!submitting) setRecovery(null); }} title={t(`mirrors.recovery.${recovery?.action ?? "retry"}`)} body={`${scope} ${t(`mirrors.impact.${recovery?.action ?? "retry"}`)}`} loading={submitting}
       confirmDisabled={recovery?.action !== "retry" && !reason.trim()} onConfirm={() => void recover()}>
       <DisplayField label={t("mirrors.epoch")} value={recovery?.epoch} />
       <TextField editable label={t("mirrors.reason")} required={recovery?.action !== "retry"} value={reason} onChange={event => setReason(event.currentTarget.value)} />

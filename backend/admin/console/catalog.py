@@ -62,10 +62,10 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             ),
         ),
         actions=ModuleActions(
-            list="mirror:read",
-            show="mirror:read",
-            edit="mirror:write",
-            delete="mirror:write",
+            list=("metadata:read", "sources:write", "settings:read", "settings:write"),
+            show="metadata:read",
+            edit="sources:write",
+            delete="sources:write",
         ),
     ),
     ModuleIdentity(

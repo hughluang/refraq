@@ -1084,7 +1084,7 @@ def test_mirror_picker_pages_after_qualified_name_filter(catalog_store, monkeypa
     records = [*collected, _object("orders full", ready=False, business_name=None, columns=[])]
     apply_structure_snapshot(source=require_source(SOURCE_ID), job_id="initial", collected=records, schema_scope=None)
     page = service.list_catalog_mirror_tables(visible_ids=frozenset([SOURCE_ID]), object_id=None,
-                                              q="PUBLIC.orders_", can_read=True, can_write=False,
+                                              q="PUBLIC.orders_", can_write=False,
                                               limit=10, offset=10)
     assert page["total"] == 12
     assert [row["qualified_table"] for row in page["items"]] == ["public.orders_10", "public.orders_11"]
@@ -1094,7 +1094,7 @@ def test_mirror_picker_pages_after_qualified_name_filter(catalog_store, monkeypa
     for query in ("orders ", " "):
         page = service.list_catalog_mirror_tables(
             visible_ids=frozenset([SOURCE_ID]), object_id=None, q=query,
-            can_read=True, can_write=False, limit=10, offset=0,
+            can_write=False, limit=10, offset=0,
         )
         assert page["total"] == 1
         assert [row["qualified_table"] for row in page["items"]] == ["public.orders full"]

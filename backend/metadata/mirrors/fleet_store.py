@@ -67,12 +67,13 @@ def _metric(rows, name):
 class MemoryFleetStore:
     """Fleet projections over the in-process registry, with the same read interface as ``SqlFleetStore``."""
 
-    def __init__(self, mirror_store, diagnostic_store, *, source_store, catalog_store, now):
+    def __init__(self, mirror_store, diagnostic_store, *, source_store, catalog_store, now, visible_ids=None):
         self.mirrors = mirror_store
         self.diagnostics = diagnostic_store
         self.sources = source_store
         self.catalog = catalog_store
         self.now = now
+        self.visible_ids = visible_ids
         self._rows = None
 
     def _load(self, session):
@@ -89,6 +90,8 @@ class MemoryFleetStore:
             grouped.setdefault(mirror["source_id"], []).append(mirror)
         result = []
         for sid, mirrors in grouped.items():
+            if self.visible_ids is not None and sid not in self.visible_ids:
+                continue
             binding = bindings.get(sid, {})
             source = sources.get(sid)
             desired = registry_scope(mirrors)
@@ -219,9 +222,10 @@ class MemoryFleetStore:
 class SqlFleetStore:
     """Fleet projections computed by the database with filtering, counting and paging."""
 
-    def __init__(self, mirror_store, *, now):
+    def __init__(self, mirror_store, *, now, visible_ids=None):
         self.mirrors = mirror_store
         self.now = now
+        self.visible_ids = visible_ids
 
     def _relation(self, session):
         mirror, binding, observation = MirrorRow.state, SourceCaptureBindingRow.state, DiagnosticRow.value
@@ -295,7 +299,7 @@ class SqlFleetStore:
             DiagnosticRow, and_(DiagnosticRow.kind == "source", DiagnosticRow.scope_id == MirrorRow.source_id)).cte("fleet_mirrors")
 
     def _scope(self, relation, *, source_id=None, runtime_id=None):
-        conditions = []
+        conditions = [] if self.visible_ids is None else [relation.c.source_id.in_(self.visible_ids)]
         if source_id is not None:
             conditions.append(relation.c.source_id == source_id)
         if runtime_id is not None:

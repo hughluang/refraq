@@ -4,8 +4,6 @@ import type { OffsetPage } from "@/lib/pagination";
 import type {
   CaptureCheckResult,
   CaptureCredential,
-  CaptureTransport,
-  TransportCheck,
   ConnectorSpec,
   Engine,
   SnapshotWindow,
@@ -73,7 +71,6 @@ export function patchSource(
     engine: Engine;
     access: SourceAccess;
     capture_credential: CaptureCredential | null;
-    capture_transport: CaptureTransport | null;
     snapshot_window: SnapshotWindow | null;
   }>,
 ) {
@@ -85,15 +82,6 @@ export function patchSource(
       body: JSON.stringify(body),
     },
   );
-}
-
-export function checkTransport(sourceId: string, transport: CaptureTransport, signal: AbortSignal) {
-  return apiClient<TransportCheck>(`/sources/${encodeURIComponent(sourceId)}/transport-check`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(transport),
-    signal,
-  });
 }
 
 export function deleteSource(sourceId: string) {

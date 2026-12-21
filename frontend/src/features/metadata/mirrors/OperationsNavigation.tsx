@@ -1,7 +1,7 @@
 "use client";
 
 import { Button, Drawer, Group, Select, Stack, Table, Text } from "@mantine/core";
-import { useTranslate } from "@refinedev/core";
+import { useCan, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect } from "react";
 import { ListTable } from "@/components/display/ListTable";
 import { ListToolbar } from "@/components/display/ListToolbar";
@@ -44,6 +44,10 @@ export function OperationsNavigation({ view, scope }: { view: OperationsView; sc
   const t = useTranslate();
   const { search, href } = useConsoleLocation();
   const { push } = useConsoleNavigation();
+  const metadata = useCan({ resource: "catalog", action: "list" }).data?.can;
+  const source = useCan({ resource: "sources", action: "edit" }).data?.can;
+  const read = useCan({ resource: "settings", action: "list" }).data?.can;
+  const write = useCan({ resource: "settings", action: "edit" }).data?.can;
   const opened = search.get("choose_source") === "1";
   const clean = new URLSearchParams(search.toString());
   for (const key of ["choose_source", "source_query", "source_page", "source_health", "all_sources", "from"]) clean.delete(key);
@@ -58,7 +62,7 @@ export function OperationsNavigation({ view, scope }: { view: OperationsView; sc
   }
   return <Stack gap="sm">
     <nav aria-label={t("fleet.navigation")} className={classes.navigation}>
-      {(["overview", "inventory", "diagnostics", "setup"] as const).map(item => <ConsoleLink key={item}
+      {(["overview", "inventory", "diagnostics", "setup"] as const).filter(item => item === "setup" ? source || read || write : metadata).map(item => <ConsoleLink key={item}
         href={operationsHref(item, scope, viewQuery(item))} aria-current={item === view ? "page" : undefined}>{t(`fleet.${item}`)}</ConsoleLink>)}
     </nav>
     {view !== "setup" && <Group gap="sm" className={classes.scope}>

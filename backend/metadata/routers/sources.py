@@ -22,6 +22,8 @@ from backend.admin.user_store import UserRecord
 from backend.metadata.capture.control import capture_status
 from backend.metadata.capture.transport_check import TransportCheck, check_transport
 from backend.metadata.capture.transport_config import CaptureTransport
+from backend.metadata.capture.setup_config import SourcePatch
+from backend.metadata.capture.setup_store import snapshot
 from backend.metadata.capture.precheck import resolve_capture_login, run_capture_precheck
 from backend.metadata.connectors.specs import get_connector_spec
 from backend.metadata.errors import (
@@ -465,22 +467,32 @@ async def test_source_stored(
 @router.post("/sources/{source_id}/transport-check", response_model=TransportCheck)
 async def test_capture_transport(
     source_id: str,
-    payload: CaptureTransport,
+    payload: SourcePatch | CaptureTransport,
     request: Request,
+    identity: Literal["api", "runtime"] = "api",
     user: UserRecord = Depends(require_permission("sources:write")),
-    _: UserRecord = Depends(require_permission("mirror:read")),
 ) -> TransportCheck:
-    record = source_service.require_source_permission(user.id, source_id, "sources:write")
-    if not record.engine:
-        raise SourceAccessRequired("Source has no engine for this check")
-    result = await await_admitted(user.id, lambda: check_transport(record.id, record.engine, payload))
-    persist_audit_event(
-        actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
-        resource_type="source", resource_id=record.id, action="source.transport_check",
-        result="success" if result.connected else "failure",
-        detail=result.model_dump(exclude={"checked_at"}),
-    )
-    return result
+    def probe():
+        record = source_service.require_source_permission(user.id, source_id, "sources:write")
+        if not record.engine:
+            raise SourceAccessRequired("Source has no engine for this check")
+        patch = payload if isinstance(payload, SourcePatch) else SourcePatch(revision=0, transport=payload)
+        data = snapshot(source_id, patch=patch, preview=identity)
+        if not data.get("transport"):
+            raise SourceAccessRequired("Transport settings required")
+        settings = CaptureTransport.model_validate(data["transport"])
+        result = check_transport(
+            record.engine, settings, identities=data.get("identities", {}), runtime=identity == "runtime"
+        )
+        persist_audit_event(
+            actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
+            resource_type="source", resource_id=record.id, action="source.transport_check",
+            result="success" if result.connected else "failure",
+            detail=result.model_dump(include={"kafka", "kafka_tls", "connect", "connect_tls", "plugin",
+                                              "connector", "topic", "cluster", "cluster_mismatch"}),
+        )
+        return result
+    return await await_admitted(user.id, probe)
 
 
 @router.post(

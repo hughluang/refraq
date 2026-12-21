@@ -133,7 +133,7 @@ def policy():
 def test_native_counter_baseline_idle_burst_and_authority_conversion(scope, monkeypatch):
     from backend.metadata.capture.diagnostics import RuntimeDiagnostics
     now, authority, mirror = scope.now, scope.authority, scope.mirror
-    collector = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    collector = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
     target_authority = dict(authority, resource_binding_id=authority["binding_id"])
     target_authority.pop("binding_id")
     progress = dict(mirror_id="mirror", generation_id="generation", authority=target_authority,
@@ -159,8 +159,7 @@ def test_native_counter_baseline_idle_burst_and_authority_conversion(scope, monk
 def test_authorized_operations_read_requires_no_source_data_permission(scope, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from backend.admin.deps import get_current_user
-    from backend.admin.role_store import get_role_store
+    from backend.admin.deps import get_current_principal
     from backend.core.errors import AppError
     from backend.main import app_error_handler
     from backend.metadata.mirrors import router as mirror_router
@@ -171,9 +170,15 @@ def test_authorized_operations_read_requires_no_source_data_permission(scope, mo
     app.include_router(mirror_router.router)
     monkeypatch.setattr(mirror_router.service, "get_mirror_detail", scope.read_detail)
     app.add_exception_handler(AppError, app_error_handler)
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id="operator", role_id="role")
-    permissions = ["mirror:read"]
-    app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: SimpleNamespace(key="custom", permissions=permissions))
+    from backend.metadata import source_access
+    permissions = ["metadata:read"]
+    app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id="operator", role_id="role"), effective_permissions=permissions)
+    monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(
+        all_sources=False, source_ids=frozenset(["source"])))
+    monkeypatch.setattr(mirror_router.service, "find_mirror", lambda *_: scope.mirror)
+    monkeypatch.setattr(source_access, "allows", lambda *_: True)
+
     with TestClient(app) as client:
         assert client.get("/mirror-diagnostics?source_id=source").status_code == 200
         assert client.get("/mirrors/mirror/measurements").status_code == 200
@@ -198,7 +203,7 @@ def test_full_assignment_is_not_truncated_to_selected_source(scope):
 
 def test_source_queue_coalesces_without_network_or_database_io(scope):
     from backend.metadata.capture.diagnostics import RuntimeDiagnostics
-    collector = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    collector = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
     runtime = SimpleNamespace(delivery=None, signals=object())
     collector.sample_source("source", runtime)
     collector.sample_source("source", runtime)
@@ -259,7 +264,7 @@ def test_measurement_http_projection_excludes_internal_authority(scope):
 def test_unallocated_table_does_not_discard_shared_healthy_check(scope, monkeypatch):
     from backend.metadata.capture.diagnostics import RuntimeDiagnostics
     now, authority, mirror = scope.now, scope.authority, scope.mirror
-    collector = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    collector = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
     mirror["published_generation_id"] = None
     receipt = SourceReceipt(checks={"replication": LinkObservation(outcome="healthy", **window(now))})
     delivery = SimpleNamespace(clients=[], tables=[{"topic": "pending-table"}], engine=object())
@@ -307,8 +312,8 @@ def test_restarted_runtime_retains_last_completed_cycle(scope, monkeypatch):
 
     observed = scope.now
     monkeypatch.setattr("backend.metadata.capture.diagnostics.utc_now", lambda: observed)
-    runtimes = [("source", SimpleNamespace(signals=SimpleNamespace(runtime_instance_id="runtime")))]
-    first = RuntimeDiagnostics(policy=policy(), runtimes=runtimes, wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    first = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    first.groups = {"runtime": ["source"]}
     first.begin_round()
     observed += timedelta(seconds=2)
     first.end_round()
@@ -316,7 +321,8 @@ def test_restarted_runtime_retains_last_completed_cycle(scope, monkeypatch):
     completed = scope.store.read("runtime_cycle", "runtime")
 
     observed += timedelta(seconds=3)
-    restarted = RuntimeDiagnostics(policy=policy(), runtimes=runtimes, wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    restarted = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    restarted.groups = {"runtime": ["source"]}
     restarted.begin_round()
     assert restarted.cycles["runtime"]["last_completed_at"] is None
     d.record_runtime("runtime", "cycle", restarted.cycles["runtime"], store=scope.store)
@@ -330,8 +336,8 @@ def test_native_counter_baselines_are_isolated_between_stores(scope, monkeypatch
     from backend.metadata.capture.diagnostics import RuntimeDiagnostics
 
     other = DiagnosticStore(memory=True, transaction=None)
-    first = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
-    second = RuntimeDiagnostics(policy=policy(), runtimes=[], wait_seconds=5, store=other, read_scope=scope.read_scope)
+    first = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=scope.store, read_scope=scope.read_scope)
+    second = RuntimeDiagnostics(policy=policy(), wait_seconds=5, store=other, read_scope=scope.read_scope)
     observed = scope.now
     monkeypatch.setattr("backend.metadata.capture.diagnostics.utc_now", lambda: observed)
     progress = dict(mirror_id="mirror", generation_id="generation", authority={}, processed_events=10,

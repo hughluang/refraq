@@ -163,7 +163,7 @@ export function SourceDiagnostics() {
   const refresh = () => { void read.refresh(); void fleet.refresh(); };
   useEffect(() => { if (read.status === "ready") restoreMirrorPosition(href); }, [read.status, href]);
   return <PageChrome title={t("diagnostics.title")} description={t("diagnostics.description")} status={status}
-    forbiddenReason="mirror:read" onRetry={refresh}
+    forbiddenReason="metadata:read" onRetry={refresh}
     actions={<HeaderActions navigation={<>
       <Button component={ConsoleLink} href={origin} size="sm" variant="light">{t("diagnostics.back")}</Button>
       <Button size="sm" variant="light" onClick={refresh}>{t("common.refresh")}</Button>

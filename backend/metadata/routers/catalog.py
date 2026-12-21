@@ -11,9 +11,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from backend.metadata.mirrors.service import catalog_mirror, delete_mirror_for_object, enable_for_object, list_catalog_mirror_tables, set_enabled_for_object
-from backend.metadata.mirrors.schemas import MirrorActionReceipt, PatchMirrorRequest, PatchMirrorResponse, RecoveryResponse
-from backend.admin.deps import get_actor_token_id, require_permission, resolve_user_permissions
-from backend.admin.role_store import RoleStore, get_role_store
+from backend.metadata.mirrors.schemas import PatchMirrorRequest, PatchMirrorResponse, RecoveryResponse
+from backend.metadata import source_access
+from backend.admin.deps import get_actor_token_id, require_permission, get_current_principal
+from backend.admin.principal import Principal
 from backend.admin.permissions import permissions_include
 from backend.admin.errors import AuthForbidden
 from backend.admin.user_store import UserRecord, get_user_store
@@ -140,7 +141,7 @@ def _object_out(view: catalog_views.ObjectView) -> CatalogObjectOut:
     return CatalogObjectOut.model_validate(present_object(view, profile=ObjectPresentProfile.HTTP_SUMMARY))
 
 
-def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, roles: RoleStore) -> CatalogObjectOut:
+def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, principal: Principal) -> CatalogObjectOut:
     payload = present_object(view, profile=ObjectPresentProfile.HTTP_DETAIL)
     src = get_source_store().get_source(view.source_id)
     if src is not None:
@@ -155,11 +156,11 @@ def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, roles: 
     except AuthForbidden:
         can_read_catalog = False
     if can_read_catalog:
-        permissions = resolve_user_permissions(user, roles)
+        permissions = principal.effective_permissions
         payload["mirror"] = catalog_mirror(
             view.id, source_id=view.source_id,
-            can_read=permissions_include(permissions, "mirror:read"),
-            can_write=permissions_include(permissions, "mirror:write"),
+            can_read=permissions_include(permissions, "metadata:read"),
+            can_write=permissions_include(permissions, "sources:write") and "sources:write" in source_access.effective_permissions(user.id, view.source_id),
         )
     return CatalogObjectOut.model_validate(payload)
 
@@ -199,17 +200,18 @@ def mirror_tables(
     q: str | None = None,
     page: PageParams = Depends(page_params(default_limit=10, max_limit=100)),
     user: UserRecord = Depends(require_permission("metadata:read")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ):
     visible = catalog_reads.search_visible_source_ids(user.id)
     if source_id is not None:
         requested = frozenset([source_id])
         visible = requested if visible is None else visible & requested
-    permissions = resolve_user_permissions(user, roles)
+    permissions = principal.effective_permissions
+    writable = source_access.source_ids_for(user.id, "sources:write")
     return list_catalog_mirror_tables(
+        writable_ids=None if writable.all_sources else writable.source_ids,
         visible_ids=visible, object_id=object_id, q=q, limit=page.limit, offset=page.offset,
-        can_read=permissions_include(permissions, "mirror:read"),
-        can_write=permissions_include(permissions, "mirror:write"),
+        can_write=permissions_include(permissions, "sources:write"),
     )
 
 
@@ -306,37 +308,37 @@ async def search_columns(
 def resolve_object_detail(
     ref: str = Query(..., min_length=1),
     user: UserRecord = Depends(require_permission("metadata:read")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogObjectResponse:
     record = _require_object_permission(user.id, ref, "metadata:read")
-    return CatalogObjectResponse(object=_object_detail_out(catalog_reads.get_object(record.id), user, roles))
+    return CatalogObjectResponse(object=_object_detail_out(catalog_reads.get_object(record.id), user, principal))
 
 
 @router.get("/objects/{object_id}", response_model=CatalogObjectResponse)
 def get_object(
     object_id: str,
     user: UserRecord = Depends(require_permission("metadata:read")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogObjectResponse:
     record = _require_object_permission(user.id, object_id, "metadata:read")
-    return CatalogObjectResponse(object=_object_detail_out(catalog_reads.get_object(record.id), user, roles))
+    return CatalogObjectResponse(object=_object_detail_out(catalog_reads.get_object(record.id), user, principal))
 
 
 @router.post(
     "/objects/{object_id}/mirror",
-    response_model=PatchMirrorResponse | MirrorActionReceipt,
+    response_model=PatchMirrorResponse,
     status_code=status.HTTP_202_ACCEPTED,
 )
 def enable_object_mirror(
     object_id: str,
     request: Request,
-    user: UserRecord = Depends(require_permission("mirror:write")),
-    roles: RoleStore = Depends(get_role_store),
+    user: UserRecord = Depends(require_permission("sources:write")),
+    _reader: UserRecord = Depends(require_permission("metadata:read")),
 ):
     record = _require_object_permission(user.id, object_id, "metadata:read")
-    permissions = resolve_user_permissions(user, roles)
+    _require_object_permission(user.id, object_id, "sources:write")
     return enable_for_object(
-        record.id, can_read=permissions_include(permissions, "mirror:read"), actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
+        record.id, actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
     )
 
 
@@ -345,14 +347,13 @@ def set_object_mirror(
     object_id: str,
     payload: PatchMirrorRequest,
     request: Request,
-    user: UserRecord = Depends(require_permission("mirror:write")),
-    roles: RoleStore = Depends(get_role_store),
+    user: UserRecord = Depends(require_permission("sources:write")),
+    _reader: UserRecord = Depends(require_permission("metadata:read")),
 ):
     record = _require_object_permission(user.id, object_id, "metadata:read")
-    permissions = resolve_user_permissions(user, roles)
+    _require_object_permission(user.id, object_id, "sources:write")
     return set_enabled_for_object(
         record.id, source_id=record.source_id, enabled=payload.enabled,
-        can_read=permissions_include(permissions, "mirror:read"),
         actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
     )
 
@@ -362,9 +363,11 @@ def delete_object_mirror(
     object_id: str,
     request: Request,
     delete_token: str = Query(min_length=32, max_length=32),
-    user: UserRecord = Depends(require_permission("mirror:write")),
+    user: UserRecord = Depends(require_permission("sources:write")),
+    _reader: UserRecord = Depends(require_permission("metadata:read")),
 ):
     record = _require_object_permission(user.id, object_id, "metadata:read")
+    _require_object_permission(user.id, object_id, "sources:write")
     pending = delete_mirror_for_object(
         record.id, source_id=record.source_id, delete_token=delete_token,
         actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
@@ -487,7 +490,7 @@ def patch_object_semantics(
     payload: ObjectSemanticsPatchRequest,
     request: Request,
     user: UserRecord = Depends(require_permission("metadata:write")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogObjectResponse:
     _require_object_permission(user.id, object_id, "metadata:write")
     data = payload.model_dump(exclude_unset=True)
@@ -500,7 +503,7 @@ def patch_object_semantics(
     )
     return CatalogObjectResponse(
         object=_object_detail_out(
-            catalog_views.object_view(record, include_columns=True), user, roles,
+            catalog_views.object_view(record, include_columns=True), user, principal,
         )
     )
 
@@ -531,7 +534,7 @@ def patch_columns_semantics_batch(
     payload: CatalogColumnsSemanticsBatchRequest,
     request: Request,
     user: UserRecord = Depends(require_permission("metadata:write")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogColumnsSemanticsBatchResponse:
     _require_object_permission(user.id, object_id, "metadata:write")
     result = catalog_semantics.set_column_semantics_batch(
@@ -542,7 +545,7 @@ def patch_columns_semantics_batch(
         semantic_source="user_input",
     )
     return CatalogColumnsSemanticsBatchResponse(
-        object=_object_detail_out(catalog_reads.get_object(object_id), user, roles),
+        object=_object_detail_out(catalog_reads.get_object(object_id), user, principal),
         updated_count=result["updated_count"],
         requested_count=result["requested_count"],
         skipped_columns=result["skipped_columns"],

@@ -8,15 +8,17 @@ from backend.metadata.mirrors.lifecycle import dispatch_scope, open_evidence, re
 
 
 @contextmanager
-def _read(store, mirror_store, source_store, catalog_store, now):
+def _read(store, mirror_store, source_store, catalog_store, now, visible_ids):
     with mirror_store.transaction() as session:
         mirror_store.isolate_read(session)
-        yield mirror_store.fleet(store, source_store=source_store, catalog_store=catalog_store, now=now), session
+        fleet = mirror_store.fleet(store, source_store=source_store, catalog_store=catalog_store, now=now,
+                                   visible_ids=visible_ids)
+        yield fleet, session
 
 
-def inventory(*, store, mirror_store, source_store, catalog_store, now=None, **query):
+def inventory(*, store, mirror_store, source_store, catalog_store, visible_ids=None, now=None, **query):
     now = now or utc_now()
-    with _read(store, mirror_store, source_store, catalog_store, now) as (fleet, session):
+    with _read(store, mirror_store, source_store, catalog_store, now, visible_ids) as (fleet, session):
         rows, total, facets = fleet.inventory_page(session, **query)
         contexts = {sid: presentation.source_lifecycle(mirror_store, session, sid) for sid in {r["source_id"] for r in rows}}
         items = []
@@ -28,14 +30,14 @@ def inventory(*, store, mirror_store, source_store, catalog_store, now=None, **q
         return dict(items=items, total=total, cause_counts=facets, limit=query.get("limit", 100), offset=query.get("offset", 0))
 
 
-def sources(*, store, mirror_store, source_store, catalog_store, now=None, **query):
-    with _read(store, mirror_store, source_store, catalog_store, now or utc_now()) as (fleet, session):
+def sources(*, store, mirror_store, source_store, catalog_store, visible_ids=None, now=None, **query):
+    with _read(store, mirror_store, source_store, catalog_store, now or utc_now(), visible_ids) as (fleet, session):
         items, total = fleet.source_page(session, **query)
         return dict(items=items, total=total, limit=query.get("limit", 12), offset=query.get("offset", 0))
 
 
-def runtimes(*, store, mirror_store, source_store, catalog_store, now=None, **query):
-    with _read(store, mirror_store, source_store, catalog_store, now or utc_now()) as (fleet, session):
+def runtimes(*, store, mirror_store, source_store, catalog_store, visible_ids=None, now=None, **query):
+    with _read(store, mirror_store, source_store, catalog_store, now or utc_now(), visible_ids) as (fleet, session):
         items, total = fleet.runtime_page(session, **query)
         return dict(items=items, total=total, limit=query.get("limit", 12), offset=query.get("offset", 0))
 
@@ -59,10 +61,10 @@ def _snapshot_total(fleet, session, **scope):
                 sampled=sampled, missing=len(rows) - sampled, queued=fleet.queued(session, **scope))
 
 
-def overview(*, store, mirror_store, source_store, catalog_store, source_id=None, runtime_id=None, rank="size", now=None):
+def overview(*, store, mirror_store, source_store, catalog_store, visible_ids=None, source_id=None, runtime_id=None, rank="size", now=None):
     now = now or utc_now()
     scope = dict(source_id=source_id, runtime_id=runtime_id)
-    with _read(store, mirror_store, source_store, catalog_store, now) as (fleet, session):
+    with _read(store, mirror_store, source_store, catalog_store, now, visible_ids) as (fleet, session):
         totals = fleet.totals(session, **scope)
         health = fleet.health_totals(session, **scope)
         ranking, ranking_total = fleet.source_page(session, rank=rank, limit=8, **scope)

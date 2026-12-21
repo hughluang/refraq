@@ -106,7 +106,7 @@ def test_http_strict_management_projection(opened, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from types import SimpleNamespace
-    from backend.admin.deps import get_current_user
+    from backend.admin.deps import get_current_principal
     from backend.admin.role_store import get_role_store
     from backend.metadata.mirrors.router import router
     from backend.metadata.mirrors import fleet
@@ -140,9 +140,11 @@ def test_http_strict_management_projection(opened, monkeypatch):
     app.state.mirror_fleet_reads = {"inventory": partial(fleet.inventory, **inventory_dependencies())}
     app.add_exception_handler(AppError, app_error_handler)
     app.include_router(router)
-    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
-        id="u", role_id="r"
-    )
+    from backend.metadata import source_access
+    app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
+        user=SimpleNamespace(id="u", role_id="role"), effective_permissions=["metadata:read", "sources:write"])
+    monkeypatch.setattr(source_access, "allows", lambda *_: True)
+    monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(all_sources=True))
     app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(
         get_by_id=lambda _: SimpleNamespace(key=SUPER_ADMIN_KEY)
     )
@@ -169,7 +171,7 @@ def test_http_strict_management_projection(opened, monkeypatch):
         unavailable = client.post(f"/mirrors/{mid}/recovery-requests", json={"action": "retry", "expected_history_epoch": "epoch"})
         assert unavailable.status_code == 503
         assert unavailable.json()["code"] == "MIRROR_READ_UNAVAILABLE"
-        app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: SimpleNamespace(key="custom", permissions=[]))
+        app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(effective_permissions=[])
         assert client.get("/mirrors/unknown").status_code == 403
     engine.dispose()
 

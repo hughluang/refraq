@@ -1,7 +1,6 @@
 """Independent capture intent consumer with signed, scoped safety admission."""
 
 import argparse
-import json
 import os
 import signal
 from threading import Event
@@ -15,18 +14,16 @@ from backend.metadata.capture.delivery_composition import SourceDelivery
 from backend.metadata.capture.credentials import CredentialFiles
 
 from backend.core.config import get_settings
-from backend.core.db import get_session_factory
 from backend.core.errors import PlatformCapacityExceeded, PlatformTimeout
 from backend.metadata.capture.control import (
-    allocate_owner, reconcile_published_scope, record_applied_evidence,
-    replace_owner, replacement_blocks_lifecycle, source_control_transaction,
+    reconcile_published_scope, record_applied_evidence,
+    replacement_blocks_lifecycle, source_control_transaction,
 )
 from backend.metadata.capture.scope import AUTHORITY_KEYS, profile_matches_scope
 from backend.metadata.capture.runtime_adapters import ConnectLifecycle, PrivateHTTP, ReadinessSignals, SnapshotGateway
-from backend.metadata.capture.recovery_dispatch import dispatch_recovery
 from backend.metadata.capture.engines import engine_for_entry
 from backend.metadata.capture.runtime_store import (
-    CommandJournal, REPORTED_FAULTS, RuntimeBlocked, TablePrerequisiteFailed, protected_json, protected_read,
+    RuntimeBlocked, TablePrerequisiteFailed, protected_json, protected_read,
 )
 from backend.metadata.capture.snapshot import SnapshotCoordinator
 from backend.metadata.capture.store import list_operations, load_binding, save_binding
@@ -38,7 +35,6 @@ from backend.metadata.mirrors.reconciliation import (
 )
 from backend.metadata.mirrors.service import read_dispatch_scope
 from backend.metadata.mirrors.types import Authority
-from backend.metadata.mirrors.recovery_store import RecoveryRow
 
 
 class CaptureRuntime:
@@ -56,6 +52,7 @@ class CaptureRuntime:
         self.snapshot = snapshot
         self.publish_completed = publish_completed
         self.publication_changed = False
+        self.setup_stamp = None
         self.observe_committed_publication = observe_committed_publication
 
     def reconcile_open_publication(self, *, mirror_id, operation_id, expected: OpenPublicationIdentity):
@@ -76,26 +73,8 @@ class CaptureRuntime:
             except (DBAPIError, MirrorError, PlatformCapacityExceeded, PlatformTimeout, RuntimeBlocked):
                 raise RuntimeBlocked("publication_observation_rejected") from None
 
-    def poll_once(self, source_id, *, owner_allocation_file=None, replacement_owner_file=None):
+    def poll_once(self, source_id):
         try:
-            if replacement_owner_file is not None:
-                if owner_allocation_file is not None:
-                    self.poll_source(source_id, containment_only=True)
-                    raise RuntimeBlocked("conflicting_owner_request_files")
-                try:
-                    self.reconcile_replacement_owner(source_id, replacement_owner_file)
-                except (RuntimeBlocked, SourceCaptureControlConflict):
-                    self.poll_source(source_id, containment_only=True)
-                    raise RuntimeBlocked("replacement_owner_blocked") from None
-                if self.prepare_delivery is None or self.snapshot is None:
-                    self.poll_source(source_id, containment_only=True)
-                    return "applied"
-            if owner_allocation_file is not None:
-                try:
-                    self.reconcile_owner(source_id, owner_allocation_file)
-                except (RuntimeBlocked, SourceCaptureControlConflict):
-                    self.poll_source(source_id, containment_only=True)
-                    raise RuntimeBlocked("owner_allocation_blocked") from None
             result = self.poll_source(source_id)
         except Exception:
             if self.delivery is not None:
@@ -105,32 +84,6 @@ class CaptureRuntime:
             self.delivery.poll_once()
         self.publication_changed = False
         return result
-
-    def reconcile_owner(self, source_id, request_file):
-        try:
-            request = protected_json(request_file)
-        except (OSError, RecursionError, TypeError, ValueError):
-            raise RuntimeBlocked("owner_allocation_file_invalid") from None
-        if not isinstance(request, dict) or request.keys() != {"operation_id", "signature"}:
-            raise RuntimeBlocked("owner_allocation_file_invalid")
-        signature = request["signature"]
-        if not isinstance(signature, str) or not signature.isascii():
-            raise RuntimeBlocked("owner_allocation_file_invalid")
-        reconcile_published_scope(source_id)
-        return allocate_owner(source_id=source_id, operation_id=request["operation_id"],
-                              signed_proof=signature, signals=self.signals)
-
-    def reconcile_replacement_owner(self, source_id, request_file):
-        try:
-            request = protected_json(request_file)
-        except (OSError, RecursionError, TypeError, ValueError):
-            raise RuntimeBlocked("replacement_owner_file_invalid") from None
-        if not isinstance(request, dict) or request.keys() != {"recovery_operation_id", "signature"}:
-            raise RuntimeBlocked("replacement_owner_file_invalid")
-        with self.journal.source_lock(source_id):
-            return replace_owner(source_id=source_id, operation_id=request["recovery_operation_id"],
-                                 signed_proof=request["signature"], signals=self.signals,
-                                 before_observation=self.delivery.retire if self.delivery is not None else None)
 
     def reconcile(self, command, source, phase, *, session):
         if self.profile is None or self.credentials is None or self.delivery is None:
@@ -166,6 +119,12 @@ class CaptureRuntime:
 
     def _current_command(self, session, source, *, include_applied=False, containment_only=False,
                          allow_replacement=False):
+        if self.setup_stamp is not None and not containment_only:
+            from backend.metadata.capture.setup_store import read
+            row = read(session, source.id)
+            if (self.setup_stamp != [row.revision, read(session, "site").revision, source.capture_revision]
+                    or row.status.get("instance") != self.signals.runtime_instance_id):
+                raise RuntimeBlocked("published_scope_changed")
         state = load_binding(session, source.id)
         if state is None:
             return None
@@ -394,31 +353,7 @@ class CaptureRuntime:
 
 
 
-MAX_POLL_INTERVAL_SECONDS = 3600
-MAX_ASSIGNED_SOURCES = 100
 SNAPSHOT_OBSERVER_KEYS = frozenset({"receipt", "notification", "max_age_seconds"})
-
-
-def poll_sources(runtimes, previous_faults, diagnostics=None):
-    for source_id, runtime, request_file, replacement_file in runtimes:
-        try:
-            runtime.poll_once(source_id, owner_allocation_file=request_file, replacement_owner_file=replacement_file)
-        except RuntimeBlocked as exc:
-            code = str(exc)
-            if code not in REPORTED_FAULTS:
-                code = "capture_runtime_blocked"
-            if previous_faults.get(source_id) != code:
-                print(json.dumps({"source_id": source_id, "state": "blocked", "code": code}), flush=True)
-            previous_faults[source_id] = code
-        else:
-            if previous_faults.pop(source_id, None) is not None:
-                print(json.dumps({"source_id": source_id, "state": "recovered"}), flush=True)
-        if diagnostics is not None:
-            try:
-                diagnostics.sample_source(source_id, runtime)
-            except Exception:
-                print("capture_diagnostic_sample_unavailable", flush=True)
-    return bool(previous_faults)
 
 
 def _signing_authority(trust):
@@ -426,6 +361,56 @@ def _signing_authority(trust):
         keys={kid: load_pem_public_key(protected_read(path)) for kid, path in trust["public_key_files"].items()},
         issuer=trust["issuer"], audience=trust["audience"],
     )
+
+
+def assemble(entry, journal, clients):
+    connect_http = PrivateHTTP(**entry["connect_tls"])
+    clients.append(connect_http)
+    signal_http = PrivateHTTP(**entry["signals_tls"])
+    clients.append(signal_http)
+    verifier = _signing_authority(entry["signing_trust"])
+    engine = engine_for_entry(entry)
+    profile = engine.profile(**entry[engine.profile_key])
+    if (profile.scope["source_id"] != entry["source_id"]
+            or profile.scope["connector_name"] != entry["connector_name"]):
+        raise RuntimeBlocked("configured_scope_mismatch")
+    signals = ReadinessSignals(signal_http, engine=engine, verifier=verifier, scope=profile.scope,
+                               **entry["readiness_policy"])
+    delivery = SourceDelivery(
+        settings_file=entry.get("delivery_settings_file"), source_id=entry["source_id"],
+        journal=journal, signals=signals, verifier=verifier, profile=profile, capture=engine,
+    )
+    retained_resume = entry.get("retained_position_resume", False)
+    if type(retained_resume) is not bool or (retained_resume and profile.snapshot is None):
+        raise RuntimeBlocked("retained_position_resume_configuration_invalid")
+    runtime = CaptureRuntime(
+        journal=journal, connect=ConnectLifecycle(connect_http, entry["connector_name"]), signals=signals,
+        profile=profile, credentials=CredentialFiles(**entry["credential_files"]),
+        delivery=delivery, prepare_delivery=delivery.prepare,
+        resume_retained=delivery.resume_retained if retained_resume else None,
+    )
+    observers = entry.get("snapshot_observers")
+    if (profile.snapshot is None) != (observers is None):
+        raise RuntimeBlocked("snapshot_observer_configuration_required")
+    if observers is not None:
+        from backend.metadata.capture.completed_publication import publish_completed
+
+        if set(observers) != SNAPSHOT_OBSERVER_KEYS:
+            raise RuntimeBlocked("snapshot_observer_configuration_invalid")
+        observation_clients = {}
+        for role in ("receipt", "notification"):
+            observer = PrivateHTTP(**observers[role]["tls"])
+            clients.append(observer)
+            observation_clients[role] = observer
+        runtime.snapshot = SnapshotCoordinator(
+            journal=journal, signals=SnapshotGateway(dispatch=signal_http, **observation_clients),
+            receipt_trust=_signing_authority(observers["receipt"]["signing_trust"]),
+            notification_trust=_signing_authority(observers["notification"]["signing_trust"]),
+            max_observation_age_seconds=observers["max_age_seconds"], recheck=runtime.recheck_snapshot,
+            collection_id=profile.collection_id,
+        )
+        runtime.publish_completed = publish_completed
+    return runtime
 
 
 def build_parser():
@@ -437,152 +422,33 @@ def build_parser():
 
 
 def main():
+    from backend.metadata.capture.supervisor import supervise
+
     args = build_parser().parse_args()
-    clients = []
-    runtimes = []
     stopping = Event()
-    previous_handlers = {}
-
-    def stop(signum, frame):
-        stopping.set()
-        for _, runtime, _, _ in runtimes:
-            if runtime.delivery is not None:
-                runtime.delivery.stop()
-
-    journal = None
-    diagnostics = None
+    handlers = {}
     try:
         for signum in (signal.SIGTERM, signal.SIGINT):
-            previous_handlers[signum] = signal.signal(signum, stop)
+            handlers[signum] = signal.signal(signum, lambda *_: stopping.set())
         config = protected_json(args.config_file)
-        # This is a dedicated process configuration, not a new site-wide setting.
+        allowed = {"management_database_url_file", "state_directory", "poll_interval_seconds",
+                   "runtime_instance_id", "capacity", "heartbeat_valid_seconds", "diagnostics"}
+        if set(config) - allowed:
+            raise RuntimeBlocked("unexpected_deployment_config")
         database_url = protected_read(config["management_database_url_file"]).decode().strip()
         url = make_url(database_url)
-        if (url.get_backend_name() != "postgresql"
-                or url.query.get("sslmode") != "verify-full"):
+        if url.get_backend_name() != "postgresql" or url.query.get("sslmode") != "verify-full":
             raise RuntimeBlocked("management_database_verified_tls_required")
         os.environ["DATABASE_URL"] = database_url
         os.environ["REFRAQ_STORE_BACKEND"] = "persistent"
         get_settings.cache_clear()
-        interval = config["poll_interval_seconds"]
-        sources = config["sources"]
-        if not 0 < interval <= MAX_POLL_INTERVAL_SECONDS or not 0 < len(sources) <= MAX_ASSIGNED_SOURCES:
-            raise RuntimeBlocked("explicit_poll_bounds_required")
-        if len({entry["source_id"] for entry in sources}) != len(sources):
-            raise RuntimeBlocked("duplicate_source_assignment")
-        if args.dispatch_recovery is not None:
-            session_factory = get_session_factory()
-            with session_factory() as session:
-                operation = session.get(RecoveryRow, args.dispatch_recovery)
-                entry = next((entry for entry in sources if operation is not None
-                              and operation.source_id == entry["source_id"]), None)
-            if entry is None:
-                raise RuntimeBlocked("recovery_source_not_assigned")
-            signal_http = PrivateHTTP(**entry["signals_tls"])
-            clients.append(signal_http)
-            engine = engine_for_entry(entry)
-            profile = engine.profile(**entry[engine.profile_key])
-            signals = ReadinessSignals(signal_http, engine=engine, verifier=_signing_authority(entry["signing_trust"]),
-                                       scope=profile.scope, **entry["readiness_policy"])
-            state = dispatch_recovery(settings=get_settings(), session_factory=session_factory,
-                                      operation_id=args.dispatch_recovery, source_id=entry["source_id"], signals=signals)
-            print(state)
-            return 0 if state in {"invalidated", "dispatched", "applied"} else 2
-        journal = CommandJournal(config["state_directory"])
-        runtimes = []
-        for entry in sources:
-            connect_http = PrivateHTTP(**entry["connect_tls"])
-            clients.append(connect_http)
-            signal_http = PrivateHTTP(**entry["signals_tls"])
-            clients.append(signal_http)
-            verifier = _signing_authority(entry["signing_trust"])
-            engine = engine_for_entry(entry)
-            profile = engine.profile(**entry[engine.profile_key])
-            if (profile.scope["source_id"] != entry["source_id"]
-                    or profile.scope["connector_name"] != entry["connector_name"]):
-                raise RuntimeBlocked("configured_scope_mismatch")
-            signals = ReadinessSignals(signal_http, engine=engine, verifier=verifier, scope=profile.scope,
-                                       **entry["readiness_policy"])
-            delivery = SourceDelivery(
-                settings_file=entry.get("delivery_settings_file"), source_id=entry["source_id"],
-                journal=journal, signals=signals, verifier=verifier, profile=profile, capture=engine,
-            )
-            retained_resume = entry.get("retained_position_resume", False)
-            if type(retained_resume) is not bool or (retained_resume and profile.snapshot is None):
-                raise RuntimeBlocked("retained_position_resume_configuration_invalid")
-            runtime = CaptureRuntime(
-                journal=journal, connect=ConnectLifecycle(connect_http, entry["connector_name"]), signals=signals,
-                profile=profile, credentials=CredentialFiles(**entry["credential_files"]),
-                delivery=delivery, prepare_delivery=delivery.prepare,
-                resume_retained=delivery.resume_retained if retained_resume else None,
-            )
-            runtimes.append((entry["source_id"], runtime, entry.get("owner_allocation_file"),
-                             entry.get("replacement_owner_file")))
-            observers = entry.get("snapshot_observers")
-            if (profile.snapshot is None) != (observers is None):
-                raise RuntimeBlocked("snapshot_observer_configuration_required")
-            if observers is not None:
-                from backend.metadata.capture.completed_publication import publish_completed
-
-                if set(observers) != SNAPSHOT_OBSERVER_KEYS:
-                    raise RuntimeBlocked("snapshot_observer_configuration_invalid")
-                observation_clients = {}
-                for role in ("receipt", "notification"):
-                    observer = PrivateHTTP(**observers[role]["tls"])
-                    clients.append(observer)
-                    observation_clients[role] = observer
-                runtime.snapshot = SnapshotCoordinator(
-                    journal=journal, signals=SnapshotGateway(dispatch=signal_http, **observation_clients),
-                    receipt_trust=_signing_authority(observers["receipt"]["signing_trust"]),
-                    notification_trust=_signing_authority(observers["notification"]["signing_trust"]),
-                    max_observation_age_seconds=observers["max_age_seconds"], recheck=runtime.recheck_snapshot,
-                    collection_id=profile.collection_id,
-                )
-                runtime.publish_completed = publish_completed
-        if "diagnostics" in config:
-            from backend.core.db import session_scope
-            from backend.metadata.capture.diagnostics import RuntimeDiagnostics
-            from backend.metadata.mirrors.composition import compose_diagnostics
-            from backend.metadata.mirrors.diagnostic_schemas import DiagnosticPolicy
-
-            diagnostic_store, diagnostic_scope = compose_diagnostics(get_settings(), transaction=session_scope)
-            diagnostics = RuntimeDiagnostics(policy=DiagnosticPolicy.model_validate(config["diagnostics"]),
-                                             runtimes=runtimes, wait_seconds=interval,
-                                             store=diagnostic_store, read_scope=diagnostic_scope)
-            diagnostics.start()
-        previous_faults = {}
-        while not stopping.is_set():
-            if diagnostics:
-                try:
-                    diagnostics.begin_round()
-                except Exception:
-                    print("capture_diagnostic_round_unavailable", flush=True)
-            blocked = poll_sources(runtimes, previous_faults, diagnostics)
-            if diagnostics:
-                try:
-                    diagnostics.end_round()
-                except Exception:
-                    print("capture_diagnostic_round_unavailable", flush=True)
-            if args.once:
-                return 2 if blocked else 0
-            stopping.wait(interval)
-        return 0
+        return supervise(config, args, stopping, assemble)
     except Exception:
-        # Neither argv nor stderr contains private config/driver/HTTP exceptions.
-        print("capture_runtime_blocked")
+        print("capture_runtime_blocked", flush=True)
         return 2
     finally:
-        if diagnostics:
-            diagnostics.close()
-        for signum, handler in previous_handlers.items():
+        for signum, handler in handlers.items():
             signal.signal(signum, handler)
-        for _, runtime, _, _ in runtimes:
-            if runtime.delivery is not None:
-                runtime.delivery.close()
-        for client in clients:
-            client.close()
-        if journal is not None:
-            journal.close()
 
 
 if __name__ == "__main__":

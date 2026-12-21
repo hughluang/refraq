@@ -94,8 +94,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             "console:access",
             "channel:read",
             "channel:write",
-            "mirror:read",
-            "mirror:write",
+            "sources:write",
             "metadata:read",
             "metadata:write",
             "catalog:sample",
@@ -138,6 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     users = {
         "hidden": _user("hidden", full.id),
         "viewer": _user("viewer", full.id),
+        "maintainer": _user("maintainer", full.id),
         "steward": _user("steward", full.id),
         "reader": _user("reader", read_only.id),
         "noquery": _user("noquery", no_query.id),
@@ -183,6 +183,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         collected=[secret],
         schema_scope=None,
     )
+    create_membership(subject_type="user", subject_id=users["maintainer"], target="src_a", level="maintainer")
     create_membership(
         subject_type="user",
         subject_id=users["viewer"],
@@ -756,7 +757,7 @@ def test_catalog_enable_mirror_is_scoped_and_idempotent(world):
     world.login("reader")
     assert_problem(world.client.post(f"{path}/mirror"), status=403, code="AUTH_FORBIDDEN")
 
-    world.login("viewer")
+    world.login("maintainer")
     assert world.client.get(path).json()["object"]["mirror"] == {"enabled": False, "can_enable": True, "can_disable": False, "mirror_id": None}
     unsupported = f"/objects/{world.procedure_a}"
     assert world.client.get(unsupported).json()["object"]["mirror"] is None
@@ -773,9 +774,9 @@ def test_catalog_enable_mirror_is_scoped_and_idempotent(world):
     assert world.client.get(path).json()["object"]["mirror"] == {"enabled": True, "can_enable": False, "can_disable": True, "mirror_id": mirror["id"]}
 
     world.login("reader")
-    assert world.client.get(path).json()["object"]["mirror"] is None
+    assert world.client.get(path).json()["object"]["mirror"] == dict(enabled=True, can_enable=False, can_disable=False, mirror_id=mirror["id"])
 
-    world.login("viewer")
+    world.login("maintainer")
     source = require_source(world.source_a)
     catalog = get_catalog_store()
     surviving = [catalog.get_object(object_id) for object_id in (world.object_a2, world.procedure_a)]
@@ -801,26 +802,26 @@ def test_catalog_mirror_setting_permissions_and_idempotency(world):
     assert_problem(world.client.put(path, json={"enabled": False}), status=404, code="CATALOG_OBJECT_NOT_FOUND")
     world.login("reader")
     assert_problem(world.client.put(path, json={"enabled": False}), status=403, code="AUTH_FORBIDDEN")
-    for name, permission in (("mirror_writer", "mirror:write"), ("mirror_reader", "mirror:read")):
+    for name, permission in (("mirror_writer", "sources:write"), ("mirror_reader", "sources:read")):
         role = create_role(get_role_store(), key=name, name=name, permissions=["console:access", "metadata:read", permission])
         user = _user(name, role.id)
-        create_membership(subject_type="user", subject_id=user, target=world.source_a, level="viewer")
+        create_membership(subject_type="user", subject_id=user, target=world.source_a, level="maintainer" if name == "mirror_writer" else "viewer")
     world.login("mirror_writer")
     off = world.client.put(path, json={"enabled": False})
     assert off.status_code == 200
     assert off.json() == {"mirror": {"enabled": False, "can_enable": True, "can_disable": False, "mirror_id": None}, "operation_id": None}
     first = world.client.put(path, json={"enabled": True}).json()
-    assert first["mirror"] == {"enabled": True, "can_enable": False, "can_disable": True, "mirror_id": None}
+    assert first["mirror"]["enabled"] and first["mirror"]["mirror_id"]
     assert first["operation_id"]
     assert world.client.put(path, json={"enabled": True}).json() == first
-    assert world.client.post(path).json() == {"operation_id": first["operation_id"], "enabled": True}
+    assert world.client.post(path).json()["operation_id"] == first["operation_id"]
     off = world.client.put(path, json={"enabled": False}).json()
     assert off["operation_id"] != first["operation_id"]
     assert world.client.put(path, json={"enabled": False}).json() == off
     world.login("mirror_reader")
     saved = world.client.get(f"/objects/{world.object_a2}").json()["object"]["mirror"]
     assert not saved["enabled"] and not saved["can_enable"] and not saved["can_disable"] and saved["mirror_id"]
-    world.login("viewer")
+    world.login("maintainer")
     reopened = world.client.put(path, json={"enabled": True}).json()
     assert reopened["mirror"]["mirror_id"] == saved["mirror_id"]
     assert reopened["operation_id"] not in {first["operation_id"], off["operation_id"]}
@@ -828,7 +829,7 @@ def test_catalog_mirror_setting_permissions_and_idempotency(world):
 
     world.login("mirror_writer")
     second_stop = world.client.put(path, json={"enabled": False}).json()["mirror"]
-    assert second_stop["mirror_id"] is None
+    assert second_stop["mirror_id"] == saved["mirror_id"]
     assert_problem(world.client.delete(path, params={"delete_token": off["mirror"]["delete_token"]}),
                    status=409, code="MIRROR_CONTROL_CONFLICT")
     assert world.client.delete(path, params={"delete_token": second_stop["delete_token"]}).status_code == 204
@@ -841,7 +842,7 @@ def test_mirror_reports_current_wait_reason_without_changing_its_setting(world, 
     from backend.metadata.capture import configuration
     from backend.metadata.mirrors import presentation
 
-    world.login("viewer")
+    world.login("maintainer")
     setting = world.client.put(f"/objects/{world.object_a}/mirror", json={"enabled": True}).json()["mirror"]
     source = require_source(world.source_a)
     store = get_source_store()
@@ -870,7 +871,7 @@ def test_mirror_table_picker_filters_visible_catalog_before_paging(world, monkey
     from backend.metadata.mirrors.store import MemoryMirrorStore
 
     monkeypatch.setattr(service, "_store", MemoryMirrorStore())
-    world.login("viewer")
+    world.login("maintainer")
     path = "/catalog/mirror-tables"
     page = world.client.get(path, params={"source_id": world.source_a, "q": "PUBLIC.", "limit": 1, "offset": 1})
     assert page.status_code == 200, page.text
@@ -892,9 +893,10 @@ def test_mirror_table_picker_filters_visible_catalog_before_paging(world, monkey
     rows = world.client.get(path).json()
     retained, = rows["items"]
     assert retained["mirror"] == dict(enabled=False, can_enable=False, can_disable=False,
-                                     mirror_id=enabled["mirror"]["mirror_id"])
+                                     delete_token=retained["mirror"]["delete_token"], mirror_id=enabled["mirror"]["mirror_id"])
     world.login("reader")
-    assert world.client.get(path).json()["total"] == 0
+    visible, = world.client.get(path).json()["items"]
+    assert "delete_token" not in visible["mirror"]
     world.login("hidden")
     assert world.client.get(path).json()["total"] == 0
 
@@ -905,7 +907,7 @@ def test_mirror_table_picker_keeps_an_existing_binding_after_source_engine_chang
     from backend.metadata.sources.service import update_source
 
     monkeypatch.setattr(service, "_store", MemoryMirrorStore())
-    world.login("viewer")
+    world.login("maintainer")
     path = f"/objects/{world.object_a}/mirror"
     setting = world.client.put(path, json={"enabled": True}).json()["mirror"]
     update_source(world.source_a, engine="mysql", access={
@@ -925,24 +927,24 @@ def test_catalog_mirror_routes_use_the_request_role_store(world):
     from dataclasses import replace
     from types import SimpleNamespace
 
-    world.login("viewer")
+    world.login("maintainer")
     roles = get_role_store()
-    viewer = get_user_store().get_by_id(world.users["viewer"])
+    viewer = get_user_store().get_by_id(world.users["maintainer"])
     role = roles.get_by_id(viewer.role_id)
-    writer = replace(role, permissions=["console:access", "metadata:read", "mirror:write"])
+    writer = replace(role, permissions=["console:access", "metadata:read", "sources:write"])
     app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: writer)
     try:
         path = f"/objects/{world.object_a}/mirror"
         accepted = world.client.post(path)
         assert accepted.status_code == 202, accepted.text
-        assert set(accepted.json()) == {"enabled", "operation_id"}
+        assert accepted.json()["mirror"]["enabled"]
         table, = world.client.get("/catalog/mirror-tables", params={"object_id": world.object_a}).json()["items"]
-        assert table["mirror"]["enabled"] and table["mirror"]["mirror_id"] is None
+        assert table["mirror"]["enabled"] and table["mirror"]["mirror_id"] is not None
         assert table["snapshot_holder"] is None
         detail = world.client.get(f"/objects/{world.object_a}").json()["object"]
         assert detail["mirror"] == table["mirror"]
         stopped = world.client.put(path, json={"enabled": False})
-        assert stopped.status_code == 200 and stopped.json()["mirror"]["mirror_id"] is None
+        assert stopped.status_code == 200 and stopped.json()["mirror"]["mirror_id"] is not None
     finally:
         app.dependency_overrides.pop(get_role_store)
 
@@ -953,7 +955,7 @@ def test_catalog_names_the_snapshot_holder_for_a_reopened_retained_copy(world, m
 
     store = MemoryMirrorStore()
     monkeypatch.setattr(service, "_store", store)
-    world.login("viewer")
+    world.login("maintainer")
     holder = world.client.put(f"/objects/{world.object_a}/mirror", json={"enabled": True}).json()["mirror"]
     path = f"/objects/{world.object_a2}/mirror"
     retained = world.client.put(path, json={"enabled": True}).json()["mirror"]

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from backend.metadata.capture.runtime_store import RuntimeBlocked
 from backend.metadata.capture.scope import AUTHORITY_KEYS, included_tables, profile_matches_scope
+from backend.metadata.capture.setup_store import site_setup
 from backend.metadata.capture.store import load_binding
 from backend.metadata.mirrors.composition import compose_mirrors
 from backend.metadata.mirrors.history import History
@@ -66,7 +67,8 @@ class ReplacementDispatch:
 def dispatch_recovery(*, settings, session_factory, operation_id, source_id, signals):
     if settings.mirror_recovery_retry_delays_seconds is None:
         raise RuntimeBlocked("recovery_retry_budget_required")
-    adapters = compose_mirrors(settings)
+    _, site = site_setup(preview=True)
+    adapters = compose_mirrors(settings, target=site.get("target"))
     if adapters is None:
         raise RuntimeBlocked("recovery_target_unavailable")
     try:

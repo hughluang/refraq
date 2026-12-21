@@ -41,7 +41,7 @@ for (const [locale, t] of [["en-US", en], ["zh-CN", zh]] as const) {
       });
       const user = await createUser(request, { account: key, display_name: kind, password, role_id: role.id });
       const grant = await request.post(`/api/sources/src_${prefix}/memberships`, {
-        data: { subject: { type: "user", id: user.id }, level: "viewer" },
+        data: { subject: { type: "user", id: user.id }, level: permissions.includes("sources:write") ? "maintainer" : "viewer" },
       });
       expect(grant.ok(), await grant.text()).toBeTruthy();
       return user.account;
@@ -57,7 +57,7 @@ for (const [locale, t] of [["en-US", en], ["zh-CN", zh]] as const) {
     }
 
     const catalogReader = await actor("catalog_reader", []);
-    const operator = await actor("mirror_operator", ["mirror:read", "mirror:write"]);
+    const operator = await actor("mirror_operator", ["sources:write"]);
     const readerContext = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
     try {
       const reader = await readerContext.newPage();
@@ -93,8 +93,8 @@ for (const [locale, t] of [["en-US", en], ["zh-CN", zh]] as const) {
       await expect(follow).toHaveAttribute("href", `/console/mirrors/${mirrorId}?from=${encodeURIComponent(catalogUrl + "?mirrorTable=" + objectId)}`);
       await reader.reload();
       await expect(reader.getByRole("heading", { name: "public.orders", exact: true })).toBeVisible();
-      await expect(reader.getByRole("link", { name: t["catalog.mirror.view"], exact: true })).toHaveCount(0);
-      expect((await reader.request.get(`/api/mirrors/${mirrorId}`)).status()).toBe(403);
+      await expect(reader.getByRole("link", { name: t["catalog.mirror.view"], exact: true })).toBeVisible();
+      expect((await reader.request.get(`/api/mirrors/${mirrorId}`)).status()).toBe(200);
 
       await follow.click();
       await expect(page.getByText(t["mirrors.event.first"])).toBeVisible();

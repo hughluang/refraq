@@ -16,7 +16,7 @@ PROTECTED_FORBIDDEN_BITS = 0o077
 # Only these operator-actionable codes may cross the process diagnostics boundary.
 # Driver responses, evidence, and unrecognized exception text stay private.
 REPORTED_FAULTS = frozenset({
-    "conflicting_owner_request_files", "replacement_owner_blocked", "owner_allocation_blocked",
+    "replacement_owner_blocked",
     "owner_assignment_unproven", "replacement_owner_requires_recovery", "published_scope_changed",
     "source_executor_busy", "capture_evidence_rejected", "capture_delivery_blocked",
     "open_generation_preparation_blocked", "capture_preparation_management_unconfirmed",

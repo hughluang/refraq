@@ -84,8 +84,9 @@ from backend.metadata.routers.source_memberships import (
     explained_sources_for_user,
     router as source_memberships_router,
 )
+from backend.metadata.routers.mirror_setup import router as mirror_setup_router
 from backend.metadata.mirrors.router import router as mirrors_router
-from backend.metadata.mirrors.composition import compose_diagnostics, compose_mirrors
+from backend.metadata.mirrors.composition import compose_diagnostics, reload_site_target
 from backend.metadata.mirrors.service import bind_management, resume_pending_deletions
 from backend.metadata.mirrors.history import History, bind_history
 from backend.metadata.mirrors.recovery import Recovery, bind_recovery
@@ -198,39 +199,49 @@ def _bootstrap_site(target_settings: Settings) -> None:
     ensure_system_user(users)
 
 
-async def _resume_mirror_deletions(stop: asyncio.Event):
-    while not stop.is_set():
-        try:
-            await asyncio.to_thread(resume_pending_deletions)
-        except Exception:
-            logger.exception("Pending Mirror deletion reconciliation failed")
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=15)
-        except TimeoutError:
-            continue
+async def _serve_mirrors(stop: asyncio.Event):
+    revision = -1
+    adapters = None
+    try:
+        while not stop.is_set():
+            try:
+                current, candidate = await asyncio.to_thread(reload_site_target, settings, revision)
+                if current != revision:
+                    if candidate:
+                        sessions = get_session_factory()
+                        history = History(session_factory=sessions, target=candidate.history_target)
+                        bind_management(target=candidate.deletion)
+                        bind_history(history)
+                        if settings.mirror_recovery_retry_delays_seconds is not None:
+                            bind_recovery(Recovery(session_factory=sessions, history=history,
+                                retry_delays=settings.mirror_recovery_retry_delays_seconds))
+                        if adapters:
+                            adapters.close()
+                        adapters = candidate
+                    revision = current
+                if adapters:
+                    await asyncio.to_thread(resume_pending_deletions)
+            except Exception:
+                logger.warning("Mirror target configuration or reconciliation unavailable")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=5)
+            except TimeoutError:
+                pass
+    finally:
+        if adapters:
+            adapters.close()
+            bind_management()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     bind_history(None)
     bind_recovery(None)
-    adapters = None
     stop = asyncio.Event()
     deletion_task = None
     try:
-        adapters = compose_mirrors(settings)
-        if adapters is not None:
-            bind_management(target=adapters.deletion)
-            deletion_task = asyncio.create_task(_resume_mirror_deletions(stop))
-            session_factory = get_session_factory()
-            history = History(session_factory=session_factory, target=adapters.history_target)
-            bind_history(history)
-            if settings.mirror_recovery_retry_delays_seconds is not None:
-                bind_recovery(Recovery(
-                    session_factory=session_factory,
-                    history=history,
-                    retry_delays=settings.mirror_recovery_retry_delays_seconds,
-                ))
+        if settings.store_backend == "persistent":
+            deletion_task = asyncio.create_task(_serve_mirrors(stop))
         _bootstrap_site(settings)
         (app.state.mirror_diagnostics, app.state.mirror_diagnostic_scope,
          app.state.mirror_fleet_reads) = compose_diagnostics(settings, transaction=session_scope)
@@ -248,9 +259,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if deletion_task is not None:
             stop.set()
             await deletion_task
-            bind_management()
-        if adapters is not None:
-            adapters.close()
         reset_entity_engine()
         reset_peek_bulkhead()
 
@@ -339,6 +347,7 @@ app.include_router(model_services_router)
 app.include_router(tokens_router)
 app.include_router(audit_router)
 app.include_router(sources_router)
+app.include_router(mirror_setup_router)
 app.include_router(mirrors_router)
 app.include_router(source_memberships_router)
 app.include_router(metadata_catalog_router)

@@ -1,286 +1,92 @@
 .setup {
+  min-width: 0;
+  overflow-wrap: anywhere;
   container-type: inline-size;
 }
-
-.overviewCard {
+.fingerprint {
   overflow-wrap: anywhere;
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: var(--mantine-radius-md);
-  padding: var(--mantine-spacing-md);
-  background: var(--mantine-color-body);
-}
-
-.flowNode {
-  position: relative;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: var(--mantine-spacing-md);
-  overflow-wrap: anywhere;
-}
-
-.flowNode:not(:last-child) {
-  padding-bottom: var(--mantine-spacing-xl);
-}
-
-.flowNode:not(:last-child)::before,
-.flowNode:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  bottom: 8px;
-  left: 10px;
-  color: var(--mantine-color-dimmed);
-}
-
-.flowNode:not(:last-child)::before {
-  top: 26px;
-  border-left: 1px solid;
-}
-
-.flowNode:not(:last-child)::after {
-  width: 7px;
-  height: 7px;
-  border-bottom: 1px solid;
-  border-right: 1px solid;
-  transform: translateX(-3px) rotate(45deg);
-}
-
-.controlLink {
-  margin-top: var(--mantine-spacing-xs);
-  padding-left: var(--mantine-spacing-sm);
-  border-left: 1px dashed var(--mantine-color-dimmed);
-}
-
-.stepper {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(max-content, 1fr);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.stepper li {
-  position: relative;
-}
-
-.stepper li + li::before,
-.stepper li:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 1rem;
-  width: calc(50% - 1.25rem);
-  border-top: 1px solid var(--mantine-color-default-border);
-  pointer-events: none;
-}
-
-.stepper li + li::before {
-  left: 0;
-}
-
-.stepper li:not(:last-child)::after {
-  right: 0;
-}
-
-.stepButton {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: 100%;
-  padding: 0.125rem 0.25rem;
-  border: 0;
-  border-radius: var(--mantine-radius-sm);
-  background: transparent;
-  color: var(--mantine-color-dimmed);
-  cursor: pointer;
-  font-size: var(--mantine-font-size-sm);
-  font-weight: 500;
-}
-
-.stepNumber {
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: 50%;
-  font-weight: 600;
-}
-
-.stepLabel {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 4px;
-  text-wrap: balance;
-}
-
-.stepCount {
-  padding-inline: 4px;
-  border-radius: var(--mantine-radius-sm);
-  background: var(--mantine-color-default-hover);
-  font-size: var(--mantine-font-size-xs);
   font-variant-numeric: tabular-nums;
-  font-weight: 400;
 }
-
-.stepButton:hover,
-.stepButton[aria-current="step"] {
-  color: var(--mantine-color-anchor);
-}
-
-.stepButton:hover .stepNumber {
-  border-color: currentColor;
-}
-
-.stepButton:focus-visible {
-  outline: 2px solid var(--mantine-primary-color-filled);
-  outline-offset: -2px;
-}
-
-.stepButton[aria-current="step"] {
-  font-weight: 700;
-}
-
-.stepButton[aria-current="step"] .stepNumber {
-  border-color: transparent;
-  background: var(--mantine-primary-color-filled);
-  color: var(--mantine-primary-color-contrast);
-}
-
-.workbench {
+.results {
+  display: grid;
+  gap: 1px;
+  background: var(--mantine-color-default-border);
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-md);
-  padding: var(--mantine-spacing-lg);
-  background: var(--mantine-color-body);
+  overflow: hidden;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-
-.workbenchGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--mantine-spacing-lg);
-  align-items: start;
-}
-
-.transportFields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
-  align-items: start;
-}
-
-.transportLinks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--mantine-spacing-md);
-}
-
-.transportChecks {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: var(--mantine-spacing-sm);
-}
-
-.transportReview {
-  overflow-wrap: anywhere;
-}
-
-.transportReview pre {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.checkRow {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: var(--mantine-radius-sm);
-  background: var(--mantine-color-default);
-}
-
-.disclosure {
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: var(--mantine-radius-sm);
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  background: var(--mantine-color-default);
-}
-
-.disclosureSummary {
-  cursor: pointer;
-  font-size: var(--mantine-font-size-sm);
-  font-weight: 500;
-}
-
-.workbenchFooter {
+.results > button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: var(--mantine-spacing-md);
+  gap: 4px;
+  overflow-wrap: anywhere;
+  text-align: start;
+  padding: var(--mantine-spacing-sm);
+  background: var(--mantine-color-body);
+}
+.results > button:hover, .results > button[aria-expanded="true"] {
+  background: var(--mantine-primary-color-light);
+}
+.results > button:focus-visible, .results > button[aria-expanded="true"] {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+.results svg {
+  flex-shrink: 0;
+}
+.evidence {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px var(--mantine-spacing-sm);
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+.evidence dt { color: var(--mantine-color-dimmed); }
+.evidence dd { margin: 0; }
+@container (max-width: 740px) {
+  .results { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 360px) {
+  .results { grid-template-columns: 1fr; }
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mantine-spacing-sm);
+}
+.grid > * {
+  min-width: 0;
+}
+.guide, .caDetails {
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+.guide {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  background: var(--mantine-primary-color-light);
+  border-radius: var(--mantine-radius-md);
+}
+.guide summary, .caDetails summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.guide summary {
+  color: var(--mantine-primary-color-light-color);
+}
+.guide ol {
+  padding-inline-start: var(--mantine-spacing-lg);
+}
+.guide li + li {
+  margin-top: var(--mantine-spacing-xs);
+}
+.caDetails {
   border-top: 1px solid var(--mantine-color-default-border);
+  padding-top: var(--mantine-spacing-xs);
 }
-
-.fieldWrap {
-  position: relative;
-}
-
-.fieldError {
-  display: block;
-  max-width: min(18rem, 75vw);
-}
-
-.fieldWrap :global(.field-chrome__label) {
-  padding-right: 120px;
-}
-
-.fieldOriginBadge {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 1;
-}
-
-@container (max-width: 48rem) {
-  .workbenchGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .stepButton {
-    font-size: var(--mantine-font-size-xs);
-  }
-}
-
-@container (max-width: 40rem) {
-  .transportFields {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@container (max-width: 36rem) {
-  .stepper {
-    grid-auto-columns: minmax(min-content, 1fr);
-  }
-
-  .stepLabel {
-    flex-direction: column;
-  }
-}
-
-@container (max-width: 28rem) {
-  .stepper {
-    grid-auto-flow: row;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    row-gap: var(--mantine-spacing-xs);
-  }
-
-  .stepper li:nth-child(4n)::after,
-  .stepper li:nth-child(4n + 1)::before {
-    display: none;
-  }
-
-  .stepLabel {
-    flex-flow: row wrap;
-  }
+@container (max-width: 580px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
 }
