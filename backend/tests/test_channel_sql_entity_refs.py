@@ -149,6 +149,14 @@ def test_project_graph_classifies_entity_database_sql() -> None:
         "SELECT id FROM moved"
     ) == {("orders", "write")}
     assert _pairs(
+        "WITH gone AS (DELETE FROM orders WHERE id = 1 RETURNING id) "
+        "SELECT id FROM gone"
+    ) == {("orders", "write")}
+    assert _pairs(
+        "UPDATE orders SET name = customers.name FROM customers "
+        "WHERE orders.id = customers.id RETURNING orders.id"
+    ) == {("orders", "write"), ("customers", "read")}
+    assert _pairs(
         "INSERT INTO orders (id) SELECT id FROM customers",
         node_type="volume.dataset_query",
     ) == {("customers", "read")}

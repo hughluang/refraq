@@ -26,6 +26,14 @@ _STATEMENTS = (
 )
 
 
+def _returning_clause(statement: ast.Node):
+    """pglast 7 stores RETURNING on returningList; pglast 8 uses returningClause."""
+    clause = getattr(statement, "returningList", None)
+    if clause is None:
+        clause = getattr(statement, "returningClause", None)
+    return clause
+
+
 def extract_sql_table_refs(
     sql: str,
     *,
@@ -236,27 +244,27 @@ class _Walker:
             self.walk(statement.relation, visible, "write")
             self.walk(statement.selectStmt, visible)
             self.walk(statement.onConflictClause, visible)
-            self.walk(statement.returningList, visible)
+            self.walk(_returning_clause(statement), visible)
             return
         if isinstance(statement, ast.UpdateStmt):
             self.walk(statement.relation, visible, "write")
             self.walk(statement.targetList, visible)
             self.walk(statement.fromClause, visible)
             self.walk(statement.whereClause, visible)
-            self.walk(statement.returningList, visible)
+            self.walk(_returning_clause(statement), visible)
             return
         if isinstance(statement, ast.DeleteStmt):
             self.walk(statement.relation, visible, "write")
             self.walk(statement.usingClause, visible)
             self.walk(statement.whereClause, visible)
-            self.walk(statement.returningList, visible)
+            self.walk(_returning_clause(statement), visible)
             return
         if isinstance(statement, ast.MergeStmt):
             self.walk(statement.relation, visible, "write")
             self.walk(statement.sourceRelation, visible)
             self.walk(statement.joinCondition, visible)
             self.walk(statement.mergeWhenClauses, visible)
-            self.walk(statement.returningList, visible)
+            self.walk(_returning_clause(statement), visible)
             return
         if isinstance(statement, ast.TruncateStmt):
             self.walk(statement.relations, visible, "write")
