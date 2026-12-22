@@ -851,13 +851,13 @@ The worker opens the entity owner pool for publish, drop, and view regeneration 
 
 ### 6.1 `POST /entities/{id}/versions/{version_id}/drop-table`
 
-Permitted on a published version that is not the metadata head, or on the head after the Entity is deprecated. Dropping the head, in one entity-database transaction, drops every Profile View in `entity_access` that selects that physical table, then the stem view, then the table. Each view is dropped by name, without `CASCADE`. After that transaction commits, the Entity's profile-view bindings are cleared. Dropping the table still in service — the metadata head while the Entity is not deprecated — is `422 ENTITY_TABLE_IN_SERVICE`. Dropping that head while a Data Channel references the Entity is `409 ENTITY_IN_USE`. An empty superseded table stays droppable. Deleting a never-published Entity that a Data Channel references is also `409 ENTITY_IN_USE`. Opening a newer unpublished version does not take that table out of service.
+Permitted on a published version that is not the metadata head, or on the head after the Entity is deprecated. Dropping the head, in one entity-database transaction, drops every view in `entity_exposure` and `entity_access` that currently depends on that physical table, then the stem view, then the table. Each view is dropped by name, without `CASCADE`. A companion that the current shape did not create is not required. After that transaction commits, the Entity's profile-view bindings are cleared. Dropping the table still in service — the metadata head while the Entity is not deprecated — is `422 ENTITY_TABLE_IN_SERVICE`. Dropping that head while a Data Channel references the Entity is `409 ENTITY_IN_USE`. An empty superseded table stays droppable. Deleting a never-published Entity that a Data Channel references is also `409 ENTITY_IN_USE`. Opening a newer unpublished version does not take that table out of service.
 
 Enqueue is idempotent with the same in-flight rule as publish (`200` returns the in-flight Job). A version whose snapshot is already empty is `200` `{ "job": null, "version": { … } }`.
 
 Emptiness is checked in the same transaction as the drop. A non-empty table fails the Job with `ENTITY_TABLE_NOT_EMPTY`. The HTTP enqueue does not treat a pre-check as a guarantee.
 
-The drop removes the relation and the triggers on it. On the head it also removes the Profile Views that select that table, by name and without `CASCADE`, in that same transaction, then clears that Entity's profile-view bindings. Change-log entries that name the table remain until retention removes them or a publish turns recording off. The list and the entry read still return those entries (§4.9, §4.10).
+The drop removes the relation and the triggers on it. On the head it also removes the `entity_exposure` and `entity_access` views that currently depend on that table, by name and without `CASCADE`, in that same transaction, then clears that Entity's profile-view bindings. Change-log entries that name the table remain until retention removes them or a publish turns recording off. The list and the entry read still return those entries (§4.9, §4.10).
 
 Success envelope:
 

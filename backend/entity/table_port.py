@@ -292,10 +292,13 @@ class PostgresEntityTablePort:
             is_table = _relation_kind(conn, schema, table) == "r"
             if is_table:
                 _lock_and_assert_empty(conn, qualified)
-                for name in _profile_views_on_table(conn, schema, table):
-                    conn.execute(text(drop_view_sql(ENTITY_EXPOSURE_SCHEMA, f"{name}__gate")))
-                    conn.execute(text(drop_view_sql(ENTITY_EXPOSURE_SCHEMA, name)))
-                    conn.execute(text(drop_view_sql(ENTITY_ACCESS_SCHEMA, name)))
+                dependents = _dependent_read_views(conn, schema, table)
+                for view_schema, name in dependents:
+                    if view_schema == ENTITY_EXPOSURE_SCHEMA:
+                        conn.execute(text(drop_view_sql(view_schema, name)))
+                for view_schema, name in dependents:
+                    if view_schema == ENTITY_ACCESS_SCHEMA:
+                        conn.execute(text(drop_view_sql(view_schema, name)))
             if _relation_kind(conn, schema, view) == "v":
                 conn.execute(text(drop_view_sql(schema, view)))
             if is_table:
@@ -362,11 +365,12 @@ class PostgresEntityTablePort:
     def drop_retired_table(self, schema: str, table: str) -> None:
         """Drop a retired physical table even when it has rows.
 
-        Refuses when a stem view or a profile view still reads the table.
+        Refuses when a stem view or another catalogued read view still
+        depends on the table.
         """
         engine = get_entity_engine()
         with engine.begin() as conn:
-            if _view_depends_on(conn, schema, table):
+            if _dependent_read_views(conn, schema, table):
                 raise EntityTableNameConflict(table)
             qualified = qualified_table(schema, table)
             conn.execute(text(f"DROP TABLE IF EXISTS {qualified}"))
@@ -455,38 +459,19 @@ def _lock_and_assert_empty(conn: object, qualified: str) -> None:
         raise EntityTableHasRows(qualified)
 
 
-def _view_depends_on(conn: object, schema: str, table: str) -> bool:
-    found = conn.execute(  # type: ignore[union-attr]
-        text(
-            "SELECT 1 "
-            "FROM pg_depend dep "
-            "JOIN pg_rewrite rule ON rule.oid = dep.objid "
-            "JOIN pg_class view_rel ON view_rel.oid = rule.ev_class "
-            "JOIN pg_namespace view_ns ON view_ns.oid = view_rel.relnamespace "
-            "JOIN pg_class table_rel ON table_rel.oid = dep.refobjid "
-            "JOIN pg_namespace table_ns ON table_ns.oid = table_rel.relnamespace "
-            "WHERE dep.classid = 'pg_rewrite'::regclass "
-            "AND dep.refclassid = 'pg_class'::regclass "
-            "AND table_ns.nspname = :schema "
-            "AND table_rel.relname = :table "
-            "AND view_rel.relkind = 'v' "
-            "AND view_ns.nspname IN (:schema, :access_schema) "
-            "AND view_rel.oid <> table_rel.oid "
-            "LIMIT 1"
-        ),
-        {"schema": schema, "table": table, "access_schema": ENTITY_ACCESS_SCHEMA},
-    ).scalar()
-    return found is not None
+def _dependent_read_views(
+    conn: object, schema: str, table: str
+) -> list[tuple[str, str]]:
+    """Views that currently depend on this physical table.
 
-
-def _profile_views_on_table(conn: object, schema: str, table: str) -> list[str]:
-    """Profile views in ``entity_access`` whose query names this physical table.
-
-    Names only. The caller drops each view without ``CASCADE``.
+    The catalog is the owner of the set: stem views in ``entity_data``,
+    Profile Views in ``entity_access``, and companion views in
+    ``entity_exposure``. Callers drop or refuse by these names, without
+    constructing companion names and without ``CASCADE``.
     """
     rows = conn.execute(  # type: ignore[union-attr]
         text(
-            "SELECT DISTINCT view_rel.relname "
+            "SELECT DISTINCT view_ns.nspname, view_rel.relname "
             "FROM pg_depend dep "
             "JOIN pg_rewrite rule ON rule.oid = dep.objid "
             "JOIN pg_class view_rel ON view_rel.oid = rule.ev_class "
@@ -498,13 +483,18 @@ def _profile_views_on_table(conn: object, schema: str, table: str) -> list[str]:
             "AND table_ns.nspname = :schema "
             "AND table_rel.relname = :table "
             "AND view_rel.relkind = 'v' "
-            "AND view_ns.nspname = :access_schema "
+            "AND view_ns.nspname IN (:schema, :access_schema, :exposure_schema) "
             "AND view_rel.oid <> table_rel.oid "
-            "ORDER BY view_rel.relname"
+            "ORDER BY view_ns.nspname, view_rel.relname"
         ),
-        {"schema": schema, "table": table, "access_schema": ENTITY_ACCESS_SCHEMA},
+        {
+            "schema": schema,
+            "table": table,
+            "access_schema": ENTITY_ACCESS_SCHEMA,
+            "exposure_schema": ENTITY_EXPOSURE_SCHEMA,
+        },
     )
-    return [str(name) for name in rows.scalars()]
+    return [(str(view_schema), str(name)) for view_schema, name in rows]
 
 
 def _drop_empty_table(conn: object, qualified: str) -> None:

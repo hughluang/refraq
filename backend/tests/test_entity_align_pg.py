@@ -12,7 +12,11 @@ from sqlalchemy.engine import make_url
 
 from backend.entity.ddl import qualified_table
 from backend.entity.records import AttributeRecord
-from backend.entity.table_port import EntityTableHasRows, PostgresEntityTablePort
+from backend.entity.table_port import (
+    EntityTableHasRows,
+    EntityTableNameConflict,
+    PostgresEntityTablePort,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -116,6 +120,24 @@ def _force_drop(schema: str, view: str, table: str) -> None:
         conn.execute(text(f"DROP TABLE IF EXISTS {qualified_table(schema, table)}"))
 
 
+def _drop_head_fixture(
+    schema: str,
+    table: str,
+    view: str,
+    *,
+    access: str | None = None,
+    exposure: str | None = None,
+    gate: str | None = None,
+) -> None:
+    if gate is not None:
+        _drop_view("entity_exposure", gate)
+    if exposure is not None:
+        _drop_view("entity_exposure", exposure)
+    if access is not None:
+        _drop_view("entity_access", access)
+    _force_drop(schema, view, table)
+
+
 def test_generated_ddl_accepted_by_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     if not _postgres_available():
         pytest.skip("Postgres not available (start: docker compose up -d)")
@@ -180,8 +202,112 @@ def test_drop_head_removes_profile_view_then_stem_then_table(
         assert _relation_present(schema, view) is False
         assert _relation_present("entity_access", profile) is False
     finally:
-        _drop_view("entity_access", profile)
-        _force_drop(schema, view, table)
+        _drop_head_fixture(schema, table, view, access=profile)
+        reset_entity_engine()
+        reset_settings_cache()
+
+
+def test_drop_head_removes_exposure_companion_with_profile_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _postgres_available():
+        pytest.skip("Postgres not available (start: docker compose up -d)")
+
+    from backend.core.config import reset_settings_cache
+    from backend.entity.entity_db import reset_entity_engine
+
+    _bind_entity_database(monkeypatch)
+    port = PostgresEntityTablePort()
+    schema = "entity_data"
+    suffix = uuid.uuid4().hex[:10]
+    table = f"entity_head_{suffix}"
+    view = f"entity_stem_{suffix}"
+    profile = f"pav_{suffix}"
+    try:
+        port.create_physical_table(schema, table, [])
+        port.swap_stem_view(schema, view, physical=table, expected_target=None)
+        _create_select_view("entity_access", profile, schema, table)
+        _create_select_view("entity_exposure", profile, schema, table)
+        port.drop_head(schema, table, view)
+        assert port.table_exists(schema, table) is False
+        assert _relation_present(schema, view) is False
+        assert _relation_present("entity_access", profile) is False
+        assert _relation_present("entity_exposure", profile) is False
+    finally:
+        _drop_head_fixture(
+            schema, table, view, access=profile, exposure=profile
+        )
+        reset_entity_engine()
+        reset_settings_cache()
+
+
+def test_drop_head_removes_leftover_gate_view_that_reads_the_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _postgres_available():
+        pytest.skip("Postgres not available (start: docker compose up -d)")
+
+    from backend.core.config import reset_settings_cache
+    from backend.entity.entity_db import reset_entity_engine
+
+    _bind_entity_database(monkeypatch)
+    port = PostgresEntityTablePort()
+    schema = "entity_data"
+    suffix = uuid.uuid4().hex[:10]
+    table = f"entity_head_{suffix}"
+    view = f"entity_stem_{suffix}"
+    profile = f"pav_{suffix}"
+    gate = f"{profile}__gate"
+    try:
+        port.create_physical_table(schema, table, [])
+        port.swap_stem_view(schema, view, physical=table, expected_target=None)
+        _create_select_view("entity_access", profile, schema, table)
+        _create_select_view("entity_exposure", profile, schema, table)
+        _create_select_view("entity_exposure", gate, schema, table)
+        port.drop_head(schema, table, view)
+        assert port.table_exists(schema, table) is False
+        assert _relation_present(schema, view) is False
+        assert _relation_present("entity_access", profile) is False
+        assert _relation_present("entity_exposure", profile) is False
+        assert _relation_present("entity_exposure", gate) is False
+    finally:
+        _drop_head_fixture(
+            schema,
+            table,
+            view,
+            access=profile,
+            exposure=profile,
+            gate=gate,
+        )
+        reset_entity_engine()
+        reset_settings_cache()
+
+
+def test_drop_retired_table_refuses_when_exposure_view_remains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if not _postgres_available():
+        pytest.skip("Postgres not available (start: docker compose up -d)")
+
+    from backend.core.config import reset_settings_cache
+    from backend.entity.entity_db import reset_entity_engine
+
+    _bind_entity_database(monkeypatch)
+    port = PostgresEntityTablePort()
+    schema = "entity_data"
+    suffix = uuid.uuid4().hex[:10]
+    table = f"entity_retired_{suffix}"
+    companion = f"pav_{suffix}"
+    try:
+        port.create_physical_table(schema, table, [])
+        _create_select_view("entity_exposure", companion, schema, table)
+        with pytest.raises(EntityTableNameConflict):
+            port.drop_retired_table(schema, table)
+        assert port.table_exists(schema, table) is True
+        assert _relation_present("entity_exposure", companion) is True
+    finally:
+        _drop_view("entity_exposure", companion)
+        _force_drop(schema, f"missing_{suffix}", table)
         reset_entity_engine()
         reset_settings_cache()
 
@@ -216,8 +342,7 @@ def test_drop_head_does_not_cascade_to_other_schemas(
         assert _relation_present("public", stray) is True
     finally:
         _drop_view("public", stray)
-        _drop_view("entity_access", profile)
-        _force_drop(schema, view, table)
+        _drop_head_fixture(schema, table, view, access=profile)
         reset_entity_engine()
         reset_settings_cache()
 
