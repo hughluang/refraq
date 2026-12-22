@@ -373,6 +373,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
         "entity:read",
         "entity:access_manage",
         "entity:access_manage_assigned",
+        "entity:access_log_read",
         "entity:data_read"
       ],
       "create": null,
@@ -382,6 +383,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
         "entity:read",
         "entity:access_manage",
         "entity:access_manage_assigned",
+        "entity:access_log_read",
         "entity:data_read"
       ],
       "sample": null

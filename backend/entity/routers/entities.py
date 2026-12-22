@@ -9,12 +9,11 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import JSONResponse
 
 from backend.admin.deps import (
+    bind_request_principal,
     get_actor_token_id,
-    get_current_principal,
     require_any_permission,
     require_permission,
 )
-from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord, get_user_store
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.entity.attribute_type import resolve
@@ -102,7 +101,7 @@ from backend.entity.service import (
 from backend.jobs.api import get_schedule_name_store, present_jobs
 from backend.jobs.store import JobRecord, get_job_store
 
-router = APIRouter(tags=["entities"])
+router = APIRouter(dependencies=[Depends(bind_request_principal)], tags=["entities"])
 
 
 def _attrs(items: list[AttributeIn] | None) -> list[AttributeRecord] | None:
@@ -285,7 +284,7 @@ def http_set_entity_title_attribute(
 def http_list_entity_summaries(
     page: PageParams = Depends(page_params(ENTITY_LIST)),
     q: str | None = Query(default=None),
-    purpose: Literal["browse", "membership", "access_policy"] | None = Query(
+    purpose: Literal["browse", "membership", "access_policy", "management"] | None = Query(
         default=None
     ),
     user: UserRecord = Depends(
@@ -295,6 +294,7 @@ def http_list_entity_summaries(
             "entity:access_manage",
             "entity:access_manage_assigned",
             "entity:membership_manage",
+            "entity:write",
         )
     ),
 ) -> EntitySummaryListResponse:
@@ -316,7 +316,7 @@ def http_list_entity_summaries(
 @router.get("/entities/{entity_id}/summary", response_model=EntitySummaryOut)
 def http_get_entity_summary(
     entity_id: str,
-    purpose: Literal["browse", "membership", "access_policy"] | None = Query(
+    purpose: Literal["browse", "membership", "access_policy", "management"] | None = Query(
         default=None
     ),
     user: UserRecord = Depends(
@@ -326,6 +326,7 @@ def http_get_entity_summary(
             "entity:access_manage",
             "entity:access_manage_assigned",
             "entity:membership_manage",
+            "entity:write",
         )
     ),
 ) -> EntitySummaryOut:
@@ -611,11 +612,12 @@ def http_deprecate_entity(
 def http_classify_entity(
     entity_id: str,
     body: ShapeWriteRequest,
-    _: UserRecord = Depends(require_permission("entity:read")),
+    user: UserRecord = Depends(require_permission("entity:read")),
 ) -> ClassificationOut:
     payload = classify_entity(
         entity_id,
         attributes=_attrs(body.attributes),
+        user=user,
     )
     return ClassificationOut.model_validate(payload)
 
@@ -711,7 +713,6 @@ def http_publish(
     user: UserRecord = Depends(
         require_any_permission("entity:write", "entity:write_assigned")
     ),
-    principal: Principal = Depends(get_current_principal),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response | EntityJobEnqueueResponse:
     require_definition_on(user, entity_id)
@@ -746,7 +747,6 @@ def http_publish_preview(
     user: UserRecord = Depends(
         require_any_permission("entity:write", "entity:write_assigned")
     ),
-    principal: Principal = Depends(get_current_principal),
 ) -> dict[str, Any]:
     require_definition_on(user, entity_id)
     version = get_version(entity_id, version_id, user=user)

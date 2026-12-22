@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime
 from functools import lru_cache
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -144,13 +144,14 @@ class SqlEntityMembershipStore:
         if not subjects:
             return []
         with session_scope() as session:
-            rows = session.scalars(select(EntityMembershipRow)).all()
-            wanted = set(subjects)
-            return [
-                _row_to_record(row)
-                for row in rows
-                if (row.subject_type, row.subject_id) in wanted
-            ]
+            rows = session.scalars(
+                select(EntityMembershipRow).where(
+                    tuple_(
+                        EntityMembershipRow.subject_type, EntityMembershipRow.subject_id
+                    ).in_(subjects)
+                )
+            )
+            return [_row_to_record(row) for row in rows]
 
     def get(self, membership_id: str) -> MembershipRecord | None:
         with session_scope() as session:

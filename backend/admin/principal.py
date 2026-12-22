@@ -19,7 +19,7 @@ from backend.admin.oauth.runtime_store import (
     OAuthRuntimeStore,
     get_oauth_runtime_store,
 )
-from backend.admin.permissions import ALL_PERMISSIONS, Permission
+from backend.admin.permissions import ALL_PERMISSIONS, FORBIDDEN_DELEGATED_SCOPES, Permission
 from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.roles import effective_permissions
 from backend.admin.token_store import TokenStore, get_token_store, hash_token
@@ -74,9 +74,9 @@ class ResourceSurface(str, Enum):
 
     @property
     def advertised_scopes(self) -> tuple[str, ...]:
-        ceiling = self.ceiling
+        ceiling = self.ceiling - FORBIDDEN_DELEGATED_SCOPES
         return tuple(
-            perm for perm in ALL_PERMISSIONS if perm in ceiling and perm != "console:access"
+            perm for perm in ALL_PERMISSIONS if perm in ceiling
         )
 
 
@@ -236,6 +236,16 @@ def _role_permissions(user: UserRecord, roles: RoleStore) -> frozenset[str]:
     if role is None:
         return frozenset()
     return frozenset(effective_permissions(role))
+
+
+def request_permissions(user: UserRecord | None) -> frozenset[str]:
+    """Use the bound identity for requests and resolve roles for offline callers."""
+    principal = current_principal()
+    if principal is not None and (user is None or principal.user_id == user.id):
+        return principal.effective_permissions
+    if user is None:
+        return frozenset()
+    return _role_permissions(user, get_role_store())
 
 
 def _is_scim_deprovisioned(user_id: str, bindings: BindingStore) -> bool:

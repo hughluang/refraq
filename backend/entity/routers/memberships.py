@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Response, status
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import get_actor_token_id, get_current_principal
+from backend.admin.deps import bind_request_principal, get_actor_token_id, get_current_principal
 from backend.admin.errors import AuthForbidden
 from backend.admin.principal import Principal
 from backend.entity.errors import EntityNotFound
@@ -30,7 +30,7 @@ from backend.entity.schemas.memberships import (
 from backend.entity.service import _definition, require_entity
 from backend.entity.store import get_entity_store
 
-router = APIRouter(tags=["entity-memberships"])
+router = APIRouter(dependencies=[Depends(bind_request_principal)], tags=["entity-memberships"])
 
 
 def _require_view(entity_id: str, viewer: Principal) -> None:

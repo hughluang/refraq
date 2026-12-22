@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Awaitable, Callable, Literal, TypedDict
 
 from fastapi import Cookie, Depends, Request, Security
@@ -17,6 +18,7 @@ from backend.admin.permissions import Permission, permissions_include
 from backend.admin.principal import (
     Principal,
     ResourceSurface,
+    principal_context,
     resolve_bearer_principal,
     resolve_session_principal,
 )
@@ -163,6 +165,14 @@ def get_current_principal(
         )
         return principal
     raise AuthUnauthenticated()
+
+
+async def bind_request_principal(
+    principal: Principal = Depends(get_current_principal),
+) -> AsyncIterator[None]:
+    """Propagate the cached HTTP principal into synchronous service calls."""
+    with principal_context(principal):
+        yield
 
 
 def get_current_user(

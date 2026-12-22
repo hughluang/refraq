@@ -44,7 +44,7 @@ from backend.admin.oauth.store import OAuthClientRecord, OAuthClientStore
 from backend.admin.parameters import oauth_access_token_ttl_sec
 from backend.admin.permissions import (
     ALL_PERMISSIONS,
-    GRANTING_PERMISSIONS,
+    FORBIDDEN_DELEGATED_SCOPES,
     PERMISSION_DESCRIPTIONS,
 )
 from backend.admin.principal import ResourceSurface, VerifiedOrigin
@@ -73,9 +73,6 @@ SUPPORTED_GRANT_TYPES: frozenset[str] = frozenset(
     {GRANT_TYPE_ID_JAG, GRANT_TYPE_TOKEN_EXCHANGE}
 )
 SUPPORTED_SURFACES: frozenset[str] = frozenset(s.value for s in ResourceSurface)
-FORBIDDEN_DELEGATED_SCOPES: frozenset[str] = (
-    GRANTING_PERMISSIONS | frozenset({"tokens:write", "console:access"})
-)
 _PRIVATE_JWK_FIELDS: frozenset[str] = frozenset(
     {"d", "p", "q", "dp", "dq", "qi", "oth", "k"}
 )
@@ -919,14 +916,12 @@ def build_delegation_catalog(origin: VerifiedOrigin | None) -> dict[str, Any]:
         ResourceSurface.API,
         ResourceSurface.DATA_API,
     ):
-        allowed = surface.ceiling - FORBIDDEN_DELEGATED_SCOPES
         scopes = [
             {
                 "key": perm,
                 "description": PERMISSION_DESCRIPTIONS[perm],
             }
-            for perm in ALL_PERMISSIONS
-            if perm in allowed
+            for perm in surface.advertised_scopes
         ]
         surfaces.append(
             {

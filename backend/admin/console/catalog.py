@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from backend.admin.permissions import Permission
+from backend.admin.permissions import ENTITY_MONITORING_PERMISSIONS, Permission
 
 PermissionRequirement = Permission | tuple[Permission, ...]
 
@@ -313,18 +313,8 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             show="/console/monitoring/entities/:id",
         ),
         actions=ModuleActions(
-            list=(
-                "entity:read",
-                "entity:access_manage",
-                "entity:access_manage_assigned",
-                "entity:data_read",
-            ),
-            show=(
-                "entity:read",
-                "entity:access_manage",
-                "entity:access_manage_assigned",
-                "entity:data_read",
-            ),
+            list=ENTITY_MONITORING_PERMISSIONS,
+            show=ENTITY_MONITORING_PERMISSIONS,
         ),
     ),
     ModuleIdentity(

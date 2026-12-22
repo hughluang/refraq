@@ -14,8 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from backend.admin.deps import resolve_user_permissions
-from backend.admin.role_store import get_role_store
+from backend.admin.principal import request_permissions
 from backend.admin.user_store import UserRecord
 from backend.channel.schedules import schedule_key_for
 from backend.channel.sql_table_refs import dataset_aliases_of, extract_sql_table_refs
@@ -204,10 +203,7 @@ class ChannelEntityLinks:
     ) -> dict[str, EntityChannelLinkSummary]:
         edges = resolve(entity_ids=entity_ids, scope="effective") if entity_ids else []
         grouped = _group_edges(entity_ids, edges)
-        can_read = (
-            user is not None
-            and "channel:read" in resolve_user_permissions(user, get_role_store())
-        )
+        can_read = user is not None and "channel:read" in request_permissions(user)
         names: dict[str, str] = {}
         if can_read and entity_ids:
             ordered: list[str] = []

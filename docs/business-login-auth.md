@@ -183,6 +183,7 @@ Fixed Permission catalog (Foundation + metadata foundation extensions):
 - `domain:read` / `domain:write`
 - `entity:read` / `entity:write` / `entity:write_assigned` / `entity:create` / `entity:drop_table`
 - `entity:access_manage` / `entity:access_manage_assigned`
+- `entity:access_log_read`
 - `entity:membership_manage`
 - `entity:data_read` / `entity:data_write`
 - `channel:read` / `channel:write`

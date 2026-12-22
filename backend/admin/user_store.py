@@ -55,6 +55,8 @@ class UserStore(Protocol):
         include_system: bool = False,
         q: str | None = None,
         identity_source: IdentitySource | None = None,
+        status: UserStatus | None = None,
+        display_name_only: bool = False,
     ) -> tuple[list[UserRecord], int]: ...
 
     def count_by_role_id(self, role_id: str) -> int: ...
@@ -120,10 +122,12 @@ def _user_matches_query(record: UserRecord, needle: str) -> bool:
     )
 
 
-def _user_query_sql(q: str | None):
+def _user_query_sql(q: str | None, *, display_name_only: bool):
     needle = _query_needle(q)
     if not needle:
         return None
+    if display_name_only:
+        return UserRow.display_name.icontains(needle, autoescape=True)
     return or_(
         UserRow.account.icontains(needle, autoescape=True),
         UserRow.display_name.icontains(needle, autoescape=True),
@@ -171,6 +175,8 @@ class MemoryUserStore:
         include_system: bool = False,
         q: str | None = None,
         identity_source: IdentitySource | None = None,
+        status: UserStatus | None = None,
+        display_name_only: bool = False,
     ) -> tuple[list[UserRecord], int]:
         needle = _query_needle(q).lower()
         with self._lock:
@@ -183,7 +189,11 @@ class MemoryUserStore:
                         identity_source is None
                         or record.identity_source == identity_source
                     )
-                    and _user_matches_query(record, needle)
+                    and (status is None or record.status == status)
+                    and (
+                        needle in record.display_name.lower()
+                        if display_name_only else _user_matches_query(record, needle)
+                    )
                 ),
                 key=lambda record: (record.created_at, record.id),
             )
@@ -360,6 +370,8 @@ class SqlUserStore:
         include_system: bool = False,
         q: str | None = None,
         identity_source: IdentitySource | None = None,
+        status: UserStatus | None = None,
+        display_name_only: bool = False,
     ) -> tuple[list[UserRecord], int]:
         with session_scope() as session:
             base = select(UserRow)
@@ -367,7 +379,9 @@ class SqlUserStore:
                 base = base.where(UserRow.identity_source != "system")
             if identity_source is not None:
                 base = base.where(UserRow.identity_source == identity_source)
-            match = _user_query_sql(q)
+            if status is not None:
+                base = base.where(UserRow.status == status)
+            match = _user_query_sql(q, display_name_only=display_name_only)
             if match is not None:
                 base = base.where(match)
             total = int(

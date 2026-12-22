@@ -85,6 +85,7 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
     { "key": "entity:drop_table", "description": "Enqueue an Entity Table drop" },
     { "key": "entity:access_manage", "description": "Manage Entity access ladders, profiles, grants, and restrictions" },
     { "key": "entity:access_manage_assigned", "description": "Manage access policy of assigned Business Entities" },
+    { "key": "entity:access_log_read", "description": "Read site-wide Entity access logs, consumer identities, and SQL summaries" },
     { "key": "entity:membership_manage", "description": "Assign Entity Memberships" },
     { "key": "entity:data_read", "description": "Entity Data API schema, get, and query" },
     { "key": "entity:data_write", "description": "Entity Data API write verbs (required together with entity:data_read)" },
@@ -107,7 +108,7 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
 }
 ```
 
-`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage`, `entity:access_manage`, `entity:access_manage_assigned`, and `entity:membership_manage` are granting Permissions. They are not seeded onto `operator`, and a Role that effectively holds one cannot be an Identity Provider default Role. They are not OAuth delegated scopes. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
+`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage`, `entity:access_manage`, `entity:access_manage_assigned`, and `entity:membership_manage` are granting Permissions. They are not seeded onto `operator`, and a Role that effectively holds one cannot be an Identity Provider default Role. Of these four, only the two Entity policy permissions are delegable. The independent `entity:access_log_read` permission is non-delegable. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
 
 ## 4. `GET /roles`
 

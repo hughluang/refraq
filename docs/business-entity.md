@@ -249,14 +249,15 @@ Platform capability, management scope, membership assignment, data access, and l
 | `entity:create` | Create a Business Entity. Requires `entity:read` and `entity:write_assigned`. Site-wide `entity:write` also creates |
 | `entity:access_manage` | Site-wide access-policy management (`docs/business-entity-access.md`) |
 | `entity:access_manage_assigned` | Assigned-entity access-policy management. Effective only on an Entity where the caller has a membership capability `access_policy` |
+| `entity:access_log_read` | Site-wide monitoring, named consumers, SQL summaries and access log reads |
 | `entity:membership_manage` | Site-wide **Entity Membership** assignment: list every Entity as a management summary, and create, change, and delete memberships |
 | `entity:drop_table` | Enqueue an **Entity Table** drop (§5) |
 | `entity:data_read` | Master switch for **Entity Data API** discovery, schema, dictionary codes, get, and query (`docs/api-contracts-entity-data.md`); data is reached only through an effective **Access Grant** |
 | `entity:data_write` | Master switch for Entity Data API write verbs; always required together with `entity:data_read`; a write is reached only through an attributing **Access Grant** |
 
-`entity:drop_table` is in the Permission catalog and is not seeded onto the `operator` **Role**. It is not implied by `entity:write`. `entity:access_manage`, `entity:access_manage_assigned`, `entity:write_assigned`, `entity:create`, and `entity:membership_manage` are not seeded onto `operator` and are not implied by `entity:write`. `entity:data_read` and `entity:data_write` are not seeded onto `operator`, are held by `super_admin` by default, and are not implied by `entity:read` / `entity:write` (or the reverse). No Permission, including those of `super_admin`, bypasses **Access Grant**s for Entity data. Existing custom Roles keep their stored permission sets.
+`entity:drop_table` is in the Permission catalog and is not seeded onto the `operator` **Role**. It is not implied by `entity:write`. `entity:access_manage`, `entity:access_manage_assigned`, `entity:write_assigned`, `entity:create`, and `entity:membership_manage` are not seeded onto `operator` and are not implied by `entity:write`. `entity:data_read` and `entity:data_write` are not seeded onto `operator`, are held by `super_admin` by default, and are not implied by `entity:read` / `entity:write` (or the reverse). No Permission, including those of `super_admin`, bypasses **Access Grant**s for Entity data. Migration `0137_entity_access_log_read` adds log access once to existing Roles with site-wide policy management. Subsequent Role changes manage these permissions independently.
 
-`entity:write_assigned` without `entity:read`, or `entity:create` without both `entity:write_assigned` and `entity:read`, is `400 ROLE_INVALID_PERMISSION`. The response names the missing keys. `entity:access_manage_assigned` and `entity:membership_manage` have no extra definition-read dependency. `entity:membership_manage` and `entity:access_manage_assigned` are granting Permissions: an Identity Provider auto-provisioning default Role must not contain them, and they are not OAuth delegated scopes.
+`entity:write_assigned` without `entity:read`, or `entity:create` without both `entity:write_assigned` and `entity:read`, is `400 ROLE_INVALID_PERMISSION`. The response names the missing keys. `entity:access_manage_assigned` and `entity:membership_manage` have no extra definition-read dependency. `entity:membership_manage` and `entity:access_manage_assigned` are granting Permissions: an Identity Provider auto-provisioning default Role must not contain them. OAuth supports both policy management permissions. Membership assignment and log reads remain non-delegable.
 
 ### 6.1 Entity Membership
 
@@ -287,7 +288,7 @@ Assigning or bulk-assigning a Business Domain requires definition management on 
 
 Adding or changing an **Entity Reference** requires the target to be definition-visible to the caller. The caller need not manage the target. An existing reference to an Entity the caller cannot see may be kept unchanged or removed. A known id cannot be used to add a reference to an invisible Entity. Self-reference stays allowed. A reference does not grant data access on the target.
 
-Access-log browse, named consumer identities, and monitoring SQL summaries stay site-wide `entity:access_manage`. Full Job detail and logs stay `jobs:run`. Restricted management extends ordinary monitoring visibility only for the managed Entities, using the existing monitoring entry permissions.
+Access-log browse, named consumer identities, and monitoring SQL summaries require site-wide `entity:access_log_read`. Full Job detail and logs stay `jobs:run`. Restricted management extends ordinary monitoring visibility only for the managed Entities, using the existing monitoring entry permissions.
 
 ### 6.3 Creator Membership And First Publish
 

@@ -27,6 +27,8 @@ An external application that shares an **Identity Provider** with `refraq` excha
 
 Every authenticated request resolves to an immutable `Principal` bound to a single **Resource Surface** (§5) with pre-intersected `effective_permissions`. Background worker threads invoked through platform admission carry the `Principal` by value so scope ceilings and credential ids (`oat_<12hex>` or `pat_<12hex>`) never drop across thread boundaries.
 
+OAuth delegation and automatic Role assignment have separate policies. The delegation catalog excludes `console:access`, `tokens:write`, `users:write`, `roles:write`, `identity_providers:write`, `oauth_client:write`, `sources:access_manage`, `entity:membership_manage`, and `entity:access_log_read`. Both Entity policy management permissions are delegable on `api`. An administrator must add them to the Client's allowed scopes. The User's current Role and Entity Memberships still determine the managed range.
+
 ## 3. OAuth Client Model
 
 An **OAuth Client** represents one trusted relying application registered under a single **Identity Provider** (`provider_id`).
@@ -45,7 +47,7 @@ Operators manage clients in Identity & access (`identity`) under Platform. The O
 | `allowed_grant_types` | Non-empty subset of `urn:ietf:params:oauth:grant-type:jwt-bearer` and `urn:ietf:params:oauth:grant-type:token-exchange` |
 | `allowed_subject_audiences` | Required and non-empty when `token-exchange` is allowed; matches upstream `subject_token` `aud` |
 | `allowed_surfaces` | Non-empty subset of `api`, `data_api`, `metadata_mcp`, and `entity_mcp` |
-| `allowed_scopes` | Non-empty subset of the union of permissions allowed by `allowed_surfaces` (cannot contain `console:access`, `tokens:write`, granting permissions, or scopes outside the selected surfaces' ceilings) |
+| `allowed_scopes` | Non-empty subset of the delegable scopes advertised for the selected surfaces |
 | `token_ttl_sec` | Optional integer in `[60, 3600]`; defaults to System Parameter `oauth_access_token_ttl_sec` (seed `900`) |
 | `enabled` | Disabling a client immediately blocks exchanges and revokes its active Delegated Access Tokens |
 

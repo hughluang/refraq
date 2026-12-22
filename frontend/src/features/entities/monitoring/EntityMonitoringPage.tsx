@@ -40,7 +40,7 @@ import { PAGE_LIMIT, useMonitoringPage } from "./useMonitoringPage";
 export function EntityMonitoringPage() {
   const t = useTranslate();
   const page = useMonitoringPage();
-  const { listQuery, activeTab, canAccessManage, windowSpan, query, refresh } = page;
+  const { listQuery, activeTab, canReadLogs, windowSpan, query, refresh } = page;
   const pillarFilter = listQuery.select("pillar");
   const statusFilter = listQuery.select("status");
   const fleet = query.data?.fleet;
@@ -60,7 +60,7 @@ export function EntityMonitoringPage() {
         <Tabs.List mb="md">
           <Tabs.Tab value="overview">{t("entityMonitoring.tab.overview")}</Tabs.Tab>
           <Tabs.Tab value="mcp">{t("entityMonitoring.tab.mcp")}</Tabs.Tab>
-          {canAccessManage ? (
+          {canReadLogs ? (
             <Tabs.Tab value="logs">{t("entityMonitoring.tab.logs")}</Tabs.Tab>
           ) : null}
         </Tabs.List>
@@ -511,7 +511,7 @@ export function EntityMonitoringPage() {
           </Stack>
         </Tabs.Panel>
 
-        {canAccessManage ? (
+        {canReadLogs ? (
           <Tabs.Panel value="logs">
             <AccessLogsPanel page={page} />
           </Tabs.Panel>

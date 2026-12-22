@@ -22,9 +22,11 @@ from backend.admin.subjects import (
     project_subjects,
     SubjectLabel,
     subject_attributes,
+    user_group_ids,
     user_labels,
 )
 from backend.admin.system_parameters import resolve_int
+from backend.admin.user_store import get_user_store
 from backend.core.request_id import get_request_id
 from backend.core.time import format_instant, utc_now
 from backend.entity.access.compiler import (
@@ -426,6 +428,7 @@ def create_grant(
         action="create",
         resource_type="entity_access_grant",
         resource_id=record.id,
+        audit_detail=_grant_audit_detail(record, actor_user_id),
     )
     _, compiled, _ = _rule_checks(entity_id)
     return {
@@ -487,6 +490,7 @@ def update_grant(
         action="update",
         resource_type="entity_access_grant",
         resource_id=grant_id,
+        audit_detail=_grant_audit_detail(current, actor_user_id),
     )
     _, compiled, _ = _rule_checks(entity_id)
     return {
@@ -520,6 +524,7 @@ def delete_grant(
         action="delete",
         resource_type="entity_access_grant",
         resource_id=grant_id,
+        audit_detail=_grant_audit_detail(current, actor_user_id),
     )
 
 
@@ -806,6 +811,18 @@ def _rule_checks(entity_id: str) -> tuple[_Head, CompiledPolicy, int]:
     return head, compiled, revision
 
 
+def _grant_audit_detail(grant: GrantRecord, actor_id: str) -> dict[str, Any]:
+    kind, key = grant.subject_type, grant.subject_id
+    if kind == "group":
+        matches = key in user_group_ids(actor_id)
+    elif kind == "role":
+        actor = get_user_store().get_by_id(actor_id)
+        matches = actor is not None and key == actor.role_id
+    else:
+        matches = key == actor_id
+    return {"subject": {"type": kind, "id": key}, "includes_actor": matches}
+
+
 def _commit(
     entity_id: str,
     mutate,
@@ -815,6 +832,7 @@ def _commit(
     action: str,
     resource_type: str,
     resource_id: str,
+    audit_detail: dict[str, Any] | None = None,
 ) -> int:
     store = get_access_store()
     with store.transaction() as session:
@@ -828,7 +846,7 @@ def _commit(
             resource_id=resource_id,
             action=action,
             result="success",
-            detail={"entity_id": entity_id, "policy_revision": revision},
+            detail={"entity_id": entity_id, "policy_revision": revision, **(audit_detail or {})},
             session=session,
         )
     head = _require_head(entity_id)

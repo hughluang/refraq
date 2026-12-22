@@ -64,7 +64,7 @@ async function readMonitoring(request: ReturnType<typeof activeRequest>, signal:
 export function useMonitoringPage(entityId?: string) {
   const scope = useViewerScope();
   const permissions = useSessionStore((state) => state.user?.permissions);
-  const canAccessManage = !!(permissions?.includes("*") || permissions?.includes("entity:access_manage"));
+  const canReadLogs = !!permissions?.includes("entity:access_log_read");
   const canHostRead = !!(permissions?.includes("*") || permissions?.includes("host:read"));
   const listQuery = useListQuery({
     search: false,
@@ -90,7 +90,7 @@ export function useMonitoringPage(entityId?: string) {
     ],
   });
   const tab = listQuery.select("tab");
-  const activeTab = tab === "logs" && !canAccessManage ? "overview" : tab;
+  const activeTab = tab === "logs" && !canReadLogs ? "overview" : tab;
   const windowSpan = listQuery.select("window") as MonitoringWindow;
   const request = activeRequest(listQuery, activeTab, windowSpan, entityId);
   // A single observer releases the previous request on tab, scope or filter changes.
@@ -104,7 +104,7 @@ export function useMonitoringPage(entityId?: string) {
   });
 
   return {
-    listQuery, windowSpan, activeTab, canAccessManage, canHostRead, queryKey, query,
+    listQuery, windowSpan, activeTab, canReadLogs, canHostRead, queryKey, query,
     refresh: () => void query.refetch(),
   };
 }

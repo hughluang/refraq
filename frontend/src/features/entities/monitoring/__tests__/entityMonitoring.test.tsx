@@ -280,7 +280,7 @@ describe("entity-monitoring", () => {
     expect(pillarStatusLabelKey("attention")).toBe("entityMonitoring.status.attention");
   });
 
-  it("renders overview, updates pillar filter, and hides logs tab without entity:access_manage", async () => {
+  it("renders overview, updates pillar filter, and hides logs tab without entity:access_log_read", async () => {
     useSessionStore.setState({ user: makeUser(["entity:read"]) });
     const fetchSpy = vi.spyOn(api, "fetchFleetMonitoring").mockResolvedValue(sampleFleet);
     vi.spyOn(api, "fetchMcpMonitoring").mockResolvedValue(sampleMcp);
@@ -361,8 +361,8 @@ describe("entity-monitoring", () => {
     expect(screen.getByText("data_api")).toBeTruthy();
   });
 
-  it("renders detail page and hides access logs tab without entity:access_manage", async () => {
-    useSessionStore.setState({ user: makeUser(["entity:read"]) });
+  it("renders detail page and hides access logs tab without entity:access_log_read", async () => {
+    useSessionStore.setState({ user: makeUser(["entity:access_manage"]) });
     visit("?tab=logs&window=7d");
     const logs = vi.spyOn(api, "listEntityAccessLogs").mockResolvedValue(sampleLogPage);
     vi.spyOn(api, "fetchEntityMonitoring").mockResolvedValue(sampleDetail);
@@ -378,7 +378,7 @@ describe("entity-monitoring", () => {
 
   it("links back to the object and preserves the access log filter", async () => {
     visit("?window=24h");
-    useSessionStore.setState({ user: makeUser(["entity:access_manage"]) });
+    useSessionStore.setState({ user: makeUser(["entity:access_log_read"]) });
     vi.spyOn(api, "fetchEntityMonitoring").mockResolvedValue({
       ...sampleDetail,
       pillars: {
@@ -399,7 +399,7 @@ describe("entity-monitoring", () => {
   });
 
   it("opens access log detail drawer when clicking a log row", async () => {
-    useSessionStore.setState({ user: makeUser(["entity:access_manage", "host:read"]) });
+    useSessionStore.setState({ user: makeUser(["entity:access_log_read", "host:read"]) });
     vi.spyOn(api, "listEntityAccessLogs").mockResolvedValue(sampleLogPage);
     vi.spyOn(api, "getEntityAccessLogDetail").mockResolvedValue(sampleLogDetail);
 
@@ -469,7 +469,7 @@ describe("entity-monitoring", () => {
   });
 
   it("refreshes filtered logs only, then cancels the drawer when access is revoked", async () => {
-    useSessionStore.getState().setUser(makeUser(["entity:access_manage", "entity:read"]));
+    useSessionStore.getState().setUser(makeUser(["entity:access_log_read", "entity:read"]));
     visit("?window=7d&tab=logs&outcome=error&verb=sql&request_id=req_1&page=2");
     const logs = vi.spyOn(api, "listEntityAccessLogs").mockResolvedValue(sampleLogPage);
     const detail = vi.spyOn(api, "fetchEntityMonitoring").mockResolvedValue(sampleDetail);
@@ -495,7 +495,7 @@ describe("entity-monitoring", () => {
   });
 
   it("uses the MCP window for ranking links and skips inactive reads", async () => {
-    useSessionStore.getState().setUser(makeUser(["*"]));
+    useSessionStore.getState().setUser(makeUser(["entity:read"]));
     visit("?tab=mcp&window=7d");
     const logs = vi.spyOn(api, "listEntityAccessLogs").mockResolvedValue(sampleLogPage);
     const fleet = vi.spyOn(api, "fetchFleetMonitoring").mockResolvedValue(sampleFleet);

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from backend.admin.permissions import ENTITY_MONITORING_PERMISSIONS
 from backend.admin.service_health import redact_actors, summarize_call_usage
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
@@ -59,21 +60,12 @@ from backend.entity.monitoring.types import (
     Window,
 )
 from backend.entity.monitoring.volume import get_volume_store
-from backend.entity.management.authorization import (
-    request_permissions,
-    sees_every_definition,
-)
+from backend.entity.management.authorization import request_permissions
 from backend.entity.service import _visible_ids
 from backend.entity.store import get_entity_store
 from backend.jobs.store import get_job_store
 from backend.tags.api import KIND_ENTITY, read_assignments_batch
 
-_ENTITY_HEALTH_PERMS = (
-    "entity:read",
-    "entity:access_manage",
-    "entity:access_manage_assigned",
-    "entity:data_read",
-)
 _MONITORING_PATH = "/console/monitoring/entities"
 _FLEET_MEMO_TTL_SECONDS = 15.0
 _fleet_memo = SingleFlightMemo(_FLEET_MEMO_TTL_SECONDS)
@@ -118,15 +110,15 @@ def viewer_for(user: UserRecord) -> Viewer:
         ent for ent in store.list_all_entities() if ent.deprecated_at is None
     ]
     perms = request_permissions(user)
-    can_manage = "entity:access_manage" in perms
-    if sees_every_definition(user):
+    can_read_logs = "entity:access_log_read" in perms
+    if can_read_logs:
         vis = frozenset(e.id for e in all_entities)
     else:
         vis = frozenset(_visible_ids(user, [e.id for e in all_entities]))
     return Viewer(
         user_id=user.id,
         visible_entity_ids=vis,
-        can_see_identities=can_manage,
+        can_see_identities=can_read_logs,
     )
 
 
@@ -248,7 +240,12 @@ def _evaluate_fleet(
     window: Window,
     user: UserRecord | None,
 ) -> _FleetEvaluation:
-    key = (user.id if user is not None else None, window, frozenset(entity_ids))
+    key = (
+        user.id if user is not None else None,
+        "channel:read" in request_permissions(user),
+        window,
+        frozenset(entity_ids),
+    )
 
     def _compute() -> _FleetEvaluation:
         now = utc_now()
@@ -801,7 +798,7 @@ def entity_access_logs_for_request(request_id: str) -> list[dict[str, Any]]:
 def collect_entity_health_signals(
     user: UserRecord, perms: frozenset[str]
 ) -> list[dict[str, Any]]:
-    if not any(p in perms for p in _ENTITY_HEALTH_PERMS):
+    if not any(p in perms for p in ENTITY_MONITORING_PERMISSIONS):
         return []
     viewer = viewer_for(user)
     fleet = assess_fleet(viewer, window="1h", limit=50, offset=0, user=user)

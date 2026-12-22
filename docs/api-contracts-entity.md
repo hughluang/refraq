@@ -338,18 +338,19 @@ Response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Items use t
 
 ### 4.1a Entity summary
 
-`GET /entities/summaries` and `GET /entities/{id}/summary` share one shape: `{ "id", "name", "table_name", "status", "change_log_enabled", "management_capabilities" }`. Either endpoint admits `entity:read`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:membership_manage`. `limit` follows the entity list page (default 50, max 200). A value outside `1..200` is `422 REQUEST_INVALID`. Optional `q` is a name or `table_name` substring. Optional `purpose` is `browse`, `membership`, or `access_policy`.
+`GET /entities/summaries` and `GET /entities/{id}/summary` share one shape: `{ "id", "name", "table_name", "status", "change_log_enabled", "management_capabilities" }`. Either endpoint admits `entity:read`, `entity:write`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:membership_manage`. `limit` follows the entity list page (default 50, max 200). A value outside `1..200` is `422 REQUEST_INVALID`. Optional `q` is a name or `table_name` substring. Optional `purpose` is `browse`, `membership`, `management`, or `access_policy`.
 
 | `purpose` | Range |
 | --- | --- |
 | omitted | Compatibility range: the previous summary set, plus Entities the caller manages through membership |
 | `browse` | Entities ordinarily visible to the caller |
 | `membership` | Every Entity, for a holder of `entity:membership_manage` |
+| `management` | Entities on which the request has definition management, access-policy management, or both |
 | `access_policy` | Entities on which the caller has effective access-policy management |
 
 `purpose=membership` requires `entity:membership_manage`. `purpose=access_policy` accepts site-wide or assigned policy-management switches and filters to the actual managed range. A management purpose returns identity, name, logical table name, status, and `management_capabilities`. It does not return the complete definition, versions, attributes, or data. Filters run before paging. The single-entity summary uses the same purpose and permission decision, so a membership tab or a profile-copy source can open directly.
 
-`GET /entities/{id}/summary` reads that entity by primary key. A caller who holds `entity:write` or `entity:access_manage` receives it. A holder of `entity:membership_manage` with `purpose=membership` receives it. Any other admitted caller receives it only when that one entity is in the requested purpose range, and otherwise `404 ENTITY_NOT_FOUND`. The check does not scan other entities.
+`GET /entities/{id}/summary` reads that entity by primary key. A caller who holds `entity:write` or `entity:access_manage` receives it for the default, `browse`, and `management` ranges. A holder of `entity:membership_manage` with `purpose=membership` receives it. Any other admitted caller receives it only when that one entity is in the requested purpose range, and otherwise `404 ENTITY_NOT_FOUND`. The check does not scan other entities.
 
 `GET /entities/summaries` is an offset page ordered by name. A caller who holds `entity:write` or `entity:access_manage` pages every entity in one query when `purpose` is omitted or `browse`. A caller who holds `entity:read` and neither of those keys pages the entities they can see as definitions, including assigned-management Entities. A caller who holds only `entity:data_read` receives serving entities they can read. That path resolves data-read membership once for the serving set and does not load read-shape names.
 

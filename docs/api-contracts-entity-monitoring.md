@@ -13,8 +13,8 @@ Related boundaries:
 
 Monitoring and access logs use the general `api` resource. Sessions and User PATs follow the same Permission checks. Delegated access requires an `api` token and a delegable Permission (`docs/business-oauth-delegation.md`).
 
-- The three monitoring reads require at least one of `entity:read`, `entity:access_manage` or `entity:data_read`.
-- Both access log reads require `entity:access_manage` and otherwise return `403 AUTH_FORBIDDEN`. This Permission is not delegable.
+- The three monitoring reads require at least one of `entity:read`, `entity:access_manage`, `entity:access_manage_assigned`, `entity:access_log_read` or `entity:data_read`.
+- Both access log reads require `entity:access_log_read` and otherwise return `403 AUTH_FORBIDDEN`. This Permission is not delegable.
 
 ### 2.1 Shared Parameters And Results
 
@@ -22,7 +22,7 @@ The three monitoring reads and the access log list accept `window` values `1h` (
 
 Both lists accept `limit` from 1 to 200 (default 50) and a nonnegative `offset` (default 0). They return `items`, `total` before pagination, `limit` and `offset`.
 
-Consumer rows include `actor_key`, `user_id`, `user_label`, `pat_id`, `credential_kind`, `calls`, `errors`, `rows_read` and `anonymized`. Without `entity:access_manage`, user and token IDs are null, keys and labels are anonymous and `anonymized` is true.
+Consumer rows include `actor_key`, `user_id`, `user_label`, `pat_id`, `credential_kind`, `calls`, `errors`, `rows_read` and `anonymized`. Without `entity:access_log_read`, user and token IDs are null, keys and labels are anonymous and `anonymized` is true.
 
 ## 3. `GET /entities/monitoring`
 
@@ -76,13 +76,13 @@ The **Call Usage Ledger** supplies `total_calls`, `error_calls`, `service_errors
 | `rejections` | Rows with `code`, `count` and `classification`, as in each tool's `top_codes` |
 | `clients` | Up to 20 ledger consumer rows with `rows_read` set to zero |
 | `entities` | Up to ten visible Entities ranked by SQL access records, with `entity_id`, `name`, `table_name`, `calls` and `errors` |
-| `sql_digests` | Up to 20 rows with `sql_sha256`, `statement_summary`, `calls`, `errors` and `avg_duration_ms`. The summary is null without `entity:access_manage`. |
+| `sql_digests` | Up to 20 rows with `sql_sha256`, `statement_summary`, `calls`, `errors` and `avg_duration_ms`. The summary is null without `entity:access_log_read`. |
 
 Both SQL collections count only visible Entity Access Log records with `verb = 'sql'`. Only records with a digest contribute to `sql_digests`. A tool call can touch multiple Entities, so the rankings and digest counts can differ from ledger calls.
 
 ## 6. `GET /entities/access-logs`
 
-Requires `entity:access_manage`. The list accepts the shared pagination parameters and the following filters.
+Requires `entity:access_log_read`. The list accepts the shared pagination parameters and the following filters.
 
 - `window`: `"1h"` (default) | `"24h"` | `"7d"`. When `since` and `until` are both omitted, rows older than the window are excluded. When either `since` or `until` is present, `window` is ignored and the explicit interval is used (an omitted end stays open).
 - `since`, `until`: optional inclusive Instants
@@ -97,7 +97,7 @@ The `200` response contains a page of access logs sorted by descending `created_
 
 ## 7. `GET /entities/access-logs/{log_id}`
 
-Requires `entity:access_manage`. Returns `404 ENTITY_ACCESS_LOG_NOT_FOUND` if missing.
+Requires `entity:access_log_read`. Returns `404 ENTITY_ACCESS_LOG_NOT_FOUND` if missing.
 The `200` response adds `effective_grant_ids`, `narrowing`, `policy_revision`, `preview_subject_user_id`, `sql_sha256` and `statement_summary` to the list item. The lookup uses the log ID alone.
 
 ## 8. Non-Goals

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+from typing import Literal
 
-from backend.admin.deps import get_actor_token_id, get_current_principal, require_any_permission
+from fastapi import APIRouter, Depends, Query, Response
+
+from backend.admin.deps import bind_request_principal, get_current_principal
 from backend.admin.principal import Principal
-from backend.admin.user_store import UserRecord
-from backend.core.pagination import ENTITY_LIST, PageParams, page_params
+from backend.admin.subjects import search_subjects
+from backend.core.pagination import ENTITY_LIST, OffsetPage, PageParams, page_params
 from backend.entity.management.authorization import require_access_policy_management
 from backend.entity.schemas.access import (
     AccessSummaryResponse,
@@ -22,14 +24,11 @@ from backend.entity.schemas.access import (
     ProfilePatch,
     RestrictionCreate,
     RestrictionPatch,
+    SubjectOption,
 )
 from backend.entity.access import service
 
-router = APIRouter(tags=["entity-access"])
-
-_ACCESS_SWITCH = require_any_permission(
-    "entity:access_manage", "entity:access_manage_assigned"
-)
+router = APIRouter(dependencies=[Depends(bind_request_principal)], tags=["entity-access"])
 
 
 def _access_viewer(
@@ -48,12 +47,28 @@ def http_access_summary(
     return service.summary(entity_id, viewer=viewer)
 
 
+@router.get(
+    "/entities/{entity_id}/access/subjects",
+    response_model=OffsetPage[SubjectOption],
+    response_model_exclude_none=True,
+)
+def http_search_subjects(
+    kind: Literal["user", "group", "role"] = Query(alias="type"),
+    q: str | None = None,
+    page: PageParams = Depends(page_params(default_limit=20, max_limit=200)),
+    viewer: Principal = Depends(_access_viewer),
+) -> dict:
+    items, total = search_subjects(
+        kind, viewer=viewer, q=q, limit=page.limit, offset=page.offset
+    )
+    return {"items": items, "total": total, "limit": page.limit, "offset": page.offset}
+
+
 @router.get("/entities/{entity_id}/access/ladders")
 def http_list_ladders(
     entity_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.list_ladders(entity_id)
 
 
@@ -62,25 +77,22 @@ def http_put_ladder(
     entity_id: str,
     attribute_id: str,
     body: LadderPut,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.put_ladder(
         entity_id,
         attribute_id,
         [item.model_dump() for item in body.levels],
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
 @router.get("/entities/{entity_id}/access/profiles")
 def http_list_profiles(
     entity_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.list_profiles(entity_id)
 
 
@@ -88,18 +100,16 @@ def http_list_profiles(
 def http_create_profile(
     entity_id: str,
     body: ProfileCreate,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.create_profile(
         entity_id,
         key=body.key,
         name=body.name,
         description=body.description,
         columns=[item.model_dump() for item in body.columns],
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -107,19 +117,17 @@ def http_create_profile(
 def http_copy_profile(
     entity_id: str,
     body: ProfileCopy,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
-    require_access_policy_management(user, body.source_entity_id)
+    require_access_policy_management(viewer.user, body.source_entity_id)
     return service.copy_profile(
         entity_id,
         source_entity_id=body.source_entity_id,
         source_profile_id=body.source_profile_id,
         key=body.key,
         name=body.name,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -127,9 +135,8 @@ def http_copy_profile(
 def http_get_profile(
     entity_id: str,
     profile_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.get_profile(entity_id, profile_id)
 
 
@@ -138,10 +145,8 @@ def http_update_profile(
     entity_id: str,
     profile_id: str,
     body: ProfilePatch,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> dict:
-    require_access_policy_management(user, entity_id)
     return service.update_profile(
         entity_id,
         profile_id,
@@ -153,8 +158,8 @@ def http_update_profile(
             if body.columns is not None
             else None
         ),
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
 
 
@@ -162,15 +167,13 @@ def http_update_profile(
 def http_delete_profile(
     entity_id: str,
     profile_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> Response:
-    require_access_policy_management(user, entity_id)
     service.delete_profile(
         entity_id,
         profile_id,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
     return Response(status_code=204)
 
@@ -249,15 +252,13 @@ def http_update_grant(
 def http_delete_grant(
     entity_id: str,
     grant_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> Response:
-    require_access_policy_management(user, entity_id)
     service.delete_grant(
         entity_id,
         grant_id,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
     return Response(status_code=204)
 
@@ -330,15 +331,13 @@ def http_update_restriction(
 def http_delete_restriction(
     entity_id: str,
     restriction_id: str,
-    user: UserRecord = Depends(_ACCESS_SWITCH),
-    actor_token_id: str | None = Depends(get_actor_token_id),
+    viewer: Principal = Depends(_access_viewer),
 ) -> Response:
-    require_access_policy_management(user, entity_id)
     service.delete_restriction(
         entity_id,
         restriction_id,
-        actor_user_id=user.id,
-        actor_token_id=actor_token_id,
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
     )
     return Response(status_code=204)
 

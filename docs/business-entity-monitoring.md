@@ -28,7 +28,7 @@ The Console reads `window` from the URL. Missing or unsupported values resolve t
 - The home card passes its configured window to the list and detail. Home attention signals use `1h`.
 - Fleet rows, MCP rankings, related Entities and log details pass the selected window to Entity detail. Access log navigation keeps the window and any applicable Entity and outcome filters.
 - A window change preserves the active tab and filters and resets pagination to the first page. Opening, reloading or returning to a URL restores its selection.
-- Refresh reads only the active content. All metric tabs on an Entity share its assessment. The logs tab reads the filtered log page and requires `entity:access_manage`.
+- Refresh reads only the active content. All metric tabs on an Entity share its assessment. The logs tab reads the filtered log page and requires `entity:access_log_read`.
 - A changed query shows loading until matching data is available. A failed initial load offers retry. A refresh keeps the last successful result for those conditions and reports any failure. Canceled requests produce no error notice.
 
 Windowed access statistics include records created exactly at the lower bound. P95 is the discrete 95th percentile of all non-null durations in scope. A fleet percentile uses the underlying durations across visible Entities. An empty duration set gives a null percentile.
@@ -84,10 +84,10 @@ Only service errors burn the Service SLI and `ERRORS_OBSERVED` / `HIGH_ERROR_RAT
 
 ## 6. Visibility, Permissions & Identity Redaction
 
-- **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:data_read`.
-- **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User. Site-wide `entity:write` or `entity:access_manage` sees every Entity. Assigned definition or access-policy management sees the managed Entities. Otherwise the caller sees only Entities with an effective `read` grant. `entity:membership_manage` alone does not widen monitoring visibility.
-- **Identity redaction** limits consumer identities and SQL statement summaries to holders of `entity:access_manage`. Other viewers see numbered consumer labels and credential kinds with null user and token IDs.
-- **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_manage`. Non-holders receive `403 AUTH_FORBIDDEN`. Assigned policy management does not open this browse.
+- **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, `entity:access_manage_assigned`, `entity:access_log_read`, or `entity:data_read`.
+- **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User. Site-wide `entity:write`, `entity:access_manage`, or `entity:access_log_read` sees every Entity in monitoring. Assigned definition or access-policy management sees the managed Entities. Otherwise the caller sees only Entities with an effective `read` grant. `entity:membership_manage` alone does not widen monitoring visibility.
+- **Identity redaction** limits consumer identities and SQL statement summaries to holders of `entity:access_log_read`. Other viewers see numbered consumer labels and credential kinds with null user and token IDs.
+- **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_log_read`. Non-holders receive `403 AUTH_FORBIDDEN`. Assigned policy management does not open this browse.
 
 ## 7. Non-Goals
 

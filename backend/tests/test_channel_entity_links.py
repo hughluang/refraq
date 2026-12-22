@@ -163,3 +163,15 @@ def _write(node_id: str, entity_id: str) -> dict:
 
 def _read(node_id: str, entity_id: str) -> dict:
     return {"id": node_id, "type": "read.entity", "config": {"entity_id": entity_id}}
+
+
+def test_channel_names_follow_the_bound_principal(linked_channels: None) -> None:
+    from backend.admin.principal import Principal, ResourceSurface, principal_context
+
+    user = _user(_role("channel_link_scoped", ["channel:read"]))
+    with principal_context(Principal(
+        user=user, surface=ResourceSurface.API, credential_kind="oauth_delegated",
+        actor_token_id="oat_scoped", effective_permissions=frozenset({"entity:read"}),
+    )):
+        links = ChannelEntityLinks().links_for_entities([INVOICE], user=user)
+    assert _pairs(links[INVOICE].writes) == {("ch_sync", None, True)}

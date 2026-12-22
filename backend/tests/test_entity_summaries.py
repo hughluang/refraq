@@ -162,6 +162,20 @@ def test_summary_is_one_entity_and_list_skips_shape_names(
     managed = client.get("/entities/summaries?limit=50")
     assert managed.status_code == 200, managed.text
     assert {item["id"] for item in managed.json()["items"]} == {visible_id, hidden_id}
+    from unittest.mock import patch
+    from backend.entity.store import get_entity_store
+    from backend.entity.management.store import get_entity_membership_store
+
+    store = get_entity_store()
+    memberships = get_entity_membership_store()
+    with (
+        patch.object(store, "versions_for", wraps=store.versions_for) as versions,
+        patch.object(memberships, "list_for_subjects", wraps=memberships.list_for_subjects) as lookup,
+    ):
+        page = client.get("/entities/summaries?purpose=management").json()
+        assert page["total"] == 2
+        versions.assert_called_once()
+        lookup.assert_called_once()
     one = client.get(f"/entities/{hidden_id}/summary")
     assert one.status_code == 200, one.text
     assert one.json()["table_name"] == "hidden_sku"

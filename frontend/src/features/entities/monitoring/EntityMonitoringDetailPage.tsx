@@ -39,7 +39,7 @@ type Props = {
 export function EntityMonitoringDetailPage({ entityId }: Props) {
   const t = useTranslate();
   const page = useMonitoringPage(entityId);
-  const { listQuery, activeTab, canAccessManage, windowSpan, query } = page;
+  const { listQuery, activeTab, canReadLogs, windowSpan, query } = page;
   const data = query.data?.detail;
   const entity = data ?? query.data?.logs?.items[0];
 
@@ -72,7 +72,7 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
             {t("entityMonitoring.detail.tab.structureQuality")}
           </Tabs.Tab>
           <Tabs.Tab value="lineage">{t("entityMonitoring.pillar.lineage")}</Tabs.Tab>
-          {canAccessManage ? (
+          {canReadLogs ? (
             <Tabs.Tab value="logs">{t("entityMonitoring.tab.logs")}</Tabs.Tab>
           ) : null}
         </Tabs.List>
@@ -141,7 +141,7 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
                             {r.reason_code}
                           </Text>
                         ) : null}
-                        {canAccessManage && r.evidence?.entity_id ? (
+                        {canReadLogs && r.evidence?.entity_id ? (
                           <Text size="xs" mt={4}>
                             <ConsoleLink
                               href={accessLogsHref(r.evidence.entity_id, windowSpan, r.evidence.outcome)}
@@ -373,7 +373,7 @@ export function EntityMonitoringDetailPage({ entityId }: Props) {
             </Tabs.Panel>
           </>
         ) : null}
-        {canAccessManage ? (
+        {canReadLogs ? (
           <Tabs.Panel value="logs">
             <AccessLogsPanel page={page} fixedEntityId={entityId} />
           </Tabs.Panel>

@@ -531,3 +531,66 @@ def test_summary_accepts_all_restriction_without_stored_subjects(client: TestCli
     response = client.get(f"/entities/{entity_id}/access")
     assert response.status_code == 200, response.text
     assert response.json()["restrictions"][0]["applies_to"] == {"mode": "all", "subjects": []}
+
+
+def test_policy_subject_search_and_grant_audit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.admin.audit_store import get_audit_store
+    from backend.admin.oauth.runtime_store import get_oauth_runtime_store
+
+    monkeypatch.setattr("backend.entity.access.jobs.dispatch_entity_job", lambda job: job.id)
+    _login(client, "admin")
+    base = f"/entities/{_entity()}/access"
+    users = get_user_store()
+    actor = users.get_by_account("manager")
+    assert actor is not None
+    group = client.post("/user-groups", json={"key": "sales", "name": "Sales"}).json()["group"]
+    assert client.put(f"/users/{actor.id}/groups", json={"group_ids": [group["id"]]}).is_success
+    for account, source, status in [
+        ("visible_account", "local", "active"),
+        ("hidden_account", "local", "disabled"),
+        ("system_account", "system", "active"),
+    ]:
+        users.create_user(
+            account=account, display_name="Staff", password_hash=None, role_id=None,
+            status=status, identity_source=source,
+        )
+    url = base + "/subjects"
+    privileged = client.get(url, params={"type": "user", "q": "visible_account"}).json()
+    assert privileged["items"][0]["account"] == "visible_account"
+    client.cookies.clear()
+    token, secret = get_oauth_runtime_store().issue_token(
+        user_id=actor.id, client_id="policy-app", provider_id="test-idp",
+        scopes=("entity:access_manage",), surfaces=("api",), ttl_sec=60,
+    )
+    client.headers["Authorization"] = f"Bearer {secret}"
+    assert client.get(url + "?type=user&q=visible_account").json()["total"] == 0
+    staff = client.get(url + "?type=user&q=Staff").json()
+    assert staff["total"] == 1 and staff["limit"] == 20
+    assert set(staff["items"][0]) == {"type", "id", "display_name"}
+    assert client.get(url + "?type=user&q=Staff&offset=1").json()["items"] == []
+    assert client.get(url + "?type=other").status_code == 422
+    assert client.get("/entities/access-logs").status_code == 403
+    profile = client.post(base + "/profiles", json={
+        "key": "sales", "name": "Sales", "columns": [{"attribute_id": "att_name", "level": "clear"}],
+    }).json()["profile"]
+    for kind, query, key in [
+        ("user", "Manager", actor.id),
+        ("group", "Sales", group["id"]),
+        ("role", "Access manager", actor.role_id),
+    ]:
+        page = client.get(url, params={"type": kind, "q": query, "limit": 1}).json()
+        assert page["items"][0]["id"] == key
+        subject = {"type": kind, "id": key}
+        created = client.post(base + "/grants", json={
+            "subject": subject, "profile_id": profile["id"], "actions": ["read"],
+        })
+        assert created.status_code == 201, created.text
+        events, _ = get_audit_store().list_events(resource_type="entity_access_grant")
+        event = next(item for item in events if item.resource_id == created.json()["grant"]["id"])
+        assert event.actor_token_id == token.token_id
+        assert event.detail["subject"] == subject and event.detail["includes_actor"]
+    preview = {"subject": {"type": "user", "id": actor.id}}
+    assert client.post(base + "/preview", json=preview).status_code == 200
+    assert client.post(base + "/preview", json={**preview, "include_rows": True}).status_code == 403

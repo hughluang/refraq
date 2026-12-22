@@ -6,7 +6,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from backend.admin.errors import AuthForbidden
-from backend.admin.principal import current_principal
+from backend.admin.principal import request_permissions
 from backend.admin.role_store import get_role_store
 from backend.admin.roles import effective_permissions as role_effective_permissions
 from backend.admin.subjects import (
@@ -37,19 +37,6 @@ class ManagementCapabilities:
             "view_memberships": self.view_memberships,
             "manage_memberships": self.manage_memberships,
         }
-
-
-def request_permissions(user: UserRecord | None) -> frozenset[str]:
-    """Current request permissions. A narrowed Principal is not widened."""
-    principal = current_principal()
-    if principal is not None and (user is None or principal.user.id == user.id):
-        return principal.effective_permissions
-    if user is None or not user.role_id:
-        return frozenset()
-    role = get_role_store().get_by_id(user.role_id)
-    if role is None:
-        return frozenset()
-    return frozenset(role_effective_permissions(role))
 
 
 def can_create_entity(user: UserRecord | None) -> bool:
@@ -128,6 +115,25 @@ def _capabilities_for(
         access_policy=access_policy,
         view_memberships=manage_memberships or definition or access_policy,
         manage_memberships=manage_memberships,
+    )
+
+
+def managed_entity_ids(
+    user: UserRecord, *, policy_only: bool
+) -> frozenset[str] | None:
+    """Return the assigned range, or None for unrestricted SQL paging."""
+    perms = request_permissions(user)
+
+    def matches(membership: set[str]) -> bool:
+        caps = _capabilities_for(perms, membership)
+        return caps.access_policy or (not policy_only and caps.definition)
+
+    if matches(set()):
+        return None
+    return frozenset(
+        entity_id
+        for entity_id, membership in _membership_caps(user).items()
+        if matches(membership)
     )
 
 

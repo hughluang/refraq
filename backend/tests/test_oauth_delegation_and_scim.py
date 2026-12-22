@@ -920,7 +920,11 @@ def test_oauth_client_catalog_and_surface_scope_validation() -> None:
         assert [s["key"] for s in surfaces["entity_mcp"]["scopes"]] == ["entity:data_read"]
         assert "sources:read" in [s["key"] for s in surfaces["metadata_mcp"]["scopes"]]
         assert "entity:data_read" in [s["key"] for s in surfaces["api"]["scopes"]]
-        assert "console:access" not in [s["key"] for s in surfaces["api"]["scopes"]]
+        keys = [s["key"] for s in surfaces["api"]["scopes"]]
+        assert {"entity:access_manage", "entity:access_manage_assigned"} <= set(keys)
+        assert {"console:access", "entity:access_log_read", "entity:membership_manage"}.isdisjoint(keys)
+        discovery = client.get("/.well-known/oauth-protected-resource/api")
+        assert discovery.json()["scopes_supported"] == keys
 
         # Surface/scope mismatch rejected with 422
         bad = client.post(
@@ -968,6 +972,7 @@ def test_data_api_and_management_delegations_are_not_interchangeable(
         _admin_headers(client)
         permissions = ["entity:data_read", "entity:data_write", "entity:read"]
         role = _create_role("consumer", "Consumer", permissions)
+        policy = "entity:access_manage_assigned"
         provider = _seed_provider(default_role_id=role.id)
         registration = client.post(
             "/oauth-clients",
@@ -978,7 +983,7 @@ def test_data_api_and_management_delegations_are_not_interchangeable(
                 "allowed_grant_types": [GRANT_TYPE_TOKEN_EXCHANGE],
                 "allowed_subject_audiences": ["consumer-app"],
                 "allowed_surfaces": ["api", "data_api"],
-                "allowed_scopes": permissions,
+                "allowed_scopes": [*permissions, policy],
             },
         )
         assert registration.status_code == 201, registration.text
@@ -1036,6 +1041,15 @@ def test_data_api_and_management_delegations_are_not_interchangeable(
 
         read = "entity:data_read"
         api = authorize(api_uri, read, read)
+        consumer = get_user_store().get_by_account("consumer")
+        assert consumer is not None
+        manager = _create_role("policy_manager", "Policy manager", [*permissions, policy])
+        get_user_store().update_role(consumer.id, manager.id)
+        delegated = authorize(api_uri, policy, policy)
+        managed = client.get("/entities/summaries?purpose=management", headers=delegated)
+        assert managed.status_code == 200 and managed.json()["total"] == 0
+        get_user_store().update_role(consumer.id, role.id)
+        assert client.get("/entities/summaries", headers=delegated).status_code == 403
         data = authorize(data_uri, read, read)
         assert client.get("/entities/summaries", headers=api).status_code == 200
         assert client.get("/entities/summaries", headers=data).status_code == 401

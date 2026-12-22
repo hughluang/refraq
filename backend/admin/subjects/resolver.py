@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from backend.admin.principal import Principal
 from backend.admin.role_store import get_role_store
@@ -19,6 +19,7 @@ __all__ = [
     "existing_user_ids",
     "group_labels",
     "project_subjects",
+    "search_subjects",
     "SubjectLabel",
     "subject_attributes",
     "user_group_ids",
@@ -105,3 +106,33 @@ def project_subjects(
             label["account"] = user.account
         result[kind, key] = label
     return result
+
+
+def search_subjects(
+    kind: Literal["user", "role", "group"],
+    *,
+    viewer: Principal,
+    q: str | None,
+    limit: int,
+    offset: int,
+) -> tuple[list[dict[str, str]], int]:
+    """Return a page of eligible policy targets with directory-aware labels."""
+    if kind == "user":
+        accounts = viewer.has("users:read")
+        users, total = get_user_store().list_users(
+            status="active", display_name_only=not accounts,
+            q=q, limit=limit, offset=offset,
+        )
+        return [
+            {
+                "type": kind, "id": user.id, "display_name": user.display_name,
+                **({"account": user.account} if accounts else {}),
+            }
+            for user in users
+        ], total
+    fetch = get_role_store().list_roles if kind == "role" else get_subject_store().list_groups
+    records, total = fetch(q=q, limit=limit, offset=offset)
+    return [
+        {"type": kind, "id": record.id, "display_name": record.name}
+        for record in records
+    ], total

@@ -118,6 +118,8 @@ For example, the client in §3.1 requests `resource=https://console.example.com/
 
 `GET /.well-known/oauth-authorization-server` and `GET /.well-known/oauth-authorization-server/api/oauth` return RFC 8414 metadata including `issuer` (`{origin}/api/oauth`), `token_endpoint` (`{origin}/api/oauth/token`), `grant_types_supported`, `token_endpoint_auth_methods_supported`, `token_endpoint_auth_signing_alg_values_supported`, and `authorization_grant_profiles_supported: ["urn:ietf:params:oauth:grant-profile:id-jag"]`.
 
+For Entity management select `{origin}/api`. Request `entity:read entity:write_assigned` for assigned definitions and `entity:access_manage_assigned` for assigned policies. Site-wide managers use `entity:write` and `entity:access_manage` respectively. Include `entity:read` for definition and version reads. Discover available operations with `GET /api/entities/summaries?purpose=management`. Read memberships on a managed Entity and search for grant targets through `GET /api/entities/{id}/access/subjects?type=user`. Previewing rows also requires `entity:data_read` on that same token. Membership assignment and log access are excluded from delegation.
+
 Each RFC 9728 endpoint returns the corresponding `resource`, `authorization_servers: ["{origin}/api/oauth"]`, `bearer_methods_supported: ["header"]`, and `scopes_supported`.
 
 | Surface | Protected Resource Metadata | `resource` |
@@ -137,7 +139,7 @@ Admin Problem Codes:
 | --- | --- | --- |
 | `OAUTH_CLIENT_NOT_FOUND` | 404 | OAuth Client does not exist |
 | `OAUTH_CLIENT_CONFIG_INVALID` | 422 | Invalid auth method, JWKS private key material, grant types, surfaces, or scopes |
-| `OAUTH_CLIENT_SCOPE_FORBIDDEN` | 409 | `allowed_scopes` contains `console:access`, `tokens:write`, or a granting permission |
+| `OAUTH_CLIENT_SCOPE_FORBIDDEN` | 409 | `allowed_scopes` contains a non-delegable permission (see `docs/business-oauth-delegation.md` section 2) |
 | `OAUTH_CLIENT_SECRET_UNSUPPORTED` | 409 | Rotate secret called on a `private_key_jwt` client |
 
 Token endpoint OAuth errors: `invalid_request` (400), `invalid_client` (401), `unauthorized_client` (400), `unsupported_grant_type` (400), `invalid_grant` (400), `invalid_target` (400), `invalid_scope` (400), `temporarily_unavailable` (503).

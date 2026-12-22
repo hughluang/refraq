@@ -39,6 +39,7 @@ from backend.admin.errors import AuthForbidden
 from backend.admin.user_store import UserRecord, get_user_store
 from backend.entity.management.authorization import (
     can_create_entity,
+    managed_entity_ids,
     request_permissions,
     require_definition_management,
     resolve_management_capabilities,
@@ -399,23 +400,25 @@ def get_entity(entity_id: str, *, user: UserRecord | None = None) -> dict[str, A
     return payload
 
 
-def _entity_summary(
-    entity: BusinessEntityRecord, *, user: UserRecord | None = None
-) -> dict[str, Any]:
-    store = get_entity_store()
-    versions = store.list_all_versions(entity.id)
-    current = store.current_version(entity.id)
-    assert current is not None
-    return {
-        "id": entity.id,
-        "name": entity.name,
-        "table_name": entity.table_name,
-        "status": entity_list_status(entity, versions),
-        "change_log_enabled": bool(current.change_log_enabled),
-        "management_capabilities": resolve_management_capabilities(
-            user, entity.id
-        ).as_dict(),
-    }
+def _entity_summaries(
+    entities: Sequence[BusinessEntityRecord], *, user: UserRecord
+) -> list[dict[str, Any]]:
+    if not entities:
+        return []
+    ids = [entity.id for entity in entities]
+    versions = get_entity_store().versions_for(ids)
+    capabilities = resolve_management_capabilities_batch(user, ids)
+    return [
+        {
+            "id": entity.id,
+            "name": entity.name,
+            "table_name": entity.table_name,
+            "status": entity_list_status(entity, versions[entity.id]),
+            "change_log_enabled": bool(versions[entity.id][0].change_log_enabled),
+            "management_capabilities": capabilities[entity.id].as_dict(),
+        }
+        for entity in entities
+    ]
 
 
 def get_entity_summary(
@@ -429,7 +432,7 @@ def get_entity_summary(
         raise EntityNotFound()
     if not _summary_visible(user, entity.id, purpose=purpose):
         raise EntityNotFound()
-    return _entity_summary(entity, user=user)
+    return _entity_summaries([entity], user=user)[0]
 
 
 def list_entity_summaries(
@@ -445,48 +448,34 @@ def list_entity_summaries(
     """
     store = get_entity_store()
     perms = request_permissions(user)
+    subject_ids = None
     if purpose == "membership":
         if "entity:membership_manage" not in perms:
             raise AuthForbidden()
-        records, total = store.list_entities(
-            q=q,
-            statuses=None,
-            subject_ids=None,
-            sort="name_asc",
-            limit=limit,
-            offset=offset,
-        )
-        return [_entity_summary(item, user=user) for item in records], total
-    if purpose == "access_policy":
-        if "entity:access_manage" not in perms and "entity:access_manage_assigned" not in perms:
+    elif purpose in ("management", "access_policy"):
+        if purpose == "access_policy" and perms.isdisjoint(
+            {"entity:access_manage", "entity:access_manage_assigned"}
+        ):
             raise AuthForbidden()
-        candidates = store.list_entity_candidates(q=q, statuses=None, sort="name_asc")
-        managed = [
-            item
-            for item in candidates
-            if resolve_management_capabilities(user, item.id).access_policy
-        ]
-        page = managed[offset : offset + limit]
-        return [_entity_summary(item, user=user) for item in page], len(managed)
-    if (
-        sees_every_definition(user)
-        or "entity:read" in perms
-        or "entity:write_assigned" in perms
-        or "entity:access_manage_assigned" in perms
-        or purpose == "browse"
-    ):
-        subject_ids = None
-        if not sees_every_definition(user):
+        subject_ids = managed_entity_ids(user, policy_only=purpose == "access_policy")
+    elif not sees_every_definition(user):
+        if purpose == "browse" or not perms.isdisjoint(
+            {"entity:read", "entity:write_assigned", "entity:access_manage_assigned"}
+        ):
             subject_ids = _visible_ids(user, store.list_entity_ids())
-        records, total = store.list_entities(
-            q=q,
-            statuses=None,
-            subject_ids=subject_ids,
-            sort="name_asc",
-            limit=limit,
-            offset=offset,
-        )
-        return [_entity_summary(item, user=user) for item in records], total
+        else:
+            return _data_summaries(user, q=q, limit=limit, offset=offset)
+    records, total = store.list_entities(
+        q=q, statuses=None, subject_ids=subject_ids, sort="name_asc",
+        limit=limit, offset=offset,
+    )
+    return _entity_summaries(records, user=user), total
+
+
+def _data_summaries(
+    user: UserRecord, *, q: str | None, limit: int, offset: int
+) -> tuple[list[dict[str, Any]], int]:
+    store = get_entity_store()
     candidates = store.list_entity_candidates(
         q=q,
         statuses=frozenset({"serving"}),
@@ -500,7 +489,7 @@ def list_entity_summaries(
     )
     matched = [item for item in candidates if item.id in readable]
     page = matched[offset : offset + limit]
-    return [_entity_summary(item, user=user) for item in page], len(matched)
+    return _entity_summaries(page, user=user), len(matched)
 
 
 def change_log_tables(entity_id: str) -> list[ChangeLogTable]:
@@ -989,10 +978,16 @@ def classify_entity(
     entity_id: str,
     *,
     attributes: list[AttributeRecord] | None,
+    user: UserRecord,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    _, names = _require_visible(user, entity_id)
     current = get_entity_store().current_version(entity_id)
     assert current is not None
+    if names is not None:
+        current = replace(current, attributes=[a for a in current.attributes if a.name in names])
+        if attributes is not None:
+            attributes = [a for a in attributes if a.name in names]
     versions = get_entity_store().list_all_versions(entity_id)
     proposed = _overlay_shape(
         current,
@@ -1453,8 +1448,8 @@ def _summary_visible(
         return "entity:membership_manage" in perms
     if purpose == "access_policy":
         return caps.access_policy
-    if purpose == "browse":
-        return entity_id in _visible_ids(user, [entity_id])
+    if purpose == "management":
+        return caps.definition or caps.access_policy
     return entity_id in _visible_ids(user, [entity_id])
 
 

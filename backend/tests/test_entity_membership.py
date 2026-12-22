@@ -117,10 +117,12 @@ def test_role_rejects_missing_permission_dependencies(client: TestClient) -> Non
     assert create_denied.json()["code"] == "ROLE_INVALID_PERMISSION"
 
 
-def test_granting_keys_stay_out_of_delegated_scopes() -> None:
+def test_delegation_is_independent_of_default_role_eligibility() -> None:
     assert "entity:access_manage_assigned" in GRANTING_PERMISSIONS
     assert "entity:membership_manage" in GRANTING_PERMISSIONS
-    assert "entity:access_manage_assigned" in FORBIDDEN_DELEGATED_SCOPES
+    assert "entity:access_manage_assigned" not in FORBIDDEN_DELEGATED_SCOPES
+    assert "entity:access_manage" not in FORBIDDEN_DELEGATED_SCOPES
+    assert "entity:access_log_read" in FORBIDDEN_DELEGATED_SCOPES
     assert "entity:membership_manage" in FORBIDDEN_DELEGATED_SCOPES
 
 
@@ -779,3 +781,72 @@ def test_membership_manager_can_assign_self(client: TestClient) -> None:
     visible = client.get(f"/entities/{entity['id']}")
     assert visible.status_code == 200, visible.text
     assert visible.json()["entity"]["management_capabilities"]["definition"] is True
+
+
+def test_delegated_management_range_and_live_revocation(client: TestClient) -> None:
+    from backend.admin.oauth.runtime_store import get_oauth_runtime_store
+
+    first = _create(client, "delegated_a", "A")
+    definition = first["id"]
+    policy = _create(client, "delegated_b", "B")["id"]
+    _create(client, "delegated_c", "C")
+    scopes = ("entity:read", "entity:write_assigned", "entity:access_manage_assigned")
+    user_id = _user("delegated", [*scopes, "entity:membership_manage"])
+    for entity_id, capability in [(definition, "definition"), (policy, "access_policy")]:
+        response = client.post(f"/entities/{entity_id}/memberships", json={
+            "subject": {"type": "user", "id": user_id}, "capabilities": [capability],
+        })
+        assert response.status_code == 201, response.text
+    membership_id = response.json()["membership"]["id"]
+
+    def token(*keys: str) -> dict[str, str]:
+        _, secret = get_oauth_runtime_store().issue_token(
+            user_id=user_id, client_id="entity-app", provider_id="test-idp",
+            scopes=keys, surfaces=("api",), ttl_sec=60,
+        )
+        return {"Authorization": f"Bearer {secret}"}
+
+    client.cookies.clear()
+    reader = token("entity:read")
+    full = token(*scopes)
+    url = "/entities/summaries?purpose=management"
+    assert client.get(url, headers=reader).json()["total"] == 0
+    assert client.get(f"/entities/{definition}", headers=reader).status_code == 404
+    assert client.get(f"/entities/{definition}/memberships", headers=reader).status_code == 404
+    assert client.post(f"/entities/{definition}/classify", headers=reader, json={}).status_code == 404
+    page = client.get(url + "&limit=1&offset=1", headers=full).json()
+    assert page["total"] == 2 and page["items"][0]["id"] == policy
+    assert page["items"][0]["management_capabilities"] == {
+        "definition": False, "access_policy": True,
+        "view_memberships": True, "manage_memberships": False,
+    }
+    assert client.get(f"/entities/{policy}/summary?purpose=management", headers=full).json() == page["items"][0]
+    assert client.get(f"/entities/{policy}/memberships", headers=full).status_code == 200
+    version = first["current_version"]["id"]
+    publish = f"/entities/{definition}/versions/{version}/publish"
+    assert client.post(publish + "/preview", headers=full).status_code == 200
+    assert client.post(publish, headers=full).status_code == 201
+    assert client.get(f"/entities/{definition}/versions/{version}", headers=full).status_code == 200
+    path = f"/entities/{policy}/memberships/{membership_id}"
+    assert client.delete(path, headers=full).status_code == 403
+    subjects = f"/entities/{policy}/access/subjects?type=user"
+    assert client.get(subjects, headers=full).status_code == 200
+    assert client.get(subjects, headers=reader).status_code == 403
+    assert client.post("/auth/login", json={"account": "admin", "password": "secret"}).is_success
+    assert client.delete(path).status_code == 204
+    client.cookies.clear()
+    assert client.get(subjects, headers=full).status_code == 404
+    assert client.get(url, headers=full).json()["total"] == 1
+
+
+def test_logs_are_independent_of_policy_management(client: TestClient) -> None:
+    entity_id = _create(client, "logging", "Logging")["id"]
+    _user("log_viewer", ["entity:access_log_read"])
+    _user("policy_viewer", ["entity:access_manage"])
+    _login(client, "policy_viewer")
+    assert client.get("/entities/access-logs").status_code == 403
+    _login(client, "log_viewer")
+    assert client.get("/entities/access-logs").status_code == 200
+    assert client.get(f"/entities/monitoring/{entity_id}").status_code == 200
+    assert client.get(f"/entities/{entity_id}/access").status_code == 403
+    assert client.get(f"/entities/{entity_id}").status_code == 403

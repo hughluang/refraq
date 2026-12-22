@@ -188,6 +188,7 @@ A rule that fails type checking, names an unknown attribute or Subject Attribute
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/entities/{id}/access` | Access Summary |
+| `GET` | `/entities/{id}/access/subjects` | Search available User, User Group, or Role targets |
 | `GET` | `/entities/{id}/access/ladders` | List ladders, head attribute order |
 | `PUT` | `/entities/{id}/access/ladders/{attribute_id}` | Replace one ladder |
 | `GET` | `/entities/{id}/access/profiles` | List profiles (`key ASC`, `id ASC`) |
@@ -203,6 +204,10 @@ A rule that fails type checking, names an unknown attribute or Subject Attribute
 | `POST` | `/entities/{id}/access/restrictions` | Create a restriction |
 | `GET` / `PATCH` / `DELETE` | `/entities/{id}/access/restrictions/{restriction_id}` | Read, update, delete a restriction |
 | `POST` | `/entities/{id}/access/preview` | Preview the shape (and optionally rows) a subject would get |
+
+`GET /entities/{id}/access/subjects` requires `type=user`, `type=group`, or `type=role`. Optional `q` filters before pagination. The Offset Page uses `limit` 1 to 200 (default 20) and nonnegative `offset` (default 0). Items contain `type`, the internal `id`, and `display_name`. Users are active, non-system accounts across the site. User search matches display names. With effective `users:read`, it also matches accounts and email addresses and returns `account`. Groups and Roles use their existing directory searches. Submit only `type` and `id` in a grant or restriction.
+
+Grant create, update and delete audit details include `subject` (`type`, `id`) and `includes_actor`. The flag identifies a target matching the actor directly, through the actor's Role, or through current group membership, independently of the grant's actions or status. The audit event's `actor_token_id` links delegated operations to the token exchange and Client.
 
 Wrapped single-resource responses use the resource name as key (`{ "ladder": … }`, `{ "profile": … }`, `{ "grant": … }`, `{ "restriction": … }`) plus `policy_revision` on writes. Unknown sub-resource ids, or an id that belongs to another Entity, are `404` with the matching `*_NOT_FOUND` code. Unknown body fields are `422 REQUEST_INVALID`.
 

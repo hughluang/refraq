@@ -17,6 +17,11 @@ class SubjectIn(BaseModel):
     id: str = Field(min_length=1, max_length=64)
 
 
+class SubjectOption(SubjectIn):
+    display_name: str
+    account: str | None = None
+
+
 class NarrowIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

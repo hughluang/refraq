@@ -8,16 +8,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 
-from backend.admin.deps import get_current_user, require_permission
-from backend.admin.errors import AuthForbidden
-from backend.admin.permissions import permissions_include
+from backend.admin.deps import bind_request_principal, require_any_permission, require_permission
+from backend.admin.permissions import ENTITY_MONITORING_PERMISSIONS
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.core.time import format_instant, utc_now
 from backend.entity.access.store import get_access_store
 from backend.entity.errors import EntityAccessLogNotFound
-from backend.entity.management.authorization import request_permissions
 from backend.entity.monitoring import (
     FleetFilters,
     assess_entity,
@@ -37,23 +35,7 @@ from backend.entity.schemas.monitoring import (
 )
 from backend.entity.store import get_entity_store
 
-router = APIRouter(tags=["entity-monitoring"])
-
-_MONITOR_PERMS = (
-    "entity:read",
-    "entity:access_manage",
-    "entity:access_manage_assigned",
-    "entity:data_read",
-)
-
-
-def _require_monitoring_access(
-    user: UserRecord = Depends(get_current_user),
-) -> UserRecord:
-    perms = request_permissions(user)
-    if any(permissions_include(perms, key) for key in _MONITOR_PERMS):
-        return user
-    raise AuthForbidden()
+router = APIRouter(dependencies=[Depends(bind_request_principal)], tags=["entity-monitoring"])
 
 
 @router.get("/entities/monitoring", response_model=FleetMonitoringResponse)
@@ -64,7 +46,7 @@ def http_entity_monitoring_fleet(
     domain_id: Annotated[str | None, Query()] = None,
     tag: Annotated[str | None, Query()] = None,
     page: PageParams = Depends(page_params(ENTITY_LIST)),
-    user: UserRecord = Depends(_require_monitoring_access),
+    user: UserRecord = Depends(require_any_permission(*ENTITY_MONITORING_PERMISSIONS)),
 ) -> FleetMonitoringResponse:
     viewer = viewer_for(user)
     result = assess_fleet(
@@ -86,7 +68,7 @@ def http_entity_monitoring_fleet(
 @router.get("/entities/monitoring/mcp", response_model=McpMonitoringResponse)
 def http_entity_monitoring_mcp(
     window: Annotated[Window, Query()] = "1h",
-    user: UserRecord = Depends(_require_monitoring_access),
+    user: UserRecord = Depends(require_any_permission(*ENTITY_MONITORING_PERMISSIONS)),
 ) -> McpMonitoringResponse:
     viewer = viewer_for(user)
     result = assess_entity_mcp(viewer, window=window)
@@ -97,7 +79,7 @@ def http_entity_monitoring_mcp(
 def http_entity_monitoring_detail(
     entity_id: str,
     window: Annotated[Window, Query()] = "1h",
-    user: UserRecord = Depends(_require_monitoring_access),
+    user: UserRecord = Depends(require_any_permission(*ENTITY_MONITORING_PERMISSIONS)),
 ) -> EntityMonitoringResponse:
     viewer = viewer_for(user)
     result = assess_entity(viewer, entity_id, window=window, user=user)
@@ -131,7 +113,7 @@ def http_list_entity_access_logs(
     since: Annotated[datetime | None, Query()] = None,
     until: Annotated[datetime | None, Query()] = None,
     page: PageParams = Depends(page_params(ENTITY_LIST)),
-    _user: UserRecord = Depends(require_permission("entity:access_manage")),
+    _user: UserRecord = Depends(require_permission("entity:access_log_read")),
 ) -> EntityAccessLogPageOut:
     since_bound, until_bound = resolve_log_time_bounds(window, since, until, utc_now())
     rows, total = get_access_store().list_logs(
@@ -177,7 +159,7 @@ def http_list_entity_access_logs(
 @router.get("/entities/access-logs/{log_id}", response_model=EntityAccessLogDetailOut)
 def http_get_entity_access_log_detail(
     log_id: str,
-    _user: UserRecord = Depends(require_permission("entity:access_manage")),
+    _user: UserRecord = Depends(require_permission("entity:access_log_read")),
 ) -> EntityAccessLogDetailOut:
     row = get_access_store().get_log(log_id)
     if row is None:

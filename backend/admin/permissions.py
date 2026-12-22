@@ -43,6 +43,7 @@ Permission = Literal[
     "entity:drop_table",
     "entity:access_manage",
     "entity:access_manage_assigned",
+    "entity:access_log_read",
     "entity:membership_manage",
     "entity:data_read",
     "entity:data_write",
@@ -101,6 +102,7 @@ ALL_PERMISSIONS: tuple[Permission, ...] = (
     "entity:drop_table",
     "entity:access_manage",
     "entity:access_manage_assigned",
+    "entity:access_log_read",
     "entity:membership_manage",
     "entity:data_read",
     "entity:data_write",
@@ -159,6 +161,7 @@ PERMISSION_DESCRIPTIONS: dict[Permission, str] = {
     "entity:drop_table": "Enqueue an Entity Table drop",
     "entity:access_manage": "Manage Entity access ladders, profiles, grants, and restrictions",
     "entity:access_manage_assigned": "Manage access policy of assigned Business Entities",
+    "entity:access_log_read": "Read site-wide Entity access logs, consumer identities, and SQL summaries",
     "entity:membership_manage": "Assign Entity Memberships",
     "entity:data_read": "Read Entity Data API schema, get, and query",
     "entity:data_write": "Write Entity Data API rows (also requires entity:data_read)",
@@ -185,6 +188,14 @@ CATALOG_SET: frozenset[str] = frozenset(ALL_PERMISSIONS)
 
 def is_known_permission(permission: str) -> bool:
     return permission in CATALOG_SET
+
+ENTITY_MONITORING_PERMISSIONS: tuple[Permission, ...] = (
+    "entity:read",
+    "entity:access_manage",
+    "entity:access_manage_assigned",
+    "entity:access_log_read",
+    "entity:data_read",
+)
 
 PERMISSION_DEPENDENCIES: dict[str, tuple[str, ...]] = {
     "entity:write_assigned": ("entity:read",),
@@ -240,6 +251,21 @@ GRANTING_PERMISSIONS: frozenset[str] = frozenset(
         "oauth_client:write",
         "entity:access_manage",
         "entity:access_manage_assigned",
+        "entity:membership_manage",
+        "sources:access_manage",
+    }
+)
+
+# OAuth delegation and IdP default-role eligibility are independent policies.
+FORBIDDEN_DELEGATED_SCOPES: frozenset[str] = frozenset(
+    {
+        "console:access",
+        "tokens:write",
+        "users:write",
+        "roles:write",
+        "identity_providers:write",
+        "oauth_client:write",
+        "entity:access_log_read",
         "entity:membership_manage",
         "sources:access_manage",
     }

@@ -538,7 +538,20 @@ def test_http_monitoring_and_access_logs_rbac() -> None:
     assert admin_client.get("/entities/access-logs?window=24h").status_code == 200
     assert admin_client.get("/entities/access-logs/log_http_1").status_code == 200
 
-    # Operator lacks entity:access_manage -> 403 on access logs
+    # The same user with only a delegated policy scope sees anonymized consumers.
+    from backend.admin.oauth.runtime_store import get_oauth_runtime_store
+
+    _, secret = get_oauth_runtime_store().issue_token(
+        user_id=admin_id, client_id="policy-client", provider_id="test-idp",
+        scopes=("entity:access_manage",), surfaces=("api",), ttl_sec=60,
+    )
+    with TestClient(app) as delegated:
+        delegated.headers["Authorization"] = f"Bearer {secret}"
+        assert delegated.get("/entities/access-logs/log_http_1").status_code == 403
+        consumer = delegated.get("/entities/monitoring?window=24h").json()["consumers"][0]
+        assert consumer["anonymized"] and consumer["user_id"] is None
+
+    # Operator lacks entity:access_log_read -> 403 on access logs
     assert op_client.get("/entities/access-logs?window=24h").status_code == 403
     assert op_client.get("/entities/access-logs/log_http_1").status_code == 403
 
