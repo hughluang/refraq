@@ -103,6 +103,7 @@ import { JobDetailModal } from "@/features/operations/jobs/JobDetailModal";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useFormatInstant } from "@/hooks/useFormatInstant";
 import { useLiveStatus } from "@/hooks/useLiveStatus";
+import { ApiError } from "@/lib/api";
 import { problemMessage } from "@/lib/problem";
 
 export type { EntityRecordMode };
@@ -151,6 +152,7 @@ export function EntityRecord(props: Props) {
   const permissionKey = held.join("\0");
   const permissionsReady = !permissionsLoading && Array.isArray(permissions);
   const canReadDefinition = held.includes("entity:read");
+  const canManageMemberships = held.includes("entity:membership_manage");
   const canRunJobs = held.includes("jobs:run");
   const canDropTable =
     Array.isArray(permissions) && permissions.includes(DROP_TABLE_PERMISSION);
@@ -158,6 +160,7 @@ export function EntityRecord(props: Props) {
 
   const [entity, setEntity] = useState<BusinessEntity | null>(null);
   const [summary, setSummary] = useState<EntitySummary | null>(null);
+  const definitionLoaded = entity != null;
   const recordingOn =
     entity != null
       ? entity.change_log_recording === true
@@ -174,7 +177,7 @@ export function EntityRecord(props: Props) {
 
   const tabItems = useMemo(() => {
     const items =
-      canReadDefinition || mode === "create"
+      definitionLoaded || mode === "create"
         ? [
             { value: "overview" },
             { value: "attributes" },
@@ -188,7 +191,7 @@ export function EntityRecord(props: Props) {
       items.push({ value: "change_log" });
     }
     return items;
-  }, [canAccess, canData, canReadDefinition, canViewMemberships, mode, recordingOn]);
+  }, [canAccess, canData, canViewMemberships, definitionLoaded, mode, recordingOn]);
   const consoleTab = useConsoleTab(tabItems);
   const tab = parseEntityDetailTab(consoleTab.value);
   const setTab = consoleTab.setTab;
@@ -286,22 +289,47 @@ export function EntityRecord(props: Props) {
     const generation = ++loadGeneration.current;
     setLoading(true);
     setLoadFailed(false);
+    const applySummary = (loadedSummary: EntitySummary) => {
+      setSummary(loadedSummary);
+      setEntity(null);
+      setVersions([]);
+      setCurrent(null);
+    };
     try {
+      let membershipSummary: EntitySummary | null = null;
+      if (canManageMemberships) {
+        membershipSummary = await getEntitySummary(entityId, {
+          purpose: "membership",
+        });
+        if (generation !== loadGeneration.current) return;
+      }
       if (!canReadDefinition) {
-        const purpose = held.includes("entity:membership_manage")
-          ? "membership"
-          : held.includes("entity:access_manage") ||
-              held.includes("entity:access_manage_assigned")
+        if (membershipSummary) {
+          applySummary(membershipSummary);
+          return;
+        }
+        const purpose =
+          held.includes("entity:access_manage") ||
+          held.includes("entity:access_manage_assigned")
             ? "access_policy"
             : undefined;
         const loadedSummary = await getEntitySummary(entityId, { purpose });
         if (generation !== loadGeneration.current) return;
-        setSummary(loadedSummary);
-        setEntity(null);
-        setVersions([]);
-        setCurrent(null);
-        setLoading(false);
+        applySummary(loadedSummary);
         return;
+      }
+      if (membershipSummary) {
+        try {
+          await getEntitySummary(entityId, { purpose: "browse" });
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            if (generation !== loadGeneration.current) return;
+            applySummary(membershipSummary);
+            return;
+          }
+          throw err;
+        }
+        if (generation !== loadGeneration.current) return;
       }
       const [entityRes, versionsRes] = await Promise.all([
         getEntity(entityId),
@@ -339,7 +367,13 @@ export function EntityRecord(props: Props) {
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [canReadDefinition, entityId, permissionKey, permissionsReady]);
+  }, [
+    canManageMemberships,
+    canReadDefinition,
+    entityId,
+    permissionKey,
+    permissionsReady,
+  ]);
 
   const publishJobId = inflightReconcileJobId(current);
   const followedJobId = publishJobId ?? watchedJobId;
@@ -361,7 +395,7 @@ export function EntityRecord(props: Props) {
       (current?.publish_status === "publishing" || watchedJobId != null),
     key: `${entityId ?? ""}:${current?.id ?? watchedJobId ?? ""}`,
     fetch: async () => {
-      if (canReadDefinition && current?.id) {
+      if (definitionLoaded && current?.id) {
         const body = await getVersion(entityId as string, current.id);
         return body.version;
       }
@@ -400,7 +434,9 @@ export function EntityRecord(props: Props) {
   }, [load, mode]);
 
   useEffect(() => {
-    if (mode === "create" || !permissionsReady || canReadDefinition) return;
+    if (mode === "create" || !permissionsReady || definitionLoaded || summary == null) {
+      return;
+    }
     if (
       tab === "data" ||
       tab === "access" ||
@@ -415,11 +451,12 @@ export function EntityRecord(props: Props) {
   }, [
     canAccess,
     canData,
-    canReadDefinition,
     canViewMemberships,
+    definitionLoaded,
     mode,
     permissionsReady,
     setTab,
+    summary,
     tab,
   ]);
 
@@ -441,10 +478,21 @@ export function EntityRecord(props: Props) {
     const hidden =
       (tab === "access" && !canAccess) ||
       (tab === "data" && !canData) ||
-      (tab === "memberships" && !canViewMemberships);
+      (tab === "memberships" && !canViewMemberships) ||
+      ((tab === "attributes" || tab === "versions") && summary != null);
     if (!hidden) return;
     setTab("overview");
-  }, [canAccess, canData, canViewMemberships, entityId, mode, permissions, setTab, tab]);
+  }, [
+    canAccess,
+    canData,
+    canViewMemberships,
+    entityId,
+    mode,
+    permissions,
+    setTab,
+    summary,
+    tab,
+  ]);
 
   const selectTab = (next: typeof tab) => {
     setTab(next);
@@ -971,7 +1019,7 @@ export function EntityRecord(props: Props) {
             />
           ) : null
         }
-        showDefinition={mode === "create" || canReadDefinition}
+        showDefinition={mode === "create" || definitionLoaded}
         showMemberships={mode !== "create" && canViewMemberships}
         versions={
           mode === "create" || !entity ? (

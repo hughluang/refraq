@@ -175,6 +175,10 @@ export function CommandPalette({
   const userId = useSessionStore((state) => state.user?.id);
   const recents = usePaletteRecents(userId);
   const recordModules = useRecordModuleIds();
+  const { data: permissions, isLoading: permissionsLoading } =
+    usePermissions<string[]>({});
+  const held = Array.isArray(permissions) ? permissions : [];
+  const permissionKey = held.join("\0");
   const { colorScheme, setColorScheme } = useMantineColorScheme();
   const { otherLocale, otherLabel, selectLocale } = useAccountLocale();
   const [query, setQuery] = useState("");
@@ -215,7 +219,7 @@ export function CommandPalette({
   useEffect(() => {
     const current = ++generation.current;
     const trimmed = query.trim();
-    if (!trimmed || recordModules.length === 0) {
+    if (!trimmed || recordModules.length === 0 || permissionsLoading) {
       setRecords([]);
       setRecordsFailed(false);
       return;
@@ -227,6 +231,7 @@ export function CommandPalette({
         moduleIds: recordModules,
         identities,
         signal: controller.signal,
+        permissions: permissionKey === "" ? [] : permissionKey.split("\0"),
       }).then((result) => {
         if (generation.current !== current) return;
         setRecords(result.hits);
@@ -237,7 +242,7 @@ export function CommandPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, recordKey, identities, recordModules]);
+  }, [query, recordKey, identities, recordModules, permissionKey, permissionsLoading]);
 
   const goTo = navigation.sections.flatMap((section) =>
     section.workspaces.flatMap((workspace) => workspace.modules),

@@ -48,22 +48,13 @@ function fromNames(rows: readonly { id: string; name: string }[]): HitRow[] {
   return rows.map((row) => ({ id: row.id, name: row.name }));
 }
 
-const SEARCHERS: Record<string, Searcher> = {
-  users: (query, signal) =>
-    userRecordAdapter().search(query, signal).then(fromNames),
-  roles: (query, signal) =>
-    roleRecordAdapter().search(query, signal).then(fromNames),
-  sources: (query, signal) =>
-    sourceRecordAdapter().search(query, signal).then(fromNames),
-  domains: async (query, signal) => {
-    const tree = await fetchDomainTree({ signal });
-    const q = query.trim().toLowerCase();
-    return flattenDomainTree(tree.domains)
-      .filter((item) => !q || item.pathLabel.toLowerCase().includes(q))
-      .slice(0, PALETTE_RECORD_LIMIT)
-      .map((item) => ({ id: item.id, name: item.pathLabel }));
-  },
-  entities: async (query, signal) => {
+function entitySearcher(permissions: readonly string[]): Searcher {
+  return async (query, signal) => {
+    if (permissions.includes("entity:membership_manage")) {
+      return fromNames(
+        await entitySummaryRecordAdapter("membership").search(query, signal),
+      );
+    }
     try {
       return fromNames(await entityRecordAdapter().search(query, signal));
     } catch (definitionError) {
@@ -79,6 +70,23 @@ const SEARCHERS: Record<string, Searcher> = {
       }
       throw lastError;
     }
+  };
+}
+
+const SEARCHERS: Record<string, Searcher> = {
+  users: (query, signal) =>
+    userRecordAdapter().search(query, signal).then(fromNames),
+  roles: (query, signal) =>
+    roleRecordAdapter().search(query, signal).then(fromNames),
+  sources: (query, signal) =>
+    sourceRecordAdapter().search(query, signal).then(fromNames),
+  domains: async (query, signal) => {
+    const tree = await fetchDomainTree({ signal });
+    const q = query.trim().toLowerCase();
+    return flattenDomainTree(tree.domains)
+      .filter((item) => !q || item.pathLabel.toLowerCase().includes(q))
+      .slice(0, PALETTE_RECORD_LIMIT)
+      .map((item) => ({ id: item.id, name: item.pathLabel }));
   },
   dictionaries: (query, signal) =>
     dictionaryRecordAdapter().search(query, signal).then(fromNames),
@@ -127,10 +135,14 @@ export async function searchPaletteRecords(input: {
   moduleIds: readonly string[];
   identities: readonly ModuleIdentity[];
   signal: AbortSignal;
+  permissions?: readonly string[];
 }): Promise<PaletteSearchResult> {
+  const permissions = input.permissions ?? [];
   const tasks = input.moduleIds.map(async (moduleId) => {
     const identity = input.identities.find((module) => module.id === moduleId) as ModuleIdentity;
-    const rows = await SEARCHERS[moduleId](input.query, input.signal);
+    const searcher =
+      moduleId === "entities" ? entitySearcher(permissions) : SEARCHERS[moduleId];
+    const rows = await searcher(input.query, input.signal);
     return rows.slice(0, PALETTE_RECORD_LIMIT).map((row) => ({
       moduleId,
       id: row.id,
