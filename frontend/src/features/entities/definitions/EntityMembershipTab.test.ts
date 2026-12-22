@@ -5,6 +5,26 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const deferFunctionalUpdates = vi.hoisted(() => ({ current: false }));
+
+vi.mock("react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react")>();
+  function useState<S>(initialState: S | (() => S)) {
+    const [state, setState] = actual.useState(initialState);
+    const setStateMaybeDeferred: typeof setState = (update) => {
+      if (deferFunctionalUpdates.current && typeof update === "function") {
+        queueMicrotask(() => {
+          setState(update);
+        });
+        return;
+      }
+      setState(update);
+    };
+    return [state, setStateMaybeDeferred] as const;
+  }
+  return { ...actual, useState };
+});
+
 import {
   createEntityMembership,
   listEntityMemberships,
@@ -291,5 +311,79 @@ describe("entity membership tab", () => {
         "access_policy",
       ]);
     });
+  });
+
+  it("keeps checkbox changes after the event currentTarget is cleared", async () => {
+    vi.mocked(createEntityMembership).mockResolvedValue({
+      membership: {
+        id: "emm_2",
+        entity_id: "ent_1",
+        subject: {
+          type: "user",
+          id: "usr_1",
+          display_name: "Alice",
+          missing: false,
+        },
+        capabilities: ["definition", "access_policy"],
+        created_at: "2026-09-10T04:00:00Z",
+        updated_at: "2026-09-10T04:00:00Z",
+      },
+    });
+    const currentTargetDescriptor = Object.getOwnPropertyDescriptor(
+      Event.prototype,
+      "currentTarget",
+    );
+    const expiredEvents = new WeakSet<Event>();
+    const expireCurrentTarget = (event: Event) => {
+      expiredEvents.add(event);
+    };
+    Object.defineProperty(Event.prototype, "currentTarget", {
+      configurable: true,
+      get() {
+        if (expiredEvents.has(this)) return null;
+        return currentTargetDescriptor?.get?.call(this) ?? null;
+      },
+    });
+    window.addEventListener("click", expireCurrentTarget);
+    window.addEventListener("change", expireCurrentTarget);
+    try {
+      render(
+        createElement(
+          MantineProvider,
+          { env: "test" },
+          createElement(EntityMembershipTab, {
+            entityId: "ent_1",
+            entityName: "Material",
+            canManage: true,
+          }),
+        ),
+      );
+      expect(await screen.findByText("Alice")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Pick subject" }));
+      deferFunctionalUpdates.current = true;
+      fireEvent.click(screen.getByRole("checkbox", { name: "Access policy" }));
+      await waitFor(() => {
+        expect(
+          (screen.getByRole("checkbox", { name: "Access policy" }) as HTMLInputElement)
+            .checked,
+        ).toBe(true);
+      });
+      expect(screen.getByRole("button", { name: "Create" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+      await waitFor(() => {
+        expect(createEntityMembership).toHaveBeenCalledWith("ent_1", {
+          subject: { type: "user", id: "usr_1" },
+          capabilities: ["definition", "access_policy"],
+        });
+      });
+    } finally {
+      deferFunctionalUpdates.current = false;
+      window.removeEventListener("click", expireCurrentTarget);
+      window.removeEventListener("change", expireCurrentTarget);
+      if (currentTargetDescriptor) {
+        Object.defineProperty(Event.prototype, "currentTarget", currentTargetDescriptor);
+      }
+    }
   });
 });

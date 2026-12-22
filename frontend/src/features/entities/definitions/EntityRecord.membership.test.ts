@@ -208,8 +208,10 @@ describe("EntityRecord membership representation", () => {
     expect(screen.queryByRole("tab", { name: "entities.tabs.attributes" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "entities.tabs.versions" })).toBeNull();
     expect(getEntity).not.toHaveBeenCalled();
-    expect(getEntitySummary).toHaveBeenCalledWith("ent_1", { purpose: "membership" });
-    expect(getEntitySummary).toHaveBeenCalledWith("ent_1", { purpose: "browse" });
+    expect(getEntitySummary).toHaveBeenNthCalledWith(1, "ent_1", { purpose: "browse" });
+    expect(getEntitySummary).toHaveBeenNthCalledWith(2, "ent_1", {
+      purpose: "membership",
+    });
   });
 
   it("loads the full definition after browse says the entity is visible", async () => {
@@ -231,21 +233,63 @@ describe("EntityRecord membership representation", () => {
     expect(screen.getByRole("tab", { name: "entities.tabs.attributes" })).toBeTruthy();
     expect(getEntity).toHaveBeenCalledWith("ent_1");
     expect(getEntitySummary).toHaveBeenCalledWith("ent_1", { purpose: "browse" });
+    expect(getEntitySummary).not.toHaveBeenCalledWith("ent_1", {
+      purpose: "membership",
+    });
   });
 
   it("still fails a definition-only reader when the entity is not visible", async () => {
     permissions.data = ["entity:read"];
-    vi.mocked(getEntity).mockRejectedValue(
-      new ApiError(404, "ENTITY_NOT_FOUND", "missing"),
-    );
-    vi.mocked(listVersions).mockRejectedValue(
+    vi.mocked(getEntitySummary).mockRejectedValue(
       new ApiError(404, "ENTITY_NOT_FOUND", "missing"),
     );
 
     await renderRecord();
 
     expect(await screen.findByRole("button", { name: "status.unloaded" })).toBeTruthy();
-    expect(getEntity).toHaveBeenCalledWith("ent_1");
-    expect(getEntitySummary).not.toHaveBeenCalled();
+    expect(getEntitySummary).toHaveBeenCalledWith("ent_1", { purpose: "browse" });
+    expect(getEntity).not.toHaveBeenCalled();
+  });
+
+  it("opens the membership summary without entity:read", async () => {
+    permissions.data = ["entity:membership_manage"];
+    vi.mocked(getEntitySummary).mockResolvedValue(membershipSummary);
+
+    await renderRecord();
+
+    expect(await screen.findByText("Material · material")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "entities.tabs.memberships" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "entities.tabs.attributes" })).toBeNull();
+    expect(getEntity).not.toHaveBeenCalled();
+    expect(getEntitySummary).toHaveBeenCalledWith("ent_1", { purpose: "membership" });
+    expect(getEntitySummary).not.toHaveBeenCalledWith("ent_1", { purpose: "browse" });
+  });
+
+  it("opens the access-policy summary when definition browse is not visible", async () => {
+    permissions.data = ["entity:read", "entity:access_manage"];
+    vi.mocked(getEntitySummary).mockImplementation(async (_id, init) => {
+      if (init?.purpose === "access_policy") {
+        return {
+          ...membershipSummary,
+          management_capabilities: {
+            definition: false,
+            access_policy: true,
+            view_memberships: false,
+            manage_memberships: false,
+          },
+        };
+      }
+      throw new ApiError(404, "ENTITY_NOT_FOUND", "missing");
+    });
+
+    await renderRecord();
+
+    expect(await screen.findByText("Material · material")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "entities.tabs.attributes" })).toBeNull();
+    expect(getEntity).not.toHaveBeenCalled();
+    expect(getEntitySummary).toHaveBeenNthCalledWith(1, "ent_1", { purpose: "browse" });
+    expect(getEntitySummary).toHaveBeenNthCalledWith(2, "ent_1", {
+      purpose: "access_policy",
+    });
   });
 });

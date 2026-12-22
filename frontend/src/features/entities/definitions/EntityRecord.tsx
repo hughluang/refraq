@@ -296,21 +296,11 @@ export function EntityRecord(props: Props) {
       setCurrent(null);
     };
     try {
-      let membershipSummary: EntitySummary | null = null;
-      if (canManageMemberships) {
-        membershipSummary = await getEntitySummary(entityId, {
-          purpose: "membership",
-        });
-        if (generation !== loadGeneration.current) return;
-      }
       if (!canReadDefinition) {
-        if (membershipSummary) {
-          applySummary(membershipSummary);
-          return;
-        }
-        const purpose =
-          held.includes("entity:access_manage") ||
-          held.includes("entity:access_manage_assigned")
+        const purpose = canManageMemberships
+          ? "membership"
+          : held.includes("entity:access_manage") ||
+              held.includes("entity:access_manage_assigned")
             ? "access_policy"
             : undefined;
         const loadedSummary = await getEntitySummary(entityId, { purpose });
@@ -318,19 +308,32 @@ export function EntityRecord(props: Props) {
         applySummary(loadedSummary);
         return;
       }
-      if (membershipSummary) {
-        try {
-          await getEntitySummary(entityId, { purpose: "browse" });
-        } catch (err) {
-          if (err instanceof ApiError && err.status === 404) {
-            if (generation !== loadGeneration.current) return;
-            applySummary(membershipSummary);
-            return;
-          }
-          throw err;
+      try {
+        await getEntitySummary(entityId, { purpose: "browse" });
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+        if (canManageMemberships) {
+          const loadedSummary = await getEntitySummary(entityId, {
+            purpose: "membership",
+          });
+          if (generation !== loadGeneration.current) return;
+          applySummary(loadedSummary);
+          return;
         }
-        if (generation !== loadGeneration.current) return;
+        if (
+          held.includes("entity:access_manage") ||
+          held.includes("entity:access_manage_assigned")
+        ) {
+          const loadedSummary = await getEntitySummary(entityId, {
+            purpose: "access_policy",
+          });
+          if (generation !== loadGeneration.current) return;
+          applySummary(loadedSummary);
+          return;
+        }
+        throw err;
       }
+      if (generation !== loadGeneration.current) return;
       const [entityRes, versionsRes] = await Promise.all([
         getEntity(entityId),
         listVersions(entityId, { limit: 200 }),
@@ -506,7 +509,7 @@ export function EntityRecord(props: Props) {
   };
 
   const openJob = (id: string | null) => {
-    if (!id) return;
+    if (!id || !canRunJobs) return;
     setJobId(id);
     setJobOpened(true);
   };
