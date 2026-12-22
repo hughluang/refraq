@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createEntityMembership,
   listEntityMemberships,
+  patchEntityMembership,
 } from "@/features/entities/definitions/membershipApi";
 import { EntityMembershipTab } from "@/features/entities/definitions/EntityMembershipTab";
 
@@ -162,6 +163,133 @@ describe("entity membership tab", () => {
         subject: { type: "user", id: "usr_1" },
         capabilities: ["definition"],
       });
+    });
+  });
+
+  it("keeps the dialog open and submits access policy after checking it", async () => {
+    vi.mocked(createEntityMembership).mockResolvedValue({
+      membership: {
+        id: "emm_2",
+        entity_id: "ent_1",
+        subject: {
+          type: "user",
+          id: "usr_1",
+          display_name: "Alice",
+          missing: false,
+        },
+        capabilities: ["definition", "access_policy"],
+        created_at: "2026-09-10T04:00:00Z",
+        updated_at: "2026-09-10T04:00:00Z",
+      },
+    });
+    render(
+      createElement(
+        MantineProvider,
+        { env: "test" },
+        createElement(EntityMembershipTab, {
+          entityId: "ent_1",
+          entityName: "Material",
+          canManage: true,
+        }),
+      ),
+    );
+    expect(await screen.findByText("Alice")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pick subject" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Access policy" }));
+    expect(screen.getByRole("button", { name: "Create" })).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "Access policy" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(createEntityMembership).toHaveBeenCalledWith("ent_1", {
+        subject: { type: "user", id: "usr_1" },
+        capabilities: ["definition", "access_policy"],
+      });
+    });
+  });
+
+  it("submits only access policy after unchecking definition", async () => {
+    vi.mocked(createEntityMembership).mockResolvedValue({
+      membership: {
+        id: "emm_2",
+        entity_id: "ent_1",
+        subject: {
+          type: "user",
+          id: "usr_1",
+          display_name: "Alice",
+          missing: false,
+        },
+        capabilities: ["access_policy"],
+        created_at: "2026-09-10T04:00:00Z",
+        updated_at: "2026-09-10T04:00:00Z",
+      },
+    });
+    render(
+      createElement(
+        MantineProvider,
+        { env: "test" },
+        createElement(EntityMembershipTab, {
+          entityId: "ent_1",
+          entityName: "Material",
+          canManage: true,
+        }),
+      ),
+    );
+    expect(await screen.findByText("Alice")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pick subject" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Definition" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Access policy" }));
+    expect(screen.getByRole("button", { name: "Create" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      expect(createEntityMembership).toHaveBeenCalledWith("ent_1", {
+        subject: { type: "user", id: "usr_1" },
+        capabilities: ["access_policy"],
+      });
+    });
+  });
+
+  it("patches capabilities after editing member checkboxes", async () => {
+    vi.mocked(patchEntityMembership).mockResolvedValue({
+      membership: {
+        id: "emm_1",
+        entity_id: "ent_1",
+        subject: {
+          type: "user",
+          id: "usr_1",
+          display_name: "Alice",
+          missing: false,
+        },
+        capabilities: ["definition", "access_policy"],
+        created_at: "2026-09-10T04:00:00Z",
+        updated_at: "2026-09-10T04:00:00Z",
+      },
+    });
+    render(
+      createElement(
+        MantineProvider,
+        { env: "test" },
+        createElement(EntityMembershipTab, {
+          entityId: "ent_1",
+          entityName: "Material",
+          canManage: true,
+        }),
+      ),
+    );
+    expect(await screen.findByText("Alice")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(await screen.findByRole("button", { name: "Save" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Access policy" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(patchEntityMembership).toHaveBeenCalledWith("ent_1", "emm_1", [
+        "definition",
+        "access_policy",
+      ]);
     });
   });
 });

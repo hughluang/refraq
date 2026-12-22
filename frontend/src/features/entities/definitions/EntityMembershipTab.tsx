@@ -245,22 +245,24 @@ export function EntityMembershipTab({ entityId, entityName, canManage }: Props) 
           <Checkbox
             label={t("entities.memberships.definition")}
             checked={draft.definition}
-            onChange={(event) =>
+            onChange={(event) => {
+              const checked = event.currentTarget.checked;
               setDraft((current) => ({
                 ...current,
-                definition: event.currentTarget.checked,
-              }))
-            }
+                definition: checked,
+              }));
+            }}
           />
           <Checkbox
             label={t("entities.memberships.accessPolicy")}
             checked={draft.access_policy}
-            onChange={(event) =>
+            onChange={(event) => {
+              const checked = event.currentTarget.checked;
               setDraft((current) => ({
                 ...current,
-                access_policy: event.currentTarget.checked,
-              }))
-            }
+                access_policy: checked,
+              }));
+            }}
           />
         </Stack>
       </FormDialog>
