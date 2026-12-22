@@ -25,7 +25,7 @@ import { subjectLabel } from "@/features/identity/subjectLabel";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import {
-  entityRecordAdapter,
+  entitySummaryRecordAdapter,
   roleRecordAdapter,
   userGroupRecordAdapter,
   userRecordAdapter,
@@ -1241,7 +1241,7 @@ function ProfileInspector({
         <RecordPicker
           editable
           label={t("entities.access.profiles.copySource")}
-          adapter={entityRecordAdapter()}
+          adapter={entitySummaryRecordAdapter("access_policy")}
           excludeIds={[entityId]}
           value={copyEntityId}
           onChange={(val) => {

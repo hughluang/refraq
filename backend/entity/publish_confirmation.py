@@ -7,8 +7,15 @@ from __future__ import annotations
 
 from typing import Any, Protocol, Sequence
 
+from backend.entity.access.seed import ALL_CLEAR_KEY
+from backend.entity.access.store import get_access_store
+from backend.entity.lifecycle import latest_published_of
+from backend.entity.store import get_entity_store
+from backend.entity.table_name import published_attributes
+
 __all__ = [
     "WriteTargetPort",
+    "all_clear_publish_effect",
     "bind_write_target_port",
     "change_log_publish_effect",
     "incompatible_write_nodes",
@@ -33,6 +40,42 @@ def incompatible_write_nodes(
     entity_id: str, attributes: Sequence[Any]
 ) -> list[dict[str, Any]]:
     return _port.incompatible_writers(entity_id, attributes)
+
+
+def all_clear_publish_effect(
+    entity_id: str, attributes: Sequence[Any]
+) -> dict[str, Any]:
+    """Field-level all_clear impact. Does not name grant subjects or policy rows."""
+    candidate_names = [
+        str(item.get("name") if isinstance(item, dict) else getattr(item, "name", ""))
+        for item in attributes
+    ]
+    candidate_names = [name for name in candidate_names if name]
+    profile = get_access_store().profile_by_key(entity_id, ALL_CLEAR_KEY)
+    if profile is None:
+        return {
+            "added_attributes": candidate_names,
+            "removed_attributes": [],
+            "expands_access": bool(candidate_names),
+        }
+    published = latest_published_of(get_entity_store().list_all_versions(entity_id))
+    names_by_id = {
+        attr.attribute_id: attr.name
+        for attr in (published_attributes(published) if published is not None else [])
+        if attr.attribute_id
+    }
+    covered = {
+        names_by_id[column["attribute_id"]]
+        for column in profile.columns
+        if column.get("attribute_id") in names_by_id
+    }
+    added = [name for name in candidate_names if name not in covered]
+    removed = [name for name in covered if name not in set(candidate_names)]
+    return {
+        "added_attributes": added,
+        "removed_attributes": removed,
+        "expands_access": bool(added),
+    }
 
 
 def change_log_publish_effect(

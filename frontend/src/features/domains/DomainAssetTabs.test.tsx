@@ -187,6 +187,12 @@ function makeEntity(
     domain,
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-15T12:00:00Z",
+    management_capabilities: {
+      definition: true,
+      access_policy: false,
+      view_memberships: true,
+      manage_memberships: false,
+    },
   };
 }
 

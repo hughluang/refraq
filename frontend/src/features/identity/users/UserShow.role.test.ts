@@ -26,6 +26,7 @@ vi.mock("@refinedev/core", () => ({
   useTranslate: () => translate,
   useNotification: () => ({ open: notify }),
   useCan: () => ({ data: { can: canWrite.value } }),
+  usePermissions: () => ({ data: ["users:read"] }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
 }));
 
@@ -209,6 +210,7 @@ describe("User role binding", () => {
 
     expect(await screen.findByText("Analyst")).toBeTruthy();
     expect(screen.getByText(copy["users.fields.role.help"])).toBeTruthy();
+    expect(screen.getByText(copy["users.role.membershipHint"])).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
 
     expect(updateUserRole).toHaveBeenCalledWith(USER_ID, "role_1");

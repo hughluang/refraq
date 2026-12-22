@@ -11,6 +11,9 @@ const catalog: PermissionCatalogEntry[] = [
   { key: "users:read", description: "Read users" },
   { key: "users:write", description: "Write users" },
   { key: "roles:read", description: "Read roles" },
+  { key: "entity:read", description: "Read entities" },
+  { key: "entity:write_assigned", description: "Write assigned entities" },
+  { key: "entity:create", description: "Create entities" },
 ];
 
 vi.mock("@refinedev/core", () => ({
@@ -22,6 +25,11 @@ vi.mock("@refinedev/core", () => ({
         "roles.fields.permissions": "Permissions",
         "roles.permissions.filter": "Filter permissions",
         "roles.permissions.selectAll": "Select all in this group",
+        "roles.permissions.dependencyTitle": "Remove dependent permissions?",
+        "roles.permissions.dependencyBody": "This also removes {{names}}.",
+        "roles.permissions.dependencyConfirm": "Remove permissions",
+        "common.cancel": "Cancel",
+        "common.confirm": "Confirm",
         "recordReference.copy": "Copy {{value}}",
         "common.copy.success": "Copied",
         "common.copy.failed": "Copy failed",
@@ -111,5 +119,36 @@ describe("permission editor", () => {
     expect(screen.getByText("Read users")).toBeTruthy();
     expect(screen.getByText("users:read")).toBeTruthy();
     expect(screen.queryByText("Write users")).toBeNull();
+  });
+
+  it("auto-selects create dependencies and confirms a prerequisite removal", async () => {
+    const { PermissionEditor } = await import("@/features/identity/roles/PermissionEditor");
+    function Live() {
+      const [selected, setSelected] = useState<string[]>([]);
+      return createElement(PermissionEditor, {
+        catalog,
+        selected,
+        locked: false,
+        onChange: setSelected,
+      });
+    }
+    render(shell(createElement(Live)));
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Create entities" }));
+    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Read entities" }));
+    expect(screen.getByText("Remove dependent permissions?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Read entities" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove permissions" }));
+    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement).checked).toBe(false);
   });
 });

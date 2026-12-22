@@ -190,6 +190,12 @@ export type BusinessEntity = {
   tag_revision: number;
   domain?: DomainRef | null;
   channel_links?: EntityChannelLinks;
+  management_capabilities?: {
+    definition: boolean;
+    access_policy: boolean;
+    view_memberships: boolean;
+    manage_memberships: boolean;
+  };
   created_at: string;
   updated_at: string;
 };

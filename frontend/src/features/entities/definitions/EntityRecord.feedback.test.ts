@@ -13,13 +13,16 @@ import { ApiError } from "@/lib/api";
 import { ConsoleNotifications } from "@/providers/notification-provider";
 
 const openNotice = vi.hoisted(() => vi.fn());
+const permissions = vi.hoisted(() => ({
+  data: ["entity:read", "entity:write"] as string[],
+}));
 
 vi.mock("@refinedev/core", () => ({
   matchResourceFromRoute: () => ({ found: false }),
   useTranslate: () => (key: string) => key,
   useNotification: () => ({ open: openNotice }),
   useCan: () => ({ data: { can: true } }),
-  usePermissions: () => ({ data: ["entity:read"] }),
+  usePermissions: () => ({ data: permissions.data }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -54,6 +57,16 @@ vi.mock("@/features/entities/definitions/api", () => ({
   openVersion: vi.fn(),
   patchEntity: vi.fn(),
   replaceEntityTags: vi.fn(),
+  setEntityDomain: vi.fn(),
+  setEntityTitleAttribute: vi.fn(),
+}));
+
+vi.mock("@/features/domains/api", () => ({
+  fetchDomainTree: vi.fn(async () => ({
+    domains: [],
+    uncategorized_entity_count: 0,
+    uncategorized_channel_count: 0,
+  })),
 }));
 
 vi.mock("@/features/operations/jobs/api", () => ({
@@ -113,6 +126,12 @@ function unpublishedEntity(): BusinessEntity {
     updated_at: "2026-09-10T04:00:00Z",
     tags: [],
     tag_revision: 1,
+    management_capabilities: {
+      definition: true,
+      access_policy: false,
+      view_memberships: true,
+      manage_memberships: false,
+    },
   };
 }
 
@@ -148,6 +167,7 @@ describe("EntityRecord feedback", () => {
     stubDomApis();
     resetNotifications();
     openNotice.mockClear();
+    permissions.data = ["entity:read", "entity:write"];
     const entity = unpublishedEntity();
     vi.mocked(listVersions).mockResolvedValue({
       items: [versionFor(entity)],
@@ -295,6 +315,7 @@ describe("EntityRecord feedback", () => {
       offset: 0,
     });
     vi.mocked(getVersion).mockResolvedValue({ version: versionFor(entity) });
+    permissions.data = ["entity:read", "entity:write", "jobs:run"];
     vi.mocked(getJob).mockRejectedValue(
       new ApiError(500, "NO_SUCH_CODE", "job missing", "req-job"),
     );

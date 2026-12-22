@@ -131,6 +131,25 @@ export function EntityPublishConfirm({
           <Text c="dimmed" size="sm">{t("entities.publish.reviewSql")}</Text>
         </Stack>
       ) : null}
+      {!everPublished ? (
+        <Text size="sm">{t("entities.publish.firstGrant")}</Text>
+      ) : null}
+      {preview.phase === "ready" && preview.data.all_clear_effect?.expands_access ? (
+        <Text size="sm">
+          {t("entities.publish.allClearAdds", {
+            names: preview.data.all_clear_effect.added_attributes.join(", "),
+          })}
+        </Text>
+      ) : null}
+      {preview.phase === "ready" &&
+      preview.data.all_clear_effect != null &&
+      preview.data.all_clear_effect.removed_attributes.length > 0 ? (
+        <Text size="sm">
+          {t("entities.publish.allClearRemoves", {
+            names: preview.data.all_clear_effect.removed_attributes.join(", "),
+          })}
+        </Text>
+      ) : null}
       {preview.phase === "ready" && preview.data.change_log_effect === "delete_all" ? (
         <Text size="sm">{t("entities.publish.confirmDeleteAll")}</Text>
       ) : null}

@@ -3,7 +3,6 @@
 import { Button, Group, Stack } from "@mantine/core";
 import {
   CanAccess,
-  useCan,
   useNotification,
   usePermissions,
   useTranslate,
@@ -48,7 +47,9 @@ import { EntityChangeLogFields } from "@/features/entities/definitions/EntityCha
 import { EntityIdentityFields } from "@/features/entities/definitions/EntityIdentityFields";
 import { EntityOverviewTab } from "@/features/entities/definitions/EntityOverviewTab";
 import { EntityTabs } from "@/features/entities/definitions/EntityTabs";
+import { EntityMembershipTab } from "@/features/entities/definitions/EntityMembershipTab";
 import { EntityVersionsTab } from "@/features/entities/definitions/EntityVersionsTab";
+import { canCreateEntity } from "@/features/identity/roles/permissionDependencies";
 import { EntityStatusBadge } from "@/features/entities/definitions/EntityStatusBadge";
 import {
   EntityTagsControl,
@@ -72,7 +73,7 @@ import {
   setEntityTitleAttribute,
 } from "@/features/entities/definitions/api";
 import { EntityPublishConfirm } from "@/features/entities/definitions/EntityPublishConfirm";
-import { ACCESS_MANAGE_PERMISSION, DATA_READ_PERMISSION, DROP_TABLE_PERMISSION } from "@/features/entities/definitions/constants";
+import { DATA_READ_PERMISSION, DROP_TABLE_PERMISSION } from "@/features/entities/definitions/constants";
 import {
   createFormErrorTab,
   entityDetailHref,
@@ -144,18 +145,15 @@ export function EntityRecord(props: Props) {
   const openVersionAction = useConsoleMutation();
   const { push, replace } = useConsoleNavigation();
   const formatInstant = useFormatInstant();
-  const { data: canWrite } = useCan({
-    resource: ModuleId.entities,
-    action: ModuleAction.edit,
-  });
   const { data: permissions, isLoading: permissionsLoading } =
     usePermissions<string[]>({});
   const held = Array.isArray(permissions) ? permissions : [];
+  const permissionKey = held.join("\0");
   const permissionsReady = !permissionsLoading && Array.isArray(permissions);
   const canReadDefinition = held.includes("entity:read");
+  const canRunJobs = held.includes("jobs:run");
   const canDropTable =
     Array.isArray(permissions) && permissions.includes(DROP_TABLE_PERMISSION);
-  const canAccess = held.includes(ACCESS_MANAGE_PERMISSION);
   const canData = held.includes(DATA_READ_PERMISSION);
 
   const [entity, setEntity] = useState<BusinessEntity | null>(null);
@@ -164,6 +162,15 @@ export function EntityRecord(props: Props) {
     entity != null
       ? entity.change_log_recording === true
       : summary?.change_log_enabled === true;
+  const caps = (entity ?? summary)?.management_capabilities ?? {
+    definition: false,
+    access_policy: false,
+    view_memberships: false,
+    manage_memberships: false,
+  };
+  const canAccess = caps.access_policy;
+  const canViewMemberships = caps.view_memberships;
+  const canManageDefinition = caps.definition;
 
   const tabItems = useMemo(() => {
     const items =
@@ -173,14 +180,15 @@ export function EntityRecord(props: Props) {
             { value: "attributes" },
             { value: "versions" },
           ]
-        : [];
+        : [{ value: "overview" }];
+    if (mode !== "create" && canViewMemberships) items.push({ value: "memberships" });
     if (mode !== "create" && canAccess) items.push({ value: "access" });
     if (mode !== "create" && canData) items.push({ value: "data" });
     if (mode !== "create" && canData && recordingOn) {
       items.push({ value: "change_log" });
     }
     return items;
-  }, [canAccess, canData, canReadDefinition, mode, recordingOn]);
+  }, [canAccess, canData, canReadDefinition, canViewMemberships, mode, recordingOn]);
   const consoleTab = useConsoleTab(tabItems);
   const tab = parseEntityDetailTab(consoleTab.value);
   const setTab = consoleTab.setTab;
@@ -280,7 +288,13 @@ export function EntityRecord(props: Props) {
     setLoadFailed(false);
     try {
       if (!canReadDefinition) {
-        const loadedSummary = await getEntitySummary(entityId);
+        const purpose = held.includes("entity:membership_manage")
+          ? "membership"
+          : held.includes("entity:access_manage") ||
+              held.includes("entity:access_manage_assigned")
+            ? "access_policy"
+            : undefined;
+        const loadedSummary = await getEntitySummary(entityId, { purpose });
         if (generation !== loadGeneration.current) return;
         setSummary(loadedSummary);
         setEntity(null);
@@ -325,19 +339,37 @@ export function EntityRecord(props: Props) {
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [canReadDefinition, entityId, permissionsReady]);
+  }, [canReadDefinition, entityId, permissionKey, permissionsReady]);
 
   const publishJobId = inflightReconcileJobId(current);
   const followedJobId = publishJobId ?? watchedJobId;
 
   const watchedJob = useLiveStatus({
-    enabled: followedJobId != null,
+    enabled: canRunJobs && followedJobId != null,
     key: followedJobId,
     fetch: async (signal) => {
       const body = await getJob(followedJobId as string, { signal });
       return body.job;
     },
     isTerminal: (job) => jobIsTerminal(job.status),
+  });
+
+  const watchedVersion = useLiveStatus({
+    enabled:
+      !canRunJobs &&
+      Boolean(entityId) &&
+      (current?.publish_status === "publishing" || watchedJobId != null),
+    key: `${entityId ?? ""}:${current?.id ?? watchedJobId ?? ""}`,
+    fetch: async () => {
+      if (canReadDefinition && current?.id) {
+        const body = await getVersion(entityId as string, current.id);
+        return body.version;
+      }
+      await load();
+      return current;
+    },
+    isTerminal: (version) =>
+      version != null && version.publish_status !== "publishing",
   });
 
   useEffect(() => {
@@ -350,21 +382,51 @@ export function EntityRecord(props: Props) {
   }, [load, watchedJob.data]);
 
   useEffect(() => {
+    const version = watchedVersion.data;
+    if (
+      !version ||
+      version.publish_status === "publishing" ||
+      reloadedJobId.current === version.id
+    ) {
+      return;
+    }
+    reloadedJobId.current = version.id;
+    void load();
+  }, [load, watchedVersion.data]);
+
+  useEffect(() => {
     if (mode === "create") return;
     void load();
   }, [load, mode]);
 
   useEffect(() => {
     if (mode === "create" || !permissionsReady || canReadDefinition) return;
-    if (tab === "data" || tab === "access" || tab === "change_log") return;
+    if (
+      tab === "data" ||
+      tab === "access" ||
+      tab === "change_log" ||
+      tab === "memberships"
+    ) {
+      return;
+    }
     if (canData) setTab("data");
     else if (canAccess) setTab("access");
-  }, [canAccess, canData, canReadDefinition, mode, permissionsReady, setTab, tab]);
+    else if (canViewMemberships) setTab("memberships");
+  }, [
+    canAccess,
+    canData,
+    canReadDefinition,
+    canViewMemberships,
+    mode,
+    permissionsReady,
+    setTab,
+    tab,
+  ]);
 
   useEffect(() => {
     if (mode !== "edit" || !entityId) return;
     if (entity) {
-      if (canAuthor(entity)) return;
+      if (canAuthor(entity) && canManageDefinition) return;
       suppressLeaveGuard();
       replace(entityDetailHref(entityId, tab));
       return;
@@ -372,15 +434,17 @@ export function EntityRecord(props: Props) {
     if (!summary) return;
     suppressLeaveGuard();
     replace(entityDetailHref(entityId, tab));
-  }, [entity, entityId, mode, replace, summary, tab]);
+  }, [canManageDefinition, entity, entityId, mode, replace, summary, tab]);
 
   useEffect(() => {
     if (!Array.isArray(permissions) || mode === "create") return;
     const hidden =
-      (tab === "access" && !canAccess) || (tab === "data" && !canData);
+      (tab === "access" && !canAccess) ||
+      (tab === "data" && !canData) ||
+      (tab === "memberships" && !canViewMemberships);
     if (!hidden) return;
     setTab("overview");
-  }, [canAccess, canData, entityId, mode, permissions, setTab, tab]);
+  }, [canAccess, canData, canViewMemberships, entityId, mode, permissions, setTab, tab]);
 
   const selectTab = (next: typeof tab) => {
     setTab(next);
@@ -400,14 +464,15 @@ export function EntityRecord(props: Props) {
   };
 
   const fieldsWritable =
-    mode === "create" ||
-    (mode === "edit" &&
-      Boolean(canWrite?.can) &&
-      entity != null &&
-      canAuthor(entity));
+    mode === "create"
+      ? canCreateEntity(held)
+      : mode === "edit" &&
+        canManageDefinition &&
+        entity != null &&
+        canAuthor(entity);
 
   const submit = async (values: EntityRecordFormValues) => {
-    if (canWrite?.can === false) return;
+    if (mode === "create" ? !canCreateEntity(held) : !canManageDefinition) return;
     try {
       if (mode === "create") {
         const created = await createEntity({
@@ -452,6 +517,7 @@ export function EntityRecord(props: Props) {
       publishConfirm.close();
       if (result.job) {
         open?.({ type: "success", message: t("entities.publish.queued") });
+        setWatchedJobId(result.job.id);
         openJob(result.job.id);
       }
       await load();
@@ -554,7 +620,8 @@ export function EntityRecord(props: Props) {
 
   if (
     mode === "edit" &&
-    ((entity != null && !canAuthor(entity)) || (summary != null && entity == null))
+    ((entity != null && (!canAuthor(entity) || !canManageDefinition)) ||
+      (summary != null && entity == null))
   ) {
     return <PageChrome title={t("entities.edit.title")} status="loading" />;
   }
@@ -575,7 +642,10 @@ export function EntityRecord(props: Props) {
 
   const header = entityRecordHeaderActions({
     mode,
-    canWrite: Boolean(canWrite?.can) && (mode === "create" || entity != null),
+    canWrite:
+      mode === "create"
+        ? canCreateEntity(held)
+        : canManageDefinition && entity != null,
     canAuthor: writable,
     publishing,
     deprecated,
@@ -602,7 +672,7 @@ export function EntityRecord(props: Props) {
   ) : null;
   const lifecycleActions = header.lifecycle ? (
       <Group gap="xs" wrap="nowrap" aria-label={t("entities.actions.lifecycle")}>
-        {entity?.current_version?.alignment.change_log_policy_pending ? (
+        {canManageDefinition && entity?.current_version?.alignment.change_log_policy_pending ? (
           <Button
             size="sm"
             color="yellow"
@@ -764,8 +834,11 @@ export function EntityRecord(props: Props) {
               <EntityOverviewTab
                 entity={entity}
                 formatInstant={formatInstant}
+                canOpenJob={canRunJobs}
                 onOpenJob={openJob}
               />
+            ) : summary ? (
+              <DisplayField label={t("entities.fields.name")} value={summary.name} />
             ) : null}
             <EntityIdentityFields
               form={form}
@@ -791,7 +864,7 @@ export function EntityRecord(props: Props) {
               tags={entity?.tags ?? EMPTY_TAGS}
               tagRevision={entity?.tag_revision ?? 1}
               editable={
-                Boolean(canWrite?.can) &&
+                (mode === "create" ? canCreateEntity(held) : canManageDefinition) &&
                 (mode === "create" || (entity != null && !entity.deprecated_at))
               }
               onDraftChange={mode === "create" ? setTagDraft : undefined}
@@ -810,7 +883,7 @@ export function EntityRecord(props: Props) {
             {mode === "create" ? (
               <RecordDomainControl
                 mode="create"
-                canWrite={Boolean(canWrite?.can)}
+                canWrite={canCreateEntity(held)}
                 countKind="entity"
                 draftDomainId={domainDraftId}
                 onDraftChange={setDomainDraftId}
@@ -819,7 +892,7 @@ export function EntityRecord(props: Props) {
               <RecordDomainControl
                 mode="record"
                 canWrite={
-                  Boolean(canWrite?.can) &&
+                  canManageDefinition &&
                   entity != null &&
                   !entity.deprecated_at
                 }
@@ -839,7 +912,7 @@ export function EntityRecord(props: Props) {
             {mode === "create" ? (
               <EntityTitleAttributeControl
                 mode="create"
-                canWrite={Boolean(canWrite?.can)}
+                canWrite={canCreateEntity(held)}
                 attributes={form.values.attributes}
                 value={form.values.title_attribute}
                 onChange={(next) => form.setFieldValue("title_attribute", next)}
@@ -848,7 +921,7 @@ export function EntityRecord(props: Props) {
               <EntityTitleAttributeControl
                 mode="record"
                 canWrite={
-                  Boolean(canWrite?.can) &&
+                  canManageDefinition &&
                   entity != null &&
                   !entity.deprecated_at
                 }
@@ -889,6 +962,17 @@ export function EntityRecord(props: Props) {
             reveal={attributeReveal}
           />
         }
+        memberships={
+          entityId && shown ? (
+            <EntityMembershipTab
+              entityId={entityId}
+              entityName={shown.name}
+              canManage={caps.manage_memberships}
+            />
+          ) : null
+        }
+        showDefinition={mode === "create" || canReadDefinition}
+        showMemberships={mode !== "create" && canViewMemberships}
         versions={
           mode === "create" || !entity ? (
             <EmptyState message={t("entities.create.versionsUnavailable")} />
@@ -904,7 +988,12 @@ export function EntityRecord(props: Props) {
                 notifyError(err, t("entities.versions.view.failed"))
               }
               onDrop={(version) => dropConfirm.open(version)}
-              onRetryPublish={(version) => void confirmPublish(version.id)}
+              onRetryPublish={
+                canManageDefinition
+                  ? (version) => void confirmPublish(version.id)
+                  : undefined
+              }
+              canOpenJob={canRunJobs}
             />
           )
         }

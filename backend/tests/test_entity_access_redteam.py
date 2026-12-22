@@ -43,7 +43,7 @@ from backend.entity.access.errors import EntityAccessPending  # noqa: E402
 from backend.entity.access.plan import Head  # noqa: E402
 from backend.entity.access.seed import (  # noqa: E402
     ALL_CLEAR_KEY,
-    ensure_creator_grant,
+    candidate_publisher_grant,
 )
 from backend.entity.access.service import (  # noqa: E402
     _schema,
@@ -72,7 +72,6 @@ from backend.entity.errors import (  # noqa: E402
     EntityRowInvalid,
     EntityRowNotFound,
 )
-from backend.entity import service as entity_service  # noqa: E402
 from backend.entity.access.enforce import begin_data  # noqa: E402
 from backend.entity.ids import new_entity_id, new_version_id  # noqa: E402
 from backend.entity.lifecycle import PUBLISHED, UNPUBLISHED  # noqa: E402
@@ -262,7 +261,9 @@ def test_keyset_rejects_custom_sort() -> None:
 
 def test_definition_rights_do_not_bypass_data_denial() -> None:
     user, table = _designer_without_data_grant()
-    assert entity_service._sees_every_definition(user) is True
+    from backend.entity.management.authorization import sees_every_definition
+
+    assert sees_every_definition(user) is True
     missing = _not_found("missing_table_redteam", user)
     hidden = _not_found(table, user)
     assert missing.code == hidden.code == "ENTITY_NOT_FOUND"
@@ -333,8 +334,12 @@ def test_creator_grant_and_legacy_seed_actions() -> None:
     attrs = [
         AttributeRecord(name="sku", type="string", max_length=32, attribute_id="att_sku")
     ]
-    grant_id = ensure_creator_grant(entity_id, user.id, attrs)
-    assert grant_id is not None
+    record = candidate_publisher_grant(entity_id, user.id, attrs)
+    assert record is not None
+    store = get_access_store()
+    store.insert_grant(record)
+    store.set_revision(entity_id, store.revision(entity_id) + 1)
+    grant_id = record.id
     profile = get_access_store().profile_by_key(entity_id, ALL_CLEAR_KEY)
     assert profile is not None
     grant = get_access_store().grant(grant_id)

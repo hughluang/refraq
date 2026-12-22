@@ -282,6 +282,14 @@ class BusinessEntityOut(BaseModel):
     tag_revision: int
     domain: EntityDomainOut | None = None
     channel_links: EntityChannelLinksOut = Field(default_factory=EntityChannelLinksOut)
+    management_capabilities: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "definition": False,
+            "access_policy": False,
+            "view_memberships": False,
+            "manage_memberships": False,
+        }
+    )
     created_at: Instant
     updated_at: Instant
 
@@ -327,6 +335,14 @@ class EntitySummaryOut(BaseModel):
     table_name: str
     status: EntityListStatus
     change_log_enabled: bool
+    management_capabilities: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "definition": False,
+            "access_policy": False,
+            "view_memberships": False,
+            "manage_memberships": False,
+        }
+    )
 
 
 class EntitySummaryListResponse(OffsetPage[EntitySummaryOut]):

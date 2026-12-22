@@ -4,9 +4,14 @@ import { Checkbox, Group, Stack, Text, TextInput } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useMemo, useState } from "react";
 
+import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { RecordReference } from "@/components/display/RecordReference";
 import { GENERATED_MODULE_CATALOG } from "@/features/console/module-identity/generated-catalog";
 import { groupPermissions } from "@/features/identity/roles/permissionGroups";
+import {
+  dependentsToRemove,
+  withPermissionDependencies,
+} from "@/features/identity/roles/permissionDependencies";
 import type { PermissionCatalogEntry } from "@/features/identity/roles/types";
 
 type Props = {
@@ -19,12 +24,21 @@ type Props = {
 export function PermissionEditor({ catalog, selected, locked, onChange }: Props) {
   const t = useTranslate();
   const [permissionFilter, setPermissionFilter] = useState("");
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    next: string[];
+    extra: string[];
+  } | null>(null);
   const groups = useMemo(
     () => groupPermissions(catalog, GENERATED_MODULE_CATALOG),
     [catalog],
   );
   const query = permissionFilter.trim().toLowerCase();
   const chosen = useMemo(() => new Set(selected), [selected]);
+  const labels = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of catalog) map.set(entry.key, entry.description);
+    return map;
+  }, [catalog]);
 
   function permissionMatches(entry: PermissionCatalogEntry): boolean {
     if (!query) return true;
@@ -39,8 +53,31 @@ export function PermissionEditor({ catalog, selected, locked, onChange }: Props)
     return id;
   }
 
+  function applySelection(next: string[]) {
+    onChange(withPermissionDependencies(next));
+  }
+
+  function requestRemoval(removing: string[], remaining: string[]) {
+    const extra = dependentsToRemove(selected, removing);
+    if (extra.length === 0) {
+      applySelection(remaining);
+      return;
+    }
+    setPendingRemoval({
+      next: remaining.filter((key) => !extra.includes(key)),
+      extra,
+    });
+  }
+
   function setPermission(key: string, checked: boolean) {
-    onChange(checked ? [...selected, key] : selected.filter((item) => item !== key));
+    if (checked) {
+      applySelection([...selected, key]);
+      return;
+    }
+    requestRemoval(
+      [key],
+      selected.filter((item) => item !== key),
+    );
   }
 
   function setGroup(keys: string[], checked: boolean) {
@@ -49,7 +86,14 @@ export function PermissionEditor({ catalog, selected, locked, onChange }: Props)
       if (checked) next.add(key);
       else next.delete(key);
     }
-    onChange([...next]);
+    if (checked) {
+      applySelection([...next]);
+      return;
+    }
+    requestRemoval(
+      keys.filter((key) => selected.includes(key)),
+      [...next],
+    );
   }
 
   return (
@@ -112,6 +156,22 @@ export function PermissionEditor({ catalog, selected, locked, onChange }: Props)
           </Stack>
         );
       })}
+      <ConfirmActionModal
+        opened={pendingRemoval != null}
+        onClose={() => setPendingRemoval(null)}
+        title={t("roles.permissions.dependencyTitle")}
+        body={t("roles.permissions.dependencyBody", {
+          names: (pendingRemoval?.extra ?? [])
+            .map((key) => labels.get(key) ?? key)
+            .join(", "),
+        })}
+        confirmLabel={t("roles.permissions.dependencyConfirm")}
+        onConfirm={() => {
+          if (!pendingRemoval) return;
+          applySelection(pendingRemoval.next);
+          setPendingRemoval(null);
+        }}
+      />
     </Stack>
   );
 }

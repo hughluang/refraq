@@ -84,10 +84,10 @@ Only service errors burn the Service SLI and `ERRORS_OBSERVED` / `HIGH_ERROR_RAT
 
 ## 6. Visibility, Permissions & Identity Redaction
 
-- **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, or `entity:data_read`.
-- **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User (`entity:write` or `entity:access_manage` sees all Entities; otherwise only Entities with an effective `read` grant).
+- **Monitoring read** (`assess_fleet`, `assess_entity`, `assess_entity_mcp`): requires any of `entity:read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:data_read`.
+- **Entity scope**: `viewer_for(user)` restricts results to Entities visible to the User. Site-wide `entity:write` or `entity:access_manage` sees every Entity. Assigned definition or access-policy management sees the managed Entities. Otherwise the caller sees only Entities with an effective `read` grant. `entity:membership_manage` alone does not widen monitoring visibility.
 - **Identity redaction** limits consumer identities and SQL statement summaries to holders of `entity:access_manage`. Other viewers see numbered consumer labels and credential kinds with null user and token IDs.
-- **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_manage`. Non-holders receive `403 AUTH_FORBIDDEN`.
+- **Entity Access Log browse**: `GET /entities/access-logs` and `GET /entities/access-logs/{id}` require `entity:access_manage`. Non-holders receive `403 AUTH_FORBIDDEN`. Assigned policy management does not open this browse.
 
 ## 7. Non-Goals
 

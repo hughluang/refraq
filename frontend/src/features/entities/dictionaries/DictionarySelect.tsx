@@ -1,7 +1,7 @@
 "use client";
 
 import { Anchor, Badge, Button, Group, Stack, Text } from "@mantine/core";
-import { useTranslate } from "@refinedev/core";
+import { usePermissions, useTranslate } from "@refinedev/core";
 import { useEffect, useState } from "react";
 
 import { RecordPicker } from "@/components/form/RecordPicker";
@@ -41,6 +41,9 @@ export function DictionarySelect({
   onChange,
 }: Props) {
   const t = useTranslate();
+  const { data: permissions } = usePermissions<string[]>({});
+  const canCreateDictionary =
+    Array.isArray(permissions) && permissions.includes("entity:write");
   const [preview, setPreview] = useState<DictionaryEntry[] | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -103,7 +106,7 @@ export function DictionarySelect({
         onChange={(next, option) => selectAvailable(next, option.key, option.name)}
       />
       <Group gap="sm">
-        {editable ? (
+        {editable && canCreateDictionary ? (
           <Button
             type="button"
             variant="default"

@@ -174,7 +174,13 @@ function EntityAssetTable({
     fetch: fetchEntities,
   });
 
-  const visibleIds = useMemo(() => list.items.map((item) => item.id), [list.items]);
+  const visibleIds = useMemo(
+    () =>
+      list.items
+        .filter((item) => item.management_capabilities?.definition)
+        .map((item) => item.id),
+    [list.items],
+  );
   const selection = useRowSelection(
     visibleIds,
     JSON.stringify([query.page, search, includeSubdomains]),
@@ -278,8 +284,12 @@ function EntityAssetTable({
                   size="xs"
                   aria-label={entity.name}
                   checked={selection.checked.has(entity.id)}
+                  disabled={!entity.management_capabilities?.definition}
                   onChange={() => {}}
-                  onClick={(e) => selection.toggleRow(entity.id, index, e)}
+                  onClick={(e) => {
+                    if (!entity.management_capabilities?.definition) return;
+                    selection.toggleRow(entity.id, index, e);
+                  }}
                 />
               </Table.Td>
             )}

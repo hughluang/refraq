@@ -161,7 +161,7 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 
 ### 3.4 `entity` Published Modules
 
-`entity` is a **product domain** package. It owns Business Entity definition, versioning, publish, the Job kinds that create or drop an Entity Table or regenerate Profile Views, the **Entity Data API**, **Entity Access Control**, and the **Entity MCP endpoint**. Core data-plane logic lives in `entity/data/`; access control is the language unit `entity/access/`; the MCP host is `entity/mcp/`; HTTP and request shapes stay in `entity/routers/` and `entity/schemas/` alongside definition (not under `entity/data/` or `entity/access/`). `entity/data/` reaches access control only through `entity/access/` orchestration modules, never its store. `entity` does not import `metadata`.
+`entity` is a **product domain** package. It owns Business Entity definition, versioning, publish, the Job kinds that create or drop an Entity Table or regenerate Profile Views, the **Entity Data API**, **Entity Access Control**, **Entity Membership**, and the **Entity MCP endpoint**. Core data-plane logic lives in `entity/data/`; access control is the language unit `entity/access/`; membership and per-Entity management rights are `entity/management/`; the MCP host is `entity/mcp/`; HTTP and request shapes stay in `entity/routers/` and `entity/schemas/` alongside definition (not under `entity/data/`, `entity/access/`, or `entity/management/`). `entity/data/` reaches access control only through `entity/access/` orchestration modules, never its store. `entity/access/membership.py` keeps data-read membership semantics. `entity/management/` uses `backend.admin.subjects` and does not import Metadata internals. `entity` does not import `metadata`.
 
 | Module | Published for |
 |--------|----------------|
@@ -182,7 +182,8 @@ Import the leaf module that owns the symbol. Do not add a pure re-export facade.
 | `backend.entity.subject_displays` | Short Entity rows (`id`, `name`, `table_name`, `deprecated_at`, `ever_published`) for ids the caller can open. Missing and hidden ids are omitted. Bound by composition into the Tag subject page. Does not import `channel` or `tags` |
 | `backend.entity.liveness` | `ProcessLivenessPort` port for Entity MCP readyz + Prometheus `up` liveness, bound by composition (`admin.service_health.liveness`) without `admin` importing `entity` |
 | `backend.entity.monitoring` | Deep module for Entity Monitoring Center (`assess_fleet`, `assess_entity`, `assess_entity_mcp`, `viewer_for`, `collect_entity_health_signals`, `entity_access_logs_for_request`) and daily `entity_volume_daily` snapshots (`docs/business-entity-monitoring.md`) |
-| `backend.entity.routers.*` | Domain use-case HTTP (definition, access management, Entity Data API under `/data/v1`, Entity Monitoring and `GET /mcp/entity/catalog`); mounted by `main` |
+| `backend.entity.management` | Per-Entity management-capability resolution and Entity Membership reads used by composition, including `GET /users/{user_id}/entity-management`. Does not import `metadata` |
+| `backend.entity.routers.*` | Domain use-case HTTP (definition, membership, access management, Entity Data API under `/data/v1`, Entity Monitoring and `GET /mcp/entity/catalog`); mounted by `main` |
 | `backend.entity.mcp.http` | Entity MCP Streamable HTTP process entry at `POST /mcp/entity` (`python -m backend.entity.mcp.http`). May import `worker.parameters` to assemble System Parameters. Must not import `metadata` |
 
 ### 3.5 `channel` Published Modules

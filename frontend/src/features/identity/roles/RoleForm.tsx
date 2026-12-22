@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Stack } from "@mantine/core";
+import { Button, Stack, Text } from "@mantine/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
@@ -265,6 +265,42 @@ export function RoleForm({ mode, roleId }: RoleFormProps) {
               locked={locked}
               onChange={(permissions) => form.setFieldValue("permissions", permissions)}
             />
+            {form.values.permissions.includes("entity:write") ||
+            form.values.permissions.includes("entity:access_manage") ? (
+              <Text size="sm" c="dimmed">
+                {t("roles.permissions.hint.siteWide")}
+              </Text>
+            ) : null}
+            {form.values.permissions.includes("entity:membership_manage") &&
+            (form.values.permissions.includes("entity:write_assigned") ||
+              form.values.permissions.includes("entity:access_manage_assigned")) ? (
+              <Text size="sm" c="dimmed">
+                {t("roles.permissions.hint.membershipSelfGrant")}
+              </Text>
+            ) : null}
+            {form.values.permissions.includes("entity:access_manage") ||
+            form.values.permissions.includes("entity:access_manage_assigned") ? (
+              <Text size="sm" c="dimmed">
+                {t("roles.permissions.hint.policySelfGrant")}
+              </Text>
+            ) : null}
+            {form.values.permissions.includes("entity:access_manage") ||
+            form.values.permissions.includes("entity:access_manage_assigned") ? (
+              <Text size="sm" c="dimmed">
+                {t("roles.permissions.hint.previewNeedsDataRead")}
+              </Text>
+            ) : null}
+            {form.values.permissions.includes("domain:write") ? (
+              <Text size="sm" c="dimmed">
+                {t("roles.permissions.hint.domainTransfer")}
+              </Text>
+            ) : null}
+            <Text size="sm" c="dimmed">
+              {t("roles.permissions.hint.membershipKept")}
+            </Text>
+            <Text size="sm" c="dimmed">
+              {t("roles.permissions.hint.membershipReactivate")}
+            </Text>
           </Stack>
         </form>
       ) : null}

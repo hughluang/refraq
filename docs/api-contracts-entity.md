@@ -223,6 +223,12 @@ A config key that belongs to another type, an unknown config key, or a top-level
     "reader_count": 0,
     "writes": [],
     "reads": []
+  },
+  "management_capabilities": {
+    "definition": true,
+    "access_policy": false,
+    "view_memberships": true,
+    "manage_memberships": false
   }
 }
 ```
@@ -296,14 +302,18 @@ Publish acceptance freezes the active codes and whether the Dictionary is alread
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/entities` | `entity:read` | List Business Entities (**Offset Page**) |
-| `POST` | `/entities` | `entity:write` | Create a Business Entity and unpublished version `1` |
+| `POST` | `/entities` | `can_create` (`docs/business-entity.md` §6.1) | Create a Business Entity and unpublished version `1` |
 | `GET` | `/entities/{id}` | `entity:read` | Get one Business Entity |
-| `PATCH` | `/entities/{id}` | `entity:write` | Patch identity and, optionally, current unpublished attributes |
-| `POST` | `/entities/tags/add` | `entity:write` | Add Tags to the named Entities |
-| `POST` | `/entities/tags/remove` | `entity:write` | Remove Tags from the named Entities |
-| `DELETE` | `/entities/{id}` | `entity:write` | Delete a never-published Business Entity |
+| `PATCH` | `/entities/{id}` | definition management on that Entity | Patch identity and, optionally, current unpublished attributes |
+| `POST` | `/entities/tags/add` | definition management on every named Entity | Add Tags to the named Entities |
+| `POST` | `/entities/tags/remove` | definition management on every named Entity | Remove Tags from the named Entities |
+| `DELETE` | `/entities/{id}` | definition management on that Entity | Delete a never-published Business Entity |
 | `POST` | `/entities/{id}/classify` | `entity:read` | Classify a proposed shape against the current version |
-| `POST` | `/entities/{id}/deprecate` | `entity:write` | Deprecate the Entity |
+| `POST` | `/entities/{id}/deprecate` | definition management on that Entity | Deprecate the Entity |
+| `GET` | `/entities/{id}/memberships` | `can_view_memberships` on that Entity | List **Entity Membership**s |
+| `POST` | `/entities/{id}/memberships` | `entity:membership_manage` | Create one membership (`201`) |
+| `PATCH` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Change capabilities |
+| `DELETE` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Delete (`204`) |
 | `GET` | `/dictionaries` | `entity:read` | List Dictionaries (**Offset Page**) |
 | `POST` | `/dictionaries` | `entity:write` | Create a Dictionary |
 | `GET` | `/dictionaries/{id}` | `entity:read` | Get one Dictionary, including entries and usages |
@@ -312,7 +322,7 @@ Publish acceptance freezes the active codes and whether the Dictionary is alread
 
 Creating a Business Entity has no cross-database side effect. Version `1` is `unpublished` and readable immediately. Its **Entity Table** does not exist until publish succeeds.
 
-Every read endpoint in §4 and §5 applies definition visibility (`docs/api-contracts-entity-access.md` §6): a caller holding neither `entity:write` nor `entity:access_manage` sees only Entities and attributes in its own `read` shape, invisible Entity ids are `404 ENTITY_NOT_FOUND`, version `table_name` is `null` unless the caller holds `entity:write`, and `inbound_references` lists only visible referring Entities. **Dictionary** reads are not filtered.
+Every read endpoint in §4 and §5 applies definition visibility (`docs/api-contracts-entity-access.md` §6): a caller without site-wide definition or site-wide policy management sees only Entities and attributes allowed by `docs/business-entity-access.md` §12, invisible Entity ids are `404 ENTITY_NOT_FOUND`, version `table_name` is `null` unless the caller has definition management on that Entity, and `inbound_references` lists only visible referring Entities. **Dictionary** reads are not filtered. Role-permission checks run before Entity id resolution. Visibility is decided before business status and internal record detail. A visible Entity on which the caller lacks the required management capability is `403 AUTH_FORBIDDEN`. List, detail, and summary responses include `management_capabilities` for the current request on that Entity: `{ "definition", "access_policy", "view_memberships", "manage_memberships" }`. Lifecycle state still decides whether an operation is legal.
 
 ### 4.1 `GET /entities`
 
@@ -328,11 +338,20 @@ Response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Items use t
 
 ### 4.1a Entity summary
 
-`GET /entities/summaries` and `GET /entities/{id}/summary` share one shape: `{ "id", "name", "table_name", "status", "change_log_enabled" }`. Either endpoint admits `entity:read`, `entity:data_read`, or `entity:access_manage`. `limit` follows the entity list page (default 50, max 200). A value outside `1..200` is `422 REQUEST_INVALID`.
+`GET /entities/summaries` and `GET /entities/{id}/summary` share one shape: `{ "id", "name", "table_name", "status", "change_log_enabled", "management_capabilities" }`. Either endpoint admits `entity:read`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:membership_manage`. `limit` follows the entity list page (default 50, max 200). A value outside `1..200` is `422 REQUEST_INVALID`. Optional `q` is a name or `table_name` substring. Optional `purpose` is `browse`, `membership`, or `access_policy`.
 
-`GET /entities/{id}/summary` reads that entity by primary key. A caller who holds `entity:write` or `entity:access_manage` receives it. Any other admitted caller receives it only when that one entity is readable, and otherwise `404 ENTITY_NOT_FOUND`. The check does not scan other entities.
+| `purpose` | Range |
+| --- | --- |
+| omitted | Compatibility range: the previous summary set, plus Entities the caller manages through membership |
+| `browse` | Entities ordinarily visible to the caller |
+| `membership` | Every Entity, for a holder of `entity:membership_manage` |
+| `access_policy` | Entities on which the caller has effective access-policy management |
 
-`GET /entities/summaries` is an offset page ordered by name. A caller who holds `entity:write` or `entity:access_manage` pages every entity in one query. A caller who holds `entity:read` and neither of those keys pages the entities they can see as definitions. A caller who holds only `entity:data_read` receives serving entities they can read. That path resolves membership once for the serving set and does not load read-shape names.
+`purpose=membership` requires `entity:membership_manage`. `purpose=access_policy` accepts site-wide or assigned policy-management switches and filters to the actual managed range. A management purpose returns identity, name, logical table name, status, and `management_capabilities`. It does not return the complete definition, versions, attributes, or data. Filters run before paging. The single-entity summary uses the same purpose and permission decision, so a membership tab or a profile-copy source can open directly.
+
+`GET /entities/{id}/summary` reads that entity by primary key. A caller who holds `entity:write` or `entity:access_manage` receives it. A holder of `entity:membership_manage` with `purpose=membership` receives it. Any other admitted caller receives it only when that one entity is in the requested purpose range, and otherwise `404 ENTITY_NOT_FOUND`. The check does not scan other entities.
+
+`GET /entities/summaries` is an offset page ordered by name. A caller who holds `entity:write` or `entity:access_manage` pages every entity in one query when `purpose` is omitted or `browse`. A caller who holds `entity:read` and neither of those keys pages the entities they can see as definitions, including assigned-management Entities. A caller who holds only `entity:data_read` receives serving entities they can read. That path resolves data-read membership once for the serving set and does not load read-shape names.
 
 ### 4.2 `POST /entities`
 
@@ -387,7 +406,7 @@ Success `200`: `{ "entity": { … } }`.
 
 Purpose: replace the Entity's Tags. This is not a definition save.
 
-- Permission: `entity:write`. A caller without it receives `403 AUTH_FORBIDDEN` before the id is resolved. `tag:write` is not required, including when `names` creates a Tag.
+- Permission: definition management on that Entity. A caller without the matching Role switch receives `403 AUTH_FORBIDDEN` before the id is resolved. A visible Entity without that management capability is also `403 AUTH_FORBIDDEN`. `tag:write` is not required, including when `names` creates a Tag.
 
 ```json
 { "base_revision": 1, "tag_ids": [], "names": [] }
@@ -407,13 +426,13 @@ The call does not change the Entity or version `updated_at`. A committed set cha
 
 Purpose: set or clear the Entity's `title_attribute` without opening a new version or regenerating access views.
 
-- Permission: `entity:write`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`. Deprecated Entity → `422 ENTITY_DEPRECATED`.
+- Permission: definition management on that Entity. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`. Deprecated Entity → `422 ENTITY_DEPRECATED`.
 - Body: `{ "title_attribute": string | null }`. Validated against the serving head's attributes when ever published, or the current version's attributes when never published; must name an attribute of type `string` or `text` (`422 ENTITY_ATTRIBUTE_INVALID` otherwise).
 - Success `200`: `{ "entity": { … } }`. Writes one Management Audit Event (`entity.title_attribute_set`) when changed.
 
 ### 4.4d `PUT /entities/{id}/domain` and `POST /entities/domain`
 
-Purpose: assign or clear `domain_id` (`null` moves to **Uncategorized**). Permission: `entity:write`.
+Purpose: assign or clear `domain_id` (`null` moves to **Uncategorized**). Permission: definition management on every target Entity. A bulk request that includes an Entity the caller cannot manage is refused as a whole and writes nothing.
 
 - `PUT /entities/{id}/domain`: body `{ "domain_id": string | null }`. Unknown or invisible Entity → `404 ENTITY_NOT_FOUND`; deprecated Entity → `422 ENTITY_DEPRECATED`; unknown `domain_id` → `404 DOMAIN_NOT_FOUND`. Returns `200 { "entity": { … } }`.
 - `POST /entities/domain`: bulk assignment body `{ "entity_ids": string[], "domain_id": string | null }`.
@@ -453,7 +472,7 @@ Deleting a definition removes definition rows only. It never drops an Entity Tab
 
 Delete is refused while any version is `publishing` (`422 ENTITY_PUBLISHING`), including when an older version is already `published`. It is refused when the Entity has ever been published and no version is `publishing` (`409 ENTITY_ALREADY_PUBLISHED`). It is also refused when a current version, including this entity's own, has an **Entity Reference** whose target is this entity (`409 ENTITY_REFERENCED`). A historical version does not count. A never-published Entity has no table.
 
-Success `204` with an empty body. That successful delete also removes the Entity's Tag assignments. A refused delete does not.
+Success `204` with an empty body. That successful delete also removes the Entity's Tag assignments and **Entity Membership**s. A refused delete does not.
 
 ### 4.6 `POST /entities/{id}/classify`
 
@@ -609,11 +628,11 @@ Requires `entity:data_read` and the same current read grant as §4.9. This endpo
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/entities/{id}/versions` | `entity:read` | List versions (**Offset Page**) |
-| `POST` | `/entities/{id}/versions` | `entity:write` | Open the next unpublished version |
+| `POST` | `/entities/{id}/versions` | definition management on that Entity | Open the next unpublished version |
 | `GET` | `/entities/{id}/versions/{version_id}` | `entity:read` | Get one version with attributes |
-| `PATCH` | `/entities/{id}/versions/{version_id}` | `entity:write` | Save an unpublished current version's shape |
-| `POST` | `/entities/{id}/versions/{version_id}/publish` | `entity:write` | Publish: enqueue table create (`entity_reconcile`) |
-| `POST` | `/entities/{id}/versions/{version_id}/publish/preview` | `entity:write` | List Data Channel write nodes the new head would make incompatible |
+| `PATCH` | `/entities/{id}/versions/{version_id}` | definition management on that Entity | Save an unpublished current version's shape |
+| `POST` | `/entities/{id}/versions/{version_id}/publish` | definition management on that Entity | Publish: enqueue table create (`entity_reconcile`) |
+| `POST` | `/entities/{id}/versions/{version_id}/publish/preview` | definition management on that Entity | List Data Channel write nodes the new head would make incompatible, and the `all_clear` field effect |
 
 ### 5.1 `GET /entities/{id}/versions`
 
@@ -678,7 +697,7 @@ Publishes the current `unpublished` version: set `publishing` and enqueue `entit
 
 Send `Content-Type: application/json` when supplying a body. The optional body accepts only `preserve_rows`, a boolean defaulting to `false`. Omitting the entire body starts an ordinary empty-table publish for an unpublished version. On a retry of a `publishing` version, omission inherits the active attempt's mode. Sending `{}` or `{"preserve_rows": false}` selects the empty-table mode explicitly.
 
-Setting `preserve_rows` to `true` requires `entity:access_manage` in addition to `entity:write`. A successful copy retains row IDs and the values of retained columns before the new table serves. It creates no Change Log entries. The Job input and successful result include `preserve_rows: true` for this mode.
+Setting `preserve_rows` to `true` requires definition management and access-policy management on that same Entity. A successful copy retains row IDs and the values of retained columns before the new table serves. It creates no Change Log entries. The Job input and successful result include `preserve_rows: true` for this mode. Publish, retry, and recovery require definition management on that Entity. An already accepted Job continues after a membership is revoked. A later submit, retry, or recovery is authorized again.
 
 Review the copy eligibility and dependencies in §5.6 before requesting `preserve_rows`.
 
@@ -761,15 +780,58 @@ Empty body. Computes, and does not store, the Data Channel write nodes whose map
       { "channel_id": "chn_01HZX", "name": "Material master", "role": "write", "sql_only": false }
     ],
     "affected_policies": { "profiles": [], "grants": [], "restrictions": [] }
+  },
+  "all_clear_effect": {
+    "added_attributes": ["unit_cost", "supplier_price"],
+    "removed_attributes": [],
+    "expands_access": true
   }
 }
 ```
 
 `reasons` is a non-empty list drawn from `attribute_missing`, `match_key_not_unique`, and `business_key_missing`. Only write nodes in each channel's current published version are listed. A version that cannot be published for another reason still returns this list. Missing entity or version is `404`.
 
-`preserve_rows` describes copy eligibility. `blockers` lists applicable reasons from `no_successor`, `shape_changed`, `policy_pending`, `policy_changed`, `bindings_changed`, `access_dependencies` and `permission_required`. For attribute removals, `affected_channels` lists linked readers and writers with `sql_only`. Restricted names and IDs are null. Review implicit source keys and SQL separately because the explicit mapping check cannot verify every column reference. Access managers see affected profile, grant and restriction IDs. Other callers receive an empty `affected_policies` object.
+`preserve_rows` describes copy eligibility. `blockers` lists applicable reasons from `no_successor`, `shape_changed`, `policy_pending`, `policy_changed`, `bindings_changed`, `access_dependencies` and `permission_required`. For attribute removals, `affected_channels` lists linked readers and writers with `sql_only`. Restricted names and IDs are null. Review implicit source keys and SQL separately because the explicit mapping check cannot verify every column reference. Callers with access-policy management on that Entity see affected profile, grant and restriction IDs. Other callers receive an empty `affected_policies` object.
+
+`all_clear_effect` compares the current `all_clear` profile with the candidate published shape. `added_attributes` and `removed_attributes` are attribute names. `expands_access` is true when at least one added attribute would become `clear` on `all_clear`. A caller without access-policy management on that Entity sees this field change and the risk statement, and does not see grant subjects, groups, grant records, or other policy content. A first publish also states that the User who completes that publish receives the default personal data grant.
 
 `change_log_effect` is always present. It compares the effective record with that version's `change_log_enabled` and `change_log_retention_days`. `none` adds no deletion. `delete_all` is when effective recording is on and the draft turns it off. `delete_expired` is when recording stays on and the draft window is shorter. A never-expire draft is not shorter. A finite draft is shorter than never-expire. When both are finite, shorter means the draft's number of days is less than the effective number of days. This preview does not store the effect.
+
+## 5a. Entity Membership
+
+Business rule: `docs/business-entity.md` §6.1. Capabilities are `definition` and `access_policy`.
+
+| Method | Path | Authorization | Purpose |
+| --- | --- | --- | --- |
+| `GET` | `/entities/{id}/memberships` | `can_view_memberships` | List memberships on this Entity |
+| `POST` | `/entities/{id}/memberships` | `entity:membership_manage` | Create one membership (`201`) |
+| `PATCH` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Change capabilities |
+| `DELETE` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Delete (`204`) |
+
+Create body:
+
+```json
+{
+  "subject": { "type": "group", "id": "grp_01HZX" },
+  "capabilities": ["definition", "access_policy"]
+}
+```
+
+`subject.type` is `user`, `role`, or `group`. The subject cannot change after create. Update body is `{ "capabilities": ["definition"] }`. An empty capability set is `422 ENTITY_MEMBERSHIP_INVALID`. Revoking every capability uses `DELETE`.
+
+List and write responses use `{ "items": [ Membership ] }` or `{ "membership": Membership }`. A membership is `{ "id", "entity_id", "subject", "capabilities", "created_at", "updated_at" }`. `subject` is `{ "type", "id", "display_name", "missing" }`. A subject that no longer exists has `missing: true` and `display_name: null`, and grants nothing. `subject.account` is present for an existing User only when the caller has effective `users:read`. User and group pickers use `users:read`. Role pickers use `roles:read`.
+
+A membership id that is missing, or that belongs to another Entity, is `404 ENTITY_MEMBERSHIP_NOT_FOUND`. Unknown or invisible Entity is `404 ENTITY_NOT_FOUND`. A caller who can see the Entity but cannot view memberships is `403 AUTH_FORBIDDEN`.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `ENTITY_MEMBERSHIP_DUPLICATE` | 409 | That subject already has a membership on this Entity |
+| `ENTITY_MEMBERSHIP_INVALID` | 422 | Unknown subject, empty capability set, or a capability outside the closed set |
+| `ENTITY_MEMBERSHIP_NOT_FOUND` | 404 | No row for this id on this Entity |
+| `ENTITY_NOT_FOUND` | 404 | Unknown or invisible Entity |
+| `AUTH_FORBIDDEN` | 403 | Missing Role switch, or a visible Entity without the required management capability |
+
+A successful create, change, or delete writes a **Management Audit Event**: resource type `entity_membership`, resource id the membership id, action `entity_membership.create`, `entity_membership.update`, or `entity_membership.delete`. Detail is `{ "entity_id", "subject": { "type", "id" }, "old_capabilities", "new_capabilities", "source" }`. `old_capabilities` is null on create. `new_capabilities` is null on delete. Creator auto-assignment uses `source` `creator`. An administrator assigning self uses `source` `self`. Other writes use `source` `assignment`. A failed write writes no success audit. A membership change does not increase `policy_revision`.
 
 ## 6. Table Drop
 
@@ -839,6 +901,9 @@ Kernel codes (`REQUEST_INVALID`, `AUTH_UNAUTHENTICATED`, and the other codes in 
 | `ENTITY_VERSION_SUPERSEDED` | 422 | Save or publish targeted a superseded version |
 | `ENTITY_TABLE_IN_SERVICE` | 422 | Table drop targeted the table still in service: the metadata head of an Entity that is not deprecated. Opening a newer unpublished version does not take that table out of service |
 | `ENTITY_IN_USE` | 409 | A Data Channel references the Entity. Applies to deleting a never-published Entity and to dropping its live head |
+| `ENTITY_MEMBERSHIP_NOT_FOUND` | 404 | Unknown membership id, or the membership is not on the given Entity |
+| `ENTITY_MEMBERSHIP_DUPLICATE` | 409 | That subject already has a membership on this Entity |
+| `ENTITY_MEMBERSHIP_INVALID` | 422 | Unknown subject, empty capability set, or a capability outside `definition` and `access_policy` |
 
 Job-terminal codes (successful GET of a failed Job; not Problem Details on the enqueue when the Job was minted):
 
@@ -854,7 +919,7 @@ Job-terminal codes (successful GET of a failed Job; not Problem Details on the e
 
 ## 8. Management Audit
 
-Persist a **Management Audit Event** for: Business Entity create, definition save, version open, publish enqueue, deprecate, definition delete, and table-drop enqueue; and for Dictionary create, update, and delete. Tag replacement is §4.4a. Bulk add and remove are §4.4b. Opening a version, publishing, deprecating, and dropping a table do not change Tags or `tag_revision`. Each event records actor, Instant, resource, action, and result.
+Persist a **Management Audit Event** for: Business Entity create, definition save, version open, publish enqueue, deprecate, definition delete, and table-drop enqueue; for Dictionary create, update, and delete; and for Entity Membership create, update, and delete (§5a). Tag replacement is §4.4a. Bulk add and remove are §4.4b. Opening a version, publishing, deprecating, and dropping a table do not change Tags or `tag_revision`. Each event records actor, Instant, resource, action, and result.
 
 ## 8a. Entity Monitoring (`GET /entities/monitoring*`)
 

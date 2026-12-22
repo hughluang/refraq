@@ -311,15 +311,28 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "list": [
         "entity:read",
         "entity:data_read",
-        "entity:access_manage"
+        "entity:access_manage",
+        "entity:access_manage_assigned",
+        "entity:membership_manage"
       ],
-      "create": "entity:write",
-      "edit": "entity:write",
-      "delete": "entity:write",
+      "create": [
+        "entity:write",
+        "entity:create"
+      ],
+      "edit": [
+        "entity:write",
+        "entity:write_assigned"
+      ],
+      "delete": [
+        "entity:write",
+        "entity:write_assigned"
+      ],
       "show": [
         "entity:read",
         "entity:data_read",
-        "entity:access_manage"
+        "entity:access_manage",
+        "entity:access_manage_assigned",
+        "entity:membership_manage"
       ],
       "sample": null
     }
@@ -359,6 +372,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "list": [
         "entity:read",
         "entity:access_manage",
+        "entity:access_manage_assigned",
         "entity:data_read"
       ],
       "create": null,
@@ -367,6 +381,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "show": [
         "entity:read",
         "entity:access_manage",
+        "entity:access_manage_assigned",
         "entity:data_read"
       ],
       "sample": null

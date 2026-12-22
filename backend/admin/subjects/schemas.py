@@ -121,3 +121,25 @@ class UserSourceAccessItem(BaseModel):
 
 class UserSourceAccessResponse(BaseModel):
     items: list[UserSourceAccessItem]
+
+
+class EntityManagementContributionOut(BaseModel):
+    kind: str
+    capabilities: list[str]
+    effective: bool
+    subject_name: str | None = None
+    missing_permissions: list[str] | None = None
+
+
+class EntityManagementItemOut(BaseModel):
+    entity_id: str
+    name: str
+    table_name: str
+    effective_capabilities: list[str]
+    suspended_capabilities: list[str]
+    contributions: list[EntityManagementContributionOut]
+
+
+class UserEntityManagementResponse(BaseModel):
+    global_capabilities: list[str]
+    items: list[EntityManagementItemOut]

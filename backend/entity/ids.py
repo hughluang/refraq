@@ -12,6 +12,7 @@ __all__ = [
     "new_attribute_id",
     "new_dictionary_id",
     "new_entity_id",
+    "new_entity_membership_id",
     "new_version_id",
 ]
 
@@ -26,6 +27,10 @@ def new_entity_id() -> str:
 
 def new_version_id() -> str:
     return uuid.uuid4().hex[:16]
+
+
+def new_entity_membership_id() -> str:
+    return f"emm_{uuid.uuid4().hex[:12]}"
 
 
 def new_dictionary_id() -> str:

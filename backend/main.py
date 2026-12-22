@@ -67,6 +67,7 @@ from backend.admin.oauth.router import router as oauth_router
 from backend.admin.scim.router import router as scim_router
 from backend.admin.subjects import bind_dictionary_codes
 from backend.admin.subjects.router import (
+    bind_user_entity_management,
     bind_user_source_access,
     router as subjects_router,
 )
@@ -106,6 +107,7 @@ from backend.entity.routers.mcp import router as entity_mcp_router
 from backend.entity.dictionaries.active_codes import DictionaryActiveCodes
 from backend.entity.routers.dictionaries import router as dictionaries_router
 from backend.entity.routers.entities import router as entities_router
+from backend.entity.routers.memberships import router as entity_memberships_router
 from backend.entity.routers.monitoring import router as entity_monitoring_router
 from backend.domains.routers.domains import router as domains_router
 from backend.tags.routers.tags import router as tags_router
@@ -139,6 +141,9 @@ bind_entity_embed_jobs(EntityEmbedJobs())
 bind_dictionary_codes(DictionaryActiveCodes())
 # Composition injects Source Access so admin never imports metadata.
 bind_user_source_access(explained_sources_for_user)
+from backend.entity.management.authorization import explain_user_entity_management
+
+bind_user_entity_management(explain_user_entity_management)
 
 
 class _ChannelWriteTargets:
@@ -359,6 +364,7 @@ app.include_router(metadata_mcp_router)
 app.include_router(entity_mcp_router)
 app.include_router(entity_monitoring_router)
 app.include_router(entities_router)
+app.include_router(entity_memberships_router)
 app.include_router(entity_access_router)
 app.include_router(entity_data_router)
 app.include_router(dictionaries_router)

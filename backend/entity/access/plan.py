@@ -161,7 +161,11 @@ def attribute_fact(attr: AttributeRecord, head: Any) -> AttrFact:
 
 
 def load_policy(
-    head: Head, revision: int, *, people: tuple[Person, ...] | None = None
+    head: Head,
+    revision: int,
+    *,
+    people: tuple[Person, ...] | None = None,
+    extra_grants: tuple[GrantRecord, ...] | list[GrantRecord] | None = None,
 ) -> Policy:
     """``people=None`` loads every User the compiler can authorize, including the System Identity.
 
@@ -173,7 +177,11 @@ def load_policy(
     facts = {item.attribute_id: item for item in head.facts}
     ladders = _ladder_map(store.ladders(head.entity_id), facts)
     profiles = tuple(_profile_spec(item) for item in store.profiles(head.entity_id))
-    grants = tuple(_grant_spec(item) for item in store.grants(head.entity_id))
+    stored_grants = list(store.grants(head.entity_id))
+    if extra_grants:
+        known = {item.id for item in stored_grants}
+        stored_grants.extend(item for item in extra_grants if item.id not in known)
+    grants = tuple(_grant_spec(item) for item in stored_grants)
     restrictions = tuple(
         _restriction_spec(item) for item in store.restrictions(head.entity_id)
     )

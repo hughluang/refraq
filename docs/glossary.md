@@ -529,7 +529,7 @@ Avoid merging or renaming colliding child domains, or moving transitive descenda
 ### Business Entity
 
 A definition of a reusable business thing (material, supplier, inventory fact), identified by an immutable `table_name` that spans all its **Entity Version**s and is the stem view name in the entity database. Authoring one requires business meaning and not only a shape: name and description. Each attribute has one **Attribute Type** and that type's configuration, and may be marked `unique`, `indexed`, and, for at most one attribute, the version's **Business Key**. The Entity Table carries a platform `row_id` identity column that is not that business identity. **Inbound Reference**s are derived and are not attributes.
-Permissions: `entity:read` / `entity:write` / `entity:drop_table` (definition); `entity:access_manage` (**Entity Access Control**); `entity:data_read` / `entity:data_write` (**Entity Data API** master switches).
+Permissions: `entity:read` / `entity:write` / `entity:write_assigned` / `entity:create` / `entity:drop_table` (definition); `entity:access_manage` / `entity:access_manage_assigned` (**Entity Access Control**); `entity:membership_manage` (**Entity Membership**); `entity:data_read` / `entity:data_write` (**Entity Data API** master switches).
 Avoid calling it a **Catalog Object**, a Data Product, or a Serving output. Avoid putting source bindings, extract SQL, transforms, or lineage on the definition — those belong to a **Data Channel**. Avoid putting the `object_category` closed set on the Entity. Avoid treating `row_id` as a **Data Channel** match key. Avoid a link table or a relationship-entity subtype; a many-to-many is an ordinary Business Entity with two **Entity Reference**s. Avoid many-to-one, one-to-many, and many2one as names. Avoid **Join** and **Enum Catalog** as the home of entity references or dictionaries. Avoid hierarchy and inheritance between Business Entities. Avoid typing an attribute with **Normalized Type**.
 
 ### Entity Monitoring
@@ -609,6 +609,12 @@ Created empty by **Publish**; rows arrive from a **Data Channel** and/or the **E
 Avoid creating it inside a **Source** (Sources stay read-only origins), placing it in the metadata database, collecting it as a Catalog Object, auto-suffixing around a name collision, reading an empty table as a failed publish, or using `row_id` as a **Data Channel** match key.
 
 ## Entity Access
+
+### Entity Membership
+
+A binding of one subject (`user`, `role`, or `group`) to one **Business Entity** with an independent capability set: `definition` and/or `access_policy`. One subject has at most one membership per Entity. The row lives in the metadata database. A missing subject grants nothing and is still listed as missing.
+Effective capabilities on an Entity are the union of memberships that match the User, the User's **Role**, and each **User Group** the User belongs to, and only when the matching Role switch is present. Site-wide `entity:write` or `entity:access_manage` is not narrowed by a membership. `entity:membership_manage` creates, changes, and deletes memberships. A definition or policy manager on that Entity may list them.
+Avoid Source Membership, Access Grant, or a second Role as the name. Avoid a capability level. Avoid treating a membership as a data grant.
 
 ### Entity Access Control
 

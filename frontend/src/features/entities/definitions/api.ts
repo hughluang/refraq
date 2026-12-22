@@ -103,11 +103,19 @@ export type EntitySummary = {
   table_name: string;
   status: "not_serving" | "serving" | "deprecated";
   change_log_enabled: boolean;
+  management_capabilities?: {
+    definition: boolean;
+    access_policy: boolean;
+    view_memberships: boolean;
+    manage_memberships: boolean;
+  };
 };
 
 export function listEntitySummaries(params?: {
   limit?: number;
   offset?: number;
+  q?: string;
+  purpose?: "browse" | "membership" | "access_policy";
   signal?: AbortSignal;
 }) {
   const { signal, ...query } = params ?? {};
@@ -117,10 +125,15 @@ export function listEntitySummaries(params?: {
   );
 }
 
-export function getEntitySummary(id: string, init?: { signal?: AbortSignal }) {
-  return apiClient<EntitySummary>(`/entities/${id}/summary`, {
-    signal: init?.signal,
-  });
+export function getEntitySummary(
+  id: string,
+  init?: { signal?: AbortSignal; purpose?: "browse" | "membership" | "access_policy" },
+) {
+  const { signal, purpose } = init ?? {};
+  return apiClient<EntitySummary>(
+    `/entities/${id}/summary${querySuffix({ purpose })}`,
+    { signal },
+  );
 }
 
 export function getEntity(id: string, init?: { signal?: AbortSignal }) {
@@ -268,10 +281,17 @@ type PreserveRowsPreview = {
   affected_policies: Partial<Record<"profiles" | "grants" | "restrictions", string[]>>;
 };
 
+export type AllClearPublishEffect = {
+  added_attributes: string[];
+  removed_attributes: string[];
+  expands_access: boolean;
+};
+
 export type PublishPreview = {
   incompatible_write_nodes: IncompatibleWriteNode[];
   change_log_effect: ChangeLogPublishEffect;
   preserve_rows: PreserveRowsPreview;
+  all_clear_effect?: AllClearPublishEffect;
 };
 
 export function previewEntityPublish(entityId: string, versionId: string) {

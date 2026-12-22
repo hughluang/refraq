@@ -19,7 +19,7 @@ from backend.entity.records import AttributeRecord
 __all__ = [
     "ALL_CLEAR_KEY",
     "CREATOR_ACTIONS",
-    "ensure_creator_grant",
+    "candidate_publisher_grant",
     "ensure_system_grant",
 ]
 
@@ -27,10 +27,10 @@ ALL_CLEAR_KEY = "all_clear"
 CREATOR_ACTIONS = ["read", "export", "write"]
 
 
-def ensure_creator_grant(
+def candidate_publisher_grant(
     entity_id: str, user_id: str, attributes: list[AttributeRecord]
-) -> str | None:
-    """First publish: all rows, full-clear profile, read/export/write for that user."""
+) -> GrantRecord | None:
+    """Build the first-publish personal grant without persisting it."""
     if not user_id or not attributes:
         return None
     now = utc_now()
@@ -44,24 +44,19 @@ def ensure_creator_grant(
         store.set_revision(entity_id, store.revision(entity_id) + 1)
     if _grant_exists(entity_id, "user", user_id, profile.id):
         return None
-    grant_id = new_access_grant_id()
-    store.insert_grant(
-        GrantRecord(
-            id=grant_id,
-            entity_id=entity_id,
-            subject_type="user",
-            subject_id=user_id,
-            profile_id=profile.id,
-            row_rule=None,
-            actions=list(CREATOR_ACTIONS),
-            status="active",
-            valid_until=None,
-            created_at=now,
-            updated_at=now,
-        )
+    return GrantRecord(
+        id=new_access_grant_id(),
+        entity_id=entity_id,
+        subject_type="user",
+        subject_id=user_id,
+        profile_id=profile.id,
+        row_rule=None,
+        actions=list(CREATOR_ACTIONS),
+        status="active",
+        valid_until=None,
+        created_at=now,
+        updated_at=now,
     )
-    store.set_revision(entity_id, store.revision(entity_id) + 1)
-    return grant_id
 
 
 def ensure_system_grant(entity_id: str, attributes: list[AttributeRecord]) -> str | None:

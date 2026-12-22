@@ -1,7 +1,7 @@
 "use client";
 
-import { Button, Group, Stack, Table, Text, Title } from "@mantine/core";
-import { useCan, useNotification, useTranslate } from "@refinedev/core";
+import { Button, Collapse, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { useCan, useNotification, usePermissions, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ForbiddenState } from "@/components/feedback/ForbiddenState";
@@ -37,7 +37,11 @@ import {
 } from "@/features/identity/subjects/SubjectValuesEditor";
 import type { SubjectAttribute, SubjectValues } from "@/features/identity/subjects/types";
 import { useUserLabels } from "@/features/identity/users/useUserLabels";
-import { updateUserRole } from "@/features/identity/users/api";
+import {
+  getUserEntityManagement,
+  updateUserRole,
+  type UserEntityManagement,
+} from "@/features/identity/users/api";
 import type { UserRow } from "@/features/identity/users/types";
 import { ApiError } from "@/lib/api";
 import { problemMessage } from "@/lib/problem";
@@ -63,6 +67,10 @@ export function UserShow({ userId }: Props) {
     action: ModuleAction.edit,
   });
   const editable = Boolean(canWrite?.can);
+  const { data: permissions } = usePermissions<string[]>({});
+  const held = Array.isArray(permissions) ? permissions : [];
+  const canViewEntityManagement =
+    held.includes("users:read") && held.includes("entity:membership_manage");
   const sessionUserId = useSessionStore((state) => state.user?.id ?? null);
   const [user, setUser] = useState<UserRow | null>(null);
   const [roleId, setRoleId] = useState<string | null>(null);
@@ -76,6 +84,10 @@ export function UserShow({ userId }: Props) {
   const userKeys = new Set(definitions.filter(d => d.value_type === "user").map(d => d.key));
   const labels = useUserLabels([...userKeys].flatMap(key => (effective[key] ?? []).map(String)), effective);
   const [sourceAccess, setSourceAccess] = useState<UserSourceAccessItem[]>([]);
+  const [entityManagement, setEntityManagement] = useState<UserEntityManagement | null>(
+    null,
+  );
+  const [expandedEntity, setExpandedEntity] = useState<string | null>(null);
   const [failure, setFailure] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -97,12 +109,15 @@ export function UserShow({ userId }: Props) {
     setLoading(true);
     setFailure(false);
     try {
-      const [loaded, membership, values, defs, access] = await Promise.all([
+      const [loaded, membership, values, defs, access, management] = await Promise.all([
         getUser(userId),
         getUserGroups(userId),
         getUserSubjectValues(userId),
         listAllSubjectAttributes(),
         getUserSourceAccess(userId),
+        canViewEntityManagement
+          ? getUserEntityManagement(userId)
+          : Promise.resolve(null),
       ]);
       if (current !== generation.current) return;
       setUser(loaded.user);
@@ -115,6 +130,7 @@ export function UserShow({ userId }: Props) {
       setDefinitions(defs);
       setEffective(values.effective);
       setSourceAccess(access.items);
+      setEntityManagement(management);
       const next: Record<string, string[]> = {};
       for (const item of defs) {
         next[item.key] = (values.values[item.key] ?? []).map(String);
@@ -128,7 +144,7 @@ export function UserShow({ userId }: Props) {
     } finally {
       if (current === generation.current) setLoading(false);
     }
-  }, [t, userId]);
+  }, [canViewEntityManagement, t, userId]);
 
   loadRef.current = load;
 
@@ -282,6 +298,9 @@ export function UserShow({ userId }: Props) {
               </Button>
             </Group>
           ) : null}
+          <Text size="sm" c="dimmed">
+            {t("users.role.membershipHint")}
+          </Text>
         </Stack>
         <Stack gap="sm">
           <Title order={4}>{t("users.groups.title")}</Title>
@@ -326,6 +345,101 @@ export function UserShow({ userId }: Props) {
             value={formatSubjectValues(effective, userKeys, labels) || t("subjectAttributes.values.none")}
           />
         </Stack>
+        {canViewEntityManagement ? (
+          <Stack gap="sm">
+            <Title order={4}>{t("users.entityManagement.title")}</Title>
+            <Text size="sm">
+              {t("users.entityManagement.global")}:{" "}
+              {(entityManagement?.global_capabilities ?? [])
+                .map((cap) => t(`users.entityManagement.capability.${cap}`))
+                .join(", ") || t("users.entityManagement.none")}
+            </Text>
+            {(entityManagement?.items.length ?? 0) === 0 ? (
+              <Text size="sm">{t("users.entityManagement.empty")}</Text>
+            ) : (
+              <Table>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>{t("entities.fields.name")}</Table.Th>
+                    <Table.Th>{t("users.entityManagement.definition")}</Table.Th>
+                    <Table.Th>{t("users.entityManagement.accessPolicy")}</Table.Th>
+                    <Table.Th>{t("users.entityManagement.sources")}</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {(entityManagement?.items ?? []).map((item) => (
+                    <Table.Tr key={item.entity_id}>
+                      <Table.Td>
+                        <Button
+                          variant="subtle"
+                          size="compact-sm"
+                          onClick={() =>
+                            setExpandedEntity((current) =>
+                              current === item.entity_id ? null : item.entity_id,
+                            )
+                          }
+                        >
+                          {item.name}
+                        </Button>
+                        <Text span c="dimmed" size="sm">
+                          {" "}
+                          {item.table_name}
+                        </Text>
+                        <Collapse expanded={expandedEntity === item.entity_id}>
+                          <Stack gap={4} mt="xs">
+                            {item.contributions.map((contribution, index) => (
+                              <Text key={`${item.entity_id}-${index}`} size="sm">
+                                {t(`users.entityManagement.kind.${contribution.kind}`)}
+                                {contribution.subject_name
+                                  ? ` · ${contribution.subject_name}`
+                                  : ""}
+                                {": "}
+                                {contribution.capabilities
+                                  .map((cap) =>
+                                    t(`users.entityManagement.capability.${cap}`),
+                                  )
+                                  .join(", ")}
+                                {contribution.effective
+                                  ? ` (${t("users.entityManagement.effective")})`
+                                  : ` (${t("users.entityManagement.suspended")})`}
+                                {contribution.missing_permissions?.length
+                                  ? ` — ${t("users.entityManagement.missing", {
+                                      names: contribution.missing_permissions.join(", "),
+                                    })}`
+                                  : ""}
+                              </Text>
+                            ))}
+                          </Stack>
+                        </Collapse>
+                      </Table.Td>
+                      <Table.Td>
+                        {item.effective_capabilities.includes("definition")
+                          ? t("users.entityManagement.effective")
+                          : item.suspended_capabilities.includes("definition")
+                            ? t("users.entityManagement.suspended")
+                            : t("users.entityManagement.unassigned")}
+                      </Table.Td>
+                      <Table.Td>
+                        {item.effective_capabilities.includes("access_policy")
+                          ? t("users.entityManagement.effective")
+                          : item.suspended_capabilities.includes("access_policy")
+                            ? t("users.entityManagement.suspended")
+                            : t("users.entityManagement.unassigned")}
+                      </Table.Td>
+                      <Table.Td>
+                        {item.contributions
+                          .map((contribution) =>
+                            t(`users.entityManagement.kind.${contribution.kind}`),
+                          )
+                          .join(" + ")}
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            )}
+          </Stack>
+        ) : null}
         <Stack gap="sm">
           <Title order={4}>{t("sources.membership.userAccess")}</Title>
           {sourceAccess.length === 0 ? (

@@ -181,8 +181,9 @@ Fixed Permission catalog (Foundation + metadata foundation extensions):
 - `oauth_client:read` / `oauth_client:write`
 - `model_services:read` / `model_services:write`
 - `domain:read` / `domain:write`
-- `entity:read` / `entity:write` / `entity:drop_table`
-- `entity:access_manage`
+- `entity:read` / `entity:write` / `entity:write_assigned` / `entity:create` / `entity:drop_table`
+- `entity:access_manage` / `entity:access_manage_assigned`
+- `entity:membership_manage`
 - `entity:data_read` / `entity:data_write`
 - `channel:read` / `channel:write`
 - `channel:code_write` / `channel:source_query`
@@ -199,8 +200,8 @@ Rules:
 - Frontend checks are UX only; backend remains authoritative
 - Seeded `operator` keeps `console:access` + `dashboard:read` only (no `settings:*`, no metadata write/query/sample/token/audit, and no `entity:*` by default). `entity:drop_table`, `entity:data_read`, and `entity:data_write` are not seeded onto `operator`. `entity:drop_table` is not implied by `entity:write`. `entity:data_read` / `entity:data_write` are not implied by `entity:read` / `entity:write` (or the reverse).
 - `identity_providers:read` lists configured providers and the protocol spec; `identity_providers:write` creates, updates, tests, enables, disables, and deletes them. Neither permission grants Role or User permissions.
-- Entity permission meanings: `docs/business-entity.md` §6; Entity Data API: `docs/api-contracts-entity-data.md`; Entity access control: `docs/business-entity-access.md` §18. `entity:access_manage` and `sources:access_manage` are granting Permissions. `entity:access_manage` is not seeded onto `operator` and is not implied by `entity:write`. `sources:access_manage` is not seeded onto `operator` and is not implied by `sources:read`, `sources:write`, or `metadata:*`. `entity:data_read` / `entity:data_write` are master switches: Entity data is reached only through **Access Grant**s, and no Permission, including those of `super_admin`, bypasses them.
-- An auto-provisioned provider default Role must not effectively contain `users:write`, `roles:write`, `identity_providers:write`, `entity:access_manage`, `sources:access_manage`, or `oauth_client:write`; the locked `super_admin` Role is therefore never valid as an auto-provisioning default. Auto-provisioning writes `users.role_id` and writes no **Source Membership**.
+- Entity permission meanings: `docs/business-entity.md` §6; Entity Data API: `docs/api-contracts-entity-data.md`; Entity access control: `docs/business-entity-access.md` §18. `entity:access_manage`, `entity:access_manage_assigned`, `entity:membership_manage`, and `sources:access_manage` are granting Permissions. `entity:access_manage` is not seeded onto `operator` and is not implied by `entity:write`. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. A Role write that omits a required dependency is `400 ROLE_INVALID_PERMISSION`. `sources:access_manage` is not seeded onto `operator` and is not implied by `sources:read`, `sources:write`, or `metadata:*`. `entity:data_read` / `entity:data_write` are master switches: Entity data is reached only through **Access Grant**s, and no Permission, including those of `super_admin`, bypasses them. Assigned Entity management also requires an **Entity Membership** on that Entity.
+- An auto-provisioned provider default Role must not effectively contain `users:write`, `roles:write`, `identity_providers:write`, `entity:access_manage`, `entity:access_manage_assigned`, `entity:membership_manage`, `sources:access_manage`, or `oauth_client:write`; the locked `super_admin` Role is therefore never valid as an auto-provisioning default. Auto-provisioning writes `users.role_id` and writes no **Source Membership** and no **Entity Membership**.
 - Metadata permission meanings: `docs/business-metadata.md` §6; User PAT: `docs/business-user-tokens.md`
 - Data Channel permission meanings: `docs/business-data-channel.md` §11. `channel:code_write` and `channel:source_query` are not implied by `channel:write`. `webhook:read` and `webhook:write`, `email_account:read` and `email_account:write`, `http_account:read` and `http_account:write`, and `inbound_credential:read` and `inbound_credential:write`, are not implied by `channel:write` and are not seeded onto `operator`
 - Tag permission meanings: `docs/business-tags.md` §5. `tag:read` and `tag:write` are not implied by `entity:read`, `entity:write`, `channel:read`, or `channel:write`, and are not seeded onto `operator`

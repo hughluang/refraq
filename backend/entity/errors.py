@@ -20,6 +20,9 @@ __all__ = [
     "EntityDeprecated",
     "EntityIndexNotReady",
     "EntitySearchEmbedFailed",
+    "EntityMembershipDuplicate",
+    "EntityMembershipInvalid",
+    "EntityMembershipNotFound",
     "EntityNeverPublished",
     "EntityNotFound",
     "EntityNotPublished",
@@ -136,6 +139,30 @@ class EntityChangeLogQueryUnsupported(AppError):
 
     def _default_message(self) -> str:
         return "This change-log query is not supported."
+
+
+class EntityMembershipNotFound(AppError):
+    code = "ENTITY_MEMBERSHIP_NOT_FOUND"
+    http_status = 404
+
+    def _default_message(self) -> str:
+        return "Entity membership not found"
+
+
+class EntityMembershipDuplicate(AppError):
+    code = "ENTITY_MEMBERSHIP_DUPLICATE"
+    http_status = 409
+
+    def _default_message(self) -> str:
+        return "A membership already exists for this subject and Entity"
+
+
+class EntityMembershipInvalid(AppError):
+    code = "ENTITY_MEMBERSHIP_INVALID"
+    http_status = 422
+
+    def _default_message(self) -> str:
+        return "Entity membership is invalid"
 
 
 class EntityAccessLogNotFound(AppError):

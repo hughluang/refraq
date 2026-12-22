@@ -101,7 +101,11 @@ vi.mock("@refinedev/core", () => ({
   },
   useNotification: () => ({ open: vi.fn() }),
   useCan: () => ({ data: { can: writePermission.can } }),
-  usePermissions: () => ({ data: permissions.data }),
+  usePermissions: () => ({
+    data: writePermission.can
+      ? [...permissions.data, "entity:write"]
+      : permissions.data,
+  }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -209,6 +213,12 @@ function entity(overrides: Partial<BusinessEntity> = {}): BusinessEntity {
     updated_at: "2026-09-10T04:00:00Z",
     tags: [],
     tag_revision: 1,
+    management_capabilities: {
+      definition: writePermission.can,
+      access_policy: false,
+      view_memberships: writePermission.can,
+      manage_memberships: false,
+    },
     ...overrides,
   };
 }

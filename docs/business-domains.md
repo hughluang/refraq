@@ -45,7 +45,7 @@ Invariants:
 
 Only **Business Entity** and **Data Channel** (including **Sub Data Channel**) records are assignable to a Business Domain. Each has a nullable native `domain_id` foreign key (`ON DELETE RESTRICT`). Unassigned records (`domain_id IS NULL`) belong to **Uncategorized**.
 
-- Assigning or unassigning a domain (`PUT /entities/{id}/domain`, `POST /entities/domain`, `PUT /channels/{id}/domain`, `POST /channels/domain`) requires `entity:write` or `channel:write` respectively.
+- Assigning or unassigning a domain (`PUT /entities/{id}/domain`, `POST /entities/domain`, `PUT /channels/{id}/domain`, `POST /channels/domain`) requires definition management on every target Entity (`docs/business-entity.md` §6) or `channel:write` respectively. A bulk Entity assignment that includes an Entity the caller cannot manage is refused as a whole.
 - Changing a record's domain does not bump its definition `draft_revision` or trigger version publishing, and remains available while a Data Channel has an active run.
 - Domain names are not part of Business Entity semantic search text (`docs/business-entity.md` §8), so renaming or moving a domain takes effect immediately without re-embedding.
 
@@ -76,12 +76,12 @@ Cross-domain **Couplings** (`GET /domains/couplings`) returns directed counts (`
 ## 7. Authorization
 
 - `domain:read` allows reading domain records, relations, couplings, and the landscape. It controls **Console Navigation** visibility for `/console/domains`.
-- `domain:write`: create, update, reorder, transfer, and delete domains.
+- `domain:write`: create, update, reorder, transfer, and delete domains. Domain Transfer is site-wide domain governance and may move Entities the caller cannot otherwise manage. Transfer does not change any Entity Membership. Role configuration and the transfer confirmation state that effect.
 - Read endpoints (`GET /domains/tree`, `GET /domains/{id}`, `GET /domains/{id}/relations`, `GET /domains/couplings`, `GET /domains/landscape`) accept any of `domain:read`, `entity:read`, or `channel:read`. Returned content is cut to what the caller may see.
-  - Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12).
+  - Entity counts, nodes, and Entity-side edges require `entity:read` and follow definition visibility (`docs/business-entity-access.md` §12). Membership-assignment summaries do not widen this range.
   - Channel counts, nodes, and Channel-side edges require `channel:read`.
   - Edges require both ends to be visible to the caller. Domain Relations also requires at least one end in the requested scope.
-- Assigning one or many Entities or Channels requires `entity:write` or `channel:write`.
+- Assigning one or many Entities or Channels requires definition management on every target Entity, or `channel:write`.
 - Elsewhere in the Console, a User without `domain:read` sees domain names as plain text, never as a link to `/console/domains`.
 
 ## 8. Management Console

@@ -1,6 +1,7 @@
 import {
   dictionaryRecordAdapter,
   entityRecordAdapter,
+  entitySummaryRecordAdapter,
   roleRecordAdapter,
   sourceRecordAdapter,
   userGroupRecordAdapter,
@@ -62,8 +63,23 @@ const SEARCHERS: Record<string, Searcher> = {
       .slice(0, PALETTE_RECORD_LIMIT)
       .map((item) => ({ id: item.id, name: item.pathLabel }));
   },
-  entities: (query, signal) =>
-    entityRecordAdapter().search(query, signal).then(fromNames),
+  entities: async (query, signal) => {
+    try {
+      return fromNames(await entityRecordAdapter().search(query, signal));
+    } catch (definitionError) {
+      let lastError: unknown = definitionError;
+      for (const purpose of ["membership", "access_policy", "browse"] as const) {
+        try {
+          return fromNames(
+            await entitySummaryRecordAdapter(purpose).search(query, signal),
+          );
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError;
+    }
+  },
   dictionaries: (query, signal) =>
     dictionaryRecordAdapter().search(query, signal).then(fromNames),
   tags: async (query, signal) => {

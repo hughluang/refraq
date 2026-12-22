@@ -20,7 +20,13 @@ from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.entity.attribute_type import resolve
 from backend.entity.change_log import CHANGE_LOG_PAGE_LIMIT, SOURCE_USER
 from backend.entity.channel_links import read_channel_links
+from backend.admin.errors import AuthForbidden
 from backend.entity.errors import EntityNotFound, EntityRequestInvalid
+from backend.entity.management.authorization import (
+    can_create_entity,
+    require_access_policy_management,
+    resolve_management_capabilities,
+)
 from backend.entity.history.cursor import (
     HistoryQuery,
     issue_history_cursor,
@@ -30,6 +36,7 @@ from backend.entity.history.service import HistoryEvent, HistorySide, read_histo
 from backend.entity.preserve_rows import check_preserve_rows
 from backend.entity.publish import accept
 from backend.entity.publish_confirmation import (
+    all_clear_publish_effect,
     change_log_publish_effect,
     incompatible_write_nodes,
 )
@@ -86,6 +93,7 @@ from backend.entity.service import (
     patch_version,
     remove_entity_tags,
     replace_entity_tags,
+    require_definition_on,
     require_entity,
     require_version,
     set_entity_domain,
@@ -183,7 +191,9 @@ def http_entity_facets(
 @router.post("/entities/domain", response_model=EntityBulkDomainResponse)
 def http_bulk_set_entity_domain(
     body: EntityBulkDomainRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityBulkDomainResponse:
     items = bulk_set_entity_domain(
@@ -205,9 +215,13 @@ def http_bulk_set_entity_domain(
 )
 def http_create_entity(
     body: EntityCreateRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:create")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> BusinessEntityResponse:
+    if not can_create_entity(user):
+        raise AuthForbidden()
     attrs = _attrs(body.attributes)
     assert attrs is not None
     tags = body.tags
@@ -233,7 +247,9 @@ def http_create_entity(
 def http_set_entity_domain(
     entity_id: str,
     body: EntityDomainAssignRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> BusinessEntityResponse:
     payload = set_entity_domain(
@@ -250,7 +266,9 @@ def http_set_entity_domain(
 def http_set_entity_title_attribute(
     entity_id: str,
     body: EntityTitleAttributeRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> BusinessEntityResponse:
     payload = set_entity_title_attribute(
@@ -266,12 +284,26 @@ def http_set_entity_title_attribute(
 @router.get("/entities/summaries", response_model=EntitySummaryListResponse)
 def http_list_entity_summaries(
     page: PageParams = Depends(page_params(ENTITY_LIST)),
+    q: str | None = Query(default=None),
+    purpose: Literal["browse", "membership", "access_policy"] | None = Query(
+        default=None
+    ),
     user: UserRecord = Depends(
-        require_any_permission("entity:read", "entity:data_read", "entity:access_manage")
+        require_any_permission(
+            "entity:read",
+            "entity:data_read",
+            "entity:access_manage",
+            "entity:access_manage_assigned",
+            "entity:membership_manage",
+        )
     ),
 ) -> EntitySummaryListResponse:
     items, total = list_entity_summaries(
-        user=user, limit=page.limit, offset=page.offset
+        user=user,
+        limit=page.limit,
+        offset=page.offset,
+        q=q,
+        purpose=purpose,
     )
     return EntitySummaryListResponse(
         items=[EntitySummaryOut.model_validate(item) for item in items],
@@ -284,11 +316,22 @@ def http_list_entity_summaries(
 @router.get("/entities/{entity_id}/summary", response_model=EntitySummaryOut)
 def http_get_entity_summary(
     entity_id: str,
+    purpose: Literal["browse", "membership", "access_policy"] | None = Query(
+        default=None
+    ),
     user: UserRecord = Depends(
-        require_any_permission("entity:read", "entity:data_read", "entity:access_manage")
+        require_any_permission(
+            "entity:read",
+            "entity:data_read",
+            "entity:access_manage",
+            "entity:access_manage_assigned",
+            "entity:membership_manage",
+        )
     ),
 ) -> EntitySummaryOut:
-    return EntitySummaryOut.model_validate(get_entity_summary(entity_id, user=user))
+    return EntitySummaryOut.model_validate(
+        get_entity_summary(entity_id, user=user, purpose=purpose)
+    )
 
 
 @router.get("/entities/{entity_id}", response_model=BusinessEntityResponse)
@@ -446,7 +489,9 @@ def _subject_label(source: str | None, subject: str | None) -> str | None:
 def http_replace_entity_tags(
     entity_id: str,
     body: EntityTagsReplaceRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityTagsReplaceResponse:
     payload = replace_entity_tags(
@@ -464,7 +509,9 @@ def http_replace_entity_tags(
 @router.post("/entities/tags/add", response_model=EntityBulkTagsResponse)
 def http_add_entity_tags(
     body: EntityBulkTagsRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityBulkTagsResponse:
     payload = add_entity_tags(
@@ -480,7 +527,9 @@ def http_add_entity_tags(
 @router.post("/entities/tags/remove", response_model=EntityBulkTagsResponse)
 def http_remove_entity_tags(
     body: EntityBulkTagsRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityBulkTagsResponse:
     payload = remove_entity_tags(
@@ -497,7 +546,9 @@ def http_remove_entity_tags(
 def http_patch_entity(
     entity_id: str,
     body: EntityPatchRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> BusinessEntityResponse:
     provided = body.model_dump(exclude_unset=True)
@@ -525,13 +576,16 @@ def http_patch_entity(
 )
 def http_delete_entity(
     entity_id: str,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response:
     delete_entity(
         entity_id=entity_id,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        user=user,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -539,7 +593,9 @@ def http_delete_entity(
 @router.post("/entities/{entity_id}/deprecate", response_model=BusinessEntityResponse)
 def http_deprecate_entity(
     entity_id: str,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> BusinessEntityResponse:
     payload = deprecate_entity(
@@ -589,7 +645,9 @@ def http_list_versions(
 def http_open_version(
     entity_id: str,
     body: ShapeWriteRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityVersionResponse:
     payload = open_version(
@@ -597,6 +655,7 @@ def http_open_version(
         attributes=_attrs(body.attributes),
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        user=user,
     )
     return EntityVersionResponse(version=EntityVersionOut.model_validate(payload))
 
@@ -625,7 +684,9 @@ def http_patch_version(
     entity_id: str,
     version_id: str,
     body: ShapeWriteRequest,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> EntityVersionResponse:
     payload = patch_version(
@@ -634,6 +695,7 @@ def http_patch_version(
         attributes=_attrs(body.attributes),
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
+        user=user,
     )
     return EntityVersionResponse(version=EntityVersionOut.model_validate(payload))
 
@@ -646,10 +708,13 @@ def http_publish(
     entity_id: str,
     version_id: str,
     body: EntityPublishRequest | None = None,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     principal: Principal = Depends(get_current_principal),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response | EntityJobEnqueueResponse:
+    require_definition_on(user, entity_id)
     preserve_rows = body is not None and body.preserve_rows
     if body is None:
         version = require_version(entity_id, version_id)
@@ -657,7 +722,7 @@ def http_publish(
             prior = get_job_store().get(version.latest_reconcile_job_id)
             preserve_rows = bool(prior and prior.input.get("preserve_rows"))
     if preserve_rows:
-        principal.require("entity:access_manage")
+        require_access_policy_management(user, entity_id)
     job, minted = accept(
         entity_id=entity_id,
         version_id=version_id,
@@ -678,9 +743,12 @@ def http_publish(
 def http_publish_preview(
     entity_id: str,
     version_id: str,
-    user: UserRecord = Depends(require_permission("entity:write")),
+    user: UserRecord = Depends(
+        require_any_permission("entity:write", "entity:write_assigned")
+    ),
     principal: Principal = Depends(get_current_principal),
 ) -> dict[str, Any]:
+    require_definition_on(user, entity_id)
     version = get_version(entity_id, version_id, user=user)
     effective_enabled, effective_days = live_change_log(entity_id)
     check = check_preserve_rows(
@@ -688,7 +756,7 @@ def http_publish_preview(
         require_version(entity_id, version_id),
         effective=(effective_enabled, effective_days),
     )
-    can_manage = principal.has("entity:access_manage")
+    can_manage = resolve_management_capabilities(user, entity_id).access_policy
     if not can_manage:
         check.blockers.append("permission_required")
     affected_channels = []
@@ -720,6 +788,9 @@ def http_publish_preview(
             effective_retention_days=effective_days,
             draft_recording=bool(version.get("change_log_enabled")),
             draft_retention_days=version.get("change_log_retention_days"),
+        ),
+        "all_clear_effect": all_clear_publish_effect(
+            entity_id, version.get("attributes") or []
         ),
     }
 

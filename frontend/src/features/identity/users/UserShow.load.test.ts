@@ -37,6 +37,7 @@ vi.mock("@refinedev/core", () => ({
   useTranslate: () => translate,
   useNotification: () => ({ open: vi.fn() }),
   useCan: () => ({ data: { can: false } }),
+  usePermissions: () => ({ data: ["users:read"] }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
 }));
 

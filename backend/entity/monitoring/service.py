@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from backend.admin.deps import resolve_user_permissions
-from backend.admin.role_store import get_role_store
 from backend.admin.service_health import redact_actors, summarize_call_usage
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
@@ -61,12 +59,21 @@ from backend.entity.monitoring.types import (
     Window,
 )
 from backend.entity.monitoring.volume import get_volume_store
-from backend.entity.service import _sees_every_definition, _visible_ids
+from backend.entity.management.authorization import (
+    request_permissions,
+    sees_every_definition,
+)
+from backend.entity.service import _visible_ids
 from backend.entity.store import get_entity_store
 from backend.jobs.store import get_job_store
 from backend.tags.api import KIND_ENTITY, read_assignments_batch
 
-_ENTITY_HEALTH_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
+_ENTITY_HEALTH_PERMS = (
+    "entity:read",
+    "entity:access_manage",
+    "entity:access_manage_assigned",
+    "entity:data_read",
+)
 _MONITORING_PATH = "/console/monitoring/entities"
 _FLEET_MEMO_TTL_SECONDS = 15.0
 _fleet_memo = SingleFlightMemo(_FLEET_MEMO_TTL_SECONDS)
@@ -110,9 +117,9 @@ def viewer_for(user: UserRecord) -> Viewer:
     all_entities = [
         ent for ent in store.list_all_entities() if ent.deprecated_at is None
     ]
-    perms = resolve_user_permissions(user, get_role_store())
+    perms = request_permissions(user)
     can_manage = "entity:access_manage" in perms
-    if _sees_every_definition(user) or can_manage:
+    if sees_every_definition(user):
         vis = frozenset(e.id for e in all_entities)
     else:
         vis = frozenset(_visible_ids(user, [e.id for e in all_entities]))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -12,10 +13,16 @@ from sqlalchemy import Connection, text
 logger = logging.getLogger(__name__)
 
 from backend.admin.audit import persist_audit_event
+from backend.admin.audit_store import MemoryAuditStore, get_audit_store
+from backend.core.config import get_settings
 from backend.core.time import utc_now
 from backend.entity.access.compiler import compile_policy
-from backend.entity.access.records import ProfileRecord
-from backend.entity.access.seed import ALL_CLEAR_KEY, ensure_creator_grant, ensure_system_grant
+from backend.entity.access.records import GrantRecord, ProfileRecord
+from backend.entity.access.seed import (
+    ALL_CLEAR_KEY,
+    candidate_publisher_grant,
+    ensure_system_grant,
+)
 from backend.entity.access.plan import load_policy, make_head
 from backend.entity.access.store import get_access_store
 from backend.entity.access.views import (
@@ -95,6 +102,7 @@ from backend.entity.write_fence import acquire_publish_fence
 from backend.jobs.store import (
     TERMINAL,
     JobRecord,
+    MemoryJobStore,
     append_job_log,
     create_queued_job,
     format_job_log_line,
@@ -261,28 +269,23 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
             version = replace(version, attributes=attributes, change_log_policy="pending")
             get_entity_store().save_version(version)
         ensure_system_grant(entity.id, definition)
+        candidate: GrantRecord | None = None
+        publisher: str | None = None
         if previous is None:
             job = get_job_store().get(job_id)
-            publisher = job.created_by if job is not None else None
-            if isinstance(publisher, str) and publisher:
-                grant_id = ensure_creator_grant(entity.id, publisher, definition)
-                policy_revision = access_store.revision(entity.id)
-                if grant_id is not None:
-                    persist_audit_event(
-                        actor_user_id=publisher,
-                        actor_token_id=None,
-                        resource_type="entity_access_grant",
-                        resource_id=grant_id,
-                        action="create",
-                        result="success",
-                        detail={
-                            "entity_id": entity.id,
-                            "policy_revision": policy_revision,
-                            "creator_grant": True,
-                        },
-                    )
-        policy_revision = access_store.revision(entity.id)
-        compiled = compile_policy(load_policy(head, policy_revision))
+            raw_publisher = job.created_by if job is not None else None
+            if isinstance(raw_publisher, str) and raw_publisher:
+                publisher = raw_publisher
+                candidate = candidate_publisher_grant(entity.id, publisher, definition)
+        base_revision = access_store.revision(entity.id)
+        policy_revision = base_revision + (1 if candidate is not None else 0)
+        compiled = compile_policy(
+            load_policy(
+                head,
+                policy_revision,
+                extra_grants=[candidate] if candidate is not None else None,
+            )
+        )
         view_names = [item.view_name for item in compiled.bindings]
         view_statements = profile_view_statements(
             compiled,
@@ -329,36 +332,43 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
                 _verify_activation(conn, entity, version, physical)
                 _require_owner(version.id, job_id)
         activated = True
-        unique_added = sum(1 for attr in definition if attr.unique)
-        indexes_added = sum(1 for attr in definition if attr_wants_index(attr))
         materialized = [
             {**attribute_to_dict(attr), "attribute_id": attr.attribute_id}
             for attr in definition
         ]
-        persist_ready(head, compiled, policy_revision)
-        persisted = True
-        if entity.title_attribute is not None and not any(
-            attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
-            for attr in attributes
-        ):
-            get_entity_store().set_title_attribute(
-                entity.id, title_attribute=None, now=utc_now()
-            )
-        get_entity_store().save_version(
-            replace(
-                version,
-                attributes=attributes,
-                publish_status=PUBLISHED,
-                materialized_attributes=materialized,
-                dictionary_snapshots=snapshots,
-                reference_snapshots=reference_snapshots,
-                latest_reconcile_job_id=job_id,
-                change_log_policy=(
-                    "applied" if change_log_on_entity_database() else None
-                ),
-                updated_at=utc_now(),
-            )
+        unique_added = sum(1 for attr in definition if attr.unique)
+        indexes_added = sum(1 for attr in definition if attr_wants_index(attr))
+        result = {
+            "schema": "entity_reconcile.v1",
+            "entity_version_id": version_id,
+            "table_name": physical,
+            "action": "created",
+            **({"preserve_rows": True} if preserve_rows else {}),
+            "columns_added": len(definition),
+            "nullability_relaxed": 0,
+            "types_widened": 0,
+            "unique_added": unique_added,
+            "unique_dropped": 0,
+            "indexes_added": indexes_added,
+            "indexes_dropped": 0,
+        }
+        _complete_publication(
+            job_id=job_id,
+            entity=entity,
+            version=version,
+            attributes=attributes,
+            head=head,
+            compiled=compiled,
+            policy_revision=policy_revision,
+            base_revision=base_revision,
+            candidate=candidate,
+            publisher=publisher,
+            materialized=materialized,
+            snapshots=snapshots,
+            reference_snapshots=reference_snapshots,
+            result=result,
         )
+        persisted = True
     except Exception as exc:  # noqa: BLE001
         if isinstance(exc, EntityTableNameConflict):
             code = "ENTITY_TABLE_NAME_CONFLICT"
@@ -398,23 +408,119 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
             entity.id,
             exc_info=True,
         )
-    result = {
-        "schema": "entity_reconcile.v1",
-        "entity_version_id": version_id,
-        "table_name": physical,
-        "action": "created",
-        **({"preserve_rows": True} if preserve_rows else {}),
-        "columns_added": len(definition),
-        "nullability_relaxed": 0,
-        "types_widened": 0,
-        "unique_added": unique_added,
-        "unique_dropped": 0,
-        "indexes_added": indexes_added,
-        "indexes_dropped": 0,
-    }
     append_job_log(job_id, level="info", message="publish created")
-    mark_succeeded(job_id, result=result)
     return {"status": "succeeded"}
+
+
+def _complete_publication(
+    *,
+    job_id: str,
+    entity: BusinessEntityRecord,
+    version: EntityVersionRecord,
+    attributes: list[AttributeRecord],
+    head: Any,
+    compiled: Any,
+    policy_revision: int,
+    base_revision: int,
+    candidate: GrantRecord | None,
+    publisher: str | None,
+    materialized: list[dict[str, Any]],
+    snapshots: dict[str, Any],
+    reference_snapshots: dict[str, Any],
+    result: dict[str, Any],
+) -> None:
+    """Commit grant, bindings, published status, and Job success together."""
+    access_store = get_access_store()
+    entity_store = get_entity_store()
+    memory_snap = None
+    if get_settings().store_backend == "memory":
+        job_store = get_job_store()
+        audit_store = get_audit_store()
+        memory_snap = {
+            "entities": deepcopy(getattr(entity_store, "_entities")),
+            "versions": deepcopy(getattr(entity_store, "_versions")),
+            "jobs": deepcopy(getattr(job_store, "_by_id"))
+            if isinstance(job_store, MemoryJobStore)
+            else None,
+            "audit": deepcopy(getattr(audit_store, "_by_id"))
+            if isinstance(audit_store, MemoryAuditStore)
+            else None,
+        }
+    try:
+        with access_store.transaction() as session:
+            fresh = entity_store.get_version(version.id)
+            job = get_job_store().get(job_id)
+            if (
+                fresh is None
+                or fresh.publish_status != PUBLISHING
+                or fresh.latest_reconcile_job_id != job_id
+            ):
+                raise EntityVersionSuperseded()
+            if job is None or job.status != "running":
+                raise RuntimeError("publication job is no longer running")
+            if access_store.revision(entity.id) != base_revision:
+                raise RuntimeError("policy revision changed during publication")
+            if candidate is not None:
+                access_store.insert_grant(candidate)
+                access_store.set_revision(entity.id, policy_revision)
+                persist_audit_event(
+                    actor_user_id=publisher,
+                    actor_token_id=None,
+                    resource_type="entity_access_grant",
+                    resource_id=candidate.id,
+                    action="create",
+                    result="success",
+                    detail={
+                        "entity_id": entity.id,
+                        "policy_revision": policy_revision,
+                        "creator_grant": True,
+                        "first_publish": True,
+                    },
+                    session=session,
+                )
+            persist_ready(head, compiled, policy_revision)
+            if entity.title_attribute is not None and not any(
+                attr.name == entity.title_attribute and attr.type in TITLE_ATTRIBUTE_TYPES
+                for attr in attributes
+            ):
+                entity_store.set_title_attribute(
+                    entity.id,
+                    title_attribute=None,
+                    now=utc_now(),
+                    session=session,
+                )
+            entity_store.save_version(
+                replace(
+                    version,
+                    attributes=attributes,
+                    publish_status=PUBLISHED,
+                    materialized_attributes=materialized,
+                    dictionary_snapshots=snapshots,
+                    reference_snapshots=reference_snapshots,
+                    latest_reconcile_job_id=job_id,
+                    change_log_policy=(
+                        "applied" if change_log_on_entity_database() else None
+                    ),
+                    updated_at=utc_now(),
+                ),
+                session=session,
+            )
+            succeeded = mark_succeeded(job_id, result=result, session=session)
+            if succeeded is None or succeeded.status != "succeeded":
+                raise RuntimeError("publication job is no longer running")
+    except Exception:
+        if memory_snap is not None:
+            entity_store._entities = memory_snap["entities"]  # type: ignore[attr-defined]
+            entity_store._versions = memory_snap["versions"]  # type: ignore[attr-defined]
+            job_store = get_job_store()
+            if memory_snap["jobs"] is not None and isinstance(job_store, MemoryJobStore):
+                job_store._by_id = memory_snap["jobs"]
+            audit_store = get_audit_store()
+            if memory_snap["audit"] is not None and isinstance(
+                audit_store, MemoryAuditStore
+            ):
+                audit_store._by_id = memory_snap["audit"]
+        raise
 
 
 def assign_attribute_ids(

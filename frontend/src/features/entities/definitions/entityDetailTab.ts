@@ -2,6 +2,7 @@ export const ENTITY_DETAIL_TABS = [
   "overview",
   "attributes",
   "versions",
+  "memberships",
   "access",
   "data",
   "change_log",
@@ -14,6 +15,7 @@ export function parseEntityDetailTab(raw: string | null): EntityDetailTab {
     raw === "attributes" ||
     raw === "versions" ||
     raw === "overview" ||
+    raw === "memberships" ||
     raw === "access" ||
     raw === "data" ||
     raw === "change_log"
@@ -28,6 +30,7 @@ export function isEntityDetailTab(raw: string | null): raw is EntityDetailTab {
     raw === "overview" ||
     raw === "attributes" ||
     raw === "versions" ||
+    raw === "memberships" ||
     raw === "access" ||
     raw === "data" ||
     raw === "change_log"

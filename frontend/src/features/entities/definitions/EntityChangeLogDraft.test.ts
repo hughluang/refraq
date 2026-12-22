@@ -6,6 +6,10 @@ import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const writePermission = vi.hoisted(() => ({ can: true }));
+const permissions = vi.hoisted(() => ({
+  data: ["entity:read", "entity:write"] as string[],
+}));
+const replace = vi.hoisted(() => vi.fn());
 
 import {
   createEntity,
@@ -64,7 +68,7 @@ vi.mock("@refinedev/core", () => ({
   },
   useNotification: () => ({ open: vi.fn() }),
   useCan: () => ({ data: { can: writePermission.can } }),
-  usePermissions: () => ({ data: ["entity:read"] }),
+  usePermissions: () => ({ data: permissions.data }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -81,7 +85,7 @@ vi.mock("next/link", () => ({
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/console/entities",
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace, refresh: vi.fn() }),
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -99,6 +103,16 @@ vi.mock("@/features/entities/definitions/api", () => ({
   openVersion: vi.fn(),
   patchEntity: vi.fn(),
   replaceEntityTags: vi.fn(),
+  setEntityDomain: vi.fn(),
+  setEntityTitleAttribute: vi.fn(),
+}));
+
+vi.mock("@/features/domains/api", () => ({
+  fetchDomainTree: vi.fn(async () => ({
+    domains: [],
+    uncategorized_entity_count: 0,
+    uncategorized_channel_count: 0,
+  })),
 }));
 
 vi.mock("@/features/entities/definitions/EntityOverviewTab", () => ({
@@ -163,6 +177,12 @@ function unpublishedEntity(effective?: EffectiveChangeLog): BusinessEntity {
     updated_at: "2026-09-10T04:00:00Z",
     tags: [],
     tag_revision: 1,
+    management_capabilities: {
+      definition: writePermission.can,
+      access_policy: false,
+      view_memberships: writePermission.can,
+      manage_memberships: false,
+    },
   };
 }
 
@@ -218,6 +238,7 @@ describe("entity change-log draft on the record form", () => {
   beforeEach(() => {
     stubDomApis();
     writePermission.can = true;
+    permissions.data = ["entity:read", "entity:write"];
     vi.clearAllMocks();
   });
 
@@ -263,14 +284,42 @@ describe("entity change-log draft on the record form", () => {
 
   it("shows the fields as text and does not save without definition-edit permission", async () => {
     writePermission.can = false;
-    await renderRecord("edit", { enabled: true, retentionDays: 7 });
+    permissions.data = ["entity:read"];
+    await renderRecord("show", { enabled: true, retentionDays: 7 });
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByText("Yes")).toBeTruthy();
     expect(screen.getByText("7")).toBeTruthy();
     expect(screen.getByText("Retention (days)")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(patchEntity).not.toHaveBeenCalled();
     expect(publishVersion).not.toHaveBeenCalled();
+  });
+
+  it("leaves the edit form when definition management is missing", async () => {
+    writePermission.can = false;
+    permissions.data = ["entity:read"];
+    const entity = unpublishedEntity();
+    const version = versionFor(entity, { enabled: true, retentionDays: 7 });
+    vi.mocked(getEntity).mockResolvedValue({ entity });
+    vi.mocked(listVersions).mockResolvedValue({
+      items: [version],
+      total: 1,
+      limit: 200,
+      offset: 0,
+    });
+    vi.mocked(getVersion).mockResolvedValue({ version });
+    const { EntityRecord } = await import("@/features/entities/definitions/EntityRecord");
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(EntityRecord, { mode: "edit", entityId: entity.id }),
+      ),
+    );
+    await waitFor(() => {
+      expect(replace).toHaveBeenCalledWith("/console/entities/ent_1");
+    });
+    expect(patchEntity).not.toHaveBeenCalled();
   });
 
   it("shows never-expire as text when retention is empty", async () => {

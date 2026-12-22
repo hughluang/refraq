@@ -53,7 +53,9 @@ vi.mock("@refinedev/core", () => ({
   },
   useNotification: () => ({ open: vi.fn() }),
   useCan: () => ({ data: { can: flags.canWrite } }),
-  usePermissions: () => ({ data: ["entity:read"] }),
+  usePermissions: () => ({
+    data: flags.canWrite ? ["entity:read", "entity:write"] : ["entity:read"],
+  }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -155,6 +157,12 @@ function entity(overrides: Partial<BusinessEntity> = {}): BusinessEntity {
     updated_at: "2026-09-10T04:00:00Z",
     tags: [],
     tag_revision: 1,
+    management_capabilities: {
+      definition: flags.canWrite,
+      access_policy: false,
+      view_memberships: flags.canWrite,
+      manage_memberships: false,
+    },
     ...overrides,
   };
 }

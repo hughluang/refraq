@@ -1,7 +1,12 @@
 import { ApiError } from "@/lib/api";
 import { listDictionaries, getDictionary } from "@/features/entities/dictionaries/api";
 import type { Dictionary } from "@/features/entities/dictionaries/types";
-import { getEntity, listEntities } from "@/features/entities/definitions/api";
+import {
+  getEntity,
+  getEntitySummary,
+  listEntities,
+  listEntitySummaries,
+} from "@/features/entities/definitions/api";
 import type { EntityStatus } from "@/features/entities/definitions/publishStatus";
 import type { BusinessEntity } from "@/features/entities/definitions/types";
 import { getRole, listRoles } from "@/features/identity/roles/api";
@@ -233,6 +238,33 @@ export function entityRecordAdapter(
   };
   entityAdapters.set(key, adapter);
   return adapter;
+}
+
+export function entitySummaryRecordAdapter(
+  purpose: "browse" | "membership" | "access_policy" = "browse",
+): RecordPickerAdapter {
+  return {
+    async search(q, signal) {
+      const page = await listEntitySummaries({
+        q: trimmed(q),
+        purpose,
+        limit: RECORD_PICKER_LIMIT,
+        offset: 0,
+        signal,
+      });
+      return page.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        key: item.table_name,
+      }));
+    },
+    resolve(ids, signal) {
+      return resolveEach(ids, async (id) => {
+        const item = await getEntitySummary(id, { signal, purpose });
+        return { id: item.id, name: item.name, key: item.table_name };
+      });
+    },
+  };
 }
 
 export function dictionaryRecordAdapter(): RecordPickerAdapter {

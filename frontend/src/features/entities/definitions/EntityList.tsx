@@ -15,6 +15,7 @@ import {
   Tooltip,
 } from "@mantine/core";
 import { useCan, useNotification, usePermissions, useTranslate } from "@refinedev/core";
+import { useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -37,6 +38,7 @@ import { RecordReference } from "@/components/display/RecordReference";
 import { SelectionActionBar } from "@/components/display/SelectionActionBar";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { fetchDomainTree } from "@/features/domains/api";
@@ -50,6 +52,8 @@ import {
   EntityLifecycleVersion,
 } from "@/features/entities/definitions/EntityLifecycleCell";
 import { EntityRowActions } from "@/features/entities/definitions/EntityRowActions";
+import { bulkTagFailureMessage } from "@/features/tags/bulkTagFailure";
+import { canCreateEntity } from "@/features/identity/roles/permissionDependencies";
 import {
   addEntityTags,
   bulkSetEntityDomain,
@@ -196,17 +200,50 @@ function entityRecordTab(
     : `/console/entities/${entityId}?tab=access`;
 }
 
-function EntitySummaryList({ canData }: { canData: boolean }) {
+function EntitySummaryList({
+  canData,
+  membership,
+  accessPolicy,
+  showBack,
+}: {
+  canData: boolean;
+  membership: boolean;
+  accessPolicy: boolean;
+  showBack?: boolean;
+}) {
   const t = useTranslate();
+  const query = useListQuery();
+  const purpose = membership ? "membership" : accessPolicy ? "access_policy" : "browse";
+  const search = query.search;
   const list = useConsolePagedList<EntitySummary>({
     pageSize: PAGE_SIZE,
+    page: query.page,
+    onPageChange: query.setPage,
+    filtered: query.isFiltered,
+    resetDeps: [purpose, search],
     fetch: useCallback(
-      async ({ limit, offset }: PageQuery) => listEntitySummaries({ limit, offset }),
-      [],
+      async ({ limit, offset }: PageQuery) =>
+        listEntitySummaries({
+          limit,
+          offset,
+          purpose,
+          q: search.trim() || undefined,
+        }),
+      [purpose, search],
     ),
   });
   return (
-    <PageChrome title={t("entities.title")}>
+    <PageChrome
+      title={t("entities.title")}
+      actions={
+        showBack ? (
+          <Button component={ConsoleLink} href="/console/entities" size="sm" variant="default">
+            {t("entities.backToList")}
+          </Button>
+        ) : undefined
+      }
+    >
+      <ListToolbar query={query} searchPlaceholder={t("entities.search")} />
       <ListTable
         list={list}
         columnCount={3}
@@ -221,11 +258,16 @@ function EntitySummaryList({ canData }: { canData: boolean }) {
       >
         {list.items.map((entity) => {
           const status = presentEntityStatus(entity.status);
+          const href = membership
+            ? `/console/entities/${entity.id}?tab=memberships`
+            : accessPolicy
+              ? `/console/entities/${entity.id}?tab=access`
+              : entityRecordTab(entity.id, canData);
           return (
             <Table.Tr key={entity.id}>
               <Table.Td>
                 <RecordReference
-                  href={entityRecordTab(entity.id, canData)}
+                  href={href}
                   name={entity.name}
                   recordKey={entity.table_name}
                 />
@@ -244,16 +286,38 @@ function EntitySummaryList({ canData }: { canData: boolean }) {
 
 export function EntityList() {
   const { data: permissions, isLoading } = usePermissions<string[]>({});
+  const searchParams = useSearchParams();
   if (isLoading || !Array.isArray(permissions)) return null;
-  if (!permissions.includes("entity:read")) {
+  const membership = permissions.includes("entity:membership_manage");
+  const membershipView = membership && searchParams.get("view") === "memberships";
+  if (!permissions.includes("entity:read") || membershipView) {
     return (
-      <EntitySummaryList canData={permissions.includes("entity:data_read")} />
+      <EntitySummaryList
+        canData={permissions.includes("entity:data_read")}
+        membership={membership}
+        accessPolicy={
+          permissions.includes("entity:access_manage") ||
+          permissions.includes("entity:access_manage_assigned")
+        }
+        showBack={membershipView && permissions.includes("entity:read")}
+      />
     );
   }
-  return <EntityDefinitionList />;
+  return (
+    <EntityDefinitionList
+      membership={membership}
+      permissions={permissions}
+    />
+  );
 }
 
-function EntityDefinitionList() {
+function EntityDefinitionList({
+  membership,
+  permissions,
+}: {
+  membership: boolean;
+  permissions: string[];
+}) {
   const t = useTranslate();
   const { open } = useNotification();
   const showInstant = useShowInstant();
@@ -266,6 +330,7 @@ function EntityDefinitionList() {
     action: ModuleAction.list,
   });
   const canEdit = Boolean(canWrite?.can);
+  const canCreate = canCreateEntity(permissions);
   const canOpenDomain = Boolean(canReadDomains?.can);
 
   const query = useListQuery({
@@ -605,18 +670,22 @@ function EntityDefinitionList() {
     lastClickedIndex.current = index;
   };
 
+  const selectableOnPage = list.items.filter(
+    (item) => item.management_capabilities?.definition,
+  );
   const allOnPageSelected =
-    list.items.length > 0 && list.items.every((item) => checked.has(item.id));
+    selectableOnPage.length > 0 &&
+    selectableOnPage.every((item) => checked.has(item.id));
   const someOnPageSelected =
-    !allOnPageSelected && list.items.some((item) => checked.has(item.id));
+    !allOnPageSelected && selectableOnPage.some((item) => checked.has(item.id));
 
   const toggleAllOnPage = () => {
     setChecked((prev) => {
       const next = new Set(prev);
       if (allOnPageSelected) {
-        for (const item of list.items) next.delete(item.id);
+        for (const item of selectableOnPage) next.delete(item.id);
       } else {
-        for (const item of list.items) next.add(item.id);
+        for (const item of selectableOnPage) next.add(item.id);
       }
       return next;
     });
@@ -647,7 +716,11 @@ function EntityDefinitionList() {
       setChecked(new Set());
       reloadAll();
     } catch (err) {
-      presentProblemNotification(t, err);
+      const namesById = new Map(list.items.map((item) => [item.id, item.name]));
+      open?.({
+        type: "error",
+        message: bulkTagFailureMessage(t, err, namesById),
+      });
     } finally {
       setApplying(false);
     }
@@ -709,10 +782,14 @@ function EntityDefinitionList() {
           <Table.Td>
             <Checkbox
               size="xs"
-              aria-label={entity.name}
+              aria-label={t("entities.bulk.select", { name: entity.name })}
               checked={checked.has(entity.id)}
+              disabled={!entity.management_capabilities?.definition}
               onChange={() => {}}
-              onClick={(e) => toggleRow(entity.id, index, e)}
+              onClick={(e) => {
+                if (!entity.management_capabilities?.definition) return;
+                toggleRow(entity.id, index, e);
+              }}
             />
           </Table.Td>
         )}
@@ -818,7 +895,7 @@ function EntityDefinitionList() {
         <Table.Td>
           <EntityRowActions
             entity={entity}
-            canWrite={canEdit}
+            canWrite={Boolean(entity.management_capabilities?.definition)}
             onChanged={reloadAll}
             onMoveDomain={() => {
               setDomainModalInitial(entity.domain?.id ?? null);
@@ -834,12 +911,26 @@ function EntityDefinitionList() {
     <PageChrome
       title={t("entities.title")}
       actions={
-        <CreateListAction
-          resource={ModuleId.entities}
-          href="/console/entities/new"
-        >
-          {t("entities.create")}
-        </CreateListAction>
+        <Group gap="xs">
+          {membership ? (
+            <Button
+              component={ConsoleLink}
+              href="/console/entities?view=memberships"
+              size="sm"
+              variant="light"
+            >
+              {t("entities.list.manageMembers")}
+            </Button>
+          ) : null}
+          {canCreate ? (
+            <CreateListAction
+              resource={ModuleId.entities}
+              href="/console/entities/new"
+            >
+              {t("entities.create")}
+            </CreateListAction>
+          ) : null}
+        </Group>
       }
     >
       <Stack gap="xs">
@@ -1039,12 +1130,14 @@ function EntityDefinitionList() {
           columnCount={columnCount}
           emptyMessage={t("entities.list.empty")}
           emptyAction={
-            <CreateListAction
-              resource={ModuleId.entities}
-              href="/console/entities/new"
-            >
-              {t("entities.create")}
-            </CreateListAction>
+            canCreate ? (
+              <CreateListAction
+                resource={ModuleId.entities}
+                href="/console/entities/new"
+              >
+                {t("entities.create")}
+              </CreateListAction>
+            ) : null
           }
           noMatchMessage={t("entities.list.noMatch")}
           onClearFilters={resetAllFilters}

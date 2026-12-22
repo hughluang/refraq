@@ -267,11 +267,23 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             show="/console/entities/:id",
         ),
         actions=ModuleActions(
-            list=("entity:read", "entity:data_read", "entity:access_manage"),
-            create="entity:write",
-            edit="entity:write",
-            delete="entity:write",
-            show=("entity:read", "entity:data_read", "entity:access_manage"),
+            list=(
+                "entity:read",
+                "entity:data_read",
+                "entity:access_manage",
+                "entity:access_manage_assigned",
+                "entity:membership_manage",
+            ),
+            create=("entity:write", "entity:create"),
+            edit=("entity:write", "entity:write_assigned"),
+            delete=("entity:write", "entity:write_assigned"),
+            show=(
+                "entity:read",
+                "entity:data_read",
+                "entity:access_manage",
+                "entity:access_manage_assigned",
+                "entity:membership_manage",
+            ),
         ),
     ),
     ModuleIdentity(
@@ -301,8 +313,18 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             show="/console/monitoring/entities/:id",
         ),
         actions=ModuleActions(
-            list=("entity:read", "entity:access_manage", "entity:data_read"),
-            show=("entity:read", "entity:access_manage", "entity:data_read"),
+            list=(
+                "entity:read",
+                "entity:access_manage",
+                "entity:access_manage_assigned",
+                "entity:data_read",
+            ),
+            show=(
+                "entity:read",
+                "entity:access_manage",
+                "entity:access_manage_assigned",
+                "entity:data_read",
+            ),
         ),
     ),
     ModuleIdentity(

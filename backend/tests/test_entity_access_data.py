@@ -20,7 +20,7 @@ from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
 from backend.admin.user_store import get_user_store  # noqa: E402
-from backend.entity.access.seed import ensure_creator_grant  # noqa: E402
+from backend.entity.access.seed import candidate_publisher_grant  # noqa: E402
 from backend.tests.entity_access_oracle import (  # noqa: E402
     prepare_legacy_entity,
     seed_entity_entitlements,
@@ -197,10 +197,13 @@ def test_creator_grant_on_first_publish_only() -> None:
             attribute_id="att_sku",
         )
     ]
-    grant_id = ensure_creator_grant(entity_id, user.id, attrs)
-    assert grant_id is not None
-    again = ensure_creator_grant(entity_id, user.id, attrs)
-    assert again is None
+    record = candidate_publisher_grant(entity_id, user.id, attrs)
+    assert record is not None
+    store = get_access_store()
+    store.insert_grant(record)
+    store.set_revision(entity_id, store.revision(entity_id) + 1)
+    grant_id = record.id
+    assert candidate_publisher_grant(entity_id, user.id, attrs) is None
     grant = get_access_store().grant(grant_id)
     assert grant is not None
     assert grant.subject_type == "user"
@@ -220,10 +223,14 @@ def test_first_publish_retry_realigns_the_creator_profile() -> None:
     )
     first = [AttributeRecord(name="sku", type="string", max_length=32, attribute_id="att_a")]
     retry = [AttributeRecord(name="sku", type="string", max_length=32, attribute_id="att_b")]
-    grant_id = ensure_creator_grant(entity_id, user.id, first)
-    assert grant_id is not None
+    record = candidate_publisher_grant(entity_id, user.id, first)
+    assert record is not None
+    store = get_access_store()
+    store.insert_grant(record)
+    store.set_revision(entity_id, store.revision(entity_id) + 1)
+    grant_id = record.id
     revision = get_access_store().revision(entity_id)
-    assert ensure_creator_grant(entity_id, user.id, retry) is None
+    assert candidate_publisher_grant(entity_id, user.id, retry) is None
     grant = get_access_store().grant(grant_id)
     assert grant is not None
     profile = get_access_store().profile(grant.profile_id)

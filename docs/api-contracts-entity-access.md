@@ -20,7 +20,7 @@ Related boundaries:
 
 ### 2.1 Transport And Permission
 
-Transport, authentication, Problem Details, and `X-Request-ID` follow `docs/api-contracts-entity.md` §2.1. Every endpoint in §4 requires `entity:access_manage`. A caller without it receives `403 AUTH_FORBIDDEN` before the Entity id is resolved. Unknown Entity id is `404 ENTITY_NOT_FOUND`.
+Transport, authentication, Problem Details, and `X-Request-ID` follow `docs/api-contracts-entity.md` §2.1. Every endpoint in §4 requires access-policy management on that Entity (`docs/business-entity.md` §6.1): site-wide `entity:access_manage`, or `entity:access_manage_assigned` together with membership capability `access_policy`. A caller who holds neither switch receives `403 AUTH_FORBIDDEN` before the Entity id is resolved. Unknown or invisible Entity id is `404 ENTITY_NOT_FOUND`. A visible Entity without that management capability is `403 AUTH_FORBIDDEN`. Profile copy also requires access-policy management on the source Entity.
 
 ### 2.2 Addressing
 
@@ -324,12 +324,12 @@ Route → authentication → master-switch Permission → `table_name` resolutio
 
 `GET /entities`, `GET /entities/{id}`, `GET /entities/{id}/versions`, and `GET /entities/{id}/versions/{version_id}` apply `docs/business-entity-access.md` §12:
 
-- A caller holding neither `entity:write` nor `entity:access_manage` lists only Entities with an effective `read` grant; `total` counts only those. Other Entity ids answer `404 ENTITY_NOT_FOUND`. Version `attributes` list only that caller's `read` shape columns; `attribute_count` counts them.
-- Version `table_name` is `null` unless the caller holds `entity:write`.
+- A caller without site-wide definition management or site-wide access-policy management lists only Entities that are definition-visible under that section; `total` counts only those. Other Entity ids answer `404 ENTITY_NOT_FOUND`. Version `attributes` list only the attributes that caller may see; `attribute_count` counts them.
+- Version `table_name` is `null` unless the caller has definition management on that Entity.
 - `inbound_references` lists only referring Entities visible to the caller.
 - `POST /entities/{id}/classify` stays under `entity:read` and classifies only against attributes visible to the caller.
 
-The first successful publish of an Entity that has no published version creates one Access Grant for the publishing User: subject type `user`, null row rule, profile `all_clear` (every head attribute at `clear`), actions `read`, `export`, and `write`. The grant is returned by the grant APIs and can be revoked. No grant is created for `super_admin` or for every `entity:write` holder.
+The first successful publish of an Entity that has no published version creates one Access Grant for the User who initiated the Job that completed that first publish: subject type `user`, null row rule, profile `all_clear` (every head attribute at `clear`), actions `read`, `export`, and `write`. The grant is returned by the grant APIs and can be revoked. No grant is created for `super_admin` or for every `entity:write` holder. The creating User does not receive it merely by creating the Entity.
 
 ## 7. Problem Codes
 

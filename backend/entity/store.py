@@ -158,6 +158,7 @@ class EntityStore(Protocol):
         title_attribute: str | None,
         now: datetime,
         after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+        session: Session | None = None,
     ) -> BusinessEntityRecord: ...
 
     def save_entity_and_version(
@@ -197,7 +198,9 @@ class EntityStore(Protocol):
 
     def create_version(self, version: EntityVersionRecord) -> EntityVersionRecord: ...
 
-    def save_version(self, version: EntityVersionRecord) -> EntityVersionRecord: ...
+    def save_version(
+        self, version: EntityVersionRecord, *, session: Session | None = None
+    ) -> EntityVersionRecord: ...
 
 
 class MemoryEntityStore:
@@ -569,7 +572,9 @@ class MemoryEntityStore:
         title_attribute: str | None,
         now: datetime,
         after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+        session: Session | None = None,
     ) -> BusinessEntityRecord:
+        del session
         with self._lock:
             current = self._entities.get(entity_id)
             if current is None:
@@ -712,7 +717,10 @@ class MemoryEntityStore:
             self._versions[version.id] = version
             return version
 
-    def save_version(self, version: EntityVersionRecord) -> EntityVersionRecord:
+    def save_version(
+        self, version: EntityVersionRecord, *, session: Session | None = None
+    ) -> EntityVersionRecord:
+        del session
         with self._lock:
             if version.id not in self._versions:
                 raise EntityVersionNotFound()
@@ -1267,9 +1275,10 @@ class SqlEntityStore:
         title_attribute: str | None,
         now: datetime,
         after: Callable[[Session | None, BusinessEntityRecord], None] | None = None,
+        session: Session | None = None,
     ) -> BusinessEntityRecord:
-        with session_scope() as session:
-            row = session.scalar(
+        def _run(sess: Session) -> BusinessEntityRecord:
+            row = sess.scalar(
                 select(BusinessEntityRow)
                 .where(BusinessEntityRow.id == entity_id)
                 .with_for_update()
@@ -1280,11 +1289,16 @@ class SqlEntityStore:
                 return _entity_from_row(row)
             row.title_attribute = title_attribute
             row.updated_at = now
-            session.flush()
+            sess.flush()
             record = _entity_from_row(row)
             if after is not None:
-                after(session, record)
+                after(sess, record)
             return record
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
 
     def save_entity_and_version(
         self,
@@ -1441,14 +1455,21 @@ class SqlEntityStore:
             _flush_entity_rows(session, (_version_to_row(version),))
             return version
 
-    def save_version(self, version: EntityVersionRecord) -> EntityVersionRecord:
-        with session_scope() as session:
-            row = session.get(EntityVersionRow, version.id)
+    def save_version(
+        self, version: EntityVersionRecord, *, session: Session | None = None
+    ) -> EntityVersionRecord:
+        def _run(sess: Session) -> EntityVersionRecord:
+            row = sess.get(EntityVersionRow, version.id)
             if row is None:
                 raise EntityVersionNotFound()
             _write_version_row(row, version)
-            session.flush()
+            sess.flush()
             return _version_from_row(row)
+
+        if session is not None:
+            return _run(session)
+        with session_scope() as own_session:
+            return _run(own_session)
 
 
 def _write_entity_row(row: BusinessEntityRow, entity: BusinessEntityRecord) -> None:

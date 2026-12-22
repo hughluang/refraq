@@ -10,7 +10,7 @@ import {
   type MantineColorScheme,
 } from "@mantine/core";
 import { Spotlight } from "@mantine/spotlight";
-import { useCan, useTranslate } from "@refinedev/core";
+import { useCan, usePermissions, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAccountLocale } from "@/components/accountLocale";
@@ -24,6 +24,7 @@ import {
   type PaletteRecordHit,
 } from "@/components/layout/paletteRecords";
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
+import { canCreateEntity } from "@/features/identity/roles/permissionDependencies";
 import { useModuleIdentityStore } from "@/features/console/module-identity";
 import type { ModuleIdentity } from "@/features/console/module-identity/types";
 import type { NavigationResponse } from "@/features/console/navigation/types";
@@ -132,10 +133,15 @@ function CreateProbe({
     action: "create",
     queryOptions: accessQuery,
   });
+  const { data: permissions, isLoading: permissionsLoading } =
+    usePermissions<string[]>({});
   useEffect(() => {
-    if (isLoading || data == null) return;
-    onResult(moduleId, data.can === true);
-  }, [data, isLoading, moduleId, onResult]);
+    if (isLoading || data == null || permissionsLoading) return;
+    const held = Array.isArray(permissions) ? permissions : [];
+    const allowed =
+      data.can === true && (moduleId !== "entities" || canCreateEntity(held));
+    onResult(moduleId, allowed);
+  }, [data, isLoading, moduleId, onResult, permissions, permissionsLoading]);
   return null;
 }
 

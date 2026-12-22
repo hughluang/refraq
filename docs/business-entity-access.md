@@ -227,15 +227,23 @@ A view answers only requests that carry the revision it was compiled for. Betwee
 
 ## 12. Definition Visibility
 
-| Caller | Business Entity definitions (`entity:read`) |
-| --- | --- |
-| Holds `entity:write` | Every Entity and every attribute; physical table names |
-| Holds `entity:access_manage` without `entity:write` | Every Entity and every attribute; no physical table names |
-| Holds neither | Only Entities where the caller has an effective `read` grant; only the attributes in the caller's un-narrowed `read` shape; no physical table names |
+Complete definition reads still require `entity:read`, except that a holder of access-policy management on an Entity may enter that Entity's access-control surface through a management summary without `entity:read`. Visibility is decided per Entity. Multiple rights on the same Entity merge. Physical version table names are visible only when the caller has definition management on that Entity. The logical `table_name` is a separate fact. Membership-assignment summaries do not widen ordinary definition, reference, Business Domain, or monitoring visibility.
 
-**Inbound Reference**s list only referring Entities visible to the caller under the same rule. **Dictionaries** stay globally visible to `entity:read` holders. The access management surface is visible only to `entity:access_manage` holders.
+| Current effective rights on the Entity | Definition range | Physical version table names |
+| --- | --- | --- |
+| Site-wide definition management (`entity:write`) | Complete definition of every Entity | Visible |
+| Site-wide access-policy management (`entity:access_manage`) without definition management | Complete definition of every Entity | Hidden |
+| Assigned definition management | Complete definition of the managed Entities | Visible |
+| Assigned access-policy management | Complete definition of the managed Entities | Hidden |
+| Only an effective data `read` grant | The caller's un-narrowed `read` shape | Hidden |
+| Only `entity:membership_manage` | Site-wide management summaries | Hidden |
+| None of the above | Not visible | Hidden |
 
-Those definition rights are not a data grant. `entity:write` and `entity:access_manage` do not make a **Change Log** event readable. The interactive change-log list and detail require `entity:data_read` and a current effective `read` grant (§15.1).
+A caller who holds `entity:read` and neither site-wide definition nor site-wide policy management lists Entities that are definition-visible under the table above. `total` counts that visible set. Other Entity ids answer `404 ENTITY_NOT_FOUND`.
+
+**Inbound Reference**s list only referring Entities visible to the caller under the same rule. **Dictionaries** stay globally visible to `entity:read` holders. The access management surface is visible when the caller has access-policy management on that Entity.
+
+Those definition rights are not a data grant. `entity:write`, assigned definition management, `entity:access_manage`, and assigned access-policy management do not make a **Change Log** event readable. The interactive change-log list and detail require `entity:data_read` and a current effective `read` grant (§15.1).
 
 ## 13. References To Rows The Caller Cannot See
 
@@ -291,7 +299,7 @@ When access-control storage is first created on a site, upgrade seeds access so 
 - For every existing Business Entity with a published head: a profile `all_clear` containing every head attribute at `clear`.
 - For every Role that effectively holds `entity:data_read`, including `super_admin`: on each such Entity, one grant of `all_clear` to that Role with null row rule and actions `read`, plus `write` when the Role effectively holds `entity:data_write`.
 
-Seeding is an Alembic data migration on the metadata database. It runs once per site. Profile Views for that seed are created by a startup reconciliation Job, not by a Foundation Upgrade call. A Business Entity created afterwards has no Role grant. Its first successful publish adds one grant for the publishing User: all rows, the `all_clear` profile, actions `read`, `export`, and `write`. That grant is an ordinary Access Grant and can be revoked. `super_admin` and holders of `entity:write` do not receive it automatically.
+Seeding is an Alembic data migration on the metadata database. It runs once per site. Profile Views for that seed are created by a startup reconciliation Job, not by a Foundation Upgrade call. A Business Entity created afterwards has no Role grant. Its first successful publish adds one grant for the User who initiated the Job that completed that first publish: all rows, the `all_clear` profile, actions `read`, `export`, and `write`. That grant is an ordinary Access Grant and can be revoked. The creating User does not receive it merely by creating the Entity. `super_admin` and holders of `entity:write` do not receive it automatically. A later version does not re-issue a revoked personal grant. The grant is committed in the management-database publish-completion transaction together with the policy revision, view bindings, publish status, and Job success (`docs/business-entity.md` §6.3). A confirmed rollback leaves no personal grant from that attempt. Recovery does not delete a manual grant or the System Identity grant.
 
 Every Entity that has been published also has one grant for the **System Identity** (`docs/business-login-auth.md`): all rows, the `all_clear` profile, actions `read`, `export`, and `write`, `locked`. A locked grant is listed with the others and cannot be edited, disabled, or revoked. Publish creates it when it is missing and refreshes its profile columns when the head grows. Platform writers, including a **Data Channel** run, act as that User and pass the same evaluation as any other subject. Until a grant exists, the Entity's data is visible to nobody except through that locked grant once publish has created it.
 
@@ -300,19 +308,20 @@ Every Entity that has been published also has one grant for the **System Identit
 | Permission | Grants |
 | --- | --- |
 | `entity:access_manage` | Read and change ladders, profiles, grants, and restrictions on every Entity; copy profiles; preview a subject's shape; see full definitions (§12) |
+| `entity:access_manage_assigned` | The same policy operations on Entities where the caller has membership capability `access_policy` |
 | `entity:data_read` | Master switch for Entity data reads, including the interactive **Change Log**; access additionally requires an effective `read` grant. `entity:write` and `entity:access_manage` are not that grant |
 | `entity:data_write` | Master switch for Entity data writes, always together with `entity:data_read`; access additionally requires an attributing `write` grant |
 | `users:read` / `users:write` | User Groups, membership, Subject Attribute definitions, and values (§2.3) |
 
-`entity:access_manage` is not seeded onto `operator`, is not implied by `entity:write`, and does not imply data access. It is a granting Permission: an Identity Provider auto-provisioning default Role must not contain it.
+`entity:access_manage` and `entity:access_manage_assigned` are not seeded onto `operator`, are not implied by `entity:write`, and do not imply data access. Both are granting Permissions: an Identity Provider auto-provisioning default Role must not contain them, and they are not OAuth delegated scopes. Cross-Entity profile copy requires access-policy management on both Entities. Preserve-rows publish requires definition management and access-policy management on that same Entity.
 
 ## 19. Management Console
 
-- The Business Entity record has an access control tab for `entity:access_manage` holders: presentation ladders, the profile matrix (attributes by profiles), grants (subject picker, visual row-rule editor, actions, validity), restrictions, copy profile from another Entity, the combination count against the cap with over-limit warnings, and preview by subject with a per-cell source hint.
+- The Business Entity record has an access control tab when the caller has access-policy management on that Entity: presentation ladders, the profile matrix (attributes by profiles), grants (subject picker, visual row-rule editor, actions, validity), restrictions, copy profile from another Entity, the combination count against the cap with over-limit warnings, and preview by subject with a per-cell source hint. Profile copy uses `GET /entities/summaries?purpose=access_policy` and does not reuse the ordinary definition picker. A caller without `entity:read` may copy within the managed range.
 - The Business Entity record has a data page for `entity:data_read` holders that calls the Entity Data API (`resolve_references: true` for clear references), offers "view as" narrowing, shows withheld cells as "no access", marks masked columns, marks row-varying columns as present on some rows only, supports searchable reference filter lookup, and opens a chained perspective drawer for multi-hop record drill-through.
 - The change-log tab is shown when the caller holds `entity:data_read` and recording is on. It lists projected rows, the logical version, and per-side identity taken only from visible sides, and it does not show the physical table name. The filters ask for a business key and, separately, a version id plus a row id. Switching Entity clears the continuation and keeps the filters. Detail omits an absent side, shows a visible side as projected cells, and shows an unavailable side with a fixed label and no values or reason. A withheld cell shows no clear value. Older is available when the page carries a continuation, including when that page has no rows. The empty-history sentence is only the first page of a range that is already exhausted. A rejected cursor shows the problem message and does not start another request by itself.
 - The Identity & access workspace (`identity`) includes User Groups (`user-groups`) and Subject Attributes (`subject-attributes`) under `users:read` / `users:write`. The User record edits that User's groups and Subject Attribute values.
-- The Monitoring & jobs workspace (`operations`) includes **Entity Monitoring** (`entity-monitoring`, `/console/monitoring/entities`), which exposes six-pillar health assessment (`GET /entities/monitoring*`) and, for `entity:access_manage` holders, the **Entity Access Log** evidence browser (`GET /entities/access-logs*`).
+- The Monitoring & jobs workspace (`operations`) includes **Entity Monitoring** (`entity-monitoring`, `/console/monitoring/entities`), which exposes six-pillar health assessment (`GET /entities/monitoring*`) and, for `entity:access_manage` holders, the **Entity Access Log** evidence browser (`GET /entities/access-logs*`). Assigned definition or policy management widens ordinary monitoring visibility only for the managed Entities. Access-log browse stays site-wide `entity:access_manage`.
 
 ## 20. Non-Goals
 

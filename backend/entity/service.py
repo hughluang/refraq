@@ -18,6 +18,7 @@ from backend.entity.entity_db import get_entity_engine
 from backend.entity.errors import (
     EntityAlreadyDeprecated,
     EntityAlreadyPublished,
+    EntityAttributeInvalid,
     EntityDeprecated,
     EntityNeverPublished,
     EntityNotFound,
@@ -34,9 +35,20 @@ from backend.entity.errors import (
 from backend.entity.ids import new_entity_id, new_version_id
 from backend.entity import jobs as entity_jobs
 from backend.entity.kinds import KIND_DROP
-from backend.admin.roles import effective_permissions
-from backend.admin.role_store import get_role_store
-from backend.admin.user_store import UserRecord
+from backend.admin.errors import AuthForbidden
+from backend.admin.user_store import UserRecord, get_user_store
+from backend.entity.management.authorization import (
+    can_create_entity,
+    request_permissions,
+    require_definition_management,
+    resolve_management_capabilities,
+    resolve_management_capabilities_batch,
+    sees_every_definition,
+)
+from backend.entity.management.service import (
+    delete_for_entity,
+    ensure_creator_membership,
+)
 from backend.entity.access.membership import (
     definition_read_names,
     person_of,
@@ -281,7 +293,7 @@ def _project_entity(
     inbound = None
     if include_inbound:
         inbound = _visible_inbound(entity.id, user)
-    return entity_out(
+    payload = entity_out(
         entity,
         current=current,
         physical_table=physical,
@@ -293,15 +305,10 @@ def _project_entity(
         channel_links=channel_links,
         visible_attribute_names=visible_names,
     )
-
-
-def _catalog_permissions(user: UserRecord) -> set[str]:
-    if not user.role_id:
-        return set()
-    role = get_role_store().get_by_id(user.role_id)
-    if role is None:
-        return set()
-    return set(effective_permissions(role))
+    payload["management_capabilities"] = resolve_management_capabilities(
+        user, entity.id
+    ).as_dict()
+    return payload
 
 
 def _tag_subject_ids(
@@ -314,20 +321,14 @@ def _tag_subject_ids(
     return frozenset(list_subject_ids(kind=KIND_ENTITY, tag_ids=tag_ids, match=match))
 
 
-def _sees_every_definition(user: UserRecord) -> bool:
-    perms = _catalog_permissions(user)
-    return "entity:write" in perms or "entity:access_manage" in perms
-
-
 def _definition(
     user: UserRecord | None, entity_id: str
 ) -> tuple[bool, bool, set[str] | None]:
-    if user is None or _sees_every_definition(user):
-        return (
-            True,
-            "entity:write" in _catalog_permissions(user) if user else True,
-            None,
-        )
+    if user is None:
+        return True, True, None
+    caps = resolve_management_capabilities(user, entity_id)
+    if caps.definition or caps.access_policy:
+        return True, caps.definition, None
     names = definition_read_names(entity_id, user)
     if names is None:
         return False, False, set()
@@ -347,12 +348,9 @@ def _require_visible(
 
 def _visible_inbound(entity_id: str, user: UserRecord | None) -> list[dict[str, str]]:
     rows = inbound_references_for(get_entity_store(), entity_id)
-    if not rows or user is None or _sees_every_definition(user):
+    if not rows or sees_every_definition(user):
         return rows
-    visible = readable_entity_ids(
-        [row["entity_id"] for row in rows],
-        ReadScope(person=person_of(user), narrow=None),
-    )
+    visible = _visible_ids(user, [row["entity_id"] for row in rows])
     return [row for row in rows if row["entity_id"] in visible]
 
 
@@ -401,7 +399,9 @@ def get_entity(entity_id: str, *, user: UserRecord | None = None) -> dict[str, A
     return payload
 
 
-def _entity_summary(entity: BusinessEntityRecord) -> dict[str, Any]:
+def _entity_summary(
+    entity: BusinessEntityRecord, *, user: UserRecord | None = None
+) -> dict[str, Any]:
     store = get_entity_store()
     versions = store.list_all_versions(entity.id)
     current = store.current_version(entity.id)
@@ -412,24 +412,24 @@ def _entity_summary(entity: BusinessEntityRecord) -> dict[str, Any]:
         "table_name": entity.table_name,
         "status": entity_list_status(entity, versions),
         "change_log_enabled": bool(current.change_log_enabled),
+        "management_capabilities": resolve_management_capabilities(
+            user, entity.id
+        ).as_dict(),
     }
 
 
-def get_entity_summary(entity_id: str, *, user: UserRecord) -> dict[str, Any]:
+def get_entity_summary(
+    entity_id: str, *, user: UserRecord, purpose: str | None = None
+) -> dict[str, Any]:
     """One entity's shell. A caller who does not see every definition is checked
     for this id only.
     """
     entity = get_entity_store().get_entity(entity_id)
     if entity is None:
         raise EntityNotFound()
-    if not _sees_every_definition(user):
-        visible = readable_entity_ids(
-            [entity.id],
-            ReadScope(person=person_of(user), narrow=None),
-        )
-        if entity.id not in set(visible):
-            raise EntityNotFound()
-    return _entity_summary(entity)
+    if not _summary_visible(user, entity.id, purpose=purpose):
+        raise EntityNotFound()
+    return _entity_summary(entity, user=user)
 
 
 def list_entity_summaries(
@@ -437,26 +437,58 @@ def list_entity_summaries(
     user: UserRecord,
     limit: int,
     offset: int,
+    q: str | None = None,
+    purpose: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Paged shells. Definition managers page in SQL. A data reader sees serving
     entities they can read, in one membership pass and without shape names.
     """
     store = get_entity_store()
-    if _sees_every_definition(user) or "entity:read" in _catalog_permissions(user):
+    perms = request_permissions(user)
+    if purpose == "membership":
+        if "entity:membership_manage" not in perms:
+            raise AuthForbidden()
+        records, total = store.list_entities(
+            q=q,
+            statuses=None,
+            subject_ids=None,
+            sort="name_asc",
+            limit=limit,
+            offset=offset,
+        )
+        return [_entity_summary(item, user=user) for item in records], total
+    if purpose == "access_policy":
+        if "entity:access_manage" not in perms and "entity:access_manage_assigned" not in perms:
+            raise AuthForbidden()
+        candidates = store.list_entity_candidates(q=q, statuses=None, sort="name_asc")
+        managed = [
+            item
+            for item in candidates
+            if resolve_management_capabilities(user, item.id).access_policy
+        ]
+        page = managed[offset : offset + limit]
+        return [_entity_summary(item, user=user) for item in page], len(managed)
+    if (
+        sees_every_definition(user)
+        or "entity:read" in perms
+        or "entity:write_assigned" in perms
+        or "entity:access_manage_assigned" in perms
+        or purpose == "browse"
+    ):
         subject_ids = None
-        if not _sees_every_definition(user):
+        if not sees_every_definition(user):
             subject_ids = _visible_ids(user, store.list_entity_ids())
         records, total = store.list_entities(
-            q=None,
+            q=q,
             statuses=None,
             subject_ids=subject_ids,
             sort="name_asc",
             limit=limit,
             offset=offset,
         )
-        return [_entity_summary(item) for item in records], total
+        return [_entity_summary(item, user=user) for item in records], total
     candidates = store.list_entity_candidates(
-        q=None,
+        q=q,
         statuses=frozenset({"serving"}),
         sort="name_asc",
     )
@@ -468,7 +500,7 @@ def list_entity_summaries(
     )
     matched = [item for item in candidates if item.id in readable]
     page = matched[offset : offset + limit]
-    return [_entity_summary(item) for item in page], len(matched)
+    return [_entity_summary(item, user=user) for item in page], len(matched)
 
 
 def change_log_tables(entity_id: str) -> list[ChangeLogTable]:
@@ -552,7 +584,7 @@ def list_entities(
     )
     pub_set = frozenset(publish_statuses) if publish_statuses is not None else None
     selected = status_filter_selection(statuses)
-    full = user is None or _sees_every_definition(user)
+    full = sees_every_definition(user)
     if full:
         records, total = store.list_entities(
             q=q,
@@ -586,14 +618,11 @@ def list_entities(
             assigned = list_assigned_subject_ids(kind=KIND_ENTITY)
             candidates = [item for item in candidates if item.id not in assigned]
         if candidates:
-            visible = readable_entity_ids(
-                [entity.id for entity in candidates],
-                ReadScope(person=person_of(user), narrow=None),
-            )
+            visible = _visible_ids(user, [entity.id for entity in candidates])
             candidates = [entity for entity in candidates if entity.id in visible]
         total = len(candidates)
         records = candidates[offset : offset + limit]
-        see_physical = False
+        see_physical = None
 
     record_ids = [entity.id for entity in records]
     assignments = read_assignments_batch(kind=KIND_ENTITY, subject_ids=record_ids)
@@ -621,13 +650,9 @@ def list_entities(
 
 def entity_facets(*, user: UserRecord | None = None) -> dict[str, Any]:
     store = get_entity_store()
-    if user is not None and not _sees_every_definition(user):
+    if not sees_every_definition(user):
         all_ids = store.list_entity_ids()
-        eids = (
-            sorted(readable_entity_ids(all_ids, ReadScope(person=person_of(user), narrow=None)))
-            if all_ids
-            else []
-        )
+        eids = sorted(_visible_ids(user, all_ids)) if all_ids else []
         domain_counts, uncategorized_count = store.count_by_domain_grouped(
             entity_ids=eids
         )
@@ -723,13 +748,19 @@ def create_entity(
     change_log_retention_days: int | None = None,
     user: UserRecord | None = None,
 ) -> dict[str, Any]:
+    if user is None and actor_user_id:
+        user = get_user_store().get_by_id(actor_user_id)
+    if user is not None and not can_create_entity(user):
+        raise AuthForbidden()
     cleaned_table_name = require_table_name(table_name)
     cleaned_name = _require_text(name, "name")
     cleaned_description = _require_text(description, "description")
     if domain_id is not None:
         require_domain_exists(domain_id)
     entity_id = new_entity_id()
-    attrs = _require_writable_shape(attributes, entity_id=entity_id, previous=[])
+    attrs = _require_writable_shape(
+        attributes, entity_id=entity_id, previous=[], user=user
+    )
     cleaned_title_attribute = validate_title_attribute(title_attribute, attrs)
     now = utc_now()
     entity = BusinessEntityRecord(
@@ -758,6 +789,26 @@ def create_entity(
             actor_token_id=actor_token_id,
             session=session,
         )
+        membership = ensure_creator_membership(
+            entity_id=entity.id, user=user, session=session
+        )
+        if membership is not None:
+            persist_audit_event(
+                actor_user_id=actor_user_id,
+                actor_token_id=actor_token_id,
+                resource_type="entity_membership",
+                resource_id=membership.id,
+                action="entity_membership.create",
+                result="success",
+                detail={
+                    "entity_id": entity.id,
+                    "subject": {"type": "user", "id": membership.subject_id},
+                    "old_capabilities": None,
+                    "new_capabilities": list(membership.capabilities()),
+                    "source": "creator",
+                },
+                session=session,
+            )
 
     def _insert(version_id: str) -> EntityVersionRecord:
         version = EntityVersionRecord(
@@ -778,7 +829,13 @@ def create_entity(
         )
         return saved_version
 
-    version = _with_fresh_version_id(_insert)
+    try:
+        version = _with_fresh_version_id(_insert)
+    except Exception:
+        if get_entity_store().get_entity(entity.id) is None:
+            delete_for_entity(entity.id)
+            clear_assignment(kind=KIND_ENTITY, subject_id=entity.id)
+        raise
     persist_audit_event(
         actor_user_id=actor_user_id,
         actor_token_id=actor_token_id,
@@ -807,6 +864,7 @@ def patch_entity(
     user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    require_definition_on(user, entity_id)
     versions = get_entity_store().list_all_versions(entity_id)
     current = current_version_of(versions)
     assert current is not None
@@ -834,6 +892,7 @@ def patch_entity(
             attributes=attributes,
             validate_write=True,
             entity_id=entity.id,
+            user=user,
         )
         result = classify_shapes(
             current.attributes, proposed.attributes, versions=versions
@@ -952,8 +1011,10 @@ def patch_version(
     attributes: list[AttributeRecord] | None,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    require_definition_on(user, entity_id)
     version = require_version(entity_id, version_id)
     versions = get_entity_store().list_all_versions(entity_id)
     current = current_version_of(versions)
@@ -965,6 +1026,7 @@ def patch_version(
         attributes=attributes,
         validate_write=True,
         entity_id=entity.id,
+        user=user,
     )
     result = classify_shapes(version.attributes, proposed.attributes, versions=versions)
     now = utc_now()
@@ -996,8 +1058,10 @@ def open_version(
     attributes: list[AttributeRecord] | None,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    require_definition_on(user, entity_id)
     versions = get_entity_store().list_all_versions(entity_id)
     current = current_version_of(versions)
     assert current is not None
@@ -1017,6 +1081,7 @@ def open_version(
             attributes=proposed_attributes,
             validate_write=True,
             entity_id=entity.id,
+            user=user,
         )
         stored_attributes = list(overlaid.attributes)
         result = classify_shapes(
@@ -1066,6 +1131,7 @@ def deprecate_entity(
     user: UserRecord | None = None,
 ) -> dict[str, Any]:
     entity = require_entity(entity_id)
+    require_definition_on(user, entity_id)
     versions = get_entity_store().list_all_versions(entity_id)
     current = current_version_of(versions)
     assert current is not None
@@ -1105,10 +1171,12 @@ def replace_entity_tags(
 ) -> dict[str, Any]:
     """Replace Tags on one Entity. Does not write the Entity or its version."""
 
+    require_entity(entity_id)
+    _require_visible(user, entity_id)
+    require_definition_on(user, entity_id)
     with get_entity_store().lock_entity(entity_id) as (session, entity):
         if entity is None:
             raise EntityNotFound()
-        _require_visible(user, entity.id)
         if is_deprecated(entity):
             raise EntityDeprecated()
         assignment = replace_assignment(
@@ -1143,6 +1211,7 @@ def add_entity_tags(
 
     subjects, tags = _bulk_ids(entity_ids, tag_ids)
     _require_entity_subjects(user, subjects)
+    require_definition_on_all(user, subjects)
     return _bulk_payload(
         bulk_add_tags(
             kind=KIND_ENTITY,
@@ -1166,6 +1235,7 @@ def remove_entity_tags(
 
     subjects, tags = _bulk_ids(entity_ids, tag_ids)
     _require_entity_subjects(user, subjects)
+    require_definition_on_all(user, subjects)
     return _bulk_payload(
         bulk_remove_tags(
             kind=KIND_ENTITY,
@@ -1205,9 +1275,10 @@ def set_entity_domain(
     store = get_entity_store()
     see_physical: bool | None = None
     visible_names: set[str] | None = None
-    if user is not None and not _sees_every_definition(user):
-        require_entity(entity_id)
-        see_physical, visible_names = _require_visible(user, entity_id)
+    if user is not None:
+        require_definition_on(user, entity_id)
+        if not sees_every_definition(user):
+            see_physical, visible_names = _require_visible(user, entity_id)
 
     def _audit_assign(session: Any, changed: list[BusinessEntityRecord]) -> None:
         for ent in changed:
@@ -1251,8 +1322,10 @@ def set_entity_title_attribute(
     entity = require_entity(entity_id)
     see_physical: bool | None = None
     visible_names: set[str] | None = None
-    if user is not None and not _sees_every_definition(user):
-        see_physical, visible_names = _require_visible(user, entity_id)
+    if user is not None:
+        require_definition_on(user, entity_id)
+        if not sees_every_definition(user):
+            see_physical, visible_names = _require_visible(user, entity_id)
     if is_deprecated(entity):
         raise EntityDeprecated()
     store = get_entity_store()
@@ -1310,13 +1383,8 @@ def bulk_set_entity_domain(
     if domain_id is not None:
         require_domain_exists(domain_id)
     store = get_entity_store()
-    if user is not None and not _sees_every_definition(user):
-        visible = _visible_ids(user, unique_ids)
-        hidden = [eid for eid in unique_ids if eid not in visible]
-        if hidden:
-            raise EntityNotFound(
-                subjects=[{"kind": "entity", "id": eid} for eid in hidden]
-            )
+    if user is not None:
+        require_definition_on_all(user, unique_ids)
 
     def _audit_assign(session: Any, changed: list[BusinessEntityRecord]) -> None:
         for ent in changed:
@@ -1361,9 +1429,66 @@ def _collapse_ids(values: list[str]) -> list[str]:
 
 
 def _visible_ids(user: UserRecord, entity_ids: Sequence[str]) -> frozenset[str]:
-    if _sees_every_definition(user):
+    if sees_every_definition(user):
         return frozenset(entity_ids)
-    return readable_entity_ids(entity_ids, ReadScope(person=person_of(user), narrow=None))
+    managed = {
+        entity_id
+        for entity_id, caps in resolve_management_capabilities_batch(
+            user, list(entity_ids)
+        ).items()
+        if caps.definition or caps.access_policy
+    }
+    readable = readable_entity_ids(
+        entity_ids, ReadScope(person=person_of(user), narrow=None)
+    )
+    return frozenset(managed | set(readable))
+
+
+def _summary_visible(
+    user: UserRecord, entity_id: str, *, purpose: str | None
+) -> bool:
+    perms = request_permissions(user)
+    caps = resolve_management_capabilities(user, entity_id)
+    if purpose == "membership":
+        return "entity:membership_manage" in perms
+    if purpose == "access_policy":
+        return caps.access_policy
+    if purpose == "browse":
+        return entity_id in _visible_ids(user, [entity_id])
+    return entity_id in _visible_ids(user, [entity_id])
+
+
+def require_definition_on(user: UserRecord | None, entity_id: str) -> None:
+    if user is None:
+        return
+    require_entity(entity_id)
+    visible, _physical, _names = _definition(user, entity_id)
+    if not visible:
+        raise EntityNotFound()
+    require_definition_management(user, entity_id)
+
+
+def require_definition_on_all(user: UserRecord | None, entity_ids: Sequence[str]) -> None:
+    if user is None:
+        return
+    hidden: list[dict[str, str]] = []
+    denied = False
+    for entity_id in entity_ids:
+        record = get_entity_store().get_entity(entity_id)
+        if record is None:
+            hidden.append({"kind": "entity", "id": entity_id})
+            continue
+        visible, _physical, _names = _definition(user, entity_id)
+        if not visible:
+            hidden.append({"kind": "entity", "id": entity_id})
+            continue
+        caps = resolve_management_capabilities(user, entity_id)
+        if not caps.definition:
+            denied = True
+    if hidden:
+        raise EntityNotFound(subjects=hidden)
+    if denied:
+        raise AuthForbidden()
 
 
 def _require_entity_subjects(user: UserRecord, entity_ids: list[str]) -> None:
@@ -1401,8 +1526,10 @@ def delete_entity(
     entity_id: str,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    user: UserRecord | None = None,
 ) -> None:
     entity = require_entity(entity_id)
+    require_definition_on(user, entity_id)
     _assert_never_published(entity_id)
     guard_entity_disposal(
         entity,
@@ -1414,6 +1541,7 @@ def delete_entity(
 
     def _clear(session: Any) -> None:
         clear_assignment(kind=KIND_ENTITY, subject_id=entity_id, session=session)
+        delete_for_entity(entity_id, session=session)
 
     deleted = get_entity_store().delete_entity(entity_id, after=_clear)
     if not deleted:
@@ -1463,6 +1591,7 @@ def _require_writable_shape(
     *,
     entity_id: str,
     previous: list[AttributeRecord],
+    user: UserRecord | None = None,
 ) -> list[AttributeRecord]:
     """Apply write rules. The caller decides whether to store the result."""
     attrs = validate_shape(attributes=attributes)
@@ -1472,9 +1601,36 @@ def _require_writable_shape(
         attrs,
         entity_id=entity_id,
     )
+    _require_visible_reference_targets(attrs, previous=previous, user=user)
     require_attribute_dictionaries(attrs, previous=previous)
     require_business_key_stable(get_entity_store(), entity_id, previous, attrs)
     return attrs
+
+
+def _require_visible_reference_targets(
+    attributes: list[AttributeRecord],
+    *,
+    previous: list[AttributeRecord],
+    user: UserRecord | None,
+) -> None:
+    if user is None:
+        return
+    previous_targets = {
+        (attr.name, attr.target_entity_id)
+        for attr in previous
+        if attr.target_entity_id
+    }
+    for attr in attributes:
+        target_id = attr.target_entity_id
+        if not target_id:
+            continue
+        if (attr.name, target_id) in previous_targets:
+            continue
+        visible, _physical, _names = _definition(user, target_id)
+        if not visible:
+            raise EntityAttributeInvalid(
+                f"Attribute target_entity_id '{target_id}' does not name an existing entity"
+            )
 
 
 def _overlay_shape(
@@ -1483,11 +1639,12 @@ def _overlay_shape(
     attributes: list[AttributeRecord] | None,
     validate_write: bool,
     entity_id: str,
+    user: UserRecord | None = None,
 ) -> EntityVersionRecord:
     attrs = current.attributes if attributes is None else attributes
     if validate_write:
         attrs = _require_writable_shape(
-            attrs, entity_id=entity_id, previous=current.attributes
+            attrs, entity_id=entity_id, previous=current.attributes, user=user
         )
     else:
         attrs = bind_reference_self(attrs, entity_id=entity_id)

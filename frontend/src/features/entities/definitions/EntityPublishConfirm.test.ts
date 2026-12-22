@@ -29,6 +29,8 @@ const LABELS: Record<string, string> = {
   "entities.publish.confirmDeleteExpired":
     "This publish will delete change entries already past the new retention.",
   "entities.publish": "Publish",
+  "entities.publish.firstGrant": "First publish grants the publisher all-clear access.",
+  "entities.publish.allClearAdds": "All-clear access will also cover {{names}}.",
   "entities.publish.noIncompatible": "No incompatible write nodes",
   "common.cancel": "Cancel",
 };
@@ -164,5 +166,38 @@ describe("publish confirmation change-log sentence", () => {
       expect(screen.queryByText(/change entry/i)).toBeNull();
     });
     expect(screen.getByText(/Rows stay on the previous table/)).toBeTruthy();
+  });
+
+  it("explains first-publish grant and all-clear field impact", async () => {
+    vi.mocked(previewEntityPublish).mockResolvedValue({
+      incompatible_write_nodes: [],
+      change_log_effect: "none",
+      preserve_rows: noRemoval,
+      all_clear_effect: {
+        added_attributes: ["note"],
+        removed_attributes: [],
+        expands_access: true,
+      },
+    });
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(EntityPublishConfirm, {
+          opened: true,
+          onClose: () => undefined,
+          entityId: "ent_1",
+          versionId: "ver_1",
+          name: "Material",
+          everPublished: false,
+          loading: false,
+          onConfirm: () => undefined,
+        }),
+      ),
+    );
+    expect(
+      await screen.findByText("First publish grants the publisher all-clear access."),
+    ).toBeTruthy();
+    expect(screen.getByText("All-clear access will also cover note.")).toBeTruthy();
   });
 });

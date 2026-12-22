@@ -34,7 +34,12 @@ WINDOW_CATALOG: tuple[WindowSpec, ...] = (
         category="health",
         title_key="dashboard.widgets.entity_serving_health.title",
         description_key="dashboard.widgets.entity_serving_health.desc",
-        any_permissions=("entity:read", "entity:access_manage", "entity:data_read"),
+        any_permissions=(
+            "entity:read",
+            "entity:access_manage",
+            "entity:access_manage_assigned",
+            "entity:data_read",
+        ),
         allow_multiple=False,
         default_w=6,
         default_h=3,
@@ -301,7 +306,15 @@ def synthesize_default_layout(permissions: Iterable[str]) -> list[dict[str, Any]
     if "dashboard:read" in perm_set:
         entries.append(("attention_signals", 6, 3, {}))
 
-    if any(p in perm_set for p in ("entity:read", "entity:access_manage", "entity:data_read")):
+    if any(
+        p in perm_set
+        for p in (
+            "entity:read",
+            "entity:access_manage",
+            "entity:access_manage_assigned",
+            "entity:data_read",
+        )
+    ):
         entries.append(("entity_serving_health", 6, 3, {"window": "1h"}))
 
     if any(p in perm_set for p in ("sources:read", "sources:access_manage", "metadata:read")):

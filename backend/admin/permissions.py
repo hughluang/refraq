@@ -38,8 +38,12 @@ Permission = Literal[
     "model_services:write",
     "entity:read",
     "entity:write",
+    "entity:write_assigned",
+    "entity:create",
     "entity:drop_table",
     "entity:access_manage",
+    "entity:access_manage_assigned",
+    "entity:membership_manage",
     "entity:data_read",
     "entity:data_write",
     "channel:read",
@@ -92,8 +96,12 @@ ALL_PERMISSIONS: tuple[Permission, ...] = (
     "model_services:write",
     "entity:read",
     "entity:write",
+    "entity:write_assigned",
+    "entity:create",
     "entity:drop_table",
     "entity:access_manage",
+    "entity:access_manage_assigned",
+    "entity:membership_manage",
     "entity:data_read",
     "entity:data_write",
     "channel:read",
@@ -146,8 +154,12 @@ PERMISSION_DESCRIPTIONS: dict[Permission, str] = {
     "model_services:write": "Create, update, test, activate, close, open, clean, rebuild, and delete Model Services",
     "entity:read": "Read Business Entity definitions, versions, and attributes",
     "entity:write": "Create and save unpublished Business Entity definitions, publish, open versions, deprecate, and delete a never-published definition",
+    "entity:write_assigned": "Manage definitions of assigned Business Entities",
+    "entity:create": "Create a Business Entity",
     "entity:drop_table": "Enqueue an Entity Table drop",
     "entity:access_manage": "Manage Entity access ladders, profiles, grants, and restrictions",
+    "entity:access_manage_assigned": "Manage access policy of assigned Business Entities",
+    "entity:membership_manage": "Assign Entity Memberships",
     "entity:data_read": "Read Entity Data API schema, get, and query",
     "entity:data_write": "Write Entity Data API rows (also requires entity:data_read)",
     "channel:read": "Read Data Channels, drafts, versions, and run lists",
@@ -174,8 +186,14 @@ CATALOG_SET: frozenset[str] = frozenset(ALL_PERMISSIONS)
 def is_known_permission(permission: str) -> bool:
     return permission in CATALOG_SET
 
+PERMISSION_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "entity:write_assigned": ("entity:read",),
+    "entity:create": ("entity:write_assigned", "entity:read"),
+}
+
+
 def normalize_permissions(permissions: list[str]) -> list[str]:
-    """Deduplicate while preserving catalog order; reject unknown keys."""
+    """Deduplicate while preserving catalog order; reject unknown keys and missing dependencies."""
 
     seen: set[str] = set()
     ordered: list[str] = []
@@ -185,6 +203,17 @@ def normalize_permissions(permissions: list[str]) -> list[str]:
         if key in seen:
             continue
         seen.add(key)
+    missing: list[str] = []
+    for key, required in PERMISSION_DEPENDENCIES.items():
+        if key not in seen:
+            continue
+        for dep in required:
+            if dep not in seen and dep not in missing:
+                missing.append(dep)
+    if missing:
+        raise RoleInvalidPermission(
+            "Missing required permissions: " + ", ".join(missing)
+        )
     for key in ALL_PERMISSIONS:
         if key in seen:
             ordered.append(key)
@@ -210,6 +239,8 @@ GRANTING_PERMISSIONS: frozenset[str] = frozenset(
         "identity_providers:write",
         "oauth_client:write",
         "entity:access_manage",
+        "entity:access_manage_assigned",
+        "entity:membership_manage",
         "sources:access_manage",
     }
 )

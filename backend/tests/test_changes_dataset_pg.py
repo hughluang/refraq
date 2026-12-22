@@ -22,7 +22,7 @@ from backend.entity.access.records import (
     ProfileRecord,
     RestrictionRecord,
 )
-from backend.entity.access.seed import ensure_creator_grant, ensure_system_grant
+from backend.entity.access.seed import candidate_publisher_grant, ensure_system_grant
 from backend.entity.access.store import get_access_store
 from backend.entity.access.views import rebuild_entity_views
 from backend.entity.ids import (
@@ -944,7 +944,11 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
         role_id=None,
         status="active",
     )
-    ensure_creator_grant(entity_id, outsider.id, [_SKU, _QTY])
+    record = candidate_publisher_grant(entity_id, outsider.id, [_SKU, _QTY])
+    assert record is not None
+    store = get_access_store()
+    store.insert_grant(record)
+    store.set_revision(entity_id, store.revision(entity_id) + 1)
     _restrict_system(entity_id, row_rule={"eq": {"attr": "att_qty", "value": 9}})
     from backend.admin.subjects import user_group_ids
     from backend.admin.user_store import SYSTEM_USER_ID

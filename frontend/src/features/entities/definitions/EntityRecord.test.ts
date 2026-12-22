@@ -199,6 +199,12 @@ function unpublishedEntity(): BusinessEntity {
     updated_at: "2026-09-10T04:00:00Z",
     tags: [],
     tag_revision: 1,
+    management_capabilities: {
+      definition: true,
+      access_policy: true,
+      view_memberships: true,
+      manage_memberships: false,
+    },
   };
 }
 
@@ -381,7 +387,7 @@ describe("EntityRecord lifecycle confirms", () => {
   });
 
   it("follows a publish already running when the record opens", async () => {
-    permissions.data = ["entity:read", "entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read", "jobs:run"];
     let snapshot = publishingEntity();
     let resolveJob: (status: string) => void = () => {};
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -434,6 +440,7 @@ describe("EntityRecord lifecycle confirms", () => {
   it.each(["failed", "cancelled"] as const)(
     "reloads the record when the publish job %s",
     async (status) => {
+      permissions.data = ["entity:read", "jobs:run"];
       const snapshot = publishingEntity();
       vi.mocked(getEntity).mockResolvedValue({ entity: snapshot });
       vi.mocked(listVersions).mockResolvedValue({
@@ -464,7 +471,7 @@ describe("EntityRecord lifecycle confirms", () => {
   );
 
   it("follows the version job after a publish started on the open record", async () => {
-    permissions.data = ["entity:read", "entity:data_read"];
+    permissions.data = ["entity:read", "entity:data_read", "jobs:run"];
     await renderRecord(unpublishedEntity());
     let snapshot = publishingEntity();
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -505,6 +512,7 @@ describe("EntityRecord lifecycle confirms", () => {
   });
 
   it("keeps a newer entity read when an older one finishes later", async () => {
+    permissions.data = ["entity:read", "jobs:run"];
     let snapshot = publishingEntity();
     let entityReads = 0;
     let releaseStale: () => void = () => {};
@@ -630,5 +638,36 @@ describe("EntityRecord lifecycle confirms", () => {
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Deprecate" })).toBeNull();
     expect(getEntity).not.toHaveBeenCalled();
+  });
+
+  it("tracks a running publish from version status without jobs:run", async () => {
+    permissions.data = ["entity:read"];
+    let snapshot = publishingEntity();
+    vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
+    vi.mocked(listVersions).mockImplementation(async () => ({
+      items: [versionFor(snapshot)],
+      total: 1,
+      limit: 200,
+      offset: 0,
+    }));
+    vi.mocked(getVersion).mockImplementation(async () => ({
+      version: versionFor(snapshot),
+    }));
+
+    const { EntityRecord } = await import("@/features/entities/definitions/EntityRecord");
+    render(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(EntityRecord, { mode: "show", entityId: "ent_1" }),
+      ),
+    );
+    expect(await screen.findByText("Not in service")).toBeTruthy();
+    expect(getJob).not.toHaveBeenCalled();
+
+    snapshot = servedAfterPublish();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("In service")).toBeTruthy();
+    expect(getJob).not.toHaveBeenCalled();
   });
 });

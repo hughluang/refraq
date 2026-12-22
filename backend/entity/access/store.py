@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from copy import deepcopy
 from datetime import datetime, timedelta
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -210,7 +211,28 @@ class MemoryAccessStore:
     @contextmanager
     def transaction(self) -> Iterator[Session | None]:
         with self._lock:
-            yield None
+            snapshot = (
+                dict(self._revision),
+                dict(self._views_revision),
+                deepcopy(self._ladders),
+                deepcopy(self._profiles),
+                deepcopy(self._grants),
+                deepcopy(self._restrictions),
+                deepcopy(self._bindings),
+            )
+            try:
+                yield None
+            except Exception:
+                (
+                    self._revision,
+                    self._views_revision,
+                    self._ladders,
+                    self._profiles,
+                    self._grants,
+                    self._restrictions,
+                    self._bindings,
+                ) = snapshot
+                raise
 
     def revision(self, entity_id: str) -> int:
         with self._lock:

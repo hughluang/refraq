@@ -216,7 +216,7 @@ Purpose: set or clear the Role of an existing User.
 
 `role_id` is required. `null` clears the Role. Omitting `role_id` is `422 REQUEST_INVALID`.
 
-Setting the `role_id` the User already holds succeeds and changes no other field. The call does not invalidate Sessions or **User PAT**s. The next request evaluates permissions from the current `users.role_id`.
+Setting the `role_id` the User already holds succeeds and changes no other field. The call does not invalidate Sessions or **User PAT**s. The next request evaluates permissions from the current `users.role_id`. Changing a User's Role does not delete **Entity Membership**s. A missing Role switch suspends the matching membership capability. A later Role may reactivate a stored membership. Site-wide Entity Permissions may cover a local membership.
 
 ### Success Response: `200`
 
@@ -351,6 +351,42 @@ Values are addressed per subject as a map from key to a value list.
 `effective` is the User's own values united with the values of every group the User belongs to. A key with no values is omitted. Each value list is non-empty and has at most 256 distinct values; a single-valued key accepts one value. A value must encode under `value_type`: a `dictionary` value must be an active code of the bound Dictionary when written, and a `user` value must name an existing User.
 
 Codes: `SUBJECT_ATTRIBUTE_NOT_FOUND` (404), `SUBJECT_ATTRIBUTE_KEY_DUPLICATE` (409), `SUBJECT_ATTRIBUTE_INVALID` (422; unknown key in a values map, wrong value type, too many values, inactive code, unknown User, or a change to an immutable field).
+
+## 10b. `GET /users/{user_id}/entity-management`
+
+Purpose: explain one User's Entity management range.
+
+- Permission: `users:read` and `entity:membership_manage`
+- Unknown User: `404 USER_NOT_FOUND`
+
+The read is assembled by composition. Entity owns the membership query. The User module does not import Entity stores.
+
+```json
+{
+  "global_capabilities": ["definition"],
+  "items": [
+    {
+      "entity_id": "ent_01HZX",
+      "name": "Material",
+      "table_name": "dim_material",
+      "effective_capabilities": ["definition"],
+      "suspended_capabilities": ["access_policy"],
+      "contributions": [
+        { "kind": "direct", "capabilities": ["definition"], "effective": true },
+        {
+          "kind": "group",
+          "subject_name": "ERP Team",
+          "capabilities": ["access_policy"],
+          "effective": false,
+          "missing_permissions": ["entity:access_manage_assigned"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+`global_capabilities` lists site-wide definition and access-policy management the User currently holds. `kind` is `global`, `direct`, `role`, or `group`. Site-wide capabilities are listed separately, and stored personal and group sources remain so a later demotion can be judged. `effective` is false when the matching Role switch is missing; `missing_permissions` names those keys. Membership writes stay on the Entity membership endpoints (`docs/api-contracts-entity.md` §5a).
 
 ## 10a. User Facets (`GET /users/facets`)
 

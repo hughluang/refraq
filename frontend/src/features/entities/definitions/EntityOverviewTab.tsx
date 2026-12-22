@@ -11,12 +11,14 @@ import { showContractInstant } from "@/lib/datetime";
 type Props = {
   entity: BusinessEntity;
   formatInstant: (value: string | null | undefined) => string;
+  canOpenJob: boolean;
   onOpenJob: (jobId: string | null) => void;
 };
 
 export function EntityOverviewTab({
   entity,
   formatInstant,
+  canOpenJob,
   onOpenJob,
 }: Props) {
   const t = useTranslate();
@@ -32,12 +34,18 @@ export function EntityOverviewTab({
         <DisplayField
           label={t("entities.fields.publishJob")}
           value={
-            <JobReference
-              jobId={current.alignment.latest_job_id}
-              kind="entity_reconcile"
-              status={current.alignment.latest_job_status}
-              onOpen={onOpenJob}
-            />
+            canOpenJob ? (
+              <JobReference
+                jobId={current.alignment.latest_job_id}
+                kind="entity_reconcile"
+                status={current.alignment.latest_job_status}
+                onOpen={onOpenJob}
+              />
+            ) : current.alignment.latest_job_status ? (
+              t(`status.job.${current.alignment.latest_job_status}`)
+            ) : (
+              current.alignment.latest_job_id
+            )
           }
         />
       ) : null}

@@ -80,8 +80,12 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
     { "key": "domain:write", "description": "Create, update, reorder, transfer, and delete Business Domains" },
     { "key": "entity:read", "description": "Read Business Entity definitions, versions, and attributes" },
     { "key": "entity:write", "description": "Create and save unpublished Business Entity definitions, publish, open versions, deprecate, and delete a never-published definition" },
+    { "key": "entity:write_assigned", "description": "Manage definitions of assigned Business Entities" },
+    { "key": "entity:create", "description": "Create a Business Entity" },
     { "key": "entity:drop_table", "description": "Enqueue an Entity Table drop" },
     { "key": "entity:access_manage", "description": "Manage Entity access ladders, profiles, grants, and restrictions" },
+    { "key": "entity:access_manage_assigned", "description": "Manage access policy of assigned Business Entities" },
+    { "key": "entity:membership_manage", "description": "Assign Entity Memberships" },
     { "key": "entity:data_read", "description": "Entity Data API schema, get, and query" },
     { "key": "entity:data_write", "description": "Entity Data API write verbs (required together with entity:data_read)" },
     { "key": "channel:read", "description": "Read Data Channels, drafts, versions, and run lists" },
@@ -103,7 +107,7 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
 }
 ```
 
-`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage` is a granting Permission. It is not implied by `sources:read`, `sources:write`, or `metadata:*`, it is not seeded onto `operator`, and a Role that effectively holds it cannot be an Identity Provider default Role. It is not a **Source Access Level**. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
+`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage`, `entity:access_manage`, `entity:access_manage_assigned`, and `entity:membership_manage` are granting Permissions. They are not seeded onto `operator`, and a Role that effectively holds one cannot be an Identity Provider default Role. They are not OAuth delegated scopes. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
 
 ## 4. `GET /roles`
 
@@ -182,7 +186,7 @@ Purpose: create a Role.
 
 `400 ROLE_INVALID_KEY` if the key format is invalid.
 
-`400 ROLE_INVALID_PERMISSION` if any permission is outside the catalog.
+`400 ROLE_INVALID_PERMISSION` if any permission is outside the catalog, or if a selected permission is missing a required dependency (`entity:write_assigned` requires `entity:read`; `entity:create` requires `entity:write_assigned` and `entity:read`). `detail` names the missing keys.
 
 `409 ROLE_KEY_DUPLICATE` if the key already exists.
 
@@ -247,7 +251,7 @@ Locked roles (`super_admin`) reject permission changes with `403 ROLE_LOCKED`.
 
 ### Failure Responses
 
-`400 ROLE_INVALID_PERMISSION` if any permission is outside the catalog.
+`400 ROLE_INVALID_PERMISSION` if any permission is outside the catalog, or if a selected permission is missing a required dependency (`entity:write_assigned` requires `entity:read`; `entity:create` requires `entity:write_assigned` and `entity:read`). `detail` names the missing keys.
 
 `403 ROLE_LOCKED` if the role is locked and permissions would change (name-only updates on locked roles may still be rejected for simplicity; this slice rejects any PATCH on locked roles).
 

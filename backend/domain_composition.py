@@ -27,9 +27,11 @@ from backend.entity.access.store import get_access_store
 from backend.entity.heads import list_current_reference_attrs
 from backend.entity.lifecycle import entity_list_status, is_deprecated
 from backend.entity.monitoring.volume import get_volume_store
+from backend.entity.management.authorization import (
+    sees_every_definition as _entity_sees_every_definition,
+)
 from backend.entity.service import (
     _definition as _entity_definition,
-    _sees_every_definition as _entity_sees_every_definition,
     _visible_ids as _visible_entity_ids,
 )
 from backend.entity.store import get_entity_store

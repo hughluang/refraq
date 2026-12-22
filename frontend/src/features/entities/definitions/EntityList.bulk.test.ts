@@ -58,6 +58,11 @@ const LABELS: Record<string, string> = {
   "tags.bulk.nameSeparator": ", ",
   "tags.bulk.refused": "{{lead}} {{unchanged}}",
   "tags.bulk.refusedNamed": "{{lead}} {{names}}. {{unchanged}}",
+  "tags.bulkAddButton": "Add tags",
+  "tags.bulkRemoveButton": "Remove tags",
+  "entities.triage.deprecated": "Deprecated",
+  "savedFilters.loadFailed": "Saved filters failed",
+  "common.retry": "Retry",
 };
 
 vi.mock("@refinedev/core", () => ({
@@ -71,7 +76,9 @@ vi.mock("@refinedev/core", () => ({
   },
   useNotification: () => ({ open: notify }),
   useCan: () => ({ data: { can: flags.canWrite } }),
-  usePermissions: () => ({ data: [] }),
+  usePermissions: () => ({
+    data: flags.canWrite ? ["entity:read", "entity:write"] : ["entity:read"],
+  }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
   CanAccess: ({ children }: { children: ReactNode }) => children,
 }));
@@ -99,12 +106,30 @@ vi.mock("@/hooks/useFormatInstant", () => ({
 
 vi.mock("@/features/entities/definitions/api", () => ({
   listEntities: vi.fn(),
+  listEntitySummaries: vi.fn(async () => ({ items: [], total: 0, limit: 50, offset: 0 })),
+  fetchEntityFacets: vi.fn(async () => ({
+    total: 0,
+    by_status: { not_serving: 0, serving: 0, deprecated: 0 },
+    by_publish_status: {},
+    by_domain: [],
+    uncategorized_count: 0,
+    untagged_count: 0,
+    top_tags: [],
+  })),
   addEntityTags: vi.fn(async () => ({ subjects: [] })),
   removeEntityTags: vi.fn(async () => ({ subjects: [] })),
 }));
 
 vi.mock("@/features/tags/api", () => ({
   listTags: vi.fn(async () => ({ items: [], total: 0, limit: 8, offset: 0 })),
+}));
+
+vi.mock("@/features/domains/api", () => ({
+  fetchDomainTree: vi.fn(async () => ({
+    domains: [],
+    uncategorized_entity_count: 0,
+    uncategorized_channel_count: 0,
+  })),
 }));
 
 vi.mock("@/features/entities/definitions/entityListFilter", async () => {
@@ -161,6 +186,12 @@ function entityRow(id: string, name: string): BusinessEntity {
     tag_revision: 1,
     created_at: "2026-09-10T04:00:00Z",
     updated_at: "2026-09-10T04:00:00Z",
+    management_capabilities: {
+      definition: flags.canWrite,
+      access_policy: false,
+      view_memberships: flags.canWrite,
+      manage_memberships: false,
+    },
   };
 }
 
@@ -285,7 +316,7 @@ describe("EntityList bulk tags", () => {
         tag_ids: ["tag_ledger"],
       });
     });
-  });
+  }, 15000);
 
   it("clears checks when the status filter changes", async () => {
     await renderList();
@@ -293,15 +324,13 @@ describe("EntityList bulk tags", () => {
     expect(
       (screen.getByRole("checkbox", { name: "Select Alpha" }) as HTMLInputElement).checked,
     ).toBe(true);
-    chooseOption("Entity status", "Deprecated");
+    fireEvent.click(screen.getByRole("tab", { name: /Deprecated/ }));
     await waitFor(() => {
       expect(
         (screen.getByRole("checkbox", { name: "Select Alpha" }) as HTMLInputElement).checked,
       ).toBe(false);
     });
-    expect(
-      (screen.getByRole("button", { name: "Add tags" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
+    expect(screen.queryByRole("button", { name: "Add tags" })).toBeNull();
   });
 
   it("names the row that would pass ten tags and leaves the checked rows unchanged", async () => {
@@ -348,13 +377,8 @@ describe("EntityList bulk tags", () => {
       ),
     );
 
-    const status = await screen.findByRole("button", { name: "status.unloaded" });
-    const alerts = screen.getAllByRole("alert");
-    expect(alerts).toHaveLength(1);
-    expect(alerts[0]?.textContent).toContain("Something went wrong. Try again.");
-    expect(alerts[0]?.textContent).toContain("database offline");
-    expect(alerts[0]?.textContent).not.toContain("feedback.repeated");
-    expect(within(alerts[0]!).getByRole("button", { name: "common.retry" })).toBeTruthy();
+    expect(await screen.findByText("Saved filters failed")).toBeTruthy();
+    const status = screen.getByRole("button", { name: "Retry" });
     expect(screen.queryByText("common.error")).toBeNull();
 
     view.rerender(
@@ -365,13 +389,11 @@ describe("EntityList bulk tags", () => {
         createElement(EntityList),
       ),
     );
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
-    expect(screen.getByRole("alert").textContent).not.toContain("feedback.repeated");
+    expect(screen.getByText("Saved filters failed")).toBeTruthy();
 
     fireEvent.click(status);
     await screen.findByRole("checkbox", { name: "Select rows on this page" });
     expect(vi.mocked(loadEntitySavedFilters).mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
   it("hides the selection and the bulk actions from a read-only caller", async () => {

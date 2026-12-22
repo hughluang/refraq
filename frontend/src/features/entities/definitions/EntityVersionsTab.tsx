@@ -30,6 +30,7 @@ type Props = {
   entity: BusinessEntity;
   versions: EntityVersion[];
   canDropTable: boolean;
+  canOpenJob?: boolean;
   busy: boolean;
   formatInstant: (value: string | null | undefined) => string;
   onOpenJob: (jobId: string | null) => void;
@@ -72,6 +73,7 @@ export function EntityVersionsTab({
   entity,
   versions,
   canDropTable,
+  canOpenJob = true,
   busy,
   formatInstant,
   onOpenJob,
@@ -183,13 +185,16 @@ export function EntityVersionsTab({
                 {showContractInstant(version.created_at, formatInstant, t)}
               </Table.Td>
               <Table.Td>
-                {version.alignment.latest_job_id &&
-                version.alignment.latest_job_status ? (
-                  <PublishJobCell
-                    jobId={version.alignment.latest_job_id}
-                    status={version.alignment.latest_job_status}
-                    onOpenJob={onOpenJob}
-                  />
+                {version.alignment.latest_job_status ? (
+                  canOpenJob && version.alignment.latest_job_id ? (
+                    <PublishJobCell
+                      jobId={version.alignment.latest_job_id}
+                      status={version.alignment.latest_job_status}
+                      onOpenJob={onOpenJob}
+                    />
+                  ) : (
+                    t(`status.job.${version.alignment.latest_job_status}`)
+                  )
                 ) : (
                   "—"
                 )}

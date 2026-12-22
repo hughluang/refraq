@@ -10,6 +10,8 @@ os.environ.pop("DATABASE_URL", None)
 os.environ.pop("REDIS_URL", None)
 # Explicit broker for Celery app construction in memory/eager tests (no invented default in core).
 os.environ.setdefault("CELERY_BROKER_URL", "memory://")
+# Celery reads this at app import. Collection order must not leave jobs queued.
+os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "1")
 # Canonical Console host so OIDC redirect_uri is not taken from request Host.
 os.environ.setdefault("REFRAQ_BROWSER_FACING_HOST", "127.0.0.1:3000")
 
@@ -54,6 +56,7 @@ from backend.entity.access.store import reset_access_store
 from backend.entity.dictionaries.store import reset_dictionary_store
 from backend.entity.locks import reset_entity_table_locks_for_tests
 from backend.entity.projection import reset_entity_projection_store
+from backend.entity.management.store import reset_entity_membership_store
 from backend.entity.store import reset_entity_store
 from backend.channel.checkpoints import reset_checkpoint_store
 from backend.channel import inbound_dedup, inbound_response
@@ -123,6 +126,7 @@ def _reset_foundation_singletons() -> None:
     reset_type_mapping_store()
     reset_schedule_store()
     reset_entity_store()
+    reset_entity_membership_store()
     reset_entity_projection_store()
     reset_channel_store()
     reset_stats_store()
@@ -172,6 +176,7 @@ def _reset_foundation_singletons() -> None:
     reset_type_mapping_store()
     reset_schedule_store()
     reset_entity_store()
+    reset_entity_membership_store()
     reset_entity_projection_store()
     reset_channel_store()
     reset_stats_store()

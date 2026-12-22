@@ -71,6 +71,7 @@ vi.mock("@refinedev/core", () => ({
     data: { id: "user_1", locale: "en-US" },
   }),
   useNotification: () => ({ open: vi.fn() }),
+  usePermissions: () => ({ data: ["entity:write"], isLoading: false }),
 }));
 
 vi.mock("next-i18next/client", () => ({

@@ -55,7 +55,7 @@ Rules:
 - Observing Jobs uses public Job fields only. Kind-specific outcome fields stay inside **Job result** (and on domain records such as **Structure Diff**), not as public Job attributes.
 - Job lists do not include **Job result** as a column. Job detail may present it as the uninterpreted JSON document and does not unpack kind-specific keys into Job chrome.
 - Console Triggered-by is one column: User → display name; schedule → `trigger_schedule_name` (fallback `trigger_ref`). Do not put schedule name into `trigger_actor_name`.
-- Permission is `jobs:run` (run-now / cancel; list/view Jobs; same key also manages domain **Scheduled Task** definitions — see `docs/business-scheduled-tasks.md`). There is no separate `jobs:read` key in this slice. Cancel of a `channel_run` Job is also allowed for `channel:write`. List, get, and logs stay `jobs:run`.
+- Permission is `jobs:run` (run-now / cancel; list/view Jobs; same key also manages domain **Scheduled Task** definitions — see `docs/business-scheduled-tasks.md`). There is no separate `jobs:read` key in this slice. Cancel of a `channel_run` Job is also allowed for `channel:write`. List, get, and logs stay `jobs:run`. An Entity publisher without `jobs:run` tracks publish through the Entity version `publish_status` and `alignment` fields and does not call Job get or logs.
 
 ## 3. Console
 

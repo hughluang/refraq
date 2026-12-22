@@ -8,16 +8,16 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 
-from backend.admin.deps import get_current_user, require_permission, resolve_user_permissions
+from backend.admin.deps import get_current_user, require_permission
 from backend.admin.errors import AuthForbidden
 from backend.admin.permissions import permissions_include
-from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.subjects import user_labels
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import ENTITY_LIST, PageParams, page_params
 from backend.core.time import format_instant, utc_now
 from backend.entity.access.store import get_access_store
 from backend.entity.errors import EntityAccessLogNotFound
+from backend.entity.management.authorization import request_permissions
 from backend.entity.monitoring import (
     FleetFilters,
     assess_entity,
@@ -39,14 +39,18 @@ from backend.entity.store import get_entity_store
 
 router = APIRouter(tags=["entity-monitoring"])
 
-_MONITOR_PERMS = ("entity:read", "entity:access_manage", "entity:data_read")
+_MONITOR_PERMS = (
+    "entity:read",
+    "entity:access_manage",
+    "entity:access_manage_assigned",
+    "entity:data_read",
+)
 
 
 def _require_monitoring_access(
     user: UserRecord = Depends(get_current_user),
-    roles: RoleStore = Depends(get_role_store),
 ) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
+    perms = request_permissions(user)
     if any(permissions_include(perms, key) for key in _MONITOR_PERMS):
         return user
     raise AuthForbidden()

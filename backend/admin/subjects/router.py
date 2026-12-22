@@ -27,6 +27,7 @@ from backend.admin.subjects.schemas import (
     UserGroupResponse,
     UserGroupsReplaceIn,
     UserGroupsResponse,
+    UserEntityManagementResponse,
     UserSourceAccessResponse,
     UserSubjectValuesResponse,
 )
@@ -52,6 +53,22 @@ def _read_user_source_access(user_id: str) -> list[dict[str, Any]]:
     if _source_access_read is None:
         raise RuntimeError("user source access reader is not bound")
     return _source_access_read(user_id)
+
+
+_EntityManagementRead = Callable[[str], dict[str, Any]]
+_entity_management_read: _EntityManagementRead | None = None
+
+
+def bind_user_entity_management(reader: _EntityManagementRead) -> None:
+    """Composition supplies the Entity management read. This package does not import entity."""
+    global _entity_management_read
+    _entity_management_read = reader
+
+
+def _read_user_entity_management(user_id: str) -> dict[str, Any]:
+    if _entity_management_read is None:
+        raise RuntimeError("user entity management reader is not bound")
+    return _entity_management_read(user_id)
 
 
 _WRITE = require_permission("users:write")
@@ -277,6 +294,20 @@ def get_user_source_access(
 ) -> UserSourceAccessResponse:
     service.require_user(user_id)
     return UserSourceAccessResponse(items=_read_user_source_access(user_id))
+
+
+@router.get(
+    "/users/{user_id}/entity-management",
+    response_model=UserEntityManagementResponse,
+)
+def get_user_entity_management(
+    user_id: str,
+    _caller: UserRecord = Depends(_READ),
+    _manage: UserRecord = Depends(require_permission("entity:membership_manage")),
+) -> UserEntityManagementResponse:
+    service.require_user(user_id)
+    payload = _read_user_entity_management(user_id)
+    return UserEntityManagementResponse.model_validate(payload)
 
 
 @router.get(
