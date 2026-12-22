@@ -49,6 +49,25 @@ function stubDomApis() {
   );
 }
 
+function stubSubjectSearch(search: (params: URLSearchParams) => Response) {
+  const calls: URLSearchParams[] = [];
+  vi.stubGlobal("fetch", async (path: string) => {
+    if (path === "/api/time-zones") return Response.json({ items: [] });
+    const url = new URL(path, "http://localhost");
+    calls.push(url.searchParams);
+    if (url.pathname !== "/api/entities/ent_1/access/subjects") {
+      return Response.json({ code: "AUTH_FORBIDDEN" }, { status: 403 });
+    }
+    return search(url.searchParams);
+  });
+  return calls;
+}
+
+async function changeSubjectType(from: string, to: string) {
+  fireEvent.click(screen.getByDisplayValue("entities.access.subject." + from));
+  fireEvent.click(await screen.findByRole("option", { name: "entities.access.subject." + to }));
+}
+
 function resetNotifications() {
   const state = notificationsStore.getState();
   for (const item of [...state.notifications, ...state.queue]) {
@@ -220,6 +239,113 @@ describe("EntityAccessTab", () => {
     expect(await screen.findByText("entities.access.grants.save")).toBeTruthy();
   });
 
+  it.each(["user", "group", "role"])("searches and grants to a %s without directory rights", async type => {
+    useSessionStore.setState({ user: { id: "manager", permissions: ["entity:access_manage"] } as CurrentUser });
+    const subject = { type, id: "target" };
+    const calls = stubSubjectSearch(params => {
+      const items = params.get("q") === "Lee" ? [{ ...subject, display_name: "Lee" }] : [];
+      return Response.json({ items, total: items.length, offset: 0, limit: 20 });
+    });
+    const port = memoryAccessPort(populatedSummary);
+    renderTab({ port });
+    fireEvent.click((await screen.findAllByText("entities.access.grants.add"))[0]!);
+    if (type !== "user") await changeSubjectType("user", type);
+    fireEvent.click(screen.getByText("recordPicker.placeholder"));
+    await screen.findByText("recordPicker.empty");
+    fireEvent.change(screen.getByRole("textbox", { name: "recordPicker.placeholder" }), {
+      target: { value: " Lee " },
+    });
+    fireEvent.click(await screen.findByRole("option", { name: "Lee" }));
+    expect(screen.getByText("Lee")).toBeTruthy();
+    fireEvent.click(screen.getByText("entities.access.grants.save"));
+    await waitFor(() => expect(port.commands[0]?.op).toBe("createGrant"));
+    expect((port.commands[0]!.payload as { subject: unknown }).subject).toEqual(subject);
+    expect(calls.map(params => Object.fromEntries(params))).toEqual([
+      { type, offset: "0", limit: "20" },
+      { type, offset: "0", limit: "20", q: "Lee" },
+    ]);
+  });
+
+  it("clears the selected grant target when its type changes", async () => {
+    const calls = stubSubjectSearch(() => Response.json({
+      items: [{ type: "user", id: "usr_lee", display_name: "Lee" }], total: 1, offset: 0, limit: 20,
+    }));
+    renderTab({ port: memoryAccessPort(populatedSummary) });
+    fireEvent.click((await screen.findAllByText("entities.access.grants.add"))[0]!);
+    fireEvent.click(screen.getByText("recordPicker.placeholder"));
+    fireEvent.click(await screen.findByRole("option", { name: "Lee" }));
+    const save = screen.getByText("entities.access.grants.save").closest("button")!;
+    expect(save.disabled).toBe(false);
+    await changeSubjectType("user", "group");
+    expect(save.disabled).toBe(true);
+    expect(screen.queryByText("Lee")).toBeNull();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("adds mixed subjects to an only restriction without directory rights", async () => {
+    useSessionStore.setState({ user: { id: "manager", permissions: ["entity:access_manage"] } as CurrentUser });
+    const calls = stubSubjectSearch(params => {
+      const type = params.get("type");
+      return Response.json({
+        items: [{ type, id: "id_" + type, display_name: "Target " + type }],
+        total: 1, offset: 0, limit: 20,
+      });
+    });
+    const port = memoryAccessPort({
+      ...populatedSummary,
+      restrictions: [{
+        id: "guard", actions: ["read"], ceilings: [], row_rule: null, deny_columns: ["att_email"],
+        applies_to: { mode: "only", subjects: [{ type: "group", id: "ops", display_name: "Ops" }] },
+      }],
+    });
+    renderTab({ port });
+    fireEvent.click(await screen.findByText("entities.access.restrictions.applies.only"));
+    const types = ["user", "group", "role"];
+    for (const [index, type] of types.entries()) {
+      if (index) await changeSubjectType(types[index - 1]!, type);
+      fireEvent.click(screen.getByText("recordPicker.placeholder"));
+      fireEvent.click(await screen.findByRole("option", { name: "Target " + type }));
+      expect(screen.getByLabelText("recordPicker.remove Target " + type)).toBeTruthy();
+    }
+    fireEvent.click(screen.getByText("entities.access.workbench.saveGuardrail"));
+    expect(port.commands.at(-1)?.op).toBe("patchRestriction");
+    const payload = port.commands.at(-1)!.payload as { body: { applies_to: unknown } };
+    expect(payload.body.applies_to).toEqual({
+      mode: "only",
+      subjects: [{ type: "group", id: "ops" }, ...types.map(type => ({ type, id: "id_" + type }))],
+    });
+    expect(calls.map(params => params.get("type"))).toEqual(types);
+  });
+
+  it("retries and pages assigned policy searches without consulting the directory", async () => {
+    useSessionStore.setState({ user: {
+      id: "assigned", permissions: ["entity:access_manage_assigned"],
+    } as CurrentUser });
+    let first = true;
+    const calls = stubSubjectSearch(params => {
+      if (first) {
+        first = false;
+        return Response.json({ code: "AUTH_FORBIDDEN" }, { status: 403 });
+      }
+      const offset = Number(params.get("offset"));
+      const items = Array.from({ length: offset ? 1 : 20 }, (_, i) => ({
+        type: "user", id: "usr_" + (offset + i), display_name: "Person " + (offset + i),
+      }));
+      return Response.json({ items, total: 21, offset, limit: 20 });
+    });
+    const port = memoryAccessPort(populatedSummary);
+    renderTab({ port });
+    fireEvent.click(await screen.findByText("entities.access.workbench.inspectUserPlaceholder"));
+    fireEvent.click(await screen.findByText("common.retry"));
+    fireEvent.click(await screen.findByText("recordPicker.more"));
+    fireEvent.click(await screen.findByRole("option", { name: "Person 20" }));
+    await waitFor(() => expect(port.commands[0]?.op).toBe("preview"));
+    expect((port.commands[0]!.payload as { subject: unknown }).subject).toEqual({ type: "user", id: "usr_20" });
+    expect(port.commands[0]?.payload).toMatchObject({ include_rows: false });
+    expect(calls.map(params => params.get("offset"))).toEqual(["0", "0", "20"]);
+    expect(calls.every(params => params.get("type") === "user")).toBe(true);
+  });
+
   it("keeps permitted labels across grant pins, picked users and restriction drafts", async () => {
     const user = { type: "user" as const, id: "usr_A", display_name: "Lee", account: "Lee1" };
     const other = { ...user, id: "usr_B", account: "ec002" };
@@ -234,7 +360,10 @@ describe("EntityAccessTab", () => {
         ] },
       }],
     });
-    vi.stubGlobal("fetch", async () => Response.json({ items: [other], total: 1 }));
+    useSessionStore.setState({ user: {
+      id: "manager", permissions: ["entity:access_manage", "users:read"],
+    } as CurrentUser });
+    const calls = stubSubjectSearch(() => Response.json({ items: [other], total: 1, offset: 0, limit: 20 }));
     renderTab({ port });
     const labels = () => Array.from(document.querySelectorAll(".mantine-Badge-root"), b => b.textContent);
     fireEvent.click(await screen.findByText("entities.access.restrictions.applies.except"));
@@ -254,6 +383,7 @@ describe("EntityAccessTab", () => {
     fireEvent.click(screen.getByText("entities.access.workbench.saveGuardrail"));
     expect(port.commands.at(-1)).toMatchObject({ op: "patchRestriction" });
     const payload = port.commands.at(-1)!.payload as { body: { applies_to: unknown } };
+    expect(calls.map(params => params.get("type"))).toEqual(["user", "user"]);
     expect(payload.body.applies_to).toEqual({ mode: "except", subjects: [
       { type: "group", id: "grp_A" }, { type: "user", id: "usr_B" },
     ] });

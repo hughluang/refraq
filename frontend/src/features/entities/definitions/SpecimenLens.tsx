@@ -20,7 +20,7 @@ import { useTranslate } from "@refinedev/core";
 import { useUserCells } from "./useUserCells";
 import { subjectLabel } from "@/features/identity/subjectLabel";
 import { RecordPicker } from "@/components/form/RecordPicker";
-import { userRecordAdapter } from "@/components/form/recordPickerAdapters";
+import { pickedSubject, subjectOption, useAccessSubjectAdapter } from "./useAccessSubjectAdapter";
 import {
   BanIcon,
   CheckIcon,
@@ -66,6 +66,7 @@ export function SpecimenLens({
   dispatch,
 }: Props) {
   const t = useTranslate();
+  const users = useAccessSubjectAdapter(summary.entity_id, "user");
   const ladders = summary.ladders;
   const profiles = summary.profiles;
   const attributes = preview?.schema.attributes ?? [];
@@ -162,17 +163,13 @@ export function SpecimenLens({
               editable
               aria-label={t("entities.access.preview")}
               placeholder={t("entities.access.workbench.inspectUserPlaceholder")}
-              adapter={userRecordAdapter()}
+              adapter={users}
               value={pin.kind === "user" ? pin.user.id : null}
-              known={pin.kind === "user" ? [{
-                id: pin.user.id,
-                name: pin.user.display_name || pin.user.id,
-                key: pin.user.account ?? "",
-              }] : undefined}
+              known={pin.kind === "user" ? [subjectOption(pin.user)] : undefined}
               onChange={(_, option) => {
                 void dispatch({
                   kind: "pin_user",
-                  user: { type: "user", id: option.id, display_name: option.name, account: option.key },
+                  user: pickedSubject("user", option),
                   includeRows: canPreviewRows,
                 });
               }}

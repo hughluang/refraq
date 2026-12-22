@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { getAccessSummary, getDataRow, loadDataSchema, queryDataRows } from "./accessApi";
+import { getAccessSummary, getDataRow, loadDataSchema, queryDataRows, searchAccessSubjects } from "./accessApi";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -19,4 +19,23 @@ it("separates management requests from versioned entity data reads in the Consol
     ["POST", "/api/data/v1/entities/orders/query"],
     ["POST", "/api/data/v1/entities/orders/get"],
   ]);
+});
+
+it("encodes a scoped subject query and forwards cancellation", async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn(async (_path: string, _init: RequestInit) => Response.json({
+    items: [], total: 0, limit: 20, offset: 20,
+  }));
+  vi.stubGlobal("fetch", fetch);
+  await searchAccessSubjects("ent_2", {
+    type: "group", q: " A & B ", limit: 20, offset: 20, signal: controller.signal,
+  });
+  const [path, init] = fetch.mock.calls[0]!;
+  const url = new URL(path, "http://localhost");
+  expect(url.pathname).toBe("/api/entities/ent_2/access/subjects");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    type: "group", q: "A & B", limit: "20", offset: "20",
+  });
+  controller.abort();
+  expect(init.signal?.aborted).toBe(true);
 });

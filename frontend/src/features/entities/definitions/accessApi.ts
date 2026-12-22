@@ -4,6 +4,7 @@ import type {
   AccessLadder,
   AccessProfile,
   AccessRestriction,
+  AccessSubject,
   AccessSummary,
   DataReferenceMap,
   DataSchema,
@@ -14,9 +15,31 @@ import { parseEntityDataJson, stringifyEntityDataJson } from "./entityDataJson";
 import { entityDataPath } from "./dataPath";
 import type { DataFilter } from "@/features/entities/definitions/entityDataQuery";
 import { apiClient } from "@/lib/api";
+import type { OffsetPage, PageQuery } from "@/lib/pagination";
 
 export function getAccessSummary(entityId: string) {
   return apiClient<AccessSummary>(`/entities/${entityId}/access`);
+}
+
+type SubjectOption = Pick<AccessSubject, "type" | "id"> & {
+  display_name: string;
+  account?: string;
+};
+
+export function searchAccessSubjects(
+  entityId: string,
+  { type, q, limit, offset, signal }: PageQuery & {
+    type: AccessSubject["type"];
+    q?: string;
+    signal?: AbortSignal;
+  },
+) {
+  const params = new URLSearchParams({ type, limit: String(limit), offset: String(offset) });
+  if (q?.trim()) params.set("q", q.trim());
+  return apiClient<OffsetPage<SubjectOption>>(
+    `/entities/${entityId}/access/subjects?${params}`,
+    { signal },
+  );
 }
 
 export function putLadder(

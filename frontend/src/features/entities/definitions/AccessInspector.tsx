@@ -24,12 +24,8 @@ import { useEffect, useState } from "react";
 import { subjectLabel } from "@/features/identity/subjectLabel";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { RecordPicker } from "@/components/form/RecordPicker";
-import {
-  entitySummaryRecordAdapter,
-  roleRecordAdapter,
-  userGroupRecordAdapter,
-  userRecordAdapter,
-} from "@/components/form/recordPickerAdapters";
+import { entitySummaryRecordAdapter } from "@/components/form/recordPickerAdapters";
+import { pickedSubject, useAccessSubjectAdapter } from "./useAccessSubjectAdapter";
 import {
   AlertIcon,
   CloseIcon,
@@ -678,12 +674,7 @@ function GrantInspector({
   const saving = busyId === "grant-save";
   const revoking = busyId === "grant-revoke";
 
-  const subjectAdapter =
-    subjectType === "role"
-      ? roleRecordAdapter()
-      : subjectType === "group"
-        ? userGroupRecordAdapter()
-        : userRecordAdapter();
+  const subjectAdapter = useAccessSubjectAdapter(entityId, subjectType);
 
   return (
     <Stack gap="sm">
@@ -1466,12 +1457,7 @@ function RestrictionInspector({
   const hasPayload =
     denyColumns.length > 0 || ceilings.length > 0 || serializeRuleTree(ruleTree) !== null;
   const scopeValid = mode === "all" || subjects.length > 0;
-  const subjectAdapter =
-    pickType === "role"
-      ? roleRecordAdapter()
-      : pickType === "group"
-        ? userGroupRecordAdapter()
-        : userRecordAdapter();
+  const subjectAdapter = useAccessSubjectAdapter(entityId, pickType);
 
   return (
     <Stack gap="sm">
@@ -1506,12 +1492,7 @@ function RestrictionInspector({
               adapter={subjectAdapter}
               onChange={(_, option) => {
                 if (subjects.some(s => s.type === pickType && s.id === option.id)) return;
-                setSubjects(prev => [...prev, {
-                  type: pickType,
-                  id: option.id,
-                  display_name: option.name,
-                  account: pickType === "user" ? option.key : undefined,
-                }]);
+                setSubjects(prev => [...prev, pickedSubject(pickType, option)]);
               }}
             />
           </Group>
