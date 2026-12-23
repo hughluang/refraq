@@ -1143,7 +1143,7 @@ Admission, in order:
 2. An inactive channel is `503` `CHANNEL_INBOUND_INACTIVE` and is recorded with reason `inactive`, including when the published node is gone.
 3. A published node that is gone is `404` `HTTP_NOT_FOUND` and is not recorded.
 4. A method other than `POST`, or `GET` when `allow_get` is not true, is `405` `HTTP_METHOD_NOT_ALLOWED` and is recorded with reason `method_not_allowed`.
-5. A body over 1 MiB is `413` `HTTP_ERROR` and is recorded with reason `body_too_large`. The stored rejection keeps no body.
+5. The API resolves `inbound_request_max_bytes` once before reading the body (default 2 MiB). It checks both the declared `Content-Length` and the cumulative raw bytes received, including any JSON and Base64 overhead. Equality is allowed. A body over the limit is `413` `HTTP_ERROR` and is recorded with reason `body_too_large`. The stored rejection keeps no body.
 6. A failed credential check is `401` `CHANNEL_INBOUND_UNAUTHENTICATED` and is recorded with reason `unauthenticated`.
 7. A body that does not parse, or a declared field that is missing or of the wrong type, is `422` `CHANNEL_INBOUND_INPUT_INVALID` and is recorded with reason `input_invalid`. `details` is a list of `{field, code, message}`. `code` is `VALUE_MISSING` or `VALUE_INVALID`. JSON that is not an object, and JSON that does not parse, use field `body`. Declared fields apply only to a parsed object. JSON and `application/x-www-form-urlencoded` parse to an object. Any other content type, including XML, leaves `body` null and `raw_body` the UTF-8 text, or null when the bytes are not UTF-8.
 8. When an event id is present, a repeat inside the window is decided before the cap and before a Job is created. A stored answer is returned again and increments that channel's deduplication count. It is not an **Inbound Rejection**. A repeat that is still in flight, including after a fallback while that run continues, is `503` `HTTP_ERROR` with `Retry-After: 5` and is recorded with reason `duplicate_in_flight`.
@@ -1255,7 +1255,7 @@ An unknown run, missing snapshot node, missing execution or mismatched node and 
 | `CHANNEL_INBOUND_INPUT_INVALID` | 422 | The public hook's body does not parse, or a declared field is missing or of the wrong type. `details` lists `{field, code, message}` |
 | `HTTP_NOT_FOUND` | 404 | The public hook's path is unknown, the channel is gone, or the published node is gone. Not recorded |
 | `HTTP_METHOD_NOT_ALLOWED` | 405 | The public hook's method is not allowed |
-| `HTTP_ERROR` | 413 or 503 | The public hook's body is over 1 MiB (`413`), or an event id is already in flight (`503` with `Retry-After: 5`). The in-flight repeat has no second code |
+| `HTTP_ERROR` | 413 or 503 | The public hook's body exceeds `inbound_request_max_bytes` (`413`), or an event id is already in flight (`503` with `Retry-After: 5`). The in-flight repeat has no second code |
 
 ### 6.2 Validation Problem Codes
 

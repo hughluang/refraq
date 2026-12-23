@@ -69,6 +69,7 @@ Items are ordered by group (`session`, `jobs`, `schedules`, `query`, `entity_acc
 | `query_max_rows` | 1000 | integer 100–10000 | No | Next Controlled Query / Metadata MCP `run_sql` `max_rows` and Catalog Sample `offset + limit` |
 | `entity_query_timeout_sec` | 30 | integer 5–300 | No | Entity MCP `run_sql` statement timeout, in seconds. Group `entity`. Does not replace `query_timeout_sec`. The `/mcp/entity` proxy wait is 305 seconds |
 | `entity_query_max_rows` | 1000 | integer 100–10000 | No | Entity MCP `run_sql` row cap. Omitted `max_rows` uses this value; a supplied value is clamped to 1 through this cap. Group `entity`. Does not replace `query_max_rows` |
+| `inbound_request_max_bytes` | 2097152 | integer 65536–16777216 | No | Group `data_channel`. Applies when the next public hook starts reading its request body. An upload in progress keeps its original limit |
 
 ## 4. `GET /settings`
 

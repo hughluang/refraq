@@ -134,6 +134,27 @@ def test_resolve_int_returns_nearest_bound() -> None:
     assert resolve_int("admin_session_ttl_hours").previous_value == 8
 
 
+def test_existing_site_gets_inbound_limit_without_overwriting_http_limit() -> None:
+    key = "inbound_request_max_bytes"
+    reset_parameter_registry()
+    reset_system_parameters()
+    try:
+        previous = tuple(spec for spec in CHANNEL_PARAMETER_SPECS if spec.key != key)
+        register_parameters(previous, group_order=("data_channel",))
+        occupy_registered_parameters()
+        set_parameter("channel_http_response_max_bytes", 65536, actor_user_id=None)
+        assert get_parameter_store().get(key) is None
+    finally:
+        reset_parameter_registry()
+        assemble_system_parameters()
+    assert read_stored_parameter(key).value == 2097152
+    assert read_stored_parameter(key).source == "seed"
+    assert channel_http_response_max_bytes() == 65536
+    set_parameter(key, 4194304, actor_user_id=None)
+    assemble_system_parameters()
+    assert read_stored_parameter(key).value == 4194304
+
+
 def test_channel_http_response_max_bytes_parameter_resolves_to_a_safe_integer() -> None:
     assemble_system_parameters()
     assert channel_http_response_max_bytes() == 1048576

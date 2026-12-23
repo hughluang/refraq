@@ -16,6 +16,8 @@ const nextConfig = {
   // default loopback bind.
   allowedDevOrigins: ["127.0.0.1", "localhost", ...extraDevOrigins],
   experimental: {
+    // Leave room above the 16 MiB hook limit so the API can reject oversized streams.
+    proxyClientMaxBodySize: 20 * 1024 * 1024,
     useTypeScriptCli: true,
     // Next 16 turns this on by default. On this machine the dev cache grows
     // to many gigabytes and its compaction writes starve Postgres WAL reads.

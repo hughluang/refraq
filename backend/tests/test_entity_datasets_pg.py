@@ -201,6 +201,7 @@ _PARAMETER_BOUNDS = {
     "channel_dataset_max_active_count": (5000, 100, 100000),
     "channel_dataset_max_total_gb": (100, 1, 100000),
     "channel_http_response_max_bytes": (1048576, 65536, 16777216),
+    "inbound_request_max_bytes": (2097152, 65536, 16777216),
 }
 
 

@@ -24,6 +24,7 @@ __all__ = [
     "channel_run_record_retention_days",
     "channel_run_stats_retention_days",
     "inbound_rejection_retention_days",
+    "inbound_request_max_bytes",
 ]
 
 # Hidden system Scheduled Task. Hourly, in code, not a System Parameter.
@@ -86,6 +87,17 @@ CHANNEL_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
         apply_note_key="settings.parameter.channel_http_response_max_bytes.apply",
         label_key="settings.parameter.channel_http_response_max_bytes.label",
         help_key="settings.parameter.channel_http_response_max_bytes.help",
+    ),
+    ParameterSpec(
+        key="inbound_request_max_bytes",
+        constraint=IntConstraint(minimum=65536, maximum=16777216),
+        seed=2097152,
+        owner="channel",
+        group="data_channel",
+        operator_action_required=False,
+        apply_note_key="settings.parameter.inbound_request_max_bytes.apply",
+        label_key="settings.parameter.inbound_request_max_bytes.label",
+        help_key="settings.parameter.inbound_request_max_bytes.help",
     ),
     ParameterSpec(
         key="inbound_rejection_retention_days",
@@ -159,6 +171,10 @@ def channel_dataset_success_retention_hours() -> int:
 
 def channel_http_response_max_bytes() -> int:
     return resolve_int("channel_http_response_max_bytes").value
+
+
+def inbound_request_max_bytes() -> int:
+    return resolve_int("inbound_request_max_bytes").value
 
 
 def channel_dataset_max_active_count() -> int:

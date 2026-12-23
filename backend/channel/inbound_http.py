@@ -9,18 +9,19 @@ import hmac
 import json
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from io import BytesIO
 from typing import Any
 from urllib.parse import parse_qsl
 
 import anyio
 from sqlalchemy.orm import Session
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
 from backend.channel import inbound_dedup as events
@@ -47,6 +48,7 @@ from backend.channel.inbound_rejections import (
     get_inbound_rejection_store,
     new_inbound_rejection_id,
 )
+from backend.channel.parameters import inbound_request_max_bytes
 from backend.channel.stats import count_inbound
 from backend.core.errors import (
     AppError,
@@ -64,7 +66,6 @@ from backend.jobs.store import get_job_store, new_job_id
 
 _RETRY_AFTER = "5"
 
-_MAX_BODY = 1024 * 1024
 _KEEP_BODY = 16 * 1024
 _TIMESTAMP_WINDOW_SEC = 300
 _REJECTION_HEADER_NAMES = frozenset({"authorization", "cookie"})
@@ -363,24 +364,44 @@ def _query_map(request: Request) -> dict[str, str]:
     return found
 
 
-async def _read_admitted(request: Request) -> _Body:
-    declared = request.headers.get("content-length")
-    if declared is not None:
+async def _discard_proxy_tail(request: Request, stream: AsyncIterator[bytes]) -> None:
+    # Next may turn an early response into a 500 if its buffered write is reset.
+    # Bound the discard even when the proxy truncated a declared-length body.
+    if "x-forwarded-proto" not in request.headers:
+        return
+    remaining = 20 * 1024 * 1024
+    with anyio.move_on_after(1):
         try:
-            if int(declared) > _MAX_BODY:
-                return _Body(b"", too_large=True)
-        except ValueError:
+            async for chunk in stream:
+                remaining -= len(chunk)
+                if remaining <= 0:
+                    break
+        except ClientDisconnect:
             pass
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > _MAX_BODY:
-            return _Body(
-                (b"".join(chunks) + chunk[:_KEEP_BODY])[:_KEEP_BODY], too_large=True
-            )
-        chunks.append(chunk)
-    return _Body(b"".join(chunks), too_large=False)
+
+
+async def _read_admitted(request: Request) -> _Body:
+    limit = await anyio.to_thread.run_sync(inbound_request_max_bytes)
+    stream = request.stream()
+    try:
+        declared = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        declared = 0
+    preview = b""
+    if declared <= limit:
+        with BytesIO() as body:
+            async for chunk in stream:
+                if body.tell() + len(chunk) > limit:
+                    # Earlier admission failures can still need the rejection preview.
+                    body.seek(0)
+                    preview = body.read(_KEEP_BODY)
+                    preview += chunk[: _KEEP_BODY - len(preview)]
+                    break
+                body.write(chunk)
+            else:
+                return _Body(body.getvalue(), too_large=False)
+    await _discard_proxy_tail(request, stream)
+    return _Body(preview, too_large=True)
 
 
 def _kept(raw: bytes) -> str | None:

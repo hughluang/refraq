@@ -42,9 +42,17 @@ REGISTERED_KEYS = {
     "query_max_rows",
     "query_timeout_sec",
     "access_log_retention_days",
+    "entity_analyze_scale_percent",
     "entity_page_limit_max",
+    "entity_query_cost_threshold",
+    "entity_query_lane_mode",
     "entity_query_max_rows",
     "entity_query_timeout_sec",
+    "entity_reader_actor_share_percent",
+    "entity_request_budget_ms",
+    "entity_vacuum_scale_percent",
+    "entity_version_retention_count",
+    "entity_version_retention_days",
     "max_profile_combinations",
     "channel_dataset_max_active_count",
     "channel_dataset_max_total_gb",
@@ -55,6 +63,7 @@ REGISTERED_KEYS = {
     "channel_run_record_retention_days",
     "channel_run_stats_retention_days",
     "inbound_rejection_retention_days",
+    "inbound_request_max_bytes",
 }
 
 CATALOG_KEY_ORDER = [
@@ -68,9 +77,17 @@ CATALOG_KEY_ORDER = [
     "query_timeout_sec",
     "access_log_retention_days",
     "max_profile_combinations",
+    "entity_analyze_scale_percent",
     "entity_page_limit_max",
+    "entity_query_cost_threshold",
+    "entity_query_lane_mode",
     "entity_query_max_rows",
     "entity_query_timeout_sec",
+    "entity_reader_actor_share_percent",
+    "entity_request_budget_ms",
+    "entity_vacuum_scale_percent",
+    "entity_version_retention_count",
+    "entity_version_retention_days",
     "channel_dataset_max_active_count",
     "channel_dataset_max_total_gb",
     "channel_dataset_retention_days",
@@ -80,6 +97,7 @@ CATALOG_KEY_ORDER = [
     "channel_run_record_retention_days",
     "channel_run_stats_retention_days",
     "inbound_rejection_retention_days",
+    "inbound_request_max_bytes",
 ]
 
 
@@ -172,6 +190,32 @@ def test_get_settings_catalog_hides_secrets(client: TestClient) -> None:
         assert item["apply_note_key"] == f"settings.parameter.{item['key']}.apply"
     assert "admin_session_secret" not in body
     assert "initial_admin_password" not in str(body)
+
+
+def test_inbound_request_limit_can_be_changed_and_reset(client: TestClient) -> None:
+    _login_root(client)
+    key = "inbound_request_max_bytes"
+    item = _by_key(client.get("/settings").json(), key)
+    assert item["value"] == item["seed"] == 2097152
+    assert item["source"] == "seed"
+    assert item["group"] == "data_channel"
+    assert item["operator_action_required"] is False
+    assert item["constraint"] == {"type": "integer", "minimum": 65536, "maximum": 16777216}
+    for value in (65535, 16777217, "65536"):
+        assert_problem(
+            client.patch("/settings", json={"values": {key: value}}),
+            status=422, code="SYSTEM_PARAMETER_INVALID",
+        )
+    for value in (65536, 16777216):
+        response = client.patch("/settings", json={"values": {key: value}})
+        assert response.status_code == 200
+        assert _by_key(response.json(), key)["value"] == value
+        assert _by_key(response.json(), key)["source"] == "user"
+        assert _by_key(response.json(), "channel_http_response_max_bytes")["value"] == 1048576
+    restored = client.post("/settings/reset", json={"keys": [key]})
+    assert restored.status_code == 200
+    assert _by_key(restored.json(), key)["value"] == 2097152
+    assert _by_key(restored.json(), key)["source"] == "seed"
 
 
 def test_entity_query_parameters_are_seeded_in_the_catalog(client: TestClient) -> None:

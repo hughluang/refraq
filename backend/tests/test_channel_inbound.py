@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -369,7 +371,7 @@ def test_disallowed_method_is_recorded(client: TestClient) -> None:
     assert _rejections(client, channel_id)["items"][0]["reason"] == "method_not_allowed"
     huge = client.put(
         "/hooks/methods",
-        content=b"z" * (_MIB + 1),
+        content=b"z" * (2 * _MIB + 1),
         headers={"content-type": "text/plain"},
     )
     assert_problem(huge, status=405, code=CODE_HTTP_METHOD_NOT_ALLOWED)
@@ -379,12 +381,12 @@ def test_disallowed_method_is_recorded(client: TestClient) -> None:
     assert _runs(client, channel_id)["total"] == 0
 
 
-def test_body_over_one_mib_keeps_no_body(client: TestClient) -> None:
+def test_body_over_two_mib_keeps_no_body(client: TestClient) -> None:
     credential_id = _token(client)
     channel_id = _live(client, "Large", "large", credential_id)
     response = client.post(
         "/hooks/large",
-        content=b"z" * (_MIB + 1),
+        content=b"z" * (2 * _MIB + 1),
         headers={"X-Hook-Token": _SECRET, "content-type": "text/plain"},
     )
     body = assert_problem(response, status=413, code=CODE_HTTP_ERROR)
@@ -395,6 +397,53 @@ def test_body_over_one_mib_keeps_no_body(client: TestClient) -> None:
     assert page["items"][0]["reason"] == "body_too_large"
     assert page["items"][0]["body"] is None
     assert _runs(client, channel_id)["total"] == 0
+
+
+def test_published_hook_uses_current_request_limit(client: TestClient) -> None:
+    channel = _live(client, "Resizable", "resizable", _token(client))
+    key = "inbound_request_max_bytes"
+
+    def send(size: int):
+        return client.post(
+            "/hooks/resizable", content=b"a" * size, headers={"X-Hook-Token": _SECRET}
+        )
+
+    assert send(2 * _MIB).status_code == 200
+    assert client.patch("/settings", json={"values": {key: 65536}}).status_code == 200
+    assert_problem(send(65537), status=413, code=CODE_HTTP_ERROR)
+    assert client.patch("/settings", json={"values": {key: 3 * _MIB}}).status_code == 200
+    assert send(2 * _MIB + 1).status_code == 200
+    assert client.post("/settings/reset", json={"keys": [key]}).status_code == 200
+    assert_problem(send(2 * _MIB + 1), status=413, code=CODE_HTTP_ERROR)
+    _wait_finished(channel, 2)
+
+
+def test_stream_keeps_initial_limit_during_upload(client: TestClient) -> None:
+    channel = _live(client, "Stream", "stream", _token(client))
+    key = "inbound_request_max_bytes"
+
+    async def upload():
+        yield b"a" * 65536
+        assert client.patch("/settings", json={"values": {key: 65536}}).status_code == 200
+        yield b"b"
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            headers={"X-Hook-Token": _SECRET},
+        ) as caller:
+            first = await caller.post("/hooks/stream", content=upload())
+            assert "content-length" not in first.request.headers
+            assert first.status_code == 200
+            second = await caller.post("/hooks/stream", content=upload())
+            assert_problem(second, status=413, code=CODE_HTTP_ERROR)
+
+    asyncio.run(exercise())
+    _wait_finished(channel, 1)
+    page = _rejections(client, channel)
+    assert page["total"] == 1
+    assert page["items"][0]["reason"] == "body_too_large"
+    assert page["items"][0]["body"] is None
 
 
 def test_bad_header_token_is_unauthenticated_and_strips_secrets(
