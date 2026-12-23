@@ -19,10 +19,11 @@ class RoleRow(Base):
     key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     permissions: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
 
-    users: Mapped[list[UserRow]] = relationship(back_populates="role")
+    assignments: Mapped[list[UserRoleRow]] = relationship(back_populates="role")
 
 
 class UserRow(Base):
@@ -35,18 +36,38 @@ class UserRow(Base):
     locale: Mapped[str] = mapped_column(String(16), nullable=False, default="en-US")
     display_timezone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
-    role_id: Mapped[str | None] = mapped_column(
-        String(64),
-        ForeignKey("roles.id", ondelete="SET NULL"),
-        nullable=True,
+    roles_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     identity_source: Mapped[str] = mapped_column(String(32), nullable=False, default="local")
     last_login_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 
-    role: Mapped[RoleRow | None] = relationship(back_populates="users")
+    role_assignments: Mapped[list[UserRoleRow]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
     pats: Mapped[list[UserPatRow]] = relationship(back_populates="user")
+
+
+class UserRoleRow(Base):
+    __tablename__ = "user_roles"
+    __table_args__ = (
+        Index("ix_user_roles_role_id", "role_id"),
+        Index("ix_user_roles_user_id", "user_id"),
+    )
+
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    role_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("roles.id", ondelete="RESTRICT"), primary_key=True
+    )
+    assigned_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    assigned_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    user: Mapped[UserRow] = relationship(back_populates="role_assignments")
+    role: Mapped[RoleRow] = relationship(back_populates="assignments")
 
 
 class IdentityProviderRow(Base):

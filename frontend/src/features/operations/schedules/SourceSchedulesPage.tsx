@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import { Button, Group, Modal, Table, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
@@ -32,6 +33,10 @@ type Props = {
 
 export function SourceSchedulesPage({ sourceId }: Props) {
   const t = useTranslate();
+  const run = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
+  const sourceRead = useSessionStore(
+    (state) => state.user?.permissions.includes("sources:read") ?? false,
+  );
   const showInstant = useShowInstant();
 
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
@@ -59,14 +64,15 @@ export function SourceSchedulesPage({ sourceId }: Props) {
   const { items, loading, reload } = list;
 
   useEffect(() => {
+    if (!sourceRead) return;
     void getSource(sourceId)
       .then((res) => {
         setSourceLabel(`${res.source.key} — ${res.source.name}`);
       })
       .catch(() => setSourceLabel(null));
-  }, [sourceId]);
+  }, [sourceId, sourceRead]);
 
-  const createSchedule = (
+  const createSchedule = run && (
     <Button
       size="sm"
       disabled={cronTimezone === null}
@@ -87,14 +93,14 @@ export function SourceSchedulesPage({ sourceId }: Props) {
         description={t("schedules.related.description")}
         actions={
           <Group gap="xs">
-            <Button
+            {sourceRead&&<Button
               component={ConsoleLink}
               href="/console/sources"
               variant="default"
               size="sm"
             >
               {t("schedules.related.backToSources")}
-            </Button>
+            </Button>}
             <Button
               size="sm"
               variant="light"

@@ -43,13 +43,13 @@ def store_bundle():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     user_store.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
     )
     session_store = MemorySessionStore()
     yield user_store, role_store, session_store
@@ -196,7 +196,7 @@ def _navigation_for(client: TestClient, store_bundle, *permissions: str) -> dict
         account="reader",
         display_name="Reader",
         password_hash=hash_password("s3cret"),
-        role_id=role.id,
+        role_ids=(role.id,),
     )
     assert (
         client.post("/auth/login", json={"account": "reader", "password": "s3cret"}).status_code
@@ -228,7 +228,7 @@ def test_empty_workspaces_are_pruned_and_defaults_follow_visible_modules(
         for section in navigation["sections"]
         for workspace in section["workspaces"]
     ] == [
-        ("data-products", "data-access", "/console/catalog", ["catalog", "type-mappings"]),
+        ("data-products", "data-access", "/console/catalog", ["catalog", "mirrors"]),
         ("data-products", "data-channels", "/console/channels", ["channels", "channel-variables"]),
         (
             "governance-operations",
@@ -240,10 +240,10 @@ def test_empty_workspaces_are_pruned_and_defaults_follow_visible_modules(
     ]
 
 
-def test_jobs_run_defaults_to_schedules_and_does_not_show_host(
+def test_jobs_read_defaults_to_schedules_and_does_not_show_host(
     client: TestClient, store_bundle
 ) -> None:
-    (section,) = _navigation_for(client, store_bundle, "jobs:run")["sections"]
+    (section,) = _navigation_for(client, store_bundle, "jobs:read")["sections"]
     assert section["id"] == "governance-operations"
     (operations,) = section["workspaces"]
     assert operations["id"] == "operations"

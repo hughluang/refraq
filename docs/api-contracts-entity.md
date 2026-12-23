@@ -265,7 +265,7 @@ The classifier is a pure function of two resolved attribute sets. Dictionary cod
 
 Compared as today: adding an attribute is `non_breaking` when the added attribute is not required and `breaking` when it is; removing an attribute is `breaking`; changing `required` from false to true is `breaking` and from true to false is `non_breaking`; `unique` and `indexed` changes are `non_breaking`; a `display_name` or `description` change is `unchanged`. An **Attribute Type** change is `breaking`, including `string` to `text`, `integer` to `number`, and `integer` to `decimal`. There is no `unknown` promotion. A change of `business_key` on an attribute is `breaking`, including moving the mark to another attribute and clearing it. Changing the type or `string` `max_length` of the attribute that carries `business_key` is `breaking` by the type and `max_length` rules as well.
 
-Widening `config.max_length` on `string` is `non_breaking`. Narrowing it is `breaking`. Those classes are not an `ALTER` of a published column. A change of `precision` or `scale` is `breaking`. For a dictionary, the baseline is the last published snapshot's codes when one exists for that attribute, otherwise the active codes of the Dictionary named by the saved attribute. The proposal is the active codes of the Dictionary named by the proposed attribute. Additions only are `non_breaking`. A code that leaves the active set is `breaking`. An equal set is `unchanged`, including a label-only change and a switch to another Dictionary with the same codes. The dictionary change's `new_value` carries `added` and `removed` code arrays. Those classes are not an `ALTER` of a published CHECK. A change of `target_entity_id` is `breaking`. A change of `business_key` is `breaking`.
+Widening `config.max_length` on `string` is `non_breaking`. Narrowing it is `breaking`. Those classes are not an `ALTER` of a published column. A change of `precision` or `scale` is `breaking`. For a dictionary, the baseline is the last published snapshot's codes when one exists for that attribute, otherwise the active codes of the Dictionary named by the saved attribute. The proposal is the active codes of the Dictionary named by the proposed attribute. Additions only are `non_breaking`. A code that leaves the active set is `breaking`. An equal set is `unchanged`, including a label-only change and a switch to another Dictionary with the same codes. With `dictionary:read`, the dictionary change's `new_value` carries `added` and `removed` code arrays. Those classes are not an `ALTER` of a published CHECK. A change of `target_entity_id` is `breaking`. A change of `business_key` is `breaking`.
 
 ### 3.5 Dictionary
 
@@ -314,11 +314,16 @@ Publish acceptance freezes the active codes and whether the Dictionary is alread
 | `POST` | `/entities/{id}/memberships` | `entity:membership_manage` | Create one membership (`201`) |
 | `PATCH` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Change capabilities |
 | `DELETE` | `/entities/{id}/memberships/{membership_id}` | `entity:membership_manage` | Delete (`204`) |
-| `GET` | `/dictionaries` | `entity:read` | List Dictionaries (**Offset Page**) |
-| `POST` | `/dictionaries` | `entity:write` | Create a Dictionary |
-| `GET` | `/dictionaries/{id}` | `entity:read` | Get one Dictionary, including entries and usages |
-| `PATCH` | `/dictionaries/{id}` | `entity:write` | Update display fields, deprecate, or replace entries |
-| `DELETE` | `/dictionaries/{id}` | `entity:write` | Delete a Dictionary that is not referenced |
+| `GET` | `/dictionary-options` | Entity definition management or `users:write` for the corresponding purpose | Identity-only Offset Page |
+| `GET` | `/dictionaries` | `dictionary:read` | List Dictionaries (**Offset Page**) |
+| `POST` | `/dictionaries` | `dictionary:write` | Create a Dictionary |
+| `GET` | `/dictionaries/{id}` | `dictionary:read` | Get one Dictionary, including entries and usages |
+| `PATCH` | `/dictionaries/{id}` | `dictionary:write` | Update display fields, deprecate, or replace entries |
+| `DELETE` | `/dictionaries/{id}` | `dictionary:write` | Delete a Dictionary that is not referenced |
+
+Use `purpose=entity` with `entity_id` for an editable Entity, or omit the id when authorized to create. Use `purpose=subject` for Subject Attribute administration. Search with `q` lists available options only. Resolve an existing id with `dictionary_id`, including a deprecated binding. Options expose only `id`, `name`, `display_name` and `deprecated_at`. New bindings must be available.
+
+Detail exposes `in_use` independently of filtered `usages`. Deletion checks every reference including snapshots and Subject Attributes. Hidden references are never named. Without `dictionary:read`, POST and PATCH return only `{"dictionary":{"id":"..."}}` and Entity classification omits dictionary codes.
 
 Creating a Business Entity has no cross-database side effect. Version `1` is `unpublished` and readable immediately. Its **Entity Table** does not exist until publish succeeds.
 
@@ -840,7 +845,7 @@ A successful create, change, or delete writes a **Management Audit Event**: reso
 | --- | --- | --- | --- |
 | `POST` | `/entities/{id}/versions/{version_id}/drop-table` | `entity:drop_table` | Enqueue table drop (`entity_table_drop`) |
 
-The body is an empty object. The response is a platform Job in `{ "job": { … } }` using the Job shape in `docs/api-contracts-jobs.md`. Observe, logs, and cancel stay on `/jobs/{id}`. Domain enqueue does not require `jobs:run`.
+The body is an empty object. Without `jobs:read`, a returned Job contains only its id. With `jobs:read`, the response is a platform Job in `{ "job": { … } }` using the Job shape in `docs/api-contracts-jobs.md`. Observe, logs, and cancel stay on `/jobs/{id}`. Domain enqueue does not require `jobs:run`.
 
 `input` is `{ "entity_version_id": "0123456789abcdef" }`. `trigger_kind` is `user`; `trigger_ref` and `created_by` are the acting User.
 

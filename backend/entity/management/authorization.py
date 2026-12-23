@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from backend.admin.errors import AuthForbidden
 from backend.admin.principal import request_permissions
 from backend.admin.role_store import get_role_store
-from backend.admin.roles import effective_permissions as role_effective_permissions
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.subjects import (
     existing_group_ids,
     existing_user_ids,
@@ -52,8 +52,8 @@ def can_create_entity(user: UserRecord | None) -> bool:
 
 def _subject_refs(user: UserRecord) -> list[tuple[str, str]]:
     refs: list[tuple[str, str]] = [("user", user.id)]
-    if user.role_id:
-        refs.append(("role", user.role_id))
+    for role_id in user.role_ids:
+        refs.append(("role", role_id))
     for group_id in user_group_ids(user.id):
         refs.append(("group", group_id))
     return refs
@@ -207,12 +207,16 @@ def sees_every_definition(user: UserRecord | None) -> bool:
     return "entity:write" in perms or "entity:access_manage" in perms
 
 
-def explain_user_entity_management(user_id: str) -> dict[str, object]:
+def explain_user_entity_management(
+    user_id: str, *, role_ids: tuple[str, ...] | None = None
+) -> dict[str, object]:
     user = get_user_store().get_by_id(user_id)
     if user is None:
         return {"global_capabilities": [], "items": []}
-    role = get_role_store().get_by_id(user.role_id) if user.role_id else None
-    perms = frozenset(role_effective_permissions(role)) if role is not None else frozenset()
+    if role_ids is not None:
+        user = replace(user, role_ids=tuple(sorted(role_ids)))
+    assigned_roles = get_role_store().get_by_ids(user.role_ids)
+    perms = frozenset(user_effective_permissions(user, get_role_store()))
     global_caps: list[str] = []
     if "entity:write" in perms:
         global_caps.append("definition")
@@ -227,11 +231,7 @@ def explain_user_entity_management(user_id: str) -> dict[str, object]:
     for row in rows:
         matches = (
             (row.subject_type == "user" and row.subject_id == user.id)
-            or (
-                row.subject_type == "role"
-                and user.role_id is not None
-                and row.subject_id == user.role_id
-            )
+            or (row.subject_type == "role" and row.subject_id in user.role_ids)
             or (row.subject_type == "group" and row.subject_id in group_ids)
         )
         if not matches:
@@ -258,37 +258,38 @@ def explain_user_entity_management(user_id: str) -> dict[str, object]:
             effective.add("access_policy")
         for row in entity_rows:
             caps = list(row.capabilities())
-            missing: list[str] = []
             live_subject = (row.subject_type, row.subject_id) in live
-            if "definition" in caps:
-                if "entity:write" not in perms and (
-                    "entity:read" not in perms or "entity:write_assigned" not in perms
-                ):
-                    if "entity:read" not in perms:
-                        missing.append("entity:read")
-                    if "entity:write_assigned" not in perms:
-                        missing.append("entity:write_assigned")
-            if "access_policy" in caps and "entity:access_manage" not in perms:
-                if "entity:access_manage_assigned" not in perms:
-                    missing.append("entity:access_manage_assigned")
             kind = {"user": "direct", "role": "role", "group": "group"}[row.subject_type]
             subject_name = None
             if row.subject_type == "group":
                 subject_name = group_labels([row.subject_id]).get(row.subject_id)
-            elif row.subject_type == "role" and role is not None:
-                subject_name = role.name
+            elif row.subject_type == "role":
+                named = assigned_roles.get(row.subject_id)
+                subject_name = named.name if named is not None else None
             elif row.subject_type == "user":
                 subject_name = user.display_name
-            contribution_effective = live_subject and not missing
-            contributions.append(
-                {
-                    "kind": kind,
-                    "subject_name": subject_name,
-                    "capabilities": caps,
-                    "effective": contribution_effective,
-                    **({"missing_permissions": missing} if missing else {}),
-                }
-            )
+            for cap in caps:
+                cap_missing: list[str] = []
+                if cap == "definition":
+                    if "entity:write" not in perms and (
+                        "entity:read" not in perms or "entity:write_assigned" not in perms
+                    ):
+                        if "entity:read" not in perms:
+                            cap_missing.append("entity:read")
+                        if "entity:write_assigned" not in perms:
+                            cap_missing.append("entity:write_assigned")
+                elif cap == "access_policy" and "entity:access_manage" not in perms:
+                    if "entity:access_manage_assigned" not in perms:
+                        cap_missing.append("entity:access_manage_assigned")
+                contributions.append(
+                    {
+                        "kind": kind,
+                        "subject_name": subject_name,
+                        "capabilities": [cap],
+                        "effective": live_subject and not cap_missing,
+                        **({"missing_permissions": cap_missing} if cap_missing else {}),
+                    }
+                )
             if not live_subject:
                 continue
             for cap in caps:

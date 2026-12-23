@@ -95,7 +95,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls):
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     reader = create_role(
@@ -108,7 +108,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls):
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=reader.id,
+        role_ids=(reader.id,),
         status="active",
     )
 
@@ -857,7 +857,7 @@ def test_masked_writer_never_sees_the_raw_value(data_client) -> None:
         account="masker",
         display_name="Masker",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     ids = {attr.name: attr.attribute_id for attr in load_head(entity_id).attributes}
@@ -945,7 +945,7 @@ def test_partial_mask_on_a_string_column_returns_the_masked_value(data_client) -
         account="sku_masker",
         display_name="SKU masker",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     ids = {attr.name: attr.attribute_id for attr in load_head(entity_id).attributes}
@@ -1708,7 +1708,7 @@ def _writer(entity_id: str, *, account: str, columns: list[dict[str, str]], row_
         account=account,
         display_name=account,
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     profile = create_profile(
@@ -2192,7 +2192,7 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
         account="combo",
         display_name="Combo",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     full_columns = [
@@ -2338,7 +2338,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
         account="span",
         display_name="Span",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     put_ladder(

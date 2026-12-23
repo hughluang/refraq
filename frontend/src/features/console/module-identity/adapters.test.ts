@@ -89,9 +89,9 @@ describe("evaluateCan", () => {
     ).toEqual({ can: false, reason: "users:read" });
   });
 
-  it("grants schedules show with jobs:run", () => {
+  it("grants schedules show with jobs:read", () => {
     expect(
-      evaluateCan(CATALOG, ["jobs:run"], "schedules", "show"),
+      evaluateCan(CATALOG, ["jobs:read"], "schedules", "show"),
     ).toEqual({ can: true });
   });
 

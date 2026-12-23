@@ -218,7 +218,7 @@ def world() -> dict[str, Any]:
         account="admin",
         display_name="Admin",
         password_hash=hash_password(PASSWORD),
-        role_id=admin_role.id,
+        role_ids=(admin_role.id,),
         status="active",
     )
     reader_role = create_role(
@@ -237,14 +237,14 @@ def world() -> dict[str, Any]:
         account="reader",
         display_name="Reader",
         password_hash=hash_password(PASSWORD),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     get_user_store().create_user(
         account="noread",
         display_name="No read",
         password_hash=hash_password(PASSWORD),
-        role_id=noread_role.id,
+        role_ids=(noread_role.id,),
         status="active",
     )
     ids: dict[str, str] = {}

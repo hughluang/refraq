@@ -34,7 +34,7 @@ def store_bundle():
         account="root",
         display_name="Root Admin",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     session_store = MemorySessionStore()

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from backend.admin.deps import (
     bind_request_principal,
     get_actor_token_id,
+    get_current_principal,
     require_any_permission,
     require_permission,
 )
@@ -20,6 +21,8 @@ from backend.entity.attribute_type import resolve
 from backend.entity.change_log import CHANGE_LOG_PAGE_LIMIT, SOURCE_USER
 from backend.entity.channel_links import read_channel_links
 from backend.admin.errors import AuthForbidden
+from backend.admin.principal import Principal
+from backend.jobs.schemas.jobs import JobReceipt
 from backend.entity.errors import EntityNotFound, EntityRequestInvalid
 from backend.entity.management.authorization import (
     can_create_entity,
@@ -128,7 +131,9 @@ def _record(item: AttributeIn) -> AttributeRecord:
     )
 
 
-def _present_job(record: JobRecord) -> Any:
+def _present_job(record: JobRecord, principal: Principal) -> Any:
+    if "jobs:read" not in principal.effective_permissions:
+        return JobReceipt(id=record.id)
     return present_jobs(
         [record],
         users=get_user_store(),
@@ -613,12 +618,19 @@ def http_classify_entity(
     entity_id: str,
     body: ShapeWriteRequest,
     user: UserRecord = Depends(require_permission("entity:read")),
+    principal: Principal = Depends(get_current_principal),
 ) -> ClassificationOut:
     payload = classify_entity(
         entity_id,
         attributes=_attrs(body.attributes),
         user=user,
     )
+    if "dictionary:read" not in principal.effective_permissions:
+        for change in payload["changes"]:
+            for side in ("old_value", "new_value"):
+                value = change[side]
+                if isinstance(value, dict) and "dictionary_id" in value:
+                    change[side] = {"dictionary_id": value["dictionary_id"]}
     return ClassificationOut.model_validate(payload)
 
 
@@ -713,6 +725,7 @@ def http_publish(
     user: UserRecord = Depends(
         require_any_permission("entity:write", "entity:write_assigned")
     ),
+    principal: Principal = Depends(get_current_principal),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response | EntityJobEnqueueResponse:
     require_definition_on(user, entity_id)
@@ -731,7 +744,7 @@ def http_publish(
         actor_token_id=actor_token_id,
         preserve_rows=preserve_rows,
     )
-    payload = EntityJobEnqueueResponse(job=_present_job(job), version=None)
+    payload = EntityJobEnqueueResponse(job=_present_job(job, principal), version=None)
     if minted:
         return JSONResponse(
             status_code=status.HTTP_201_CREATED,
@@ -803,6 +816,7 @@ def http_drop_table(
     entity_id: str,
     version_id: str,
     user: UserRecord = Depends(require_permission("entity:drop_table")),
+    principal: Principal = Depends(get_current_principal),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> Response | EntityJobEnqueueResponse:
     result = enqueue_drop(
@@ -811,7 +825,7 @@ def http_drop_table(
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
     )
-    job_out = _present_job(result.job) if result.job is not None else None
+    job_out = _present_job(result.job, principal) if result.job is not None else None
     version_out = (
         EntityVersionOut.model_validate(result.version)
         if result.version is not None

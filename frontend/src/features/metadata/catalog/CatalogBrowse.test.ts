@@ -57,8 +57,8 @@ vi.mock("@/features/platform/branding/BrandingProvider", () => ({
 }));
 
 vi.mock("@/providers/session-store", () => ({
-  useSessionStore: (selector: (state: { user: null }) => unknown) =>
-    selector({ user: null }),
+  useSessionStore: (selector: (state: { user: { permissions: string[] } }) => unknown) =>
+    selector({ user: { permissions: ["jobs:read", "jobs:run"] } }),
 }));
 
 vi.mock("@/features/metadata/catalog/api/catalog", async () => {

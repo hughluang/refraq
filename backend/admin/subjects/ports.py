@@ -6,6 +6,8 @@ from typing import Protocol
 
 
 class DictionaryCodesPort(Protocol):
+    def available_for_binding(self, dictionary_id: str) -> bool: ...
+
     def active_codes(self, dictionary_id: str) -> frozenset[str] | None:
         """Active codes of the Dictionary, or None when it does not exist."""
         ...

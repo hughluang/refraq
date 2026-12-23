@@ -18,7 +18,7 @@ from backend.core.time import Instant
 from backend.entity.attribute_type import resolve
 from backend.entity.errors import EntityAttributeInvalid
 from backend.entity.lifecycle import EntityListStatus
-from backend.jobs.schemas.jobs import JobOut
+from backend.jobs.schemas.jobs import JobOut, JobReceipt
 
 
 def _change_log_retention_days(value: Any) -> int | None:
@@ -492,7 +492,7 @@ class EntityPublishRequest(BaseModel):
 
 
 class EntityJobEnqueueResponse(BaseModel):
-    job: JobOut | None = None
+    job: JobOut | JobReceipt | None = None
     version: EntityVersionOut | None = None
 
 

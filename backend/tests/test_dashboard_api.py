@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.admin.permissions import CATALOG_REVISION
 from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.federation.spec import PendingRecord
 from backend.admin.role_store import get_role_store
@@ -30,7 +31,7 @@ def _login_as(account: str, role_key: str) -> tuple[TestClient, str]:
         account=account,
         display_name=account,
         password_hash=hash_password("pw"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
         identity_source="local",
     )
@@ -85,6 +86,7 @@ def test_default_layout_validation_rbac_crop_and_reset() -> None:
     r_resp = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "minimal_home",
             "name": "Minimal Home",
             "description": "minimal",
@@ -93,7 +95,7 @@ def test_default_layout_validation_rbac_crop_and_reset() -> None:
     )
     assert r_resp.status_code == 201
     minimal_id = r_resp.json()["role"]["id"]
-    get_user_store().update_role(user_id, minimal_id)
+    get_user_store().replace_roles(user_id, (minimal_id,))
 
     cropped = client.get("/console/dashboard")
     assert cropped.status_code == 200

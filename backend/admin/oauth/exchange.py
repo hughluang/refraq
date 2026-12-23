@@ -45,11 +45,10 @@ from backend.admin.parameters import oauth_access_token_ttl_sec
 from backend.admin.permissions import (
     ALL_PERMISSIONS,
     FORBIDDEN_DELEGATED_SCOPES,
-    PERMISSION_DESCRIPTIONS,
+    BY_KEY,
 )
 from backend.admin.principal import ResourceSurface, VerifiedOrigin
 from backend.admin.role_store import RoleStore
-from backend.admin.roles import effective_permissions
 from backend.admin.subjects.store import SubjectStore
 from backend.admin.user_store import UserStore
 from backend.core.time import utc_now
@@ -141,14 +140,18 @@ def _validate_client_fields(
         if jwks_uri and jwks_uri.strip()
         else None
     )
-    if auth_method == "private_key_jwt" and clean_jwks is None and clean_jwks_uri is None:
-        raise OAuthClientConfigInvalid(
-            "private_key_jwt requires jwks or jwks_uri"
-        )
+    if (
+        auth_method == "private_key_jwt"
+        and clean_jwks is None
+        and clean_jwks_uri is None
+    ):
+        raise OAuthClientConfigInvalid("private_key_jwt requires jwks or jwks_uri")
 
     clean_grants = tuple(dict.fromkeys(g.strip() for g in grant_types if g.strip()))
     if not clean_grants or any(g not in SUPPORTED_GRANT_TYPES for g in clean_grants):
-        raise OAuthClientConfigInvalid("allowed_grant_types contains unsupported values")
+        raise OAuthClientConfigInvalid(
+            "allowed_grant_types contains unsupported values"
+        )
 
     clean_audiences = tuple(
         dict.fromkeys(a.strip() for a in subject_audiences if a.strip())
@@ -477,7 +480,10 @@ def _authenticate_client(
 ) -> OAuthClientRecord:
     basic = _parse_basic_auth(req.authorization_header)
     if req.client_assertion_type or req.client_assertion:
-        if req.client_assertion_type != CLIENT_ASSERTION_TYPE_JWT or not req.client_assertion:
+        if (
+            req.client_assertion_type != CLIENT_ASSERTION_TYPE_JWT
+            or not req.client_assertion
+        ):
             raise OAuthTokenError(
                 "invalid_client", "Invalid client_assertion_type", http_status=401
             )
@@ -514,7 +520,9 @@ def _authenticate_client(
             or client.token_endpoint_auth_method
             not in {"client_secret", "client_secret_post"}
             or not client.secret_hash
-            or not hmac.compare_digest(client.secret_hash, _hash_secret(req.client_secret))
+            or not hmac.compare_digest(
+                client.secret_hash, _hash_secret(req.client_secret)
+            )
         ):
             raise OAuthTokenError(
                 "invalid_client", "Client authentication failed", http_status=401
@@ -557,11 +565,15 @@ def _authenticate_private_key_jwt(
     iss = unverified.get("iss")
     if not isinstance(sub, str) or not sub or iss != sub:
         raise OAuthTokenError(
-            "invalid_client", "client_assertion iss and sub must match client_id", http_status=401
+            "invalid_client",
+            "client_assertion iss and sub must match client_id",
+            http_status=401,
         )
     if declared_client_id and declared_client_id != sub:
         raise OAuthTokenError(
-            "invalid_client", "client_id does not match client_assertion sub", http_status=401
+            "invalid_client",
+            "client_id does not match client_assertion sub",
+            http_status=401,
         )
 
     client = clients.get_by_client_id(sub)
@@ -582,7 +594,9 @@ def _authenticate_private_key_jwt(
             key = signing_key(client.jwks_uri, kid, alg, http=http)
         except SsoProviderUnavailable as exc:
             raise OAuthTokenError(
-                "temporarily_unavailable", "Unable to fetch client JWKS", http_status=503
+                "temporarily_unavailable",
+                "Unable to fetch client JWKS",
+                http_status=503,
             ) from exc
         except SsoAssertionRejected as exc:
             raise OAuthTokenError(
@@ -606,14 +620,18 @@ def _authenticate_private_key_jwt(
         )
     except jwt.PyJWTError as exc:
         raise OAuthTokenError(
-            "invalid_client", "Invalid client_assertion signature or claims", http_status=401
+            "invalid_client",
+            "Invalid client_assertion signature or claims",
+            http_status=401,
         ) from exc
 
     now_ts = time.time()
     exp = float(claims["exp"])
     if exp - now_ts > _MAX_CLIENT_ASSERTION_TTL_SEC + 30:
         raise OAuthTokenError(
-            "invalid_client", "client_assertion lifetime exceeds maximum", http_status=401
+            "invalid_client",
+            "client_assertion lifetime exceeds maximum",
+            http_status=401,
         )
     jti = claims.get("jti")
     if not isinstance(jti, str) or not jti:
@@ -623,7 +641,9 @@ def _authenticate_private_key_jwt(
     ttl = min(max(int(exp - now_ts) + 30, 30), _MAX_JTI_TTL_SEC)
     if not runtime.consume_jti_once("client_assertion", client.client_id, jti, ttl):
         raise OAuthTokenError(
-            "invalid_client", "client_assertion jti has already been used", http_status=401
+            "invalid_client",
+            "client_assertion jti has already been used",
+            http_status=401,
         )
     return client
 
@@ -649,7 +669,9 @@ def _verify_idp_jwt(
         )
     alg = header.get("alg")
     if not isinstance(alg, str) or alg not in ALLOWED_ALGS or alg not in allowed_algs:
-        raise OAuthTokenError("invalid_grant", "Assertion signing algorithm not allowed")
+        raise OAuthTokenError(
+            "invalid_grant", "Assertion signing algorithm not allowed"
+        )
     kid = header.get("kid")
     if kid is not None and not isinstance(kid, str):
         raise OAuthTokenError("invalid_grant", "Invalid assertion kid")
@@ -678,9 +700,7 @@ def _verify_idp_jwt(
             leeway=30,
         )
     except jwt.PyJWTError as exc:
-        raise OAuthTokenError(
-            "invalid_grant", "Assertion verification failed"
-        ) from exc
+        raise OAuthTokenError("invalid_grant", "Assertion verification failed") from exc
     return claims
 
 
@@ -789,12 +809,18 @@ def exchange_delegated_token(
                 "invalid_target", "ID-JAG resource does not match requested target"
             )
         jti = str(claims["jti"])
-        ttl = min(max(int(float(claims["exp"]) - time.time()) + 30, 30), _MAX_JTI_TTL_SEC)
+        ttl = min(
+            max(int(float(claims["exp"]) - time.time()) + 30, 30), _MAX_JTI_TTL_SEC
+        )
         if not runtime.consume_jti_once("id_jag", provider.issuer, jti, ttl):
-            raise OAuthTokenError("invalid_grant", "ID-JAG assertion has already been used")
+            raise OAuthTokenError(
+                "invalid_grant", "ID-JAG assertion has already been used"
+            )
     else:
         if not req.subject_token:
-            raise OAuthTokenError("invalid_request", "subject_token parameter is required")
+            raise OAuthTokenError(
+                "invalid_request", "subject_token parameter is required"
+            )
         claims = _verify_idp_jwt(
             token=req.subject_token,
             jwks_uri=metadata.jwks_uri,
@@ -824,14 +850,15 @@ def exchange_delegated_token(
     except (AuthAccountDisabled, SsoNotAdmitted, SsoAssertionRejected) as exc:
         raise OAuthTokenError("invalid_grant", exc.message) from exc
 
-    role = roles.get_by_id(user.role_id) if user.role_id else None
-    user_perms = frozenset(effective_permissions(role)) if role is not None else frozenset()
+    from backend.admin.user_permissions import user_effective_permissions
+
+    user_perms = frozenset(user_effective_permissions(user, roles))
     permitted = (
         user_perms & frozenset(client.allowed_scopes) & surface.ceiling
     ) - FORBIDDEN_DELEGATED_SCOPES
 
     if req.scope:
-        requested = {item for item in req.scope.split() if item}
+        requested = set(req.scope.split())
         if not requested or not requested.issubset(client.allowed_scopes):
             raise OAuthTokenError("invalid_scope", "Requested scope is not permitted")
         granted = permitted & requested
@@ -919,7 +946,10 @@ def build_delegation_catalog(origin: VerifiedOrigin | None) -> dict[str, Any]:
         scopes = [
             {
                 "key": perm,
-                "description": PERMISSION_DESCRIPTIONS[perm],
+                "description": BY_KEY[perm].description,
+                "read_preset": BY_KEY[perm].read_preset,
+                "data_access": BY_KEY[perm].data_access,
+                "privileged": BY_KEY[perm].privileged,
             }
             for perm in surface.advertised_scopes
         ]

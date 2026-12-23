@@ -39,6 +39,7 @@ PUBLISHED: dict[str, frozenset[str]] = {
             "admin.oauth.router",
             "admin.scim.router",
             "admin.permissions",
+            "admin.user_permissions",
             "admin.errors",
             "admin.audit",
             "admin.roles",

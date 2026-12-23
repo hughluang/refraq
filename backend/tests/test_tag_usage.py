@@ -56,7 +56,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -142,7 +142,7 @@ def test_hidden_entity_stays_off_the_list_and_inside_the_counts(
         account="tagusage",
         display_name="Tag usage",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     tag_id = client.post("/tags", json={"name": "UsageMark"}).json()["tag"]["id"]
@@ -286,7 +286,7 @@ def test_subjects_drop_a_hidden_entity_and_a_missing_subject(client: TestClient)
         account="tagsubject",
         display_name="Tag subject",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     tag_id = client.post("/tags", json={"name": "VisibleMark"}).json()["tag"]["id"]
@@ -355,7 +355,7 @@ def test_subjects_omit_a_side_without_list_permission(client: TestClient) -> Non
         account="tagchannel",
         display_name="Tag channel",
         password_hash=hash_password("secret"),
-        role_id=channel_only.id,
+        role_ids=(channel_only.id,),
         status="active",
     )
     tag_id = client.post("/tags", json={"name": "SideMark"}).json()["tag"]["id"]
@@ -388,7 +388,7 @@ def test_subjects_require_tag_read_and_a_live_tag(client: TestClient) -> None:
         account="tagentity",
         display_name="Tag entity",
         password_hash=hash_password("secret"),
-        role_id=entity_only.id,
+        role_ids=(entity_only.id,),
         status="active",
     )
     client.post("/auth/logout")

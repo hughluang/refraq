@@ -46,7 +46,7 @@ def store_bundle():
         account="root",
         display_name="Root Admin",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     session_store = MemorySessionStore()
@@ -278,7 +278,7 @@ def test_oidc_user_cannot_change_local_password(
         account="oidc-user",
         display_name="OIDC User",
         password_hash=None,
-        role_id=operator.id,
+        role_ids=(operator.id,),
         identity_source="oidc",
     )
     session_id = session_store.create(user.id, 3600, idle_seconds=3600)
@@ -336,14 +336,14 @@ def test_own_groups_without_users_read(client: TestClient, store_bundle) -> None
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     other = user_store.create_user(
         account="other",
         display_name="Other",
         password_hash=hash_password("other-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     now = utc_now()

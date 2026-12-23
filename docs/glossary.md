@@ -135,7 +135,7 @@ Avoid using Plugin as a synonym for Console Module.
 ### User
 
 A person identity in the Management Foundation. A User may authenticate with a local password or an OIDC-backed Identity Provider; `identity_source=oidc` means no usable local password.
-A User may or may not hold a Role that grants Management Console access.
+A User may hold zero or more Roles. Console access requires `console:access` in the union of those Roles.
 Avoid using User for machine integration principals.
 
 ### Administrator
@@ -188,7 +188,7 @@ Avoid calling it a User PAT, a Bearer token, or a permanent login.
 
 A personal access token owned by a User for non-browser API and MCP access (`Authorization: Bearer`); may be deactivated (restorable) or soft-deleted.
 A null `expires_at` means the token does not expire.
-Coexists with Console Session cookies; authenticates the same User and Role permissions.
+Coexists with Console Session cookies; authenticates the same User and the union of that User's Role permissions.
 Console operator copy uses **personal access token**. Do not show PAT or User PAT on screen.
 Avoid calling it a Client token, a Session id reused as Bearer, or a machine principal.
 
@@ -199,7 +199,7 @@ Avoid treating an OAuth Client as a machine **Client** acting without a User.
 
 ### Delegated Access Token
 
-A short-lived opaque Bearer token (`rfq_oat_...`) issued on behalf of a resolved **User** for exactly one **Resource Surface**. Its **Permission**s are limited by the User's Role, client, requested scopes, and resource (never `console:access`). Stored in Redis with instant revocation on User or OAuth Client disablement.
+A short-lived opaque Bearer token (`rfq_oat_...`) issued on behalf of a resolved **User** for exactly one **Resource Surface**. Its **Permission**s are limited by the User's current Role union, client, requested scopes, and resource (never `console:access`). Stored in Redis with instant revocation on User or OAuth Client disablement.
 Avoid treating a client's allowed surfaces as interchangeable token audiences.
 
 ### Resource Surface
@@ -238,8 +238,8 @@ The User resolved from the active Session, User PAT, or Delegated Access Token f
 
 ### Role
 
-A site-wide capability bundle assigned to at most one Role per User through `users.role_id` (nullable).
-Roles bind a subset of the fixed Permission catalog. A Role does not by itself open a **Source**. A Role may also be the subject of an **Access Grant** and of a **Source Membership**.
+A site-wide capability bundle assigned to Users through `user_roles`. A User may hold zero or more Roles; all assigned Roles take effect together.
+Roles bind a subset of the fixed Permission catalog. A User's effective Permissions are the union of the assigned Roles. A Role does not by itself open a **Source**. A Role may also be the subject of an **Access Grant** and of a **Source Membership**.
 Seeded roles include locked `super_admin` and editable `operator`.
 Avoid calling it a job title, a department, or a per-Source Role. Avoid Authorization Scope as the name for Source access.
 
@@ -371,8 +371,8 @@ Avoid Grant, Authorization Scope, or Visibility Set as the name. Avoid a second 
 ### Source Access Level
 
 The closed ladder `viewer` < `steward` < `maintainer` attached to a **Source Membership**.
-`viewer` allows `sources:read`, `metadata:read`, `catalog:sample`, and `query:run`. `steward` adds `metadata:write`. `maintainer` adds `sources:write` and `jobs:run`.
-No membership means no level, and a route for that Source answers with the resource's not-found code. A level that does not allow the needed key is forbidden, except Job get, logs, and cancel, and schedule GET, which use the resource not-found code when the caller cannot `jobs:run` on the stamp. The level never adds a key the **Role** lacks. `sources:access_manage` is not a level.
+`viewer` allows `sources:read`, `metadata:read`, `catalog:sample`, and `query:run`. `steward` adds `metadata:write`. `maintainer` adds `sources:write`, `jobs:read` and `jobs:run`.
+No membership means no level, and a route for that Source answers with the resource's not-found code. A level that does not allow the needed key is forbidden, except Job get, logs, and cancel, and schedule GET, which use the resource not-found code when the caller lacks `jobs:read` for observation or `jobs:run` for cancellation on the stamp. The level never adds a key the **Role** lacks. `sources:access_manage` is not a level.
 Avoid Authorization Scope, object-level ACL, or a per-Catalog-Object level as the name.
 
 ### Structure Diff

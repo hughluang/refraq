@@ -50,8 +50,8 @@ export function CreateDictionaryModal({ opened, onClose, onCreated }: Props) {
       });
       onCreated({
         id: created.dictionary.id,
-        name: created.dictionary.name,
-        display_name: created.dictionary.display_name,
+        name: values.name.trim(),
+        display_name: values.display_name.trim(),
       });
       form.markSaved();
       form.reset();

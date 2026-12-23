@@ -55,7 +55,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -418,14 +418,14 @@ def test_permissions_and_operator_has_no_entity_keys(client: TestClient) -> None
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=reader.id,
+        role_ids=(reader.id,),
         status="active",
     )
     users.create_user(
         account="writer",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=writer.id,
+        role_ids=(writer.id,),
         status="active",
     )
     operator = roles.get_by_key("operator")
@@ -864,7 +864,7 @@ def test_list_entities_tag_filter_stays_inside_visibility(client: TestClient) ->
         account="tagreader",
         display_name="Tag reader",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     mark = client.post("/tags", json={"name": "VisibleMark"}).json()["tag"]["id"]

@@ -310,7 +310,23 @@ describe("ColumnsTab load", () => {
   });
 });
 
+const typeAccess = vi.hoisted(() => ({ read: false }));
+vi.mock("@/providers/session-store", () => ({
+  useSessionStore: (selector: (state: { user: { permissions: string[] } }) => unknown) =>
+    selector({
+      user: { permissions: typeAccess.read ? ["type_mapping:read"] : [] },
+    }),
+}));
+
 describe("ColumnsTab workbench", () => {
+  it("omits the mapping link for a metadata reader", async () => {
+    typeAccess.read = false;
+    renderColumns({ object: WORKBENCH_OBJECT, writable: false });
+    expect(await screen.findByText("order_id")).toBeTruthy();
+    expect(
+      screen.queryByRole("link", { name: copy["catalog.columns.typeMappingsLink"] }),
+    ).toBeNull();
+  });
   beforeEach(() => {
     stubDomApis();
     pageApi.fail = false;
@@ -324,6 +340,7 @@ describe("ColumnsTab workbench", () => {
   });
 
   it("filters by search and clears filters", async () => {
+    typeAccess.read = true;
     renderColumns({ object: WORKBENCH_OBJECT, writable: false });
 
     expect(await screen.findByText("order_id")).toBeTruthy();

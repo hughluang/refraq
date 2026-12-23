@@ -213,7 +213,7 @@ def test_throughput_route_requires_only_operations_permission_and_valid_window(f
     from backend.metadata import source_access
     permissions = ["metadata:read"]
     app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
-        user=SimpleNamespace(id="operator", role_id="role"), effective_permissions=permissions)
+        user=SimpleNamespace(id="operator", role_ids=("role",)), effective_permissions=permissions)
     monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(
         all_sources=False, source_ids=frozenset(["sales"])))
 

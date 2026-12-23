@@ -144,6 +144,32 @@ bind_user_source_access(explained_sources_for_user)
 from backend.entity.management.authorization import explain_user_entity_management
 
 bind_user_entity_management(explain_user_entity_management)
+from backend.admin.subjects import user_group_ids
+from backend.admin.user_role_assignment import AssignmentPreviewReaders
+from backend.entity.access.assignment_preview import preview_user_access_policies
+from backend.entity.access.store import get_access_store
+from backend.entity.store import get_entity_store
+
+
+def _preview_user_access_policies(
+    user_id: str, *, role_ids: tuple[str, ...]
+) -> dict[str, object]:
+    return preview_user_access_policies(
+        user_id,
+        role_ids=role_ids,
+        users=get_user_store(),
+        access=get_access_store(),
+        entities=get_entity_store(),
+        group_ids_of=user_group_ids,
+    )
+
+
+def assignment_preview_readers() -> AssignmentPreviewReaders:
+    return AssignmentPreviewReaders(
+        entity_management=explain_user_entity_management,
+        source_access=explained_sources_for_user,
+        access_policy=_preview_user_access_policies,
+    )
 
 
 class _ChannelWriteTargets:
@@ -198,7 +224,7 @@ def _bootstrap_site(target_settings: Settings) -> None:
         account=target_settings.initial_admin_account,
         display_name=target_settings.initial_admin_account,
         password_hash=password_hash,
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     ensure_system_user(users)
@@ -267,6 +293,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         reset_entity_engine()
         reset_peek_bulkhead()
 
+
+from backend.admin.routers.users import get_assignment_preview_readers
 
 app = FastAPI(
     title="refraq Backend",
@@ -337,6 +365,7 @@ app.include_router(time_zones_router)
 app.include_router(federation_router)
 app.include_router(oauth_router)
 app.include_router(scim_router)
+app.dependency_overrides[get_assignment_preview_readers] = assignment_preview_readers
 app.include_router(users_router)
 app.include_router(subjects_router)
 app.include_router(roles_router)

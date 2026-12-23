@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from backend.entity.access.compiler import is_current_exposure_script
+from backend.entity.access.compiler import is_current_exposure_script, is_current_role_script
 from backend.entity.access.jobs import enqueue_view_job
 from backend.entity.access.plan import load_head
 from backend.entity.access.store import get_access_store
@@ -50,6 +50,7 @@ def _reconcile_one(entity: BusinessEntityRecord) -> int:
         store.views_revision(entity.id) == revision
         and bindings
         and all(is_current_exposure_script(item.sql or "") for item in bindings)
+        and all(is_current_role_script(item.sql or "") for item in bindings)
     ):
         return 0
     enqueue_view_job(

@@ -56,9 +56,8 @@ vi.mock("@/features/identity/subjects/api", () => ({
       email: null,
       locale: "en-US",
       display_timezone: null,
-      role_id: "role_1",
-      role_key: "analyst",
-      role_name: "Analyst",
+      roles: [{ id: "role_1", key: "analyst", name: "Analyst" }],
+      roles_revision: 1,
       status: "active",
       identity_source: "local",
     },
@@ -72,7 +71,8 @@ vi.mock("@/features/identity/subjects/api", () => ({
 }));
 
 vi.mock("@/features/identity/users/api", () => ({
-  updateUserRole: vi.fn(),
+  replaceUserRoles: vi.fn(),
+  getUserEffectivePermissions: vi.fn(async () => ({ items: [] })),
   loadUserLabels: vi.fn(async () => ({ found: new Map(), errors: new Map() })),
   getUserEntityManagement: vi.fn(async () => ({
     global_capabilities: [],

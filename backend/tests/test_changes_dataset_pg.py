@@ -941,7 +941,7 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
         account=f"out-{entity_id[-8:]}",
         display_name="Outsider",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
     )
     record = candidate_publisher_grant(entity_id, outsider.id, [_SKU, _QTY])
@@ -963,7 +963,7 @@ def test_a_system_restriction_omits_the_event_and_still_advances(
     assert user is not None
     person = Person(
         user_id=user.id,
-        role_id=user.role_id,
+        role_ids=user.role_ids,
         group_ids=user_group_ids(user.id),
     )
     policy = load_policy(head, revision, people=(person,))

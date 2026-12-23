@@ -71,7 +71,7 @@ Rules:
 
 ## 6. Relation To Entity Access Control
 
-- A PAT resolves to its User; Entity data access is then the User's effective **Access Grant**s through the User directly, the User's Role, and the User's **User Group**s (`docs/business-entity-access.md` §9.2). A PAT reaches exactly the Entity rows, columns, and cells its User reaches.
+- A PAT resolves to its User; Entity data access is then the User's effective **Access Grant**s through the User directly, every Role the User holds, and the User's **User Group**s (`docs/business-entity-access.md` §9.2). A PAT reaches exactly the Entity rows, columns, and cells its User reaches.
 - A PAT does not carry its own grants and does not narrow them. A request may narrow per call with the Entity Data API `narrow` key; that only reduces.
 - Deactivating or deleting a PAT stops its access immediately; it does not change the User's grants.
 - Binding a token to a subset of the User's identities is outside this document (§7).

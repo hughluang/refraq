@@ -180,6 +180,8 @@ Deprecate is permitted only when the Entity has been published at least once (`E
 
 A deprecated Entity is read-only for authoring: no save, publish, open version, identity patch, or delete. Table drop remains available under §5.
 
+After Deprecate, the Entity Data API and Entity MCP refuse reads and writes (`ENTITY_DEPRECATED`). Emptying remaining rows through those surfaces is then closed. Dropping the remaining table through the product still requires an empty table (§5); empty the rows before Deprecate if that drop is intended.
+
 Deprecate is allowed while the current version is still unpublished (for example v2 after a published v1). That unpublished version then cannot be saved or published.
 
 ## 4. Entity Table
@@ -243,8 +245,8 @@ Platform capability, management scope, membership assignment, data access, and l
 
 | Permission | Grants |
 | --- | --- |
-| `entity:read` | Read Business Entity definitions, versions, and attributes, and read **Dictionaries**. Which Entities and attributes a holder sees follows `docs/business-entity-access.md` §12 |
-| `entity:write` | Site-wide definition management: create and save unpublished definitions, publish, open versions, deprecate, delete a never-published definition, assign or clear the Entity's **Business Domain**, and replace the Entity's Tags, including an inline Tag name; create, update, and delete **Dictionaries**. Inline Tag creation does not require `tag:write` |
+| `entity:read` | Read Business Entity definitions, versions, and attributes. Which Entities and attributes a holder sees follows `docs/business-entity-access.md` §12 |
+| `entity:write` | Site-wide definition management: create and save unpublished definitions, publish, open versions, deprecate, delete a never-published definition, assign or clear the Entity's **Business Domain**, and replace the Entity's Tags, including an inline Tag name. Inline Tag creation does not require `tag:write` |
 | `entity:write_assigned` | Assigned-entity definition management. Requires `entity:read`. Effective only on an Entity where the caller has a membership capability `definition` |
 | `entity:create` | Create a Business Entity. Requires `entity:read` and `entity:write_assigned`. Site-wide `entity:write` also creates |
 | `entity:access_manage` | Site-wide access-policy management (`docs/business-entity-access.md`) |
@@ -263,7 +265,7 @@ Platform capability, management scope, membership assignment, data access, and l
 
 An **Entity Membership** binds one subject (`user`, `role`, or `group`) to one Business Entity with an independent capability set. The capabilities are `definition` (definition and lifecycle management) and `access_policy` (data access policy management). One subject has at most one membership per Entity. A membership must carry at least one capability. The two capabilities are independent; there is no level and no inheritance.
 
-Effective capabilities on one Entity are the union of memberships that match the User, the User's current Role, and every **User Group** the User belongs to. A missing subject grants nothing and is still listed as missing. A site-wide Permission is not narrowed by a membership. Revoking one membership does not remove another source. Removing a Role switch suspends the matching membership capability and keeps the row. Restoring the switch reactivates it. Leaving a group or changing Role recomputes the matching sources on the next request. **Business Domain** and **Tag** do not participate in this calculation. A membership change does not increase `policy_revision` and does not regenerate Profile Views.
+Effective capabilities on one Entity are the union of memberships that match the User, every Role the User currently holds, and every **User Group** the User belongs to. Functional Permissions and membership may come from different Roles. A missing subject grants nothing and is still listed as missing. A site-wide Permission is not narrowed by a membership. Revoking one membership does not remove another source. Removing a Role switch suspends the matching membership capability and keeps the row. Restoring the switch reactivates it. Leaving a group or changing Role recomputes the matching sources on the next request. **Business Domain** and **Tag** do not participate in this calculation. A membership change does not increase `policy_revision` and does not regenerate Profile Views.
 
 Effective rights on one target Entity:
 
@@ -274,13 +276,13 @@ Effective rights on one target Entity:
 - `can_view_memberships` = `can_manage_memberships` or `can_manage_definition` or `can_manage_access_policy`
 - `can_preserve_rows` = `can_manage_definition` and `can_manage_access_policy` on that same Entity
 
-A holder of `entity:membership_manage` may assign memberships to self, to the holder's Role, and to groups the holder belongs to. The matching Role switch still gates the actual management operation. A Role that holds both membership assignment and a restricted management switch can therefore extend that management scope to any Entity by self-assignment. Role configuration and assignment copy state that effect.
+A holder of `entity:membership_manage` may assign memberships to self, to any Role the holder currently holds, and to groups the holder belongs to. The matching Role switch still gates the actual management operation. A Role that holds both membership assignment and a restricted management switch can therefore extend that management scope to any Entity by self-assignment. Role configuration and assignment copy state that effect.
 
 ### 6.2 Definition And Policy Management
 
 A restricted definition manager on an assigned Entity may read the complete definition and historical versions, edit an unpublished Entity and its attributes, change name, description, and title attribute, open a version, publish, retry, and recover publish, configure Change Log and retention, change the Entity's Business Domain, add, remove, or replace Tags including an inline Tag name, deprecate, delete a never-published Entity, and view the membership list.
 
-Shared Dictionary maintenance stays `entity:write`. Physical table drop stays `entity:drop_table`. Access-policy writes require `can_manage_access_policy`. Membership writes require `entity:membership_manage`. Preserve-rows publish requires `can_preserve_rows` on that Entity. Existing status, freeze, reference, retention, and publish conditions still apply.
+Global shared Dictionary reads require `dictionary:read`. Maintenance, including inline creation, requires `dictionary:write`. Entity authors can bind available Dictionaries by identity without inspecting entries. Physical table drop stays `entity:drop_table`. Access-policy writes require `can_manage_access_policy`. Membership writes require `entity:membership_manage`. Preserve-rows publish requires `can_preserve_rows` on that Entity. Existing status, freeze, reference, retention, and publish conditions still apply.
 
 A policy manager on an assigned Entity may manage that Entity's presentation ladders, Access Profiles, Access Grants, Access Restrictions, row rules, and column masks, copy a profile, preview a subject's shape, and read the membership list. A policy manager may grant data access to self, to the manager's Role, and to groups the manager belongs to. Actual data reads and writes still require the matching data master switch and an effective Access Grant. A preview that returns rows requires `entity:data_read`, applies the previewed subject's rules, and records both the caller and the previewed subject. Copying an Access Profile across Entities requires access-policy management on both the source and the target.
 
@@ -288,7 +290,7 @@ Assigning or bulk-assigning a Business Domain requires definition management on 
 
 Adding or changing an **Entity Reference** requires the target to be definition-visible to the caller. The caller need not manage the target. An existing reference to an Entity the caller cannot see may be kept unchanged or removed. A known id cannot be used to add a reference to an invisible Entity. Self-reference stays allowed. A reference does not grant data access on the target.
 
-Access-log browse, named consumer identities, and monitoring SQL summaries require site-wide `entity:access_log_read`. Full Job detail and logs stay `jobs:run`. Restricted management extends ordinary monitoring visibility only for the managed Entities, using the existing monitoring entry permissions.
+Access-log browse, named consumer identities, and monitoring SQL summaries require site-wide `entity:access_log_read`. Full Job detail and logs stay `jobs:read`. Restricted management extends ordinary monitoring visibility only for the managed Entities, using the existing monitoring entry permissions.
 
 ### 6.3 Creator Membership And First Publish
 
@@ -306,7 +308,7 @@ The `all_clear` profile still follows the published head: a newly added attribut
 
 ## 7. Management Console
 
-The Business entities workspace (`business-entities`) in Data products (`data-products`) contains `entities` (`/console/entities`) followed by `dictionaries` (`/console/dictionaries`). The Entity list and show pages accept any of `entity:read`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:membership_manage`. Dictionary list and show require `entity:read`. Each HTTP operation still checks its own permissions. Create, edit, and delete routes are candidate-admitted by the module identity; the create button, command palette, and create route use the full `can_create` combination, and the backend remains authoritative.
+The Business entities workspace (`business-entities`) in Data products (`data-products`) contains `entities` (`/console/entities`) followed by `dictionaries` (`/console/dictionaries`). The Entity list and show pages accept any of `entity:read`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned`, or `entity:membership_manage`. Dictionary list and show require `dictionary:read`. Each HTTP operation still checks its own permissions. Create, edit, and delete routes are candidate-admitted by the module identity; the create button, command palette, and create route use the full `can_create` combination, and the backend remains authoritative.
 
 Data browsing and access management are part of the Entity record, not separate modules or a consumption workspace. Entity monitoring belongs to Monitoring & jobs (`operations`).
 
@@ -335,7 +337,7 @@ Page actions:
 
 The record also carries a Management Members tab, an access control tab, and a data page. Management Members is visible when `can_view_memberships` is true on that Entity. Writes on that tab require `entity:membership_manage`. Access-control rules are `docs/business-entity-access.md` §19. The version tab shows physical table names only when the caller has definition management on that Entity. List, detail, and tabs use the response `management_capabilities` for that Entity. A holder of `entity:membership_manage` can open a management-summary list of every Entity, including when the caller also holds `entity:read`. Summary mode renders only the tabs the caller can use and does not request the full definition when the definition is not visible.
 
-Publish, retry, and recovery follow the Entity version `publish_status` and `alignment` fields. A caller with definition management and without `jobs:run` tracks that status and does not call Job get or logs. A caller with `jobs:run` may open Job detail and logs. Retry is shown only when the caller has the matching management capability.
+Publish, retry, and recovery follow the Entity version `publish_status` and `alignment` fields. A caller with definition management and without `jobs:read` tracks that status and does not call Job get or logs. A caller with `jobs:read` may open Job detail and logs. Retry is shown only when the caller has the matching management capability.
 
 ## 8. Semantic Index
 

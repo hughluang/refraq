@@ -7,7 +7,12 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from backend.core.pagination import PageParams, page_params
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import get_actor_token_id, require_permission
+from backend.admin.deps import (
+    get_actor_token_id,
+    require_permission,
+    get_current_principal,
+)
+from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord
 from backend.channel.schedule_projection import project_channel_schedule
 from backend.entity.embed_jobs.schedule import project_entity_schedule
@@ -33,6 +38,8 @@ from backend.worker.schemas.schedules import (
     ScheduleListResponse,
     SchedulePatchRequest,
     ScheduleResponse,
+    ScheduleWriteResponse,
+    ScheduleReceipt,
 )
 from backend.worker.schedules import ScheduledTaskRecord, get_schedule_store
 
@@ -53,7 +60,7 @@ def _schedule_response(record: ScheduledTaskRecord) -> ScheduleResponse:
 
 @router.get("/schedules", response_model=ScheduleListResponse)
 def list_platform_schedules(
-    user: UserRecord = Depends(require_permission("jobs:run")),
+    user: UserRecord = Depends(require_permission("jobs:read")),
     hidden: bool = Query(default=False),
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
 ) -> ScheduleListResponse:
@@ -61,7 +68,7 @@ def list_platform_schedules(
         include_hidden=hidden,
         limit=page.limit,
         offset=page.offset,
-        access_stamps=predicate_for(source_ids_for(user.id, "jobs:run")),
+        access_stamps=predicate_for(source_ids_for(user.id, "jobs:read")),
     )
     recent = recent_jobs_by_schedule([record.id for record in records])
     return ScheduleListResponse(
@@ -93,20 +100,21 @@ def preview_platform_cron(
 @router.get("/schedules/{schedule_id}", response_model=ScheduleResponse)
 def get_platform_schedule(
     schedule_id: str,
-    user: UserRecord = Depends(require_permission("jobs:run")),
+    user: UserRecord = Depends(require_permission("jobs:read")),
 ) -> ScheduleResponse:
     record = get_schedule(schedule_id)
     require_stamped_schedule_visible(user.id, record)
     return _schedule_response(record)
 
 
-@router.patch("/schedules/{schedule_id}", response_model=ScheduleResponse)
+@router.patch("/schedules/{schedule_id}", response_model=ScheduleWriteResponse)
 def patch_platform_schedule(
     schedule_id: str,
     payload: SchedulePatchRequest,
     request: Request,
     user: UserRecord = Depends(require_permission("jobs:run")),
-) -> ScheduleResponse:
+    principal: Principal = Depends(get_current_principal),
+) -> ScheduleWriteResponse:
     fields = payload.model_fields_set
     record = get_schedule(schedule_id)
     require_stamped_schedule_mutable(user.id, record)
@@ -132,7 +140,11 @@ def patch_platform_schedule(
         result="success",
         detail={},
     )
-    return _schedule_response(updated)
+    return ScheduleWriteResponse(
+        schedule=_schedule_response(updated).schedule
+        if principal.has("jobs:read")
+        else ScheduleReceipt(id=updated.id)
+    )
 
 
 @router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)

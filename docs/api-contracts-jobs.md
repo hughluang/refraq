@@ -5,7 +5,7 @@
 Contracts for observing platform **Jobs** (list/get/logs/cancel) and presenting trigger fields. Structure and join-detection Jobs are minted only via **Scheduled Task** (`docs/api-contracts-schedules.md`).
 
 Business rules: `docs/business-jobs.md` (platform Job) and `docs/business-metadata.md` §4.2 (structure and join detection via schedules).
-Auth: Session or User PAT. Permissions: `jobs:run` unless noted.
+Auth: Session or User PAT. Permissions: `jobs:read` unless noted.
 Instants: [`docs/conventions-time.md`](conventions-time.md) (UTC `Z` on the wire).
 HTTP protocol failures: [`docs/conventions-errors.md`](conventions-errors.md). Job `error_code` / `error_message` remain resource fields on a successful GET, not Problem Details.
 List envelopes: [`docs/conventions-pagination.md`](conventions-pagination.md).
@@ -110,15 +110,17 @@ Other kinds keep `result` null.
 
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/jobs` | `jobs:run` | Platform list (`status`, `kind`, **Offset Page**), filtered by Source access stamp |
-| `GET` | `/jobs/{id}` | `jobs:run` | Get Job by id |
-| `GET` | `/jobs/{id}/logs` | `jobs:run` | Get Job `log_body` (`{ job_id, body, updated_at }`) |
+| `GET` | `/jobs` | `jobs:read` | Platform list (`status`, `kind`, **Offset Page**), filtered by Source access stamp |
+| `GET` | `/jobs/{id}` | `jobs:read` | Get Job by id |
+| `GET` | `/jobs/{id}/logs` | `jobs:read` | Get Job `log_body` (`{ job_id, body, updated_at }`) |
 | `POST` | `/jobs/{id}/cancel` | `jobs:run`, or `channel:write` when `kind` is `channel_run` | Cancel if not terminal. A running Job is killed by its worker supervisor. A queued Job is revoked without `terminate` |
-| `GET` | `/schedules/{id}/jobs` | `jobs:run` | Jobs this schedule minted (`trigger_kind=schedule` and `trigger_ref=id`; **Offset Page**) |
+| `GET` | `/schedules/{id}/jobs` | `jobs:read` | Jobs this schedule minted (`trigger_kind=schedule` and `trigger_ref=id`; **Offset Page**) |
 
 Structure and join-detection minting is `POST /schedules/{id}/run` (`docs/api-contracts-schedules.md`). There is no `POST /sources/{id}/jobs` and no `GET /sources/{id}/jobs`.
 
-A Source-bound Job carries an opaque access stamp. The stamp is not a response field, not a Source foreign key, and distinct from `owner_ref`. `GET /jobs` includes a stamped Job when the caller holds `jobs:run` on that Source, and includes every Job whose stamp is null. The page and `total` count that set. An empty Source set still returns null-stamp Jobs. `GET /jobs/{id}`, `GET /jobs/{id}/logs`, and `POST /jobs/{id}/cancel` answer `404` `JOB_NOT_FOUND` when the stamp is outside that set, the same as a missing id. A null stamp keeps the Role rule, including `channel:write` cancel of a `channel_run` Job. `GET /schedules/{id}/jobs` uses the schedule's visibility (`docs/api-contracts-schedules.md`) and then lists that schedule's Jobs.
+A Source-bound Job carries an opaque access stamp. The stamp is not a response field, not a Source foreign key, and distinct from `owner_ref`. `GET /jobs` includes a stamped Job when the caller holds `jobs:read` on that Source, and includes every Job whose stamp is null. The page and `total` count that set. An empty Source set still returns null-stamp Jobs. `GET /jobs/{id}`, `GET /jobs/{id}/logs`, and `POST /jobs/{id}/cancel` answer `404` `JOB_NOT_FOUND` when the stamp is outside the applicable set (`jobs:read` for reads and `jobs:run` for cancellation), the same as a missing id. A null stamp keeps the Role rule, including `channel:write` cancel of a `channel_run` Job. `GET /schedules/{id}/jobs` uses the schedule's visibility (`docs/api-contracts-schedules.md`) and then lists that schedule's Jobs.
+
+Cancellation without `jobs:read` returns only `{"job":{"id":"..."}}`. The channel exception requires a nonempty string `input.channel_id` on a `channel_run`.
 
 ### `GET /jobs`
 
@@ -141,7 +143,7 @@ Returns `{ "job_id", "body", "updated_at" }` where `body` is the full multiline 
 | `JOB_SOURCE_DISABLED` | Structure or join-detection Job found the Source not usable when executing |
 | `JOB_SECRET_MISSING` | No usable Source secret when required (structure collect, or join-detection same-catalog defense) |
 | `JOB_INPUT_INVALID` | Kind/input failed domain validation (including missing Source `engine`/`access`) |
-| `JOB_NOT_FOUND` | Unknown id, or a Source stamp outside the caller's `jobs:run` set, on get, logs, and cancel |
+| `JOB_NOT_FOUND` | Unknown id, or a Source stamp outside the applicable read or cancellation set, on get, logs, and cancel |
 | `JOB_NOT_CANCELLABLE` | Job already terminal |
 | `JOB_ALREADY_ACTIVE` | Runner could not take the **Kind execution lock** (`structure:{source_id}`, `join_detection:{source_id}`, or per-Entity `entity_table:{entity_id}`). Not a schedule mint / HTTP conflict. A contested site-wide `catalog_embed` or `entity_embed` lock ends that Job `succeeded` with `outcome=skipped` instead |
 | `JOB_WORKER_LOST` | Occupancy stale; worker gone |
@@ -166,11 +168,11 @@ After claim, a structure or join-detection Job tries a Metadata **Kind execution
 - `kind=catalog_embed` is minted by the site embed schedule, not by Model Service code that inserts a Job row.
 - `kind=entity_embed` is minted by the site schedule `entity_embed:site`, not by `POST /jobs` and not by a Model Service insert of a Job row.
 - Later slices/domains may add kinds; unknown kind → `400` with stable code.
-- Console: the Jobs module (`jobs`, `/console/jobs`) in Monitoring & jobs (`operations`) requires `jobs:run`. Job lists omit a `result` column. Job detail may show **Job result** as uninterpreted JSON and does not unpack `class` or link to **Structure Diff**. Triggered-by is one column. Global and schedule-related Job lists show Delayed recovery only for true, independently of status, and one Time column with labeled Created and Started lines; null start is "Not started". Details separately display Scheduled, Created, Started, and Finished, with a placeholder for null scheduled time. Use Display Timezone, keyboard/hover badge explanation, and shared `jobs.*` copy; no extra planned-time column, created-time fallback for start, recovery filter, or sort (`docs/business-jobs.md` §3).
+- Console: the Jobs module (`jobs`, `/console/jobs`) in Monitoring & jobs (`operations`) requires `jobs:read`. Job lists omit a `result` column. Job detail may show **Job result** as uninterpreted JSON and does not unpack `class` or link to **Structure Diff**. Triggered-by is one column. Global and schedule-related Job lists show Delayed recovery only for true, independently of status, and one Time column with labeled Created and Started lines; null start is "Not started". Details separately display Scheduled, Created, Started, and Finished, with a placeholder for null scheduled time. Use Display Timezone, keyboard/hover badge explanation, and shared `jobs.*` copy; no extra planned-time column, created-time fallback for start, recovery filter, or sort (`docs/business-jobs.md` §3).
 
 ## 5a. Job Facets (`GET /jobs/facets`)
 
-Purpose: return status and 24-hour counts of platform **Jobs** cropped by the caller's Source Access Stamp (`jobs:run`).
+Purpose: return status and 24-hour counts of platform **Jobs** cropped by the caller's Source Access Stamp (`jobs:read`).
 
 - Query: optional `kind` filter.
 - Response `200`: `{ "queued": number, "running": number, "succeeded_24h": number, "failed_24h": number, "by_kind": { "<kind>": number } }`.

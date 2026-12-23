@@ -1,6 +1,6 @@
 "use client";
 
-import { Badge, Stack, Text, Group, Table } from "@mantine/core";
+import { Badge, Button, Checkbox, Stack, Text, Group, Table } from "@mantine/core";
 import {
   useCan,
   useGetIdentity,
@@ -15,7 +15,7 @@ import { CreateListAction } from "@/components/access/CreateListAction";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { FormDialog } from "@/components/form/FormDialog";
 import { PasswordInput } from "@/components/form/PasswordInput";
-import { RecordPicker } from "@/components/form/RecordPicker";
+import { RecordMultiPicker, RecordPicker } from "@/components/form/RecordPicker";
 import {
   roleRecordAdapter,
   userRecordAdapter,
@@ -35,7 +35,12 @@ import { PageChrome } from "@/components/layout/PageChrome";
 import { ModuleAction, ModuleId } from "@/features/console/module-identity";
 import { PendingFederatedIdentityTable } from "@/features/identity/users/PendingFederatedIdentityTable";
 import { UserRoleBadge } from "@/features/identity/users/UserRoleBadge";
-import { listUsers } from "@/features/identity/users/api";
+import {
+  listUsers,
+  patchUserRoleAssignments,
+  previewUserRoleAssignments,
+  type UserRoleAssignmentPreviewItem,
+} from "@/features/identity/users/api";
 import type { UserRow, UserStatus } from "@/features/identity/users/types";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
 import { useShowInstant } from "@/hooks/useFormatInstant";
@@ -70,18 +75,25 @@ export function UserList() {
   const [claimTarget, setClaimTarget] = useState<PendingFederatedIdentity | null>(
     null,
   );
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchMode, setBatchMode] = useState<"add" | "remove" | null>(null);
+  const [batchRoleIds, setBatchRoleIds] = useState<string[]>([]);
+  const [batchPreview, setBatchPreview] = useState<UserRoleAssignmentPreviewItem[] | null>(
+    null,
+  );
+  const [batchBusy, setBatchBusy] = useState(false);
   const claimForm = useConsoleForm<{
     mode: "create" | "existing";
     account: string;
     display_name: string;
-    role_id: string | null;
+    role_ids: string[];
     user_id: string | null;
   }>({
     initialValues: {
       mode: "create",
       account: "",
       display_name: "",
-      role_id: null,
+      role_ids: [],
       user_id: null,
     },
     validate: {
@@ -93,8 +105,10 @@ export function UserList() {
         values.mode === "create" && !value.trim()
           ? t("users.validation.required")
           : null,
-      role_id: (value, values) =>
-        values.mode === "create" && !value ? t("users.validation.required") : null,
+      role_ids: (value, values) =>
+        values.mode === "create" && value.length === 0
+          ? t("users.validation.required")
+          : null,
       user_id: (value, values) =>
         values.mode === "existing" && !value
           ? t("users.validation.required")
@@ -210,7 +224,7 @@ export function UserList() {
       mode: "create",
       account: item.account_hint,
       display_name: item.display_name ?? item.account_hint,
-      role_id: null,
+      role_ids: [],
       user_id: null,
     });
     claimForm.markSaved();
@@ -226,7 +240,7 @@ export function UserList() {
     mode: "create" | "existing";
     account: string;
     display_name: string;
-    role_id: string | null;
+    role_ids: string[];
     user_id: string | null;
   }) {
     if (!claimTarget) return;
@@ -241,7 +255,7 @@ export function UserList() {
             account: values.account.trim(),
             display_name: values.display_name.trim(),
             email: claimTarget.email,
-            role_id: values.role_id ?? "",
+            role_ids: values.role_ids,
           },
         });
       }
@@ -269,18 +283,76 @@ export function UserList() {
     }
   }
 
+  const selectedRows = rows.filter((row) => selectedIds.includes(row.id));
+
+  async function openBatchPreview() {
+    if (!batchMode || selectedRows.length === 0 || batchRoleIds.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const preview = await previewUserRoleAssignments({
+        users: selectedRows.map((row) => ({
+          id: row.id,
+          base_revision: row.roles_revision,
+        })),
+        add_role_ids: batchMode === "add" ? batchRoleIds : [],
+        remove_role_ids: batchMode === "remove" ? batchRoleIds : [],
+      });
+      setBatchPreview(preview.items);
+    } catch (err) {
+      notifyError(err, t("common.error.loadFailed"));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function applyBatch() {
+    if (!batchMode || selectedRows.length === 0 || batchRoleIds.length === 0) return;
+    setBatchBusy(true);
+    try {
+      await patchUserRoleAssignments({
+        users: selectedRows.map((row) => ({
+          id: row.id,
+          base_revision: row.roles_revision,
+        })),
+        add_role_ids: batchMode === "add" ? batchRoleIds : [],
+        remove_role_ids: batchMode === "remove" ? batchRoleIds : [],
+      });
+      setBatchMode(null);
+      setBatchRoleIds([]);
+      setBatchPreview(null);
+      setSelectedIds([]);
+      await reload();
+    } catch (err) {
+      notifyError(err, t("common.error.loadFailed"));
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
   const userTable = (
     <ListTable
       list={users}
-      columnCount={6}
+      columnCount={canWrite?.can ? 7 : 6}
       emptyMessage={t("users.list.empty")}
       emptyAction={createAction}
       noMatchMessage={t("users.list.noMatch")}
       onClearFilters={usersQuery.clear}
       head={
         <Table.Tr>
+          {canWrite?.can ? (
+            <Table.Th>
+              <Checkbox
+                aria-label={t("users.batch.select")}
+                checked={rows.length > 0 && selectedIds.length === rows.length}
+                indeterminate={selectedIds.length > 0 && selectedIds.length < rows.length}
+                onChange={(event) =>
+                  setSelectedIds(event.currentTarget.checked ? rows.map((row) => row.id) : [])
+                }
+              />
+            </Table.Th>
+          ) : null}
           <Table.Th>{t("users.fields.displayName")}</Table.Th>
-          <Table.Th>{t("users.fields.role")}</Table.Th>
+          <Table.Th>{t("users.fields.roles")}</Table.Th>
           <Table.Th>{t("users.fields.status")}</Table.Th>
           <Table.Th>{t("users.fields.identity")}</Table.Th>
           <Table.Th>{t("users.fields.lastLoginAt")}</Table.Th>
@@ -292,6 +364,23 @@ export function UserList() {
         const isSelf = identity?.id === row.id;
         return (
           <Table.Tr key={row.id}>
+            {canWrite?.can ? (
+              <Table.Td>
+                <Checkbox
+                  aria-label={row.account}
+                  checked={selectedIds.includes(row.id)}
+                  onChange={(event) => {
+                    const checked = event.currentTarget.checked;
+                    const id = row.id;
+                    setSelectedIds((current) =>
+                      checked
+                        ? [...current, id]
+                        : current.filter((item) => item !== id),
+                    );
+                  }}
+                />
+              </Table.Td>
+            ) : null}
             <Table.Td>
               <RecordReference
                 name={row.display_name || row.account}
@@ -300,10 +389,7 @@ export function UserList() {
               />
             </Table.Td>
             <Table.Td>
-              <UserRoleBadge
-                roleName={row.role_name}
-                roleKey={row.role_key}
-              />
+              <UserRoleBadge roles={row.roles} />
             </Table.Td>
             <Table.Td>
               <SegmentedField
@@ -392,6 +478,69 @@ export function UserList() {
     >
       {body}
 
+      {canWrite?.can && selectedIds.length > 0 ? (
+        <Group mt="sm">
+          <Button
+            size="sm"
+            onClick={() => {
+              setBatchMode("add");
+              setBatchRoleIds([]);
+              setBatchPreview(null);
+            }}
+          >
+            {t("users.batch.add")}
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            onClick={() => {
+              setBatchMode("remove");
+              setBatchRoleIds([]);
+              setBatchPreview(null);
+            }}
+          >
+            {t("users.batch.remove")}
+          </Button>
+        </Group>
+      ) : null}
+
+      <FormDialog
+        opened={batchMode !== null}
+        onClose={() => {
+          setBatchMode(null);
+          setBatchPreview(null);
+        }}
+        title={batchMode === "remove" ? t("users.batch.remove") : t("users.batch.add")}
+        dirty={batchRoleIds.length > 0}
+        submitting={batchBusy}
+        submitLabel={batchPreview ? t("users.batch.apply") : t("users.batch.preview")}
+        onSubmit={() => void (batchPreview ? applyBatch() : openBatchPreview())}
+      >
+        <Stack gap="sm">
+          <RecordMultiPicker
+            editable
+            label={t("users.fields.roles")}
+            adapter={roleRecordAdapter()}
+            value={batchRoleIds}
+            onChange={setBatchRoleIds}
+          />
+          {batchPreview
+            ? batchPreview.map((item) => (
+                <Text key={item.user_id} size="sm">
+                  {item.user_id}: +
+                  {item.permissions_gained.join(", ")}{" "}
+                  −
+                  {item.permissions_lost.join(", ")}
+                  {item.high_impact.length > 0
+                    ? ` · ${t("users.batch.highImpact")}: ${item.high_impact.join(", ")}`
+                    : ""}
+                  {item.actor_self_risk ? ` · ${t("users.batch.selfRisk")}` : ""}
+                </Text>
+              ))
+            : null}
+        </Stack>
+      </FormDialog>
+
       <FormDialog
         opened={claimTarget !== null}
         onClose={closeClaim}
@@ -440,12 +589,12 @@ export function UserList() {
                 required
                 {...claimForm.fieldProps("display_name")}
               />
-              <RecordPicker
+              <RecordMultiPicker
                 editable
-                label={t("users.fields.role")}
+                label={t("users.fields.roles")}
                 adapter={roleRecordAdapter()}
                 required
-                {...claimForm.fieldProps("role_id")}
+                {...claimForm.fieldProps("role_ids")}
               />
             </>
           )}

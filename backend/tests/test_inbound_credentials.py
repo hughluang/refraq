@@ -53,7 +53,7 @@ def client() -> TestClient:
             account="admin",
             display_name="Admin",
             password_hash=hash_password("secret"),
-            role_id=admin.id,
+            role_ids=(admin.id,),
             status="active",
         )
     with TestClient(app) as test_client:
@@ -746,21 +746,21 @@ def test_channel_write_and_operator_cannot_use_the_catalog(client: TestClient) -
         account="in-op",
         display_name="Inbound Op",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     get_user_store().create_user(
         account="in-author",
         display_name="Inbound Author",
         password_hash=hash_password("secret"),
-        role_id=author.id,
+        role_ids=(author.id,),
         status="active",
     )
     get_user_store().create_user(
         account="in-reader",
         display_name="Inbound Reader",
         password_hash=hash_password("secret"),
-        role_id=reader.id,
+        role_ids=(reader.id,),
         status="active",
     )
     credential = _create(client, name="Visible")

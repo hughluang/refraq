@@ -60,7 +60,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -127,7 +127,7 @@ def _reader_principal() -> Principal:
             account="ada",
             display_name="Ada",
             password_hash=None,
-            role_id=None,
+            role_ids=(),
             status="active",
         ),
         surface=ResourceSurface.ENTITY_MCP,
@@ -269,7 +269,7 @@ def test_tools_list_requires_entity_data_read(client: TestClient) -> None:
         account="writer",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=roles.get_by_key("entity_mcp_writer").id,  # type: ignore[union-attr]
+        role_ids=(roles.get_by_key("entity_mcp_writer").id,),  # type: ignore[union-attr]
         status="active",
     )
     login = client.post(
@@ -316,7 +316,7 @@ def test_tool_failure_uses_the_error_envelope(client: TestClient) -> None:
         account="noread",
         display_name="No read",
         password_hash=hash_password("secret"),
-        role_id=roles.get_by_key("entity_mcp_no_read").id,  # type: ignore[union-attr]
+        role_ids=(roles.get_by_key("entity_mcp_no_read").id,),  # type: ignore[union-attr]
         status="active",
     )
     login = client.post(
@@ -379,7 +379,7 @@ def test_call_tool_checks_permission_before_argument_shape(client: TestClient) -
         account="shape",
         display_name="Shape",
         password_hash=hash_password("secret"),
-        role_id=roles.get_by_key("entity_mcp_shape").id,  # type: ignore[union-attr]
+        role_ids=(roles.get_by_key("entity_mcp_shape").id,),  # type: ignore[union-attr]
         status="active",
     )
     login = client.post(

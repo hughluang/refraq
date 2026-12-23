@@ -6,6 +6,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.admin.audit import persist_audit_event
+from backend.admin.principal import Principal
+from backend.admin.subjects import subject_attributes
+from backend.entity.access.membership import (
+    ReadScope,
+    person_of,
+    readable_entity_ids,
+    definition_read_names,
+)
+from backend.entity.management.authorization import (
+    resolve_management_capabilities_batch,
+)
 from backend.core.time import utc_now
 from backend.entity.dictionaries.records import DictionaryEntryRecord, DictionaryRecord
 from backend.entity.dictionaries.rules import (
@@ -23,6 +34,7 @@ from backend.entity.store import get_entity_store
 
 __all__ = [
     "DictionaryUsage",
+    "dictionary_option",
     "dictionary_out",
     "create_dictionary",
     "delete_dictionary",
@@ -59,11 +71,11 @@ def list_dictionaries(
         limit=limit,
         offset=offset,
     )
-    return [dictionary_out(item, include_detail=False) for item in items], total
+    return [dictionary_out(item, include_detail=False, viewer=None) for item in items], total
 
 
-def get_dictionary(dictionary_id: str) -> dict[str, Any]:
-    return dictionary_out(_require(dictionary_id), include_detail=True)
+def get_dictionary(dictionary_id: str, viewer: Principal) -> dict[str, Any]:
+    return dictionary_out(_require(dictionary_id), include_detail=True, viewer=viewer)
 
 
 def create_dictionary(
@@ -74,6 +86,7 @@ def create_dictionary(
     entries: list[dict[str, object]],
     actor_user_id: str | None,
     actor_token_id: str | None,
+    viewer: Principal,
 ) -> dict[str, Any]:
     now = utc_now()
     record = DictionaryRecord(
@@ -97,7 +110,7 @@ def create_dictionary(
         result="success",
         detail={"name": saved.name},
     )
-    return dictionary_out(saved, include_detail=True)
+    return dictionary_out(saved, include_detail=True, viewer=viewer)
 
 
 def update_dictionary(
@@ -110,6 +123,7 @@ def update_dictionary(
     entries: list[dict[str, object]] | None,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    viewer: Principal,
 ) -> dict[str, Any]:
     snapshotted = (
         snapshotted_codes(dictionary_id) if entries is not None else frozenset()
@@ -162,7 +176,7 @@ def update_dictionary(
         result="success",
         detail={"name": saved.name, "revision": saved.revision},
     )
-    return dictionary_out(saved, include_detail=True)
+    return dictionary_out(saved, include_detail=True, viewer=viewer)
 
 
 def delete_dictionary(
@@ -170,14 +184,17 @@ def delete_dictionary(
     *,
     actor_user_id: str | None,
     actor_token_id: str | None,
+    viewer: Principal,
 ) -> None:
     current = _require(dictionary_id)
-    usages = collect_usages(dictionary_id, revision=current.revision)
-    if usages:
+    in_use, usages = _references(dictionary_id, revision=current.revision, viewer=viewer)
+    if in_use:
         shown = ", ".join(
             f"{item.table_name}.{item.attribute_name}" for item in usages[:8]
         )
-        raise DictionaryInUse(f"Dictionary is in use: {shown}")
+        raise DictionaryInUse(
+            f"Dictionary is in use: {shown}" if shown else "Dictionary is in use"
+        )
     if not get_dictionary_store().delete(dictionary_id):
         raise DictionaryNotFound()
     persist_audit_event(
@@ -204,11 +221,23 @@ def snapshotted_codes(dictionary_id: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def collect_usages(dictionary_id: str, *, revision: int) -> list[DictionaryUsage]:
+def dictionary_option(dictionary_id: str) -> dict[str, Any]:
+    return dictionary_out(_require(dictionary_id), include_detail=False, viewer=None)
+
+
+def _references(
+    dictionary_id: str, *, revision: int, viewer: Principal
+) -> tuple[bool, list[DictionaryUsage]]:
+    """Deletion checks all bindings, independent of the caller's reference visibility."""
+    in_use = any(d.dictionary_id == dictionary_id for d in subject_attributes())
     usages: list[DictionaryUsage] = []
     store = get_entity_store()
     for entity in store.list_all_entities():
         for version in store.list_all_versions(entity.id):
+            in_use |= any(
+                snapshot.get("dictionary_id") == dictionary_id
+                for snapshot in version.dictionary_snapshots.values()
+            )
             for attr in version.attributes:
                 if attr.type != "dictionary" or attr.dictionary_id != dictionary_id:
                     continue
@@ -226,11 +255,40 @@ def collect_usages(dictionary_id: str, *, revision: int) -> list[DictionaryUsage
                         behind=behind,
                     )
                 )
+    in_use |= bool(usages)
+    if (
+        not usages
+        or not viewer.has("dictionary:read")
+        or not viewer.has("entity:read")
+    ):
+        return in_use, []
+    ids = list(dict.fromkeys(item.entity_id for item in usages))
+    caps = resolve_management_capabilities_batch(viewer.user, ids)
+    managed = {
+        key for key, value in caps.items() if value.definition or value.access_policy
+    }
+    remaining = [key for key in ids if key not in managed]
+    visible = (
+        readable_entity_ids(
+            remaining, ReadScope(person=person_of(viewer.user), narrow=None)
+        )
+        if remaining
+        else ()
+    )
+    names = {key: definition_read_names(key, viewer.user) or set() for key in visible}
+    usages = [
+        item
+        for item in usages
+        if item.entity_id in managed
+        or item.attribute_name in names.get(item.entity_id, set())
+    ]
     usages.sort(key=lambda item: (item.table_name, item.version, item.attribute_name))
-    return usages
+    return in_use, usages
 
 
-def dictionary_out(record: DictionaryRecord, *, include_detail: bool) -> dict[str, Any]:
+def dictionary_out(
+    record: DictionaryRecord, *, include_detail: bool, viewer: Principal | None
+) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": record.id,
         "name": record.name,
@@ -244,9 +302,14 @@ def dictionary_out(record: DictionaryRecord, *, include_detail: bool) -> dict[st
     }
     if not include_detail:
         return payload
+    assert viewer is not None
     payload["entries"] = [
-        _entry_out(entry) for entry in sorted(record.entries, key=lambda item: item.position)
+        _entry_out(entry)
+        for entry in sorted(record.entries, key=lambda item: item.position)
     ]
+    payload["in_use"], usages = _references(
+        record.id, revision=record.revision, viewer=viewer
+    )
     payload["usages"] = [
         {
             "entity_id": item.entity_id,
@@ -259,7 +322,7 @@ def dictionary_out(record: DictionaryRecord, *, include_detail: bool) -> dict[st
             "publish_status": item.publish_status,
             "behind": item.behind,
         }
-        for item in collect_usages(record.id, revision=record.revision)
+        for item in usages
     ]
     return payload
 

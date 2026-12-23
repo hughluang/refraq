@@ -66,7 +66,7 @@ export function SourceList() {
     resource: ModuleId.sources,
     action: ModuleAction.create,
   });
-  const { data: canRunJobs } = useCan({
+  const { data: canReadJobs } = useCan({
     resource: ModuleId.jobs,
     action: ModuleAction.list,
   });
@@ -78,7 +78,7 @@ export function SourceList() {
     filters: [{ key: "engine", type: "select", defaultValue: "" }],
   });
   const engine = query.select("engine");
-  const showActions = Boolean(canWrite?.can || canRunJobs?.can || canShow?.can);
+  const showActions = Boolean(canWrite?.can || canReadJobs?.can || canShow?.can);
   const fetchPage = useCallback(
     (page: PageQuery) =>
       listSources({
@@ -191,7 +191,7 @@ export function SourceList() {
                     {
                       key: "schedules",
                       label: t("schedules.related.open"),
-                      hidden: !canRunJobs?.can,
+                      hidden: !canReadJobs?.can || !source.can_read_jobs,
                       safety: "immediate",
                       onClick: () => push(`/console/sources/${source.id}/schedules`),
                     },

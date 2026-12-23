@@ -205,9 +205,6 @@ const viewer: CurrentUser = {
   email: null,
   locale: "en-US",
   display_timezone: "UTC",
-  role_id: null,
-  role_key: null,
-  role_name: null,
   permissions: [],
   identity_source: "local",
 };

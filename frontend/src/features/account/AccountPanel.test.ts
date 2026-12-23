@@ -16,9 +16,8 @@ const identity = vi.hoisted(() => ({
   email: "ada@example.com",
   locale: "en-US",
   display_timezone: null as string | null,
-  role_id: null as string | null,
-  role_key: null as string | null,
-  role_name: "Admin",
+  roles: [{ id: "role_admin", key: "admin", name: "Admin" }],
+  roles_revision: 1,
   permissions: [] as string[],
   identity_source: "oidc" as const,
 }));

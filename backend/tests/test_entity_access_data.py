@@ -51,7 +51,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     reader = create_role(
@@ -64,7 +64,7 @@ def client() -> TestClient:
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=reader.id,
+        role_ids=(reader.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -186,7 +186,7 @@ def test_creator_grant_on_first_publish_only() -> None:
         account="publisher",
         display_name="Publisher",
         password_hash=hash_password("secret"),
-        role_id=None,
+        role_ids=(),
         status="active",
     )
     attrs = [
@@ -218,7 +218,7 @@ def test_first_publish_retry_realigns_the_creator_profile() -> None:
         account="retry_publisher",
         display_name="Publisher",
         password_hash=hash_password("secret"),
-        role_id=None,
+        role_ids=(),
         status="active",
     )
     first = [AttributeRecord(name="sku", type="string", max_length=32, attribute_id="att_a")]
@@ -263,7 +263,7 @@ def test_write_spanning_two_grants_is_denied() -> None:
     now = datetime.now(timezone.utc)
     sku = AttrFact("att_sku", "sku", "string", max_length=32)
     note = AttrFact("att_note", "note", "text")
-    person = Person("user_1", "role_1", ())
+    person = Person("user_1", ("role_1",), ())
     grants = (
         GrantSpec("g1", "user", "user_1", "p_sku", None, frozenset({"read", "write"}), "active", None),
         GrantSpec("g2", "user", "user_1", "p_note", None, frozenset({"read", "write"}), "active", None),

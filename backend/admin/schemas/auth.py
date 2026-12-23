@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from backend.admin.schemas.user import IdentitySource
+from backend.admin.schemas.user import IdentitySource, RoleRef
 
 
 class LoginRequest(BaseModel):
@@ -19,9 +19,8 @@ class CurrentUser(BaseModel):
     email: str | None = None
     locale: str = "en-US"
     display_timezone: str | None = None
-    role_id: str | None
-    role_key: str | None
-    role_name: str | None
+    roles: list[RoleRef] = []
+    roles_revision: int = 1
     permissions: list[str]
     identity_source: IdentitySource = "local"
 

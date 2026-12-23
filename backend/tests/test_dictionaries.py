@@ -52,7 +52,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -346,6 +346,33 @@ def test_classify_reports_removed_when_no_codes_are_active(
     assert body["class"] == "breaking"
     assert body["changes"][0]["new_value"]["removed"] == ["closed", "open"]
 
+    from backend.admin.roles import create_role
+
+    role = create_role(
+        get_role_store(), key="author", name="Author",
+        permissions=["console:access", "entity:read", "entity:write"],
+    )
+    get_user_store().create_user(
+        account="author", display_name="Author",
+        password_hash=hash_password("author"), role_ids=(role.id,),
+    )
+    assert client.post("/auth/login", json={"account":"author","password":"author"}).status_code == 200
+    classified = client.post(
+        f"/entities/{entity['id']}/classify",
+        json={
+            "attributes": [
+                {
+                    "name": "status",
+                    "type": "dictionary",
+                    "config": {"dictionary_id": code_list["id"]},
+                }
+            ]
+        },
+    )
+    assert classified.status_code == 200
+    change = classified.json()["changes"][0]
+    assert change["new_value"] == change["old_value"] == {"dictionary_id": code_list["id"]}
+
 
 def test_new_attribute_cannot_select_a_deprecated_code_list(client: TestClient) -> None:
     code_list = _create_list(client)
@@ -502,6 +529,8 @@ def test_delete_does_not_audit_when_the_row_is_already_gone(
     from datetime import datetime, timezone
 
     from backend.admin.audit_store import get_audit_store
+    from backend.admin.principal import Principal, ResourceSurface
+    from backend.admin.user_store import UserRecord
     from backend.entity.dictionaries.records import DictionaryRecord
     from backend.entity.dictionaries.service import delete_dictionary
     from backend.entity.errors import DictionaryNotFound
@@ -530,8 +559,24 @@ def test_delete_does_not_audit_when_the_row_is_already_gone(
         "backend.entity.dictionaries.service.get_dictionary_store",
         lambda: StandIn(),
     )
+    viewer = Principal(
+        user=UserRecord(
+            id="user",
+            account="user",
+            display_name="User",
+            password_hash=None,
+            role_ids=(),
+            status="active",
+        ),
+        surface=ResourceSurface.API,
+        credential_kind="session",
+        actor_token_id=None,
+        effective_permissions=frozenset(),
+    )
     with pytest.raises(DictionaryNotFound):
-        delete_dictionary(record.id, actor_user_id="user", actor_token_id=None)
+        delete_dictionary(
+            record.id, actor_user_id="user", actor_token_id=None, viewer=viewer
+        )
     events, _cursor = get_audit_store().list_events(action="dictionary.delete")
     assert events == []
 
@@ -599,3 +644,126 @@ def test_list_dictionaries_filters_by_status(client: TestClient) -> None:
     invalid = client.get("/dictionaries", params={"status": "serving"})
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "REQUEST_INVALID"
+
+
+@pytest.mark.parametrize(
+    "permission",
+    [
+        "entity:write",
+        "users:write",
+        "dictionary:read",
+        "dictionary:write",
+        "metadata:read",
+        "type_mapping:read",
+    ],
+)
+def test_dictionary_and_type_mapping_boundaries(client, permission):
+    from backend.admin.roles import create_role
+
+    existing = _create_list(client)
+    role = create_role(
+        get_role_store(),
+        key="split",
+        name="Split",
+        permissions=["console:access", permission],
+    )
+    get_user_store().create_user(
+        account="split",
+        display_name="Split",
+        password_hash=hash_password("split"),
+        role_ids=(role.id,),
+    )
+    assert (
+        client.post(
+            "/auth/login", json={"account": "split", "password": "split"}
+        ).status_code
+        == 200
+    )
+    for path, required in (
+        ("/dictionaries", "dictionary:read"),
+        ("/type-mappings", "type_mapping:read"),
+        ("/dictionary-options?purpose=entity", "entity:write"),
+        ("/dictionary-options?purpose=subject", "users:write"),
+    ):
+        response = client.get(path)
+        assert response.status_code == (200 if permission == required else 403), (
+            response.text
+        )
+        if path.startswith("/dictionary-options") and response.status_code == 200:
+            option = response.json()["items"][0]
+            assert set(option) == {"id", "name", "display_name", "deprecated_at"}
+            assert option["id"] == existing["id"]
+    response = client.patch(
+        "/dictionaries/" + existing["id"], json={"display_name": "new"}
+    )
+    if permission == "dictionary:write":
+        assert response.json() == {"dictionary": {"id": existing["id"]}}
+    else:
+        assert response.status_code == 403
+
+
+def test_hidden_dictionary_usage_still_blocks_delete(client):
+    from backend.admin.roles import create_role
+
+    dictionary = _create_list(client)
+    path = "/dictionaries/" + dictionary["id"]
+    created = client.post(
+        "/entities",
+        json={
+            "name": "Private orders",
+            "table_name": "private_orders",
+            "description": "Private",
+            "attributes": [
+                {
+                    "name": "private_status",
+                    "type": "dictionary",
+                    "config": {"dictionary_id": dictionary["id"]},
+                }
+            ],
+        },
+    )
+    assert created.status_code == 201, created.text
+    role = create_role(
+        get_role_store(),
+        key="editor",
+        name="Editor",
+        permissions=["console:access", "dictionary:read", "dictionary:write"],
+    )
+    get_user_store().create_user(
+        account="editor",
+        display_name="Editor",
+        password_hash=hash_password("editor"),
+        role_ids=(role.id,),
+    )
+    assert (
+        client.post(
+            "/auth/login", json={"account": "editor", "password": "editor"}
+        ).status_code
+        == 200
+    )
+    view = client.get(path).json()["dictionary"]
+    assert view["in_use"] and view["usages"] == []
+    response = client.delete(path)
+    assert response.status_code == 409 and "private_" not in response.text
+
+
+def test_subject_binding_blocks_deletion_and_deprecation_blocks_new_bindings(client):
+    dictionary = _create_list(client)
+    path = "/dictionaries/" + dictionary["id"]
+    payload = {
+        "key": "state",
+        "name": "State",
+        "value_type": "dictionary",
+        "dictionary_id": dictionary["id"],
+    }
+    assert client.post("/subject-attributes", json=payload).status_code == 201
+    assert client.get(path).json()["dictionary"]["in_use"]
+    assert client.delete(path).status_code == 409
+    assert client.patch(path, json={"deprecated": True}).status_code == 200
+    assert client.get("/dictionary-options?purpose=subject").json()["total"] == 0
+    assert (
+        client.post(
+            "/subject-attributes", json={**payload, "key": "state2"}
+        ).status_code
+        == 422
+    )

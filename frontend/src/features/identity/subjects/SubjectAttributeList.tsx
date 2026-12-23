@@ -11,7 +11,7 @@ import { RowActions } from "@/components/display/RowActions";
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { FormDialog } from "@/components/form/FormDialog";
 import { RecordPicker } from "@/components/form/RecordPicker";
-import { dictionaryRecordAdapter } from "@/components/form/recordPickerAdapters";
+import { dictionaryBindingAdapter } from "@/components/form/recordPickerAdapters";
 import { SelectField } from "@/components/form/SelectField";
 import { useConsoleForm } from "@/components/form/useConsoleForm";
 import { SwitchField } from "@/components/form/SwitchField";
@@ -284,7 +284,7 @@ export function SubjectAttributeList() {
               editable={creating}
               required
               label={t("subjectAttributes.fields.dictionaryId")}
-              adapter={dictionaryRecordAdapter()}
+              adapter={dictionaryBindingAdapter("subject")}
               {...form.fieldProps("dictionaryId")}
             />
           ) : null}

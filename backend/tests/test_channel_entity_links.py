@@ -127,7 +127,7 @@ def _user(role_id: str | None, user_id: str = "usr_channel_links") -> UserRecord
         account=user_id,
         display_name=user_id,
         password_hash=None,
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
 

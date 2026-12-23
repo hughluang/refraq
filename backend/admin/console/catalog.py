@@ -236,8 +236,8 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             edit="/console/type-mappings",
         ),
         actions=ModuleActions(
-            list="metadata:read",
-            edit="metadata:write",
+            list="type_mapping:read",
+            edit="type_mapping:write",
         ),
     ),
     ModuleIdentity(
@@ -297,11 +297,11 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             show="/console/dictionaries/:id",
         ),
         actions=ModuleActions(
-            list="entity:read",
-            create="entity:write",
-            edit="entity:write",
-            delete="entity:write",
-            show="entity:read",
+            list="dictionary:read",
+            create="dictionary:write",
+            edit="dictionary:write",
+            delete="dictionary:write",
+            show="dictionary:read",
         ),
     ),
     ModuleIdentity(
@@ -387,7 +387,7 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
         label_key="jobs.title",
         icon="list-check",
         routes=ModuleRoutes(list="/console/jobs"),
-        actions=ModuleActions(list="jobs:run"),
+        actions=ModuleActions(list="jobs:read"),
     ),
     ModuleIdentity(
         id="schedules",
@@ -399,10 +399,10 @@ CONSOLE_MODULE_CATALOG: tuple[ModuleIdentity, ...] = (
             show="/console/sources/:id/schedules",
         ),
         actions=ModuleActions(
-            list="jobs:run",
+            list="jobs:read",
             edit="jobs:run",
             delete="jobs:run",
-            show="jobs:run",
+            show="jobs:read",
         ),
     ),
     ModuleIdentity(

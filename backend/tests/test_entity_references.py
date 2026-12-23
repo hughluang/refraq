@@ -39,7 +39,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -299,7 +299,7 @@ def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     admin = get_user_store().get_by_account("admin")

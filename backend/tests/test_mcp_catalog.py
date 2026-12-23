@@ -53,7 +53,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -168,7 +168,7 @@ def test_catalog_and_tools_list_same_crop(client: TestClient) -> None:
         account="srcuser",
         display_name="Src",
         password_hash=hash_password("secret"),
-        role_id="role_src_only",
+        role_ids=("role_src_only",),
         status="active",
     )
     login = client.post(
@@ -325,7 +325,7 @@ def test_mcp_http_tools_list_matches_catalog_crop(client: TestClient) -> None:
         account="srchttp",
         display_name="Src HTTP",
         password_hash=hash_password("secret"),
-        role_id="role_src_http",
+        role_ids=("role_src_http",),
         status="active",
     )
     login = client.post(

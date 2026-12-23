@@ -207,8 +207,9 @@ Fixed catalog additions (exact strings are normative for Roles UI):
 | `sources:write` | Create/update/disable Sources; hard-delete disabled Sources subject to capture continuity; replace/clear capture credentials and configure snapshot windows; replace full ordinary `access`; fetch full access for edit; run Source reachability tests; creating a database Source, or a mutating update of one with a missing product-default schedule kind, also inserts the matching product-default **Scheduled Task** |
 | `sources:data_read` | Read all columns of all admitted mirror tables/history in a Source; Role capability intersected with viewer-or-higher membership; not granted by catalog visibility or mirror administration |
 | `sources:access_manage` | Manage **Source Membership**s and **Source Access Level**s. Not a level. Not implied by `sources:read`, `sources:write`, or `metadata:*`. Not seeded onto `operator`. A Role that effectively holds it cannot be an Identity Provider default Role |
-| `metadata:read` | Browse Catalog Objects, columns, DDL, semantics, and joins on Sources the caller can read, and read global **Type Mapping** |
-| `metadata:write` | Write semantics and join edges; PATCH non-seed **Type Mapping** |
+| `metadata:read` | Browse Catalog Objects, columns, DDL, semantics, and joins on Sources the caller can read |
+| `metadata:write` | Write semantics and join edges |
+| `type_mapping:read` / `type_mapping:write` | Read global mappings / change non-seed mappings for later collections |
 | `query:run` | Execute controlled read-only SQL against a Source |
 | `catalog:sample` | Run Catalog Sample (structured live peek) on a Catalog Object |
 | `tokens:read` | List own User PAT metadata (never full token after creation) |
@@ -217,14 +218,14 @@ Fixed catalog additions (exact strings are normative for Roles UI):
 
 Rules:
 
-- Structure facades (`POST/GET /sources/{id}/schedules`, `POST /schedules/{id}/run`, `GET /schedules/{id}/jobs`) require `jobs:run`, defined in `docs/business-jobs.md` (not a Metadata-owned permission), and `jobs:run` on that Source (§6.1).
+- Structure schedule facades require `jobs:read` for observation and `jobs:run` for mutations on the Source.
 - Seeded `super_admin` receives the full current catalog **by identity**; Foundation Upgrade ensures the System Role row exists but does not grant access by rewriting a stored permission list. `super_admin` is `maintainer` on every Source by identity and has no stored **Source Membership**.
 - Seeded `operator` does **not** receive `sources:write`, `sources:access_manage`, `metadata:write`, `jobs:run`, `query:run`, `catalog:sample`, `tokens:*`, or `audit:read` by default.
 - Console Navigation uses each module’s `actions.list` requirement. Either `sources:read` or `sources:access_manage` makes Sources visible and permits the list and show pages (§7).
 
 ### 6.1 Source Access
 
-**Role** is the site-wide capability bundle: a User has at most one Role, stored as `users.role_id`. A **Source Membership** at a **Source Access Level** is instance access to one Source.
+**Role** is the site-wide capability bundle: a User may hold zero or more Roles, stored in `user_roles`. A **Source Membership** at a **Source Access Level** is instance access to one Source.
 
 A membership names one subject (`user`, `role`, or `group`), one target (one Source id, or every Source), and one level. One subject has at most one membership per target. The ladder is `viewer`, then `steward`, then `maintainer`.
 
@@ -232,9 +233,9 @@ A membership names one subject (`user`, `role`, or `group`), one target (one Sou
 | --- | --- |
 | `viewer` | `sources:read`, `metadata:read`, `catalog:sample`, `query:run`, `sources:data_read` |
 | `steward` | `viewer` plus `metadata:write` |
-| `maintainer` | `steward` plus `sources:write`, `jobs:run` |
+| `maintainer` | `steward` plus `sources:write`, `jobs:read`, `jobs:run` |
 
-The effective level is the highest match among the User, the User's Role, and each User Group the User belongs to, on that Source or on every Source. No match means no level. Effective permissions on that Source are the Role's effective permissions intersected with the level's keys. The level never adds a key the Role lacks. A membership whose subject no longer exists grants nothing. The next request sees a membership change, a group change, or a Role change. `sources:access_manage` does not grant a level and does not skip an instance check.
+The effective level is the highest match among the User, every Role the User holds, and each User Group the User belongs to, on that Source or on every Source. No match means no level. Effective permissions on that Source are the User's current request Permissions intersected with the level's keys. The level never adds a key the User lacks. A User who holds `super_admin` on any Role keeps the existing identity exception. A membership whose subject no longer exists grants nothing. The next request sees a membership change, a group change, or a Role change. `sources:access_manage` does not grant a level and does not skip an instance check.
 
 The Role check on a route stays first. A missing Role key is forbidden even when the id is unknown. The instance check runs after the row is known to exist. No level uses that resource's existing not-found code. A level that does not include the needed key is `403` `AUTH_FORBIDDEN`, except the Job and schedule reads in the next paragraph.
 
@@ -244,9 +245,9 @@ The Role check on a route stays first. A missing Role key is forbidden even when
 
 Catalog reads and writes, **Structure Diff**, **Controlled Query**, **Catalog Sample**, Catalog Search, and the Source schedule facade use the same check on the Source those records resolve to. Catalog Search ranks only over Sources where the caller holds `metadata:read`, in both ranking paths. An empty visible set is an empty page before any scan. HTTP Catalog Search of a `source_id` the caller cannot read is an empty page. An explicit **Join Path** target the caller cannot read is the unknown-object code, and an open-ended path stays inside the start Source's graph.
 
-The global Job and schedule lists in Monitoring & jobs include a Source-bound row when the caller holds `jobs:run` on that row's Source. A row with no Source stamp keeps the Role rule. The stamp is opaque, is not a Source foreign key, and is distinct from `owner_ref`. Get, logs, and cancel of a stamped Job are `404` `JOB_NOT_FOUND` when the stamp is outside the caller's `jobs:run` set, including when the caller has a level that does not include `jobs:run`. `GET` of a stamped schedule the caller cannot `jobs:run` is that schedule's not-found code, including when a level is held without that key. Update, delete, and run-now when the caller has a level and lacks `jobs:run` are `403` `AUTH_FORBIDDEN`.
+Source-bound Jobs and schedules require the corresponding Role permission and maintainer level on the stamped Source. Unstamped rows use Role permissions alone. Hidden Job reads and cancellation, and hidden schedule reads, return the resource not-found error. Schedule mutations with an insufficient level return forbidden.
 
-**Type Mapping** stays global: `metadata:read` and `metadata:write` on the Role, with no Source check. The audit list is not filtered by Source. Source capture configuration does not add a Source Mirror list (§4.1.1). MCP `search_sources` returns Sources where the caller holds `sources:read` and does not add identity rows for `sources:access_manage`. New data/mirror permissions are not automatically granted to existing custom Roles or `operator`.
+**Type Mapping** stays global: `type_mapping:read` and `type_mapping:write` on the Role, with no Source check. The audit list is not filtered by Source. Source capture configuration does not add a Source Mirror list (§4.1.1). MCP `search_sources` returns Sources where the caller holds `sources:read` and does not add identity rows for `sources:access_manage`. New data/mirror permissions are not automatically granted to existing custom Roles or `operator`.
 
 The membership migration inserts one every-Source `maintainer` membership for each Role, other than `super_admin`, whose stored permissions at that migration include `sources:read` or `metadata:read`. A Role created afterwards receives no membership from that migration or from Foundation Upgrade. Identity Provider auto-provisioning creates no membership.
 
@@ -261,7 +262,7 @@ The Data access workspace (`data-access`) in Data products (`data-products`) pre
 | `sources` | `/console/sources` | Source registration, reachability, members, and **Structure Diff** on the record | `sources:read` or `sources:access_manage` |
 | `catalog` | `/console/catalog` | Browse Catalog Objects and columns; open object detail at `/console/catalog/:id` | `metadata:read` |
 | `mirrors` | `/console/mirrors` | Inspect **Source Mirror** state and evidence (`docs/business-source-mirrors.md`) | `metadata:read` |
-| `type-mappings` | `/console/type-mappings` | Global **Type Mapping** list; PATCH non-seed target only (no create/delete) with `metadata:write` | `metadata:read` |
+| `type-mappings` | `/console/type-mappings` | Global **Type Mapping** list; PATCH non-seed target only (no create/delete) with `type_mapping:write` | `type_mapping:read` |
 
 The catalog object detail page is the Console semantics maintenance surface: it exposes the admitted object/column semantics model (§10), structure facts (PK/FK/indexes/comments), **Catalog Sample** when the actor has `catalog:sample` on that Source, and join graph / path exploration. List remains the Source-scoped browse entry; deep links use the `show` route so readers with `metadata:read` on that Source can open detail without needing `metadata:write`.
 
@@ -271,7 +272,7 @@ The Source form groups the engine-specific endpoint, catalog scope, authenticati
 
 Both **Structure Diff** paths are `sources.show` aliases, not separate modules. Classification is read on **Structure Diff**, not on Job list/detail chrome.
 
-The Source link to related schedules opens `/console/sources/:id/schedules`. This is `schedules.show` in Monitoring & jobs (`operations`), not `sources.show`. It requires `jobs:run` on that Source and adds toolbar create to the row actions available on the global **Scheduled Task** list. The same workspace contains the global **Job** list (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`).
+The Source link to related schedules opens `/console/sources/:id/schedules`. This is `schedules.show` in Monitoring & jobs (`operations`), not `sources.show`. It requires `jobs:read` on that Source and adds toolbar create with `jobs:run` to the row actions available on the global **Scheduled Task** list. The same workspace contains the global **Job** list (`docs/business-jobs.md`, `docs/business-scheduled-tasks.md`).
 
 The Source record has a Members tab. `sources:access_manage` can edit it. A `maintainer` on that Source sees it read-only. The level control is `viewer`, `steward`, or `maintainer` and is not a Role selector. The Source list page header has an every-Source membership action for `sources:access_manage`. The User record shows that User's effective Source access read-only (`users:read`). The same alternatives that admit the Source list also admit show and its structure-diff aliases. Create, edit, and delete stay `sources:write`. An identity row stays in display mode so an edit does not submit an empty access document. An empty Source list with no active search or engine filter states that a fresh site leaves Sources to `super_admin` until an administrator assigns a membership or someone registers a Source.
 

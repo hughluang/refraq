@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 
 import { MantineProvider } from "@mantine/core";
+import { notifications, notificationsStore } from "@mantine/notifications";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,24 +10,34 @@ import en from "@/locales/en-US/common.json";
 import type { RoleRow } from "@/features/identity/roles/types";
 import type { UserRow } from "@/features/identity/users/types";
 import { ApiError } from "@/lib/api";
+import { ConsoleNotifications } from "@/providers/notification-provider";
 
 const copy = en as Record<string, string>;
-const translate = (key: string) => copy[key] ?? key;
+const translate = (key: string, options?: Record<string, string>) => {
+  const template = copy[key] ?? key;
+  if (!options) return template;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, name: string) => options[name] ?? "");
+};
 const USER_ID = "usr_ada";
 const canWrite = vi.hoisted(() => ({ value: true }));
+const heldPermissions = vi.hoisted(() => ({ value: ["users:read"] as string[] }));
 const getUser = vi.hoisted(() => vi.fn());
-const updateUserRole = vi.hoisted(() => vi.fn());
+const replaceUserRoles = vi.hoisted(() => vi.fn());
+const getUserEffectivePermissions = vi.hoisted(() => vi.fn());
 const listRoles = vi.hoisted(() => vi.fn());
 const reloadIdentity = vi.hoisted(() => vi.fn());
 const notify = vi.hoisted(() => vi.fn());
-const sessionUser = vi.hoisted(() => ({ id: null as string | null }));
+const sessionUser = vi.hoisted(() => ({
+  id: null as string | null,
+  permissions: ["console:access", "users:write"] as string[],
+}));
 
 vi.mock("@refinedev/core", () => ({
   matchResourceFromRoute: () => ({ found: false }),
   useTranslate: () => translate,
   useNotification: () => ({ open: notify }),
   useCan: () => ({ data: { can: canWrite.value } }),
-  usePermissions: () => ({ data: ["users:read"] }),
+  usePermissions: () => ({ data: heldPermissions.value }),
   useBreadcrumb: () => ({ breadcrumbs: [] }),
 }));
 
@@ -51,7 +62,7 @@ vi.mock("@/providers/session-store", () => ({
     selector ? selector({ user: sessionUser.id ? { id: sessionUser.id, permissions: ["users:read"] } : null }) : { user: null },
   getCurrentUser: () =>
     sessionUser.id
-      ? { id: sessionUser.id, permissions: ["console:access", "users:write"] }
+      ? { id: sessionUser.id, permissions: sessionUser.permissions }
       : null,
 }));
 
@@ -71,7 +82,8 @@ vi.mock("@/features/identity/subjects/api", () => ({
 
 vi.mock("@/features/identity/users/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/features/identity/users/api")>(),
-  updateUserRole: (...args: unknown[]) => updateUserRole(...args),
+  replaceUserRoles: (...args: unknown[]) => replaceUserRoles(...args),
+  getUserEffectivePermissions: (...args: unknown[]) => getUserEffectivePermissions(...args),
 }));
 
 vi.mock("@/features/identity/roles/api", () => ({
@@ -87,9 +99,8 @@ function user(role: Partial<UserRow> = {}): UserRow {
     email: null,
     locale: "en-US",
     display_timezone: null,
-    role_id: "role_1",
-    role_key: "analyst",
-    role_name: "Analyst",
+    roles: [{ id: "role_1", key: "analyst", name: "Analyst" }],
+    roles_revision: 1,
     status: "active",
     identity_source: "local",
     last_login_at: null,
@@ -115,8 +126,21 @@ function stubDomApis() {
   globalThis.ResizeObserver = ResizeObserverStub;
 }
 
+function resetNotifications() {
+  const state = notificationsStore.getState();
+  for (const item of [...state.notifications, ...state.queue]) {
+    notifications.hide(item.id);
+  }
+  notifications.clean();
+}
+
 function shell(node: ReactNode) {
-  return createElement(MantineProvider, { env: "test" }, node);
+  return createElement(
+    MantineProvider,
+    { env: "test" },
+    createElement(ConsoleNotifications),
+    node,
+  );
 }
 
 async function renderUser() {
@@ -136,10 +160,16 @@ function operatorRole(): RoleRow {
 }
 
 function roleControl(): HTMLElement {
-  const label = screen.getByText(copy["users.fields.role"]);
-  const control = label.closest(".field-chrome")?.querySelector("button");
+  const label = screen.getByText(copy["users.fields.roles"]);
+  const control = label.closest(".field-chrome");
   if (!control) throw new Error("role control missing");
-  return control;
+  return control as HTMLElement;
+}
+
+function rolePills(): string[] {
+  return [...roleControl().querySelectorAll(".mantine-Pill-label")].map(
+    (node) => node.textContent ?? "",
+  );
 }
 
 async function chooseOperator() {
@@ -149,10 +179,12 @@ async function chooseOperator() {
     limit: 20,
     offset: 0,
   });
-  const current = await screen.findByText("Analyst");
-  const trigger = current.closest("button");
-  if (!trigger) throw new Error("role control missing");
-  fireEvent.click(trigger);
+  await waitFor(() => {
+    expect(rolePills().some((label) => label.includes("Analyst"))).toBe(true);
+  });
+  const input = roleControl().querySelector("input");
+  if (!input) throw new Error("role control missing");
+  fireEvent.focus(input);
   fireEvent.click(await screen.findByRole("option", { name: /Operator/ }));
   await waitFor(() => {
     expect(roleControl().textContent).toContain("Operator");
@@ -163,18 +195,34 @@ describe("User role binding", () => {
   beforeEach(() => {
     stubDomApis();
     canWrite.value = true;
+    heldPermissions.value = ["users:read"];
     sessionUser.id = null;
+    sessionUser.permissions = ["console:access", "users:write"];
     notify.mockClear();
     reloadIdentity.mockReset();
     reloadIdentity.mockResolvedValue(undefined);
-    updateUserRole.mockReset();
+    replaceUserRoles.mockReset();
+    getUserEffectivePermissions.mockReset();
+    getUserEffectivePermissions.mockResolvedValue({ items: [] });
     listRoles.mockReset();
     listRoles.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
     getUser.mockResolvedValue({ user: user() });
+    resetNotifications();
+    void import("@/features/identity/subjects/api").then((directory) => {
+      vi.mocked(directory.getUserGroups).mockResolvedValue({ groups: [] });
+      vi.mocked(directory.getUserSubjectValues).mockResolvedValue({
+        values: {},
+        effective: {},
+      });
+      vi.mocked(directory.getUserSourceAccess).mockReset();
+      vi.mocked(directory.getUserSourceAccess).mockResolvedValue({ items: [] });
+      vi.mocked(directory.putUserGroups).mockReset();
+    });
   });
 
   afterEach(() => {
     cleanup();
+    resetNotifications();
     vi.unstubAllGlobals();
   });
 
@@ -201,11 +249,9 @@ describe("User role binding", () => {
 
   it("shows the current role and saves a replacement", async () => {
     const saved = user({
-      role_id: "role_2",
-      role_key: "operator",
-      role_name: "Operator",
+      roles: [{ id: "role_2", key: "operator", name: "Operator" }],
     });
-    updateUserRole.mockResolvedValue({ user: saved });
+    replaceUserRoles.mockResolvedValue({ user: saved });
     await renderUser();
 
     expect(await screen.findByText("Analyst")).toBeTruthy();
@@ -213,7 +259,7 @@ describe("User role binding", () => {
     expect(screen.getByText(copy["users.role.membershipHint"])).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
 
-    expect(updateUserRole).toHaveBeenCalledWith(USER_ID, "role_1");
+    expect(replaceUserRoles).toHaveBeenCalledWith(USER_ID, ["role_1"], 1);
     expect(await screen.findByText("Operator")).toBeTruthy();
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({ type: "success", description: copy["users.role.saved"] }),
@@ -222,19 +268,21 @@ describe("User role binding", () => {
   });
 
   it("saves a cleared role", async () => {
-    getUser.mockResolvedValue({ user: user({ role_id: null, role_key: null, role_name: null }) });
-    updateUserRole.mockResolvedValue({
-      user: user({ role_id: null, role_key: null, role_name: null }),
+    getUser.mockResolvedValue({
+      user: user({ roles: [] }),
+    });
+    replaceUserRoles.mockResolvedValue({
+      user: user({ roles: [] }),
     });
     await renderUser();
 
-    expect(await screen.findByText(copy["users.roles.none"])).toBeTruthy();
+    expect(await screen.findByPlaceholderText(copy["users.roles.none"])).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
-    expect(updateUserRole).toHaveBeenCalledWith(USER_ID, null);
+    expect(replaceUserRoles).toHaveBeenCalledWith(USER_ID, [], 1);
   });
 
   it("restores the loaded role when the save is refused", async () => {
-    updateUserRole.mockRejectedValue(
+    replaceUserRoles.mockRejectedValue(
       new ApiError(
         409,
         "USER_LAST_LOCAL_SUPER_ADMIN",
@@ -247,11 +295,11 @@ describe("User role binding", () => {
 
     fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
 
-    expect(updateUserRole).toHaveBeenCalledWith(USER_ID, "role_2");
+    expect(replaceUserRoles).toHaveBeenCalledWith(USER_ID, ["role_1", "role_2"], 1);
     await waitFor(() => {
-      expect(roleControl().textContent).toContain("Analyst");
+      expect(rolePills().some((label) => label.includes("Analyst"))).toBe(true);
+      expect(rolePills().some((label) => label.includes("Operator"))).toBe(false);
     });
-    expect(roleControl().textContent).not.toContain("Operator");
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "error",
@@ -262,7 +310,7 @@ describe("User role binding", () => {
   });
 
   it("keeps the selected role when the save fails without a response", async () => {
-    updateUserRole.mockRejectedValue(new Error("network down"));
+    replaceUserRoles.mockRejectedValue(new Error("network down"));
     await renderUser();
     await chooseOperator();
 
@@ -277,8 +325,8 @@ describe("User role binding", () => {
         }),
       );
     });
-    expect(roleControl().textContent).toContain("Operator");
-    expect(roleControl().textContent).not.toContain("Analyst");
+    expect(rolePills().some((label) => label.includes("Analyst"))).toBe(true);
+    expect(rolePills().some((label) => label.includes("Operator"))).toBe(true);
   });
 
   it("hides save when the actor cannot write users", async () => {
@@ -288,5 +336,232 @@ describe("User role binding", () => {
     expect(await screen.findByText("Analyst")).toBeTruthy();
     expect(screen.getByText(copy["users.fields.role.help"])).toBeTruthy();
     expect(screen.queryByRole("button", { name: copy["users.role.save"] })).toBeNull();
+  });
+
+  it("keeps a successful self-clear as saved and shows lost console access", async () => {
+    sessionUser.id = USER_ID;
+    heldPermissions.value = [
+      "console:access",
+      "users:read",
+      "users:write",
+      "roles:read",
+    ];
+    sessionUser.permissions = heldPermissions.value;
+    const directory = await import("@/features/identity/subjects/api");
+    vi.mocked(directory.getUserSourceAccess).mockClear();
+    replaceUserRoles.mockImplementation(async () => {
+      vi.mocked(directory.getUserSourceAccess).mockRejectedValue(
+        new ApiError(403, "AUTH_FORBIDDEN", "Access denied", "req-self"),
+      );
+      getUserEffectivePermissions.mockRejectedValue(
+        new ApiError(403, "AUTH_FORBIDDEN", "Access denied", "req-self"),
+      );
+      return { user: user({ roles: [], roles_revision: 2 }) };
+    });
+    reloadIdentity.mockImplementation(async () => {
+      sessionUser.permissions = [];
+    });
+    await renderUser();
+    await screen.findByText("Analyst");
+    fireEvent.click(roleControl().querySelector(".mantine-Pill-remove") as HTMLElement);
+    await waitFor(() => {
+      expect(rolePills()).toEqual([]);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success",
+          description: copy["users.role.saved"],
+        }),
+      );
+    });
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+    expect(await screen.findByText(copy["forbidden.description"])).toBeTruthy();
+    expect(screen.queryByRole("button", { name: copy["users.role.save"] })).toBeNull();
+    expect(directory.getUserSourceAccess).toHaveBeenCalledTimes(1);
+    expect(getUserEffectivePermissions).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the missing users:read permission after a successful self role save", async () => {
+    sessionUser.id = USER_ID;
+    heldPermissions.value = [
+      "console:access",
+      "users:read",
+      "users:write",
+      "roles:read",
+    ];
+    sessionUser.permissions = heldPermissions.value;
+    const directory = await import("@/features/identity/subjects/api");
+    vi.mocked(directory.getUserSourceAccess).mockClear();
+    replaceUserRoles.mockImplementation(async () => {
+      vi.mocked(directory.getUserSourceAccess).mockRejectedValue(
+        new ApiError(403, "AUTH_FORBIDDEN", "Access denied", "req-read"),
+      );
+      return {
+        user: user({
+          roles: [{ id: "role_2", key: "operator", name: "Operator" }],
+          roles_revision: 2,
+        }),
+      };
+    });
+    reloadIdentity.mockImplementation(async () => {
+      sessionUser.permissions = ["console:access"];
+    });
+    await renderUser();
+    await waitFor(() => {
+      expect(rolePills().some((label) => label.includes("Analyst"))).toBe(true);
+    });
+    await chooseOperator();
+    fireEvent.click(roleControl().querySelector(".mantine-Pill-remove") as HTMLElement);
+    await waitFor(() => {
+      expect(rolePills().some((label) => label.includes("Analyst"))).toBe(false);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success",
+          description: copy["users.role.saved"],
+        }),
+      );
+    });
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+    expect(await screen.findByText(copy["forbidden.description"])).toBeTruthy();
+    expect(
+      screen.getByText(
+        copy["forbidden.requiredPermission"].replace("{{permission}}", "users:read"),
+      ),
+    ).toBeTruthy();
+    expect(directory.getUserSourceAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the saved roles after losing roles:read and resubmits that set", async () => {
+    sessionUser.id = USER_ID;
+    heldPermissions.value = [
+      "console:access",
+      "users:read",
+      "users:write",
+      "roles:read",
+    ];
+    sessionUser.permissions = heldPermissions.value;
+    getUserEffectivePermissions.mockResolvedValue({
+      items: [{ permission: "roles:read", role_ids: ["role_1"] }],
+    });
+    replaceUserRoles.mockImplementation(async () => {
+      getUserEffectivePermissions.mockRejectedValue(
+        new ApiError(403, "AUTH_FORBIDDEN", "Access denied", "req-roles"),
+      );
+      return {
+        user: user({
+          roles: [{ id: "role_2", key: "operator", name: "Operator" }],
+          roles_revision: 2,
+        }),
+      };
+    });
+    reloadIdentity.mockImplementation(async () => {
+      sessionUser.permissions = ["console:access", "users:read", "users:write"];
+    });
+    await renderUser();
+    await waitFor(() => {
+      expect(rolePills().some((label) => label.includes("Analyst"))).toBe(true);
+    });
+    await chooseOperator();
+    fireEvent.click(roleControl().querySelector(".mantine-Pill-remove") as HTMLElement);
+    await waitFor(() => {
+      expect(rolePills().some((label) => label.includes("Analyst"))).toBe(false);
+      expect(rolePills().some((label) => label.includes("Operator"))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success",
+          description: copy["users.role.saved"],
+        }),
+      );
+    });
+    expect(rolePills().some((label) => label.includes("Operator"))).toBe(true);
+    expect(rolePills().some((label) => label.includes("Analyst"))).toBe(false);
+    expect(screen.queryByText("roles:read")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
+    await waitFor(() => {
+      expect(replaceUserRoles).toHaveBeenLastCalledWith(USER_ID, ["role_2"], 2);
+    });
+  });
+
+  it("keeps a successful role save when the follow-up read fails", async () => {
+    const directory = await import("@/features/identity/subjects/api");
+    const saved = user({
+      roles: [{ id: "role_2", key: "operator", name: "Operator" }],
+      roles_revision: 2,
+    });
+    replaceUserRoles.mockResolvedValue({ user: saved });
+    vi.mocked(directory.getUserSourceAccess).mockResolvedValueOnce({ items: [] });
+    vi.mocked(directory.getUserSourceAccess).mockRejectedValueOnce(
+      new ApiError(500, "INTERNAL", "Source access unavailable", "req-read"),
+    );
+    await renderUser();
+    await chooseOperator();
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.role.save"] }));
+
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success",
+          description: copy["users.role.saved"],
+        }),
+      );
+    });
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+    expect(rolePills().some((label) => label.includes("Operator"))).toBe(true);
+    expect(await screen.findByText(copy["problems.unknown"])).toBeTruthy();
+    expect(screen.queryByText("Ledger")).toBeNull();
+
+    vi.mocked(directory.getUserSourceAccess).mockResolvedValue({
+      items: [
+        {
+          source_id: "src_ledger",
+          key: "ledger",
+          name: "Ledger",
+          level: "viewer",
+          contributions: [{ kind: "direct", subject_name: "Ada" }],
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: copy["common.retry"] }));
+    expect(await screen.findByText("Ledger")).toBeTruthy();
+    expect(replaceUserRoles).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not report a group save as failed when the follow-up read fails", async () => {
+    const directory = await import("@/features/identity/subjects/api");
+    vi.mocked(directory.putUserGroups).mockResolvedValue({ groups: [] });
+    vi.mocked(directory.getUserSubjectValues).mockResolvedValue({
+      values: {},
+      effective: {},
+    });
+    vi.mocked(directory.getUserSourceAccess).mockResolvedValueOnce({ items: [] });
+    await renderUser();
+    await screen.findByText("Analyst");
+    vi.mocked(directory.getUserSubjectValues).mockRejectedValueOnce(
+      new ApiError(500, "INTERNAL", "Subject values unavailable", "req-groups"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: copy["users.groups.save"] }));
+
+    await waitFor(() => {
+      expect(directory.putUserGroups).toHaveBeenCalledWith(USER_ID, []);
+    });
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+    expect(await screen.findByText(copy["problems.unknown"])).toBeTruthy();
   });
 });

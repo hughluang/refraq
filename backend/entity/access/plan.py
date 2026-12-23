@@ -339,7 +339,7 @@ def _population() -> tuple[Person, ...]:
     return tuple(
         Person(
             user_id=user.id,
-            role_id=user.role_id,
+            role_ids=tuple(sorted(user.role_ids)),
             group_ids=groups_by_user.get(user.id, ()),
         )
         for user in users

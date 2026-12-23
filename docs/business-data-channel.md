@@ -617,7 +617,7 @@ Draft save applies the level to an added node or a node whose `type`, `type_vers
 
 Draft and published-version reads include `source_displays`. A Source the reader has a level on contributes `source_id`, `key`, and `name` when that Source is still registered. When the reader has a level and the Source row is gone, the display is `source_id` only. A Source with no level contributes `source_id` and `inaccessible: true`, and neither key nor name. Execution uses the **System Identity**. The viewer reads stored outputs under `channel:read` independently of Entity access policy. An omitted change and an unavailable side are not a deletion and are not a revocation protocol. The run-detail canvas does not receive those draft displays. Until the Source list used by a field has loaded, a field with no display can show the Source id.
 
-Channel schedule rows are locked, so `jobs:run` only observes them.
+Channel schedule rows are locked. Observation requires `jobs:read`.
 
 ## 12. Management Console
 

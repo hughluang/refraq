@@ -163,7 +163,7 @@ def test_main_mount_permissions_validation_redaction_and_empty_policy(monkeypatc
                       permissions=[], locked=False, created_at=0)
     get_role_store().insert(role)
     user = UserRecord(id="operator", account="operator", display_name="Operator",
-                      role_id=role.id, status="active", password_hash="unused", created_at=0)
+                      role_ids=(role.id,), status="active", password_hash="unused", created_at=0)
 
     session = Mock()
     monkeypatch.setattr(db_module, "get_session_factory", lambda: lambda: session)

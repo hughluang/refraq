@@ -107,7 +107,7 @@ def client() -> TestClient:
             account="admin",
             display_name="Admin",
             password_hash=hash_password("secret"),
-            role_id=admin.id,
+            role_ids=(admin.id,),
             status="active",
         )
         with TestClient(app) as test_client:
@@ -335,7 +335,7 @@ def test_preview_requires_channel_write(client: TestClient) -> None:
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as reader:

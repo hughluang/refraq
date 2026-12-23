@@ -46,7 +46,7 @@ def store_bundle():
         account="root",
         display_name="Root Admin",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     session_store = MemorySessionStore()
@@ -250,7 +250,7 @@ def test_tokens_forbidden_without_permission(client: TestClient, store_bundle) -
         account="ops",
         display_name="Ops",
         password_hash=hash_password("s3cret"),
-        role_id=limited.id,
+        role_ids=(limited.id,),
         status="active",
     )
     login = client.post("/auth/login", json={"account": "ops", "password": "s3cret"})

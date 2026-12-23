@@ -19,7 +19,7 @@ Slice / permission availability:
 | Search / join path | Depth | `metadata:read` |
 | Controlled query | D | `query:run` |
 | Catalog Sample | Harden | `catalog:sample` on the object's Source |
-| Type Mapping | — | Role `metadata:read` / `metadata:write` only. The list is global |
+| Type Mapping | — | Role `type_mapping:read` / `type_mapping:write` only. The list is global |
 
 All Source and catalog responses include `locator_key`. HTTP path parameters remain surrogate ids.
 
@@ -184,10 +184,12 @@ Validation:
 
 ## 4.1 Type Mapping Endpoints
 
+Write-only updates return the mapping id alone. Source list member rows and Structure Diff rows expose `can_read_jobs` for links to related schedules or Job detail.
+
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
-| `GET` | `/type-mappings` | `metadata:read` | List mappings (`q`, `engine`, `origin`; **Offset Page**, `limit` default 100, max 500) |
-| `PATCH` | `/type-mappings/{id}` | `metadata:write` | Set `normalized_type` on a non-seed row |
+| `GET` | `/type-mappings` | `type_mapping:read` | List mappings (`q`, `engine`, `origin`; **Offset Page**, `limit` default 100, max 500) |
+| `PATCH` | `/type-mappings/{id}` | `type_mapping:write` | Set `normalized_type` on a non-seed row |
 
 No POST or DELETE. These routes are global: the Role key is enough, and a Source the caller cannot open does not hide a row. **Offset Page** response: `{ "items": […], "total": N, "limit": L, "offset": O }`. Order: `engine`, `native_type`, `id`. Mapping shape: `{ "id", "engine", "native_type", "normalized_type", "origin", "created_at", "updated_at" }`. `origin` is `product` \| `job` \| `user`.
 

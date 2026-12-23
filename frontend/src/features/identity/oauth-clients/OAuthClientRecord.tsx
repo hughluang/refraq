@@ -1161,6 +1161,11 @@ function OAuthClientFields({
             </Group>
 
             {selectedSurfaces.map((surface) => {
+              function scopeLabel(key: string) {
+                const scope = surface.scopes.find((s) => s.key === key);
+                return [key, scope?.data_access && t("roles.data"), scope?.privileged && t("roles.privileged")]
+                  .filter(Boolean).join(" · ");
+              }
               const surfaceSelectedScopes = surface.scopes
                 .map((s) => s.key)
                 .filter((k) => form.values.allowed_scopes.includes(k));
@@ -1192,6 +1197,8 @@ function OAuthClientFields({
                               label={
                                 <Group gap="xs" wrap="wrap">
                                   <Code>{scope.key}</Code>
+                                  {scope.data_access && <Badge color="orange">{t("roles.data")}</Badge>}
+                                  {scope.privileged && <Badge color="red">{t("roles.privileged")}</Badge>}
                                   {scope.description ? (
                                     <Text size="xs" c="dimmed">
                                       {scope.description}
@@ -1206,7 +1213,7 @@ function OAuthClientFields({
                         <Group gap="xs" wrap="wrap">
                           {surfaceSelectedScopes.map((scopeKey) => (
                             <Badge key={scopeKey} variant="light">
-                              {scopeKey}
+                              {scopeLabel(scopeKey)}
                             </Badge>
                           ))}
                         </Group>
@@ -1220,8 +1227,8 @@ function OAuthClientFields({
                 );
               }
 
-              const readOnlyScopes = surface.scopes
-                .filter((s) => s.key.endsWith(":read") || s.key.endsWith(":run"))
+              const presetScopes = surface.scopes
+                .filter((s) => s.read_preset)
                 .map((s) => s.key);
 
               return (
@@ -1241,7 +1248,7 @@ function OAuthClientFields({
                             size="xs"
                             variant="subtle"
                             onClick={() =>
-                              replaceSurfaceScopes(surface, readOnlyScopes)
+                              replaceSurfaceScopes(surface, presetScopes)
                             }
                           >
                             {t("oauthClients.selectReadScopes")}
@@ -1265,9 +1272,7 @@ function OAuthClientFields({
                         placeholder={t("oauthClients.selectScopesPlaceholder")}
                         data={surface.scopes.map((s) => ({
                           value: s.key,
-                          label: s.description
-                            ? `${s.key} — ${s.description}`
-                            : s.key,
+                          label: [scopeLabel(s.key), s.description].filter(Boolean).join(" — "),
                         }))}
                         value={surfaceSelectedScopes}
                         onChange={(next) => replaceSurfaceScopes(surface, next)}
@@ -1280,7 +1285,7 @@ function OAuthClientFields({
                             variant="light"
                             title={scopeDescriptionMap.get(scopeKey)}
                           >
-                            {scopeKey}
+                            {scopeLabel(scopeKey)}
                           </Badge>
                         ))}
                       </Group>

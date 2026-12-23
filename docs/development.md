@@ -37,6 +37,26 @@ This document records the stable development conventions for contributors workin
 - Stop: `docker compose down`
 - A leftover PG16 volume or container data directory cannot start under PG18. Dump, replace the image, restore (`scripts/upgrade_platform_postgres_to_pg18.sh`), then Foundation Upgrade.
 
+### Multi-Role assignment upgrade
+
+Ship the API, workers, Metadata MCP, Entity MCP and Console together in a minor release. Stop writers and scheduling, drain running Jobs, and take a verified database backup. Apply the normal Alembic upgrade once. The migration creates `user_roles`, adds `users.roles_revision`, copies each non-empty `users.role_id` into one assignment, verifies per-User assignments and Role holder counts, then drops `users.role_id`. It does not create Roles, add a second Role, change Role permissions, memberships, Access Grants or Access Restrictions. After start, confirm assignment counts, effective Permission equivalence for previously single-Role Users, existing Entity and Source grants, and that incompatible Profile Views have been rebuilt. Roll back by restoring the backup and matching application versions. After multi-Role assignments are written, a simple downgrade cannot restore single-Role semantics.
+
+This release also removes the single-Role HTTP contract. Clients must send `role_ids` on `POST /users` and on pending-identity claim, replace Roles with `PUT /users/{id}/roles`, and read the assigned set from `roles`. `PATCH /users/{id}/role` and response fields `role_id`, `role_key`, and `role_name` are gone. A request that still sends `role_id` is `422 REQUEST_INVALID`.
+
+### Permission catalog upgrade (0138)
+
+Ship the API, workers and Console together in a minor release. Before upgrade, run the focused permission catalog matrix and PostgreSQL temporary-table check in `backend/tests/test_permission_catalog.py` with the integration URL. Stop writers and take a verified database backup. Apply the normal Alembic upgrade once. Do not mix versions during rollout. The migration initializes Role revision 1 and adds these grants only when the old key was held.
+
+| Stored grant | Additional grant |
+| --- | --- |
+| `entity:read` | `dictionary:read` |
+| `entity:write` | `dictionary:write` |
+| `metadata:read` | `type_mapping:read` |
+| `metadata:write` | `type_mapping:write` |
+| `jobs:run` | `jobs:read` |
+
+Verify one `permission_catalog.migrate` audit event with scanned, changed and per-key additions for Roles and OAuth clients. Super Admin remains full by identity. Operator follows stored grants. Only API-enabled client allowlists expand. Reload open forms, refresh Console identity and review high-impact grants. Update explicit OAuth scope requests and exchange again. Previously issued tokens retain their ceiling. Roll back by restoring the backup and matching application versions. Independent grants cannot be safely merged by downgrade.
+
 ### Channel graph upgrade
 
 Before upgrading through `0132_channel_order`, back up the management database, stop API writes and scheduling, drain running Jobs and stop workers. Use the new backend image with the persistent database settings. Run the read-only check with `python -m backend.alembic.versions.0132_channel_order` before starting services. It scans drafts, versions and non-null run graphs. The upgrade preserves revisions and recorded executions, rewrites graph storage in place and discards node geometry. Only notes retain positions.

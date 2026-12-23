@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.errors import UserAccountDuplicate, UserInvalidRole, UserNotFound
+from backend.admin.errors import UserAccountDuplicate, UserNotFound
 from backend.admin.federation.binding_store import BindingStore
 from backend.admin.federation.config import (
     parse_oidc_config,
@@ -47,6 +48,7 @@ from backend.admin.roles import is_last_local_active_super_admin
 from backend.admin.security import hash_password
 from backend.admin.session_store import SessionStore
 from backend.admin.subjects.store import SubjectStore
+from backend.admin.user_role_assignment import require_roles_exist
 from backend.admin.user_store import UserRecord, UserStore
 from backend.core.time import utc_now
 
@@ -369,14 +371,23 @@ def complete_sso(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ExistingUserTarget:
+    user_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class NewUserTarget:
+    account: str
+    display_name: str
+    email: str | None
+    role_ids: tuple[str, ...]
+
+
 def claim_pending(
     *,
     pending_id: str,
-    user_id: str | None,
-    create_account: str | None,
-    create_display_name: str | None,
-    create_email: str | None,
-    create_role_id: str | None,
+    target: ExistingUserTarget | NewUserTarget,
     pending: PendingStore,
     bindings: BindingStore,
     users: UserStore,
@@ -389,8 +400,10 @@ def claim_pending(
         raise PendingIdentityNotFound()
     if record.expires_at <= utc_now():
         raise PendingIdentityExpired()
-    existing_user = users.get_by_id(user_id) if user_id else None
-    if user_id:
+    existing_user = None
+    wanted: tuple[str, ...] = ()
+    if isinstance(target, ExistingUserTarget):
+        existing_user = users.get_by_id(target.user_id)
         if existing_user is None:
             raise UserNotFound()
         if bindings.get_for_user(existing_user.id) is not None:
@@ -398,10 +411,9 @@ def claim_pending(
         if is_last_local_active_super_admin(existing_user, users, roles):
             raise FederationLastLocalSuperAdmin()
     else:
-        if create_role_id is None or roles.get_by_id(create_role_id) is None:
-            raise UserInvalidRole()
-        account = (create_account or record.account_hint).strip()
-        display_name = (create_display_name or record.display_name or account).strip()
+        wanted = require_roles_exist(target.role_ids, roles)
+        account = target.account.strip()
+        display_name = target.display_name.strip()
         if users.get_by_account(account) is not None:
             raise UserAccountDuplicate()
     now = utc_now()
@@ -417,13 +429,15 @@ def claim_pending(
             )
             users.update_password_hash(user.id, None, session=session)
         else:
+            assert isinstance(target, NewUserTarget)
             user = users.create_user(
                 account=account,
                 display_name=display_name,
                 password_hash=None,
-                role_id=create_role_id,
+                role_ids=wanted,
+                assigned_by=actor_user_id,
                 identity_source="oidc",
-                email=create_email if create_email is not None else record.email,
+                email=target.email if target.email is not None else record.email,
                 session=session,
             )
         bindings.save(
@@ -441,6 +455,9 @@ def claim_pending(
             session=session,
         )
         pending.delete(pending_id, session=session)
+    detail: dict[str, object] = {"user_id": user.id}
+    if isinstance(target, NewUserTarget):
+        detail["role_ids"] = list(wanted)
     persist_audit_event(
         actor_user_id=actor_user_id,
         actor_token_id=actor_token_id,
@@ -448,7 +465,7 @@ def claim_pending(
         resource_id=pending_id,
         action="claim",
         result="success",
-        detail={"user_id": user.id},
+        detail=detail,
     )
     return user
 

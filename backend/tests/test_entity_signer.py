@@ -265,7 +265,7 @@ class _KeyEngine:
 
 def _read_access() -> SimpleNamespace:
     now = datetime.now(timezone.utc)
-    person = Person("user_1", "role_1", ())
+    person = Person("user_1", ("role_1",), ())
     policy = Policy(
         entity_id="ent_1",
         table_name="material",

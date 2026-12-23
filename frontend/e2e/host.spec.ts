@@ -56,7 +56,7 @@ function fixture(span: HostSpan): HostRead {
 
 test.beforeEach(async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: "refraq_sid", value: "synthetic-host-browser-session", url: baseURL! }, { name: "refraq.locale", value: "en-US", url: baseURL! }]);
-  let user = { id: "host-e2e", account: "host-e2e", display_name: "Host acceptance", email: null, locale: "en-US", display_timezone: "UTC", role_id: null, role_key: "super_admin", role_name: null, identity_source: "local", permissions: ["console:access", "host:read"] };
+  let user = { id: "host-e2e", account: "host-e2e", display_name: "Host acceptance", email: null, locale: "en-US", display_timezone: "UTC", roles: [], roles_revision: 1, identity_source: "local", permissions: ["console:access", "host:read"] };
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     let body: unknown;

@@ -19,7 +19,7 @@ export async function createUser(
     account: string;
     display_name: string;
     password: string;
-    role_id?: string | null;
+    role_ids?: string[];
   },
 ) {
   return created<{ id: string; account: string; display_name: string }>(
@@ -32,8 +32,11 @@ export async function createRole(
   request: APIRequestContext,
   input: { key: string; name: string; permissions: string[] },
 ) {
+  const catalog = await request.get("/api/permissions");
+  expect(catalog.ok(), await catalog.text()).toBeTruthy();
+  const { catalog_revision } = (await catalog.json()) as { catalog_revision: string };
   return created<{ id: string; key: string; name: string }>(
-    await request.post("/api/roles", { data: input }),
+    await request.post("/api/roles", { data: { ...input, catalog_revision } }),
     "role",
   );
 }

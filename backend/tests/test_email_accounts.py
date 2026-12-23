@@ -109,7 +109,7 @@ def client() -> TestClient:
             account="admin",
             display_name="Admin",
             password_hash=hash_password("secret"),
-            role_id=admin.id,
+            role_ids=(admin.id,),
             status="active",
         )
     with TestClient(app) as test_client:
@@ -344,7 +344,7 @@ def test_operator_cannot_list_email_accounts(client: TestClient) -> None:
             account="mail-op",
             display_name="Mail Op",
             password_hash=hash_password("secret"),
-            role_id=operator.id,
+            role_ids=(operator.id,),
             status="active",
         )
     logged = client.post("/auth/login", json={"account": "mail-op", "password": "secret"})

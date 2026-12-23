@@ -142,7 +142,7 @@ def test_http_strict_management_projection(opened, monkeypatch):
     app.include_router(router)
     from backend.metadata import source_access
     app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
-        user=SimpleNamespace(id="u", role_id="role"), effective_permissions=["metadata:read", "sources:write"])
+        user=SimpleNamespace(id="u", role_ids=("role",)), effective_permissions=["metadata:read", "sources:write"])
     monkeypatch.setattr(source_access, "allows", lambda *_: True)
     monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(all_sources=True))
     app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(
@@ -184,7 +184,7 @@ def test_data_key_is_intersection_not_new_role_seed():
 
     roles = get_role_store()
     role = create_role(roles, key="reader", name="Reader", permissions=["sources:data_read"])
-    user = get_user_store().create_user(account="mirror-reader", display_name="Reader", password_hash=None, role_id=role.id)
+    user = get_user_store().create_user(account="mirror-reader", display_name="Reader", password_hash=None, role_ids=(role.id,))
     assert effective_permissions(user.id, "s1") == frozenset()
     create_membership(subject_type="user", subject_id=user.id, target="s1", level="viewer")
     assert effective_permissions(user.id, "s1") == frozenset({"sources:data_read"})
@@ -205,13 +205,24 @@ def test_authorization_requires_active_user_role_and_membership(monkeypatch):
         get_user_store(),
         "get_by_id",
         lambda _: SimpleNamespace(
-            id="u", status="active", identity_source="local", role_id="r"
+            id="u",
+            status="active",
+            identity_source="local",
+            role_ids=("r",),
         ),
     )
     monkeypatch.setattr(
         get_role_store(),
         "get_by_id",
-        lambda _: SimpleNamespace(key="custom", permissions=[]),
+        lambda _: SimpleNamespace(id="r", key="custom", permissions=[]),
+    )
+    monkeypatch.setattr(
+        get_role_store(),
+        "get_by_ids",
+        lambda ids: {
+            role_id: SimpleNamespace(id=role_id, key="custom", permissions=[])
+            for role_id in ids
+        },
     )
     monkeypatch.setattr(source_access, "effective_level", lambda *_: "viewer")
     monkeypatch.setattr(source_access, "effective_permissions", lambda *_: frozenset())
@@ -225,14 +236,26 @@ def test_authorization_requires_active_user_role_and_membership(monkeypatch):
     monkeypatch.setattr(
         get_role_store(),
         "get_by_id",
-        lambda _: SimpleNamespace(key="custom", permissions=["sources:data_read"]),
+        lambda _: SimpleNamespace(
+            id="r", key="custom", permissions=["sources:data_read"]
+        ),
+    )
+    monkeypatch.setattr(
+        get_role_store(),
+        "get_by_ids",
+        lambda ids: {
+            role_id: SimpleNamespace(
+                id=role_id, key="custom", permissions=["sources:data_read"]
+            )
+            for role_id in ids
+        },
     )
     authorize_source_data(execution_user_id="u", source_id="s")
     monkeypatch.setattr(
         get_user_store(),
         "get_by_id",
         lambda _: SimpleNamespace(
-            status="disabled", identity_source="local", role_id="r"
+            status="disabled", identity_source="local", role_ids=("r",)
         ),
     )
     with pytest.raises(AppError, match="AUTH_FORBIDDEN"):

@@ -100,8 +100,8 @@ def context_attrs(policy: Policy, person: Person) -> dict[str, Any]:
     for key in sorted(context_attribute_keys(policy)):
         if key == "__access_subject":
             attrs[key] = person.user_id
-        elif key == "__access_role":
-            attrs[key] = person.role_id
+        elif key == "__access_roles":
+            attrs[key] = list(person.role_ids)
         elif key == "__access_groups":
             attrs[key] = list(person.group_ids)
         elif key in values:

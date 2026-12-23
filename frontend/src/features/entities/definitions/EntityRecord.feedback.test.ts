@@ -315,7 +315,7 @@ describe("EntityRecord feedback", () => {
       offset: 0,
     });
     vi.mocked(getVersion).mockResolvedValue({ version: versionFor(entity) });
-    permissions.data = ["entity:read", "entity:write", "jobs:run"];
+    permissions.data = ["entity:read", "entity:write", "jobs:read"];
     vi.mocked(getJob).mockRejectedValue(
       new ApiError(500, "NO_SUCH_CODE", "job missing", "req-job"),
     );

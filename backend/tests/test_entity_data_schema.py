@@ -58,7 +58,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -445,7 +445,7 @@ def test_data_permissions_not_implied_by_entity_read_write(
         account="defwriter",
         display_name="Def",
         password_hash=hash_password("secret"),
-        role_id=writer.id,
+        role_ids=(writer.id,),
         status="active",
     )
     _seed_serving()
@@ -775,7 +775,7 @@ def test_schema_hides_reference_target_without_a_read_grant(
             account=account,
             display_name=display,
             password_hash=hash_password("secret"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     ref = AttributeRecord(

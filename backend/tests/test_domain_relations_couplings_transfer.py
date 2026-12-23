@@ -62,7 +62,7 @@ def client() -> Iterator[TestClient]:
             account="domain-admin",
             display_name="Domain Admin",
             password_hash=hash_password("s3cret-pass"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     with TestClient(app) as test_client:
@@ -476,7 +476,7 @@ def test_landscape_filters_hidden_objects_and_reference_attributes(
             account=name,
             display_name=name,
             password_hash=hash_password("s3cret-pass"),
-            role_id=role_id,
+            role_ids=((role_id,) if role_id else ()),
             status="active",
         )
 
@@ -925,7 +925,7 @@ def test_relations_and_get_domain_relaxed_read_permissions(client: TestClient) -
             account=acct,
             display_name=acct,
             password_hash=hash_password("s3cret-pass"),
-            role_id=rid,
+            role_ids=((rid,) if rid else ()),
             status="active",
         )
 
@@ -1659,7 +1659,7 @@ def test_sql_relations_couplings_transfer_and_slice04_readers_pg(
             account="admin",
             display_name="Admin",
             password_hash=None,
-            role_id=role_admin.id,
+            role_ids=(role_admin.id,),
             status="active",
             created_at=now,
         )

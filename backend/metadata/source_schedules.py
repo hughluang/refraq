@@ -52,7 +52,7 @@ __all__ = [
     "public_schedules",
     "recent_jobs_by_schedule",
     "require_runnable_schedule",
-    "require_source_jobs_run",
+    "require_source_jobs",
     "require_stamped_schedule_mutable",
     "require_stamped_schedule_visible",
     "schedule_label_for_record",
@@ -514,9 +514,9 @@ def require_runnable_schedule(schedule_id: str) -> ScheduledTaskRecord:
     return record
 
 
-def require_source_jobs_run(user_id: str, source_id: str) -> None:
+def require_source_jobs(user_id: str, source_id: str, permission: str) -> None:
     """Source-scoped schedule routes. No level is not-found; a weaker level is forbidden."""
-    if not allows(user_id, source_id, "jobs:run"):
+    if not allows(user_id, source_id, permission):
         raise SourceNotFound()
 
 
@@ -527,7 +527,7 @@ def require_stamped_schedule_visible(
     stamp = record.access_stamp
     if stamp is None:
         return
-    if "jobs:run" not in effective_permissions(user_id, stamp):
+    if "jobs:read" not in effective_permissions(user_id, stamp):
         raise ScheduleNotFound()
 
 

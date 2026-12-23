@@ -77,7 +77,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password(PASSWORD),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -108,7 +108,7 @@ def _account(
         account=account,
         display_name=account,
         password_hash=hash_password(PASSWORD),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     login = client.post(
@@ -1041,7 +1041,7 @@ def test_dictionary_tools_require_entity_data_read(client: TestClient) -> None:
         account="noread",
         display_name="No read",
         password_hash=hash_password(PASSWORD),
-        role_id=roles.get_by_key("no_read").id,  # type: ignore[union-attr]
+        role_ids=(roles.get_by_key("no_read").id,),  # type: ignore[union-attr]
         status="active",
     )
     login = client.post(

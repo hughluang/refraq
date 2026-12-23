@@ -40,14 +40,14 @@ def _build_stores() -> tuple[MemoryUserStore, MemoryRoleStore, MemorySessionStor
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     user_store.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     session_store = MemorySessionStore()
@@ -120,14 +120,14 @@ def test_super_admin_can_create_user(client: TestClient, store_bundle) -> None:
             "account": "alice",
             "display_name": "Alice",
             "password": "alice-pass",
-            "role_id": operator.id,
+            "role_ids": [operator.id],
         },
     )
 
     assert response.status_code == 201
     body = response.json()
     assert body["user"]["account"] == "alice"
-    assert body["user"]["role_key"] == "operator"
+    assert [item["key"] for item in body["user"]["roles"]] == ["operator"]
     assert body["user"]["status"] == "active"
 
 
@@ -140,12 +140,45 @@ def test_create_user_without_role(client: TestClient) -> None:
             "account": "norole",
             "display_name": "No Role",
             "password": "norole-pass",
-            "role_id": None,
+            "role_ids": [],
         },
     )
 
     assert response.status_code == 201
-    assert response.json()["user"]["role_id"] is None
+    assert response.json()["user"]["roles"] == []
+
+
+def test_create_user_rejects_legacy_role_id_and_empty_role_id(
+    client: TestClient, store_bundle
+) -> None:
+    _login_as(client, "root", "s3cret")
+    _, role_store, _ = store_bundle
+    operator = role_store.get_by_key("operator")
+    assert operator is not None
+
+    legacy = client.post(
+        "/users",
+        json={
+            "account": "legacy",
+            "display_name": "Legacy",
+            "password": "legacy-pass",
+            "role_id": operator.id,
+        },
+    )
+    assert legacy.status_code == 422
+    assert legacy.json()["code"] == "REQUEST_INVALID"
+
+    empty = client.post(
+        "/users",
+        json={
+            "account": "empty-role",
+            "display_name": "Empty Role",
+            "password": "empty-pass",
+            "role_ids": [""],
+        },
+    )
+    assert empty.status_code == 422
+    assert empty.json()["code"] == "REQUEST_INVALID"
 
 
 def test_create_user_with_unknown_role_returns_invalid_role(client: TestClient) -> None:
@@ -157,7 +190,7 @@ def test_create_user_with_unknown_role_returns_invalid_role(client: TestClient) 
             "account": "bob",
             "display_name": "Bob",
             "password": "bob-pass",
-            "role_id": "role_does_not_exist",
+            "role_ids": ["role_does_not_exist"],
         },
     )
 
@@ -174,7 +207,7 @@ def test_create_user_with_duplicate_account_returns_conflict(client: TestClient)
             "account": "op",
             "display_name": "Duplicate Op",
             "password": "x",
-            "role_id": None,
+            "role_ids": [],
         },
     )
 
@@ -280,15 +313,20 @@ def test_disable_revokes_target_sessions_and_requires_relogin(
     assert disable.status_code == 200
     assert disable.json()["user"]["status"] == "disabled"
 
-    me_after_disable = client.get("/auth/me", cookies={"refraq_sid": op_sid})
+    client.cookies.clear()
+    client.cookies.set("refraq_sid", op_sid)
+    me_after_disable = client.get("/auth/me")
     assert me_after_disable.status_code == 401
     assert me_after_disable.json()["code"] == "AUTH_UNAUTHENTICATED"
 
+    _login_as(client, "root", "s3cret")
     reenable = client.patch(f"/users/{op.id}/status", json={"status": "active"})
     assert reenable.status_code == 200
     assert reenable.json()["user"]["status"] == "active"
 
-    assert client.get("/auth/me", cookies={"refraq_sid": op_sid}).status_code == 401
+    client.cookies.clear()
+    client.cookies.set("refraq_sid", op_sid)
+    assert client.get("/auth/me").status_code == 401
 
     login = client.post("/auth/login", json={"account": "op", "password": "op-pass"})
     assert login.status_code == 200
@@ -300,6 +338,21 @@ def _user_id(client: TestClient, account: str) -> str:
         item["id"]
         for item in client.get("/users").json()["items"]
         if item["account"] == account
+    )
+
+
+def _role_keys(user: dict) -> list[str]:
+    return [item["key"] for item in user["roles"]]
+
+
+def _replace_roles(client: TestClient, user_id: str, role_ids: list[str]):
+    current = client.get(f"/users/{user_id}")
+    revision = (
+        current.json()["user"]["roles_revision"] if current.status_code == 200 else 1
+    )
+    return client.put(
+        f"/users/{user_id}/roles",
+        json={"role_ids": role_ids, "base_revision": revision},
     )
 
 
@@ -321,16 +374,18 @@ def test_assign_role_after_create_and_change_it(client: TestClient, store_bundle
     )
     assert created.status_code == 201
     user_id = created.json()["user"]["id"]
-    assert created.json()["user"]["role_id"] is None
+    assert created.json()["user"]["roles"] == []
 
-    bound = client.patch(f"/users/{user_id}/role", json={"role_id": operator.id})
+    bound = _replace_roles(client, user_id, [operator.id])
     assert bound.status_code == 200
-    assert bound.json()["user"]["role_key"] == "operator"
-    assert client.get(f"/users/{user_id}").json()["user"]["role_id"] == operator.id
+    assert _role_keys(bound.json()["user"]) == ["operator"]
+    assert [
+        item["id"] for item in client.get(f"/users/{user_id}").json()["user"]["roles"]
+    ] == [operator.id]
 
-    changed = client.patch(f"/users/{user_id}/role", json={"role_id": reader.id})
+    changed = _replace_roles(client, user_id, [reader.id])
     assert changed.status_code == 200
-    assert changed.json()["user"]["role_key"] == "reader"
+    assert _role_keys(changed.json()["user"]) == ["reader"]
     assert changed.json()["user"]["account"] == "alice"
 
 
@@ -338,50 +393,55 @@ def test_clear_role(client: TestClient) -> None:
     _login_as(client, "root", "s3cret")
     op_id = _user_id(client, "op")
 
-    response = client.patch(f"/users/{op_id}/role", json={"role_id": None})
+    response = _replace_roles(client, op_id, [])
 
     assert response.status_code == 200
     user = response.json()["user"]
-    assert user["role_id"] is None
-    assert user["role_key"] is None
-    assert user["role_name"] is None
+    assert user["roles"] == []
     assert user["status"] == "active"
     assert user["account"] == "op"
 
 
-def test_patch_role_same_value_keeps_last_local_super_admin(client: TestClient) -> None:
+def test_replace_roles_same_value_keeps_last_local_super_admin(
+    client: TestClient,
+) -> None:
     _login_as(client, "root", "s3cret")
     root_id = _user_id(client, "root")
     before = client.get(f"/users/{root_id}").json()["user"]
 
-    response = client.patch(
-        f"/users/{root_id}/role", json={"role_id": before["role_id"]}
+    response = _replace_roles(
+        client, root_id, [item["id"] for item in before["roles"]]
     )
 
     assert response.status_code == 200
     assert response.json()["user"] == before
 
 
-def test_patch_role_rejects_unknown_role_missing_user_and_omitted_field(
+def test_replace_roles_rejects_unknown_role_missing_user_and_omitted_field(
     client: TestClient,
 ) -> None:
     _login_as(client, "root", "s3cret")
     op_id = _user_id(client, "op")
 
-    unknown = client.patch(f"/users/{op_id}/role", json={"role_id": "role_missing"})
+    unknown = _replace_roles(client, op_id, ["role_missing"])
     assert unknown.status_code == 400
     assert unknown.json()["code"] == "USER_INVALID_ROLE"
 
-    missing = client.patch("/users/user_missing/role", json={"role_id": None})
+    missing = client.put(
+        "/users/user_missing/roles",
+        json={"role_ids": [], "base_revision": 1},
+    )
     assert missing.status_code == 404
     assert missing.json()["code"] == "USER_NOT_FOUND"
 
-    omitted = client.patch(f"/users/{op_id}/role", json={})
+    omitted = client.put(f"/users/{op_id}/roles", json={})
     assert omitted.status_code == 422
     assert omitted.json()["code"] == "REQUEST_INVALID"
 
 
-def test_patch_role_rejects_system_identity(client: TestClient, store_bundle) -> None:
+def test_replace_roles_rejects_system_identity(
+    client: TestClient, store_bundle
+) -> None:
     user_store, role_store, _ = store_bundle
     operator = role_store.get_by_key("operator")
     assert operator is not None
@@ -389,19 +449,22 @@ def test_patch_role_rejects_system_identity(client: TestClient, store_bundle) ->
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         identity_source="system",
         user_id="usr_system",
     )
     _login_as(client, "root", "s3cret")
 
-    response = client.patch(
-        f"/users/{system.id}/role", json={"role_id": operator.id}
+    response = client.put(
+        f"/users/{system.id}/roles",
+        json={"role_ids": [operator.id], "base_revision": 1},
     )
 
     assert response.status_code == 409
     assert response.json()["code"] == "USER_SYSTEM_IMMUTABLE"
-    assert user_store.get_by_id(system.id).role_id is None
+    stored = user_store.get_by_id(system.id)
+    assert stored is not None
+    assert stored.role_ids == ()
 
 
 def test_last_local_super_admin_cannot_leave_role(client: TestClient, store_bundle) -> None:
@@ -411,13 +474,13 @@ def test_last_local_super_admin_cannot_leave_role(client: TestClient, store_bund
     assert operator is not None
     root_id = _user_id(client, "root")
 
-    response = client.patch(f"/users/{root_id}/role", json={"role_id": operator.id})
+    response = _replace_roles(client, root_id, [operator.id])
 
     assert response.status_code == 409
     assert response.json()["code"] == "USER_LAST_LOCAL_SUPER_ADMIN"
-    assert client.get(f"/users/{root_id}").json()["user"]["role_key"] == "super_admin"
+    assert _role_keys(client.get(f"/users/{root_id}").json()["user"]) == ["super_admin"]
 
-    cleared = client.patch(f"/users/{root_id}/role", json={"role_id": None})
+    cleared = _replace_roles(client, root_id, [])
     assert cleared.status_code == 409
     assert cleared.json()["code"] == "USER_LAST_LOCAL_SUPER_ADMIN"
 
@@ -434,20 +497,20 @@ def test_second_local_super_admin_can_leave_role(client: TestClient, store_bundl
             "account": "backup",
             "display_name": "Backup",
             "password": "backup-pass",
-            "role_id": super_admin.id,
+            "role_ids": [super_admin.id],
         },
     )
     assert created.status_code == 201
     backup_id = created.json()["user"]["id"]
     root_id = _user_id(client, "root")
 
-    response = client.patch(f"/users/{root_id}/role", json={"role_id": operator.id})
+    response = _replace_roles(client, root_id, [operator.id])
 
     assert response.status_code == 200
-    assert response.json()["user"]["role_key"] == "operator"
+    assert _role_keys(response.json()["user"]) == ["operator"]
     backup = user_store.get_by_id(backup_id)
     assert backup is not None
-    assert backup.role_id == super_admin.id
+    assert backup.role_ids == (super_admin.id,)
 
 
 def test_oidc_super_admin_can_leave_when_no_local_holder_remains(
@@ -467,24 +530,24 @@ def test_oidc_super_admin_can_leave_when_no_local_holder_remains(
         account="clerk",
         display_name="Clerk",
         password_hash=hash_password("clerk-pass"),
-        role_id=writer.id,
+        role_ids=(writer.id,),
     )
     root = user_store.get_by_account("root")
     assert root is not None
-    user_store.update_role(root.id, operator.id)
+    user_store.replace_roles(root.id, (operator.id,))
     fed = user_store.create_user(
         account="fed",
         display_name="Fed",
         password_hash=None,
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         identity_source="oidc",
     )
     _login_as(client, "clerk", "clerk-pass")
 
-    response = client.patch(f"/users/{fed.id}/role", json={"role_id": operator.id})
+    response = _replace_roles(client, fed.id, [operator.id])
 
     assert response.status_code == 200
-    assert response.json()["user"]["role_key"] == "operator"
+    assert _role_keys(response.json()["user"]) == ["operator"]
     assert response.json()["user"]["identity_source"] == "oidc"
 
 
@@ -492,7 +555,10 @@ def test_operator_cannot_assign_role(client: TestClient) -> None:
     _login_as(client, "op", "op-pass")
     me = client.get("/auth/me").json()["user"]
 
-    response = client.patch(f"/users/{me['id']}/role", json={"role_id": None})
+    response = client.put(
+        f"/users/{me['id']}/roles",
+        json={"role_ids": [], "base_revision": me["roles_revision"]},
+    )
 
     assert response.status_code == 403
     assert response.json()["code"] == "AUTH_FORBIDDEN"
@@ -511,9 +577,9 @@ def test_role_change_applies_on_next_request_and_keeps_session(
     assert client.get("/users", cookies={"refraq_sid": op_sid}).status_code == 403
 
     _login_as(client, "root", "s3cret")
-    changed = client.patch(f"/users/{op.id}/role", json={"role_id": super_admin.id})
+    changed = _replace_roles(client, op.id, [super_admin.id])
     assert changed.status_code == 200
-    assert changed.json()["user"]["role_key"] == "super_admin"
+    assert _role_keys(changed.json()["user"]) == ["super_admin"]
 
     me = client.get("/auth/me", cookies={"refraq_sid": op_sid})
     assert me.status_code == 200

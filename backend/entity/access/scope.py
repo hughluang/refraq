@@ -49,7 +49,7 @@ def _held_identity(person: Person, parsed: NarrowIn) -> Narrow:
             raise EntityRequestInvalid("narrow user id must be the subject")
         return Narrow("user")
     if parsed.type == "role":
-        if not isinstance(parsed.id, str) or parsed.id != person.role_id:
+        if not isinstance(parsed.id, str) or parsed.id not in person.role_ids:
             raise EntityRequestInvalid("narrow role is not an identity of the subject")
         return Narrow("role", parsed.id)
     if not isinstance(parsed.id, str) or parsed.id not in person.group_ids:

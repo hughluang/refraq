@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import resolve_user_permissions
 from backend.admin.errors import AuthForbidden
-from backend.admin.permissions import permissions_include
-from backend.admin.role_store import get_role_store
+from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord
 from backend.core.config import get_settings
 from backend.core.db import session_scope
@@ -124,7 +122,7 @@ def identity_view(record: SourceRecord) -> dict[str, Any]:
 
 
 def list_sources_for_user(
-    user: UserRecord,
+    principal: Principal,
     *,
     query_text: str | None,
     engine: str | None,
@@ -136,29 +134,35 @@ def list_sources_for_user(
         engine=engine,
         limit=limit,
         offset=offset,
-        visible_ids=_visible_source_ids(user),
+        visible_ids=_visible_source_ids(principal),
     )
-    writable = source_ids_for(user.id, "sources:write")
-    return [_project_list_item(user.id, record, writable) for record in records], total
+    writable = source_ids_for(principal, "sources:write")
+    readable = source_ids_for(principal, "jobs:read")
+    return [
+        _project_list_item(principal, record, writable, readable) for record in records
+    ], total
 
 
-def _visible_source_ids(user: UserRecord) -> frozenset[str] | AllVisibleSources:
+def _visible_source_ids(principal: Principal) -> frozenset[str] | AllVisibleSources:
     """Ids this caller may see. Never ``None`` (that means unfiltered)."""
-    perms = resolve_user_permissions(user, get_role_store())
-    if permissions_include(perms, "sources:access_manage"):
+    if principal.has("sources:access_manage"):
         return ALL_SOURCES
-    granted = source_ids_for(user.id, "sources:read")
+    granted = source_ids_for(principal, "sources:read")
     if granted.all_sources:
         return ALL_SOURCES
     return granted.source_ids
 
 
 def _project_list_item(
-    user_id: str, record: SourceRecord, writable: SourceIdSet
+    principal: Principal, record: SourceRecord, writable: SourceIdSet, readable: SourceIdSet
 ) -> dict[str, Any]:
-    if effective_level(user_id, record.id) is None:
+    if effective_level(principal, record.id) is None:
         return identity_view(record)
-    return {**public_view(record), "can_write": writable.all_sources or record.id in writable.source_ids}
+    return {
+        **public_view(record),
+        "can_write": writable.all_sources or record.id in writable.source_ids,
+        "can_read_jobs": readable.all_sources or record.id in readable.source_ids,
+    }
 
 
 def public_view(record: SourceRecord) -> dict[str, Any]:

@@ -117,8 +117,8 @@ class RestrictionSpec:
 @dataclass(frozen=True, slots=True)
 class Person:
     user_id: str
-    role_id: str | None
-    group_ids: tuple[str, ...]
+    role_ids: tuple[str, ...] = ()
+    group_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

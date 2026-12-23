@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from backend.core.pagination import OffsetPage
 from pydantic import BaseModel, Field
 
-
-class PermissionCatalogEntry(BaseModel):
-    key: str
-    description: str
+from backend.admin.permissions import PermissionDefinition
+from backend.core.pagination import OffsetPage
 
 
 class PermissionCatalogResponse(BaseModel):
-    items: list[PermissionCatalogEntry]
+    catalog_revision: str
+    items: list[PermissionDefinition]
 
 
 class RoleSummary(BaseModel):
@@ -22,6 +20,7 @@ class RoleSummary(BaseModel):
     permissions: list[str]
     locked: bool
     user_count: int
+    revision: int
 
 
 class RoleListResponse(OffsetPage[RoleSummary]):
@@ -33,11 +32,18 @@ class RoleResponse(BaseModel):
 
 
 class CreateRoleRequest(BaseModel):
+    catalog_revision: str
     key: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=64)
     permissions: list[str] = Field(default_factory=list)
 
 
 class UpdateRoleRequest(BaseModel):
+    base_revision: int = Field(ge=1, strict=True)
+    catalog_revision: str
     name: str | None = Field(default=None, min_length=1, max_length=64)
     permissions: list[str] | None = None
+
+
+class PreviewRoleRequest(BaseModel):
+    permissions: list[str] = Field(default_factory=list)

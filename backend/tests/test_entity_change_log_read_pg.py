@@ -430,7 +430,7 @@ def client(change_log_database):
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     try:
@@ -976,7 +976,7 @@ def test_change_log_read_requires_data_read(client: TestClient) -> None:
         account="editor",
         display_name="Editor",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as editor:
@@ -1132,7 +1132,7 @@ def test_opaque_cursor_pages_and_rejects_a_rebound_token(client: TestClient) -> 
         account="change-reader",
         display_name="Change reader",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     create_grant(
@@ -1503,7 +1503,7 @@ def test_management_permissions_do_not_read_events(client: TestClient) -> None:
         account="manager-only",
         display_name="Manager",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as manager:

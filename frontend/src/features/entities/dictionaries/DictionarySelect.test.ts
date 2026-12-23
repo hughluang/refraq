@@ -9,7 +9,9 @@ import { getDictionary, listDictionaries } from "@/features/entities/dictionarie
 import { DictionarySelect } from "@/features/entities/dictionaries/DictionarySelect";
 import type { Dictionary } from "@/features/entities/dictionaries/types";
 
+const held = vi.hoisted(() => ({ data: ["dictionary:read", "dictionary:write"] }));
 vi.mock("@refinedev/core", () => ({
+  usePermissions: () => held,
   useTranslate: () => (key: string) => key,
   useNotification: () => ({ open: vi.fn() }),
 }));
@@ -89,6 +91,7 @@ describe("DictionarySelect", () => {
   });
 
   afterEach(() => {
+    held.data = ["dictionary:read", "dictionary:write"];
     cleanup();
   });
 
@@ -96,12 +99,16 @@ describe("DictionarySelect", () => {
     const onChange = vi.fn();
     vi.mocked(listDictionaries).mockResolvedValue({
       items: [{ ...dictionary([]).dictionary, display_name: "Updated status" }],
-      total: 1, limit: 20, offset: 0,
+      total: 1,
+      limit: 20,
+      offset: 0,
     });
     renderSelect(onChange);
     fireEvent.click(screen.getByRole("button", { name: "entities.fields.dictionary" }));
     fireEvent.click(await screen.findByRole("option", { name: /Updated status/ }));
-    expect(listDictionaries).toHaveBeenCalledWith(expect.objectContaining({ status: ["available"] }));
+    expect(listDictionaries).toHaveBeenCalledWith(
+      expect.objectContaining({ status: ["available"] }),
+    );
     expect(onChange).toHaveBeenCalledWith({
       dictionary_id: "cl_status",
       dictionary_name: "order_status",
@@ -120,11 +127,18 @@ describe("DictionarySelect", () => {
   });
 
   it("shows the empty preview only after codes load with none active", async () => {
-    vi.mocked(getDictionary).mockResolvedValue(
-      dictionary([{ code: "open", active: false }]),
-    );
+    vi.mocked(getDictionary).mockResolvedValue(dictionary([{ code: "open", active: false }]));
     renderSelect();
     expect(await screen.findByText(PREVIEW_EMPTY)).toBeTruthy();
     expect(screen.queryByText(LOAD_FAILED)).toBeNull();
+  });
+  it("keeps the binding without looking up codes when dictionary read is absent", () => {
+    held.data = ["entity:write"];
+    vi.mocked(getDictionary).mockClear();
+    renderSelect();
+    expect(getDictionary).not.toHaveBeenCalled();
+    expect(screen.queryByText("entities.fields.openDictionary")).toBeNull();
+    expect(screen.queryByText("entities.fields.dictionaryPreview")).toBeNull();
+    expect(screen.queryByText("entities.fields.createDictionary")).toBeNull();
   });
 });

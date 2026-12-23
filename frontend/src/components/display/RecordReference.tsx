@@ -15,9 +15,16 @@ type Props = {
   href?: string;
   /** Off inside a menu option, where a second click target would steal the choice. */
   copyable?: boolean;
+  wrap?: boolean;
 };
 
-export function RecordReference({ name, recordKey, href, copyable = true }: Props) {
+export function RecordReference({
+  name,
+  recordKey,
+  href,
+  copyable = true,
+  wrap = false,
+}: Props) {
   const t = useTranslate();
   const { open } = useNotification();
 
@@ -41,7 +48,7 @@ export function RecordReference({ name, recordKey, href, copyable = true }: Prop
   );
 
   return (
-    <Group gap={6} wrap="nowrap" align="baseline">
+    <Group gap={6} wrap={wrap ? "wrap" : "nowrap"} align="baseline">
       {nameNode}
       {copyable ? (
         <Button

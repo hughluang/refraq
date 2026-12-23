@@ -1,16 +1,17 @@
 "use client";
 
-import { Badge } from "@mantine/core";
+import { Badge, Group } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 
+import type { UserRoleRef } from "@/features/identity/users/types";
+
 type UserRoleBadgeProps = {
-  roleName: string | null;
-  roleKey: string | null;
+  roles: UserRoleRef[];
 };
 
-export function UserRoleBadge({ roleName, roleKey }: UserRoleBadgeProps) {
+export function UserRoleBadge({ roles }: UserRoleBadgeProps) {
   const t = useTranslate();
-  if (!roleKey) {
+  if (roles.length === 0) {
     return (
       <Badge color="gray" variant="light">
         {t("users.roles.none")}
@@ -18,8 +19,17 @@ export function UserRoleBadge({ roleName, roleKey }: UserRoleBadgeProps) {
     );
   }
   return (
-    <Badge tt="none" color={roleKey === "super_admin" ? "red" : "blue"} variant="light">
-      {roleName ?? roleKey}
-    </Badge>
+    <Group gap={4} wrap="wrap">
+      {roles.map((role) => (
+        <Badge
+          key={role.id}
+          tt="none"
+          color={role.key === "super_admin" ? "red" : "blue"}
+          variant="light"
+        >
+          {role.name}
+        </Badge>
+      ))}
+    </Group>
   );
 }

@@ -138,7 +138,7 @@ def _user() -> UserRecord:
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )

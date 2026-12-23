@@ -8,7 +8,8 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import APIRouter, Depends, Query
 
-from backend.admin.deps import get_current_user, resolve_user_permissions
+from backend.admin.deps import get_current_user
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.errors import AuthForbidden
 from backend.admin.host.prometheus import PrometheusRead
 from backend.admin.permissions import permissions_include
@@ -34,7 +35,7 @@ def get_mcp_catalog(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),
 ) -> McpCatalogResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     return McpCatalogResponse(
         public_path=MCP_PUBLIC_PATH,
         tools=tools_for_permissions(perms),
@@ -47,7 +48,7 @@ def http_metadata_service_health(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),
 ) -> MetadataServiceHealthResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     if not (
         permissions_include(perms, "metadata:read")
         or permissions_include(perms, "host:read")

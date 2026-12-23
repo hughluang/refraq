@@ -44,6 +44,9 @@ export type OAuthClientWrite = {
 };
 
 export type OAuthCatalogPermission = {
+  privileged: boolean;
+  data_access: boolean;
+  read_preset: boolean;
   key: string;
   description: string;
 };

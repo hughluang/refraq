@@ -100,7 +100,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     celery_app.conf.task_always_eager = True
@@ -758,7 +758,7 @@ def test_cron_preview_requires_jobs_run(client: TestClient) -> None:
         account="preview-writer",
         display_name="Writer",
         password_hash=hash_password("writer-pass"),
-        role_id=role.id,
+        role_ids=(role.id,),
     )
     login = client.post(
         "/auth/login",
@@ -1344,7 +1344,7 @@ def test_sources_write_without_jobs_run_still_seeds(client: TestClient) -> None:
         account="writer",
         display_name="Writer",
         password_hash=hash_password("writer-pass"),
-        role_id=role.id,
+        role_ids=(role.id,),
     )
     login = client.post(
         "/auth/login",

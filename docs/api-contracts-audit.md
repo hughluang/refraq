@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-Read API for **Management Audit Events** produced by metadata foundation and User PAT flows.
+Read API for **Management Audit Events** including Role, metadata foundation and User PAT operations.
 
 Business rules: `docs/business-metadata.md` §13.
 Permission: `audit:read`.
@@ -28,6 +28,11 @@ HTTP protocol failures: [`docs/conventions-errors.md`](conventions-errors.md).
 ```
 
 Rules:
+
+- Role writes record `role.create`, `role.update` and `role.delete` atomically with their changes. The detail identifies the Role key, catalog revision, previous and resulting revisions and names, and added and removed permission keys. No-op updates, conflicts and failures produce no success event.
+- User Role assignment writes record `user.roles_replace` or `user.roles_patch` in the same transaction as the assignment. The detail identifies the target User, previous and resulting Role sets, added and removed Role ids, previous and resulting `roles_revision`, and a batch id when the change is part of a bulk operation. A no-op assignment produces no success event. Audit failure rolls the assignment back.
+- The 0138 migration records one `permission_catalog.migrate` event with separate Role and OAuth client counts and per-permission additions.
+- The multi-Role assignment migration records one `user_roles.migrate` event that identifies the migration source and the number of copied assignments.
 
 - `detail` must not contain plaintext secrets or full PAT secrets.
 - Controlled query events may store SQL summary/hash and row truncation flags, not Source passwords.

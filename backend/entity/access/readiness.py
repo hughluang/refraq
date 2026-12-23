@@ -25,7 +25,11 @@ def _person(user_id: str) -> Person:
     user = get_user_store().get_by_id(user_id)
     if user is None:
         raise EntityAccessInvalid(f"unknown user '{user_id}'")
-    return Person(user_id=user.id, role_id=user.role_id, group_ids=user_group_ids(user.id))
+    return Person(
+        user_id=user.id,
+        role_ids=tuple(sorted(user.role_ids)),
+        group_ids=user_group_ids(user.id),
+    )
 
 
 def view_ready(head: Head, outcome: Outcome, revision: int) -> bool:

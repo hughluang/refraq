@@ -58,6 +58,7 @@ export function DictionaryRecord(props: Props) {
 }
 
 function DictionaryCreateForm() {
+  const { data: read } = useCan({ resource: ModuleId.dictionaries, action: ModuleAction.list });
   const t = useTranslate();
   const { open } = useNotification();
   const form = useConsoleForm<DictionaryFormValues>({
@@ -78,7 +79,7 @@ function DictionaryCreateForm() {
       suppressLeaveGuard();
       open?.({ type: "success", message: t("dictionaries.create.success") });
       window.location.replace(
-        `/console/dictionaries/${created.dictionary.id}/edit`,
+        read?.can ? `/console/dictionaries/${created.dictionary.id}/edit` : "/console",
       );
     } catch (err) {
       presentSaveFailure(t, err, form.applyApiError);
@@ -94,7 +95,7 @@ function DictionaryCreateForm() {
             <>
               <Button
                 component={ConsoleLink}
-                href="/console/dictionaries"
+                href={read?.can ? "/console/dictionaries" : "/console"}
                 variant="default"
                 size="sm"
               >
@@ -132,6 +133,7 @@ function ExistingDictionaryRecord({ mode, dictionaryId }: ExistingProps) {
   const t = useTranslate();
   const { replace } = useConsoleNavigation();
   const { open } = useNotification();
+  const { data: read } = useCan({ resource: ModuleId.dictionaries, action: ModuleAction.show });
   const { data: canWrite } = useCan({
     resource: ModuleId.dictionaries,
     action: ModuleAction.edit,
@@ -167,8 +169,9 @@ function ExistingDictionaryRecord({ mode, dictionaryId }: ExistingProps) {
   loadRef.current = load;
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (read?.can) void load();
+    else if (read?.can === false) replace("/403");
+  }, [load, read?.can, replace]);
 
   useEffect(() => {
     if (mode !== "edit") return;
@@ -187,7 +190,7 @@ function ExistingDictionaryRecord({ mode, dictionaryId }: ExistingProps) {
   const fieldsWritable = mode === "edit" && Boolean(canWrite?.can);
   const dirty = form.isDirty();
   const deprecated = record?.deprecated_at != null;
-  const inUse = (record?.usages?.length ?? 0) > 0;
+  const inUse = record?.in_use === true;
 
   const submit = async (values: DictionaryFormValues) => {
     try {
@@ -379,7 +382,7 @@ function ExistingDictionaryRecord({ mode, dictionaryId }: ExistingProps) {
           list={localListSession({ total: usages.length })}
           columnCount={4}
           minWidth={640}
-          emptyMessage={t("dictionaries.usages.empty")}
+          emptyMessage={t(inUse ? "roles.hiddenUsage" : "dictionaries.usages.empty")}
           head={
             <Table.Tr>
               <Table.Th>{t("entities.fields.tableName")}</Table.Th>

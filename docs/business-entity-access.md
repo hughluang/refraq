@@ -28,10 +28,10 @@ An **Access Grant** names exactly one subject:
 | Subject type | Identity | Contributes |
 | --- | --- | --- |
 | `user` | `users.id` | Grants that name the User directly |
-| `role` | `roles.id` | Grants that name the User's Role (`users.role_id`; at most one Role per User) |
+| `role` | `roles.id` | Grants that name any Role the User currently holds (`user_roles`) |
 | `group` | `user_groups.id` | Grants that name any **User Group** the User belongs to |
 
-The global functional Role stays single-valued. A **User Group** is a named set of Users with no Permission of its own. It exists so that access can be granted to a population that does not match a Role. Membership is many-to-many. A User Group has an id, an immutable `key` (lowercase ASCII letters, digits, and underscores; starts with a letter; at most 63 characters; unique), a `name`, and an optional `description`.
+A User may hold several Roles. Any held Role can contribute an Access Grant. A **User Group** is a named set of Users with no Permission of its own. It exists so that access can be granted to a population that does not match a Role. Membership is many-to-many. A User Group has an id, an immutable `key` (lowercase ASCII letters, digits, and underscores; starts with a letter; at most 63 characters; unique), a `name`, and an optional `description`.
 
 A disabled User keeps its memberships and attribute values but cannot authenticate, so it reaches no Entity data. A grant whose subject no longer exists grants nothing and is reported as subject-missing on the management surface.
 
@@ -122,7 +122,7 @@ An **Access Restriction** is restrictive and overrides grants (deny overrides). 
 
 | Field | Rule |
 | --- | --- |
-| `applies_to` | `all` subjects, `only` a subject list, or `all` `except` a subject list. A subject list names Users, Roles, and User Groups |
+| `applies_to` | `all` subjects, `only` a subject list, or `all` `except` a subject list. A subject list names Users, Roles, and User Groups. `all` always applies. `only` applies when any User, Role, or Group identity matches. `except` applies when none of those identities match |
 | `row_rule` | Optional row rule that every visible row must also satisfy |
 | `deny_columns` | Attributes removed from every shape of the subjects it applies to |
 | `ceilings` | Per attribute, the most revealing ladder level allowed |
@@ -185,7 +185,7 @@ Filters, ordering, grouping, and joins operate on the shape's output values: a h
 
 ### 9.8 Narrowing
 
-A caller may narrow a read to one of its own identities: its direct User grants, its Role, or one of its User Groups. Narrowing keeps only the effective grants contributed by that identity. It never adds a grant, a column, or a row. Naming an identity the caller does not hold is a request error. The Management Console offers narrowing as "view as".
+A caller may narrow a read to one of its own identities: its direct User grants, any Role it currently holds, or one of its User Groups. Narrowing keeps only the effective grants contributed by that identity. Access Restrictions still evaluate the caller's complete identity set, so switching the viewed identity cannot bypass a restriction. It never adds a grant, a column, or a row. Naming an identity the caller does not hold is a request error. The Management Console offers narrowing as "view as".
 
 ### 9.9 Broken Policy
 
@@ -223,7 +223,7 @@ The number of multi-profile combinations per Entity is capped by the System Para
 
 Each Entity has a policy revision that increases on every change to its ladders, profiles, grants, or restrictions. Views are regenerated for the current head and the new revision by a platform **Job** in one entity-database transaction. Publish regenerates them in the same entity-database transaction that creates the table and moves the stem view; a failure rolls the publish back.
 
-A view answers only requests that carry the revision it was compiled for. Between a policy commit and the completed regeneration, and while a needed combination view is being generated, requests on that Entity are refused with a retryable access-configuration-pending error. They are never answered with a stale policy or another shape. Subject Attribute value changes and grant expiry take effect on the next request without regeneration. A membership change regenerates only when it creates a combination that has no view.
+A view answers only requests that carry the revision it was compiled for and the current access-view compile format. The signed access context stores the caller's Role set as `__access_roles`. Restriction SQL reads that set with `acl.subject_text_array`. Startup reconciliation rebuilds views whose stored scripts still use the previous single-Role expression. A request that finds an incompatible compile format refuses the read. Between a policy commit and the completed regeneration, while a needed combination view is being generated, and while an incompatible view is being rebuilt, requests on that Entity are refused with a retryable access-configuration-pending error. They are never answered with a stale policy or another shape. Subject Attribute value changes and grant expiry take effect on the next request without regeneration. A membership change regenerates only when it creates a combination that has no view. Combination generation enumerates only actually held grant sets and single-identity narrowings. It does not enumerate every subset of a User's Roles.
 
 ## 12. Definition Visibility
 
@@ -241,7 +241,7 @@ Complete definition reads still require `entity:read`, except that a holder of a
 
 A caller who holds `entity:read` and neither site-wide definition nor site-wide policy management lists Entities that are definition-visible under the table above. `total` counts that visible set. Other Entity ids answer `404 ENTITY_NOT_FOUND`.
 
-**Inbound Reference**s list only referring Entities visible to the caller under the same rule. **Dictionaries** stay globally visible to `entity:read` holders. The access management surface is visible when the caller has access-policy management on that Entity.
+**Inbound Reference**s list only referring Entities visible to the caller under the same rule. **Dictionaries** are global under `dictionary:read`. Usage details additionally require visibility of the referring Entity and attribute. Hidden references, published snapshots and Subject Attribute definitions still prevent deletion. The access management surface is visible when the caller has access-policy management on that Entity.
 
 Those definition rights are not a data grant. `entity:write`, assigned definition management, `entity:access_manage`, and assigned access-policy management do not make a **Change Log** event readable. The interactive change-log list and detail require `entity:data_read` and a current effective `read` grant (§15.1).
 
@@ -327,7 +327,7 @@ Every Entity that has been published also has one grant for the **System Identit
 
 1. Tag-driven default masks, aggregate-only Entities, and differential privacy.
 2. Per-User views, explicit grant priority ordering, and any data-access bypass for administrators.
-3. A Grant × scope control plane for platform Permissions; `users.role_id` remains the single functional Role.
+3. A Grant × scope control plane for platform Permissions.
 4. Synchronizing User Groups or Subject Attributes from an Identity Provider.
 5. PAT scopes that narrow Entity access.
 6. Profiles shared across Entities by reference, and hiding column names from direct database catalog reads. The Entity MCP SQL gate rejects catalog relations for tool callers; the reader role itself can still see them.

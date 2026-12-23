@@ -58,9 +58,7 @@ export function RoleList() {
       title={t("roles.title")}
       description={t("roles.description")}
       actions={createAction}
-      toolbar={
-        <ListToolbar query={query} searchPlaceholder={t("roles.search")} />
-      }
+      toolbar={<ListToolbar query={query} searchPlaceholder={t("roles.search")} />}
     >
       <ListTable
         list={list}
@@ -86,13 +84,13 @@ export function RoleList() {
               ? t("roles.delete.assigned")
               : undefined;
           return (
-            <Table.Tr key={row.id}>
+            <Table.Tr key={row.id + "-" + row.revision}>
               <Table.Td>
                 <Group gap="xs">
                   <RecordReference
                     name={row.name}
                     recordKey={row.key}
-                    href={`/console/roles/${row.id}`}
+                    href={canWrite?.can ? `/console/roles/${row.id}` : undefined}
                   />
                   {row.locked ? (
                     <Badge size="xs" color="red" variant="light">
@@ -139,12 +137,16 @@ export function RoleList() {
                               {
                                 resource: ModuleId.roles,
                                 id: row.id,
+                                meta: { base_revision: row.revision },
                                 successNotification: false,
                                 errorNotification: false,
                               },
                               {
                                 onSuccess: () => resolve(),
-                                onError: (error) => reject(error),
+                                onError: (error) => {
+                                  reload();
+                                  reject(error);
+                                },
                               },
                             );
                           }),

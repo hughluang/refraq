@@ -23,7 +23,8 @@ Recommended User fields:
 - `account`: unique login account, initially treated as a username
 - `display_name`: name shown in UI
 - `password_hash`: stored server-side only; nullable for federated identity
-- `role_id`: optional foreign key to a Role (`null` means no role)
+- `role_ids`: the User's Role assignment set (`user_roles`; empty means no Role)
+- `roles_revision`: assignment version, starting at 1 and increasing only when the Role set actually changes
 - `status`: `active` or `disabled`
 - `identity_source`: `local`, `oidc`, or `system`. `local` permits password login. `oidc` does not. `system` is the single **System Identity**
 
@@ -34,7 +35,7 @@ The platform has exactly one User with `identity_source` `system`, account `syst
 It exists so background work can pass **Entity Access Control** as a real subject instead of a bypass. It holds one locked **Access Grant** on every published **Business Entity** (`docs/business-entity-access.md` §17). A **Data Channel** run reads and writes Entity Tables as this User.
 - `last_login_at`: latest successful login timestamp, nullable
 
-A User without a Role, or with a Role that lacks `console:access`, cannot obtain a Management Console session.
+A User whose Role permission union lacks `console:access` cannot obtain a Management Console session. A User may hold `entity:data_read` and `entity:access_manage_assigned` without `console:access`; that is a valid external-application grant.
 
 A federated User is still a refraq User: the Identity Provider asserts identity, while refraq issues the Session and evaluates Role and Permission. One User may have at most one external identity binding; the binding key is `(issuer, subject)`, not `account` or email. See `docs/business-identity-providers.md`.
 
@@ -55,7 +56,7 @@ Login succeeds only when all conditions are true:
 1. `account` exists
 2. password matches (for `identity_source=local`), or a validated OIDC assertion resolves to the User external identity
 3. User status is `active`
-4. User has a Role that includes `console:access`
+4. The union of the User's Roles includes `console:access`
 
 On success, the system must:
 
@@ -71,7 +72,7 @@ Login fails when:
 - account does not exist
 - password is wrong
 - account is disabled
-- account has no Role, or the Role lacks `console:access`
+- the User's Role permission union lacks `console:access`
 
 Behavior:
 
@@ -123,9 +124,13 @@ Frontend navigation around the session boundary:
 
 ## 7. Role Model
 
-Role is a first-class entity. Each User may hold **at most one** Role (`users.role_id`, nullable). The Role is the User's only source of **Permission** keys. What that User can do on one **Source** is those keys intersected with the **Source Access Level** from **Source Membership** (`docs/business-metadata.md` §6). The level never adds a key.
+Role is a first-class entity. Each User may hold zero or more Roles (`user_roles`). Each Role may be assigned to zero or more Users. All assigned Roles take effect together. There is no primary Role, active Role, Role priority, Role inheritance, or override order. Users do not hold Permissions directly. User Groups do not hold Roles.
 
-A caller with `users:write` may set or clear that Role for the life of the User (`PATCH /users/{id}/role` in `docs/api-contracts-users.md`). `role_id` null means no Role. The **System Identity** cannot be assigned a Role. The last active local User on the `super_admin` Role cannot be given a different Role, including null. A change takes effect on the next request. It does not invalidate Sessions or **User PAT**s.
+Effective Permissions are the union of `effective_permissions(role)` for every assigned Role. Duplicate keys are removed. Removing one source leaves the remaining sources in force. Role order does not change the result. Returned Role and Permission collections are deterministically sorted. A User with no Role has an empty Permission set. If any assigned Role is `super_admin`, the User holds the full Permission catalog by identity. `super_admin` still follows Entity data grant rules.
+
+Each Role independently satisfies Permission catalog dependencies. What that User can do on one **Source** is those keys intersected with the **Source Access Level** from **Source Membership** (`docs/business-metadata.md` §6). The level never adds a key.
+
+A caller with `users:write` may replace a User's Role set (`PUT /users/{id}/roles`) or add and remove Roles for up to 200 Users (`PATCH /users/role-assignments`) as specified in `docs/api-contracts-users.md`. An empty set means no Role. The **System Identity** cannot be assigned a Role. The last active local User who holds `super_admin` cannot lose that Role. A change takes effect on the next request. It does not invalidate Sessions or **User PAT**s. Existing personal tokens follow the latest Permission set and may gain capability after a Role is added.
 
 A User may also belong to any number of **User Group**s and carry **Subject Attribute** values. Groups and attributes carry no Permission; they exist so **Access Grant**s and row rules on Business Entity data can name populations and facts that do not match a Role (`docs/business-entity-access.md` §2). They are managed under `users:read` / `users:write`.
 
@@ -144,7 +149,7 @@ A User may also belong to any number of **User Group**s and carry **Subject Attr
 - Inserted by **Site Bootstrap** when the role store is empty, with `console:access` and `dashboard:read`
 - Display name and permissions are editable
 - **Foundation Upgrade** never resets this role
-- May be deleted only when no User references it
+- May be deleted only when no User is assigned to it
 
 ### Custom roles
 
@@ -156,7 +161,7 @@ A User may also belong to any number of **User Group**s and carry **Subject Attr
 
 ## 8. Permission Evaluation Rule
 
-Permission must be checked in backend using `resource + action` strings from the Role's bound set.
+Permission must be checked in backend using `resource + action` strings from the union of the User's Roles.
 
 Fixed Permission catalog (Foundation + metadata foundation extensions):
 
@@ -172,7 +177,11 @@ Fixed Permission catalog (Foundation + metadata foundation extensions):
 - `sources:read` / `sources:write`
 - `sources:access_manage`
 - `metadata:read` / `metadata:write`
-- `jobs:run`
+- `jobs:read` / `jobs:run`
+- `dictionary:read` / `dictionary:write`
+- `type_mapping:read` / `type_mapping:write`
+- `sources:data_read`
+- `host:read`
 - `query:run`
 - `catalog:sample`
 - `tokens:read` / `tokens:write`
@@ -196,13 +205,14 @@ Fixed Permission catalog (Foundation + metadata foundation extensions):
 
 Rules:
 
+- Read and mutation permissions are independent. The only Role save dependencies are the Entity create and assigned-definition rules below. Execution checks, Source levels, Entity Membership and Access Grants still apply separately.
 - New permissions enter the catalog in code/docs first; Role UI only checkboxes catalog entries
 - Free-form permission strings are rejected
 - Frontend checks are UX only; backend remains authoritative
 - Seeded `operator` keeps `console:access` + `dashboard:read` only (no `settings:*`, no metadata write/query/sample/token/audit, and no `entity:*` by default). `entity:drop_table`, `entity:data_read`, and `entity:data_write` are not seeded onto `operator`. `entity:drop_table` is not implied by `entity:write`. `entity:data_read` / `entity:data_write` are not implied by `entity:read` / `entity:write` (or the reverse).
 - `identity_providers:read` lists configured providers and the protocol spec; `identity_providers:write` creates, updates, tests, enables, disables, and deletes them. Neither permission grants Role or User permissions.
 - Entity permission meanings: `docs/business-entity.md` §6; Entity Data API: `docs/api-contracts-entity-data.md`; Entity access control: `docs/business-entity-access.md` §18. `entity:access_manage`, `entity:access_manage_assigned`, `entity:membership_manage`, and `sources:access_manage` are granting Permissions. `entity:access_manage` is not seeded onto `operator` and is not implied by `entity:write`. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. A Role write that omits a required dependency is `400 ROLE_INVALID_PERMISSION`. `sources:access_manage` is not seeded onto `operator` and is not implied by `sources:read`, `sources:write`, or `metadata:*`. `entity:data_read` / `entity:data_write` are master switches: Entity data is reached only through **Access Grant**s, and no Permission, including those of `super_admin`, bypasses them. Assigned Entity management also requires an **Entity Membership** on that Entity.
-- An auto-provisioned provider default Role must not effectively contain `users:write`, `roles:write`, `identity_providers:write`, `entity:access_manage`, `entity:access_manage_assigned`, `entity:membership_manage`, `sources:access_manage`, or `oauth_client:write`; the locked `super_admin` Role is therefore never valid as an auto-provisioning default. Auto-provisioning writes `users.role_id` and writes no **Source Membership** and no **Entity Membership**.
+- An auto-provisioned provider default Role must not effectively contain `users:write`, `roles:write`, `identity_providers:write`, `entity:access_manage`, `entity:access_manage_assigned`, `entity:membership_manage`, `sources:access_manage`, or `oauth_client:write`; the locked `super_admin` Role is therefore never valid as an auto-provisioning default. Auto-provisioning writes the provider default Role into `user_roles` and writes no **Source Membership** and no **Entity Membership**. Later login, rebinding, or SCIM sync does not overwrite manually assigned Roles and does not clear existing Roles.
 - Metadata permission meanings: `docs/business-metadata.md` §6; User PAT: `docs/business-user-tokens.md`
 - Data Channel permission meanings: `docs/business-data-channel.md` §11. `channel:code_write` and `channel:source_query` are not implied by `channel:write`. `webhook:read` and `webhook:write`, `email_account:read` and `email_account:write`, `http_account:read` and `http_account:write`, and `inbound_credential:read` and `inbound_credential:write`, are not implied by `channel:write` and are not seeded onto `operator`
 - Tag permission meanings: `docs/business-tags.md` §5. `tag:read` and `tag:write` are not implied by `entity:read`, `entity:write`, `channel:read`, or `channel:write`, and are not seeded onto `operator`
@@ -255,7 +265,7 @@ Management-plane audit for metadata, secrets, User PAT, and controlled query is 
 - Console browser flows continue to use **Session** cookies as defined above.
 - General API and Entity Data API requests accept Session cookies or **User PAT** Bearer credentials (`docs/business-user-tokens.md`). Both MCP endpoints accept a User PAT, not a Session cookie.
 - **Delegated Access Token**s are Bearer credentials bound to exactly one resource: `api`, `data_api`, `metadata_mcp`, or `entity_mcp` (`docs/business-oauth-delegation.md` §5). They do not grant Console access.
-- All credentials resolve a **User**. Delegated scopes can restrict, never expand, that User's Role **Permission**s.
+- All credentials resolve a **User**. Delegated scopes can restrict, never expand, that User's current Role-union **Permission**s.
 - Do not treat Session id as a PAT; do not treat PAT as a **Client** credential.
 
 ## 13. Federated Login Rules
@@ -266,7 +276,7 @@ Management-plane audit for metadata, secrets, User PAT, and controlled query is 
 - When auto-provisioning is enabled, an already-bound User is checked against the provider group allowlist on every login. Failed, missing, or overflowed groups do not issue a Session, modify the User, enqueue pending state, or revoke PATs. When disabled, bound Users skip that check.
 - Missing or overflowed groups are admission failures, not implicit allow. Group values use exact string comparison.
 - Pending identities are not Users. They have one `pending` state, expire at the fixed `expires_at` written on first sight, and later attempts do not extend TTL. The TTL is `sso_pending_ttl_days`.
-- Only `users:write` may list or claim pending identities. Existing-user claim changes only the binding; new-user claim requires a selected Role and leaves no usable local password.
+- Only `users:write` may list or claim pending identities. Existing-user claim changes only the binding; new-user claim accepts one or more selected Roles and leaves no usable local password.
 - A User already bound to another external identity must be unfederated first. Unfederation clears the binding, changes `identity_source` to `local`, and sets a new initial password; Account Center cannot perform it.
 - The last active local `super_admin` cannot be converted to an OIDC User.
 - Provider deletion or disablement confirms bound-user count and may optionally disable those Users through the existing path. Without that option, bound Users remain enabled but the provider cannot authenticate new sessions.
@@ -282,7 +292,9 @@ The Foundation login/permission slice does not require:
 - Continuous Role synchronization from an Identity Provider
 - RP-initiated or back-channel logout, SCIM provisioning, and multi-identity-per-User binding
 - Client / machine-token management APIs
-- multi-role assignment per User
+- Role inheritance, composite Roles, and user-selected active Role
+- User Groups that hold functional Roles
+- Users that hold Permissions directly
 - free-form custom permissions outside the catalog
 - hard delete of User records
 

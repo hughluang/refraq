@@ -29,7 +29,7 @@ def client(tmp_path) -> Iterator[TestClient]:
             account="domain-admin",
             display_name="Domain Admin",
             password_hash=hash_password("s3cret-pass"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     with TestClient(app) as tc:
@@ -1068,14 +1068,14 @@ def test_relations_permission_scoping(client: TestClient) -> None:
         account="dom-ent-user",
         display_name="Dom Ent",
         password_hash=hash_password("s3cret-pass"),
-        role_id="role_dom_ent",
+        role_ids=("role_dom_ent",),
         status="active",
     )
     users.create_user(
         account="dom-chn-user",
         display_name="Dom Chn",
         password_hash=hash_password("s3cret-pass"),
-        role_id="role_dom_chn",
+        role_ids=("role_dom_chn",),
         status="active",
     )
 

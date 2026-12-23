@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import {
   Box,
   Button,
@@ -446,7 +447,8 @@ function ChannelExisting({
   const runActive = sessionRun != null && !isTerminalRun(sessionRun.run.status);
   const draftAccess: DraftAccess = !writable ? "browse" : runActive ? "locked" : "edit";
   const draftEditable = draftAccess === "edit";
-  const canStop = Boolean(canWrite?.can || canJobs?.can);
+  const canRun = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
+  const canStop = Boolean(canWrite?.can || canRun);
   const runJobId = sessionRun?.run.job_id ?? null;
   const tRef = useRef(t);
   tRef.current = t;
@@ -1462,7 +1464,7 @@ function ChannelExisting({
                   key={item.job_id}
                   jobId={item.job_id}
                   kind="channel_run"
-                  onOpen={setPublishJobId}
+                  onOpen={canJobs?.can ? setPublishJobId : undefined}
                 />
               ))}
             </Stack>

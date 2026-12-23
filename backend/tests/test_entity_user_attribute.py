@@ -88,7 +88,7 @@ def test_user_write_requires_an_existing_user() -> None:
         account="ada",
         display_name="Ada Lovelace",
         password_hash=hash_password("ada-pass"),
-        role_id=None,
+        role_ids=(),
         status="disabled",
     )
     target = _target(_user_attr())

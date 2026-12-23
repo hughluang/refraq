@@ -64,7 +64,7 @@ def _open_client(account: str, password: str, permissions: list[str] | None) -> 
         account=account,
         display_name=account,
         password_hash=hash_password(password),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     client = TestClient(app)

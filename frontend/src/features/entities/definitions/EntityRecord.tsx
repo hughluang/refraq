@@ -153,7 +153,7 @@ export function EntityRecord(props: Props) {
   const permissionsReady = !permissionsLoading && Array.isArray(permissions);
   const canReadDefinition = held.includes("entity:read");
   const canManageMemberships = held.includes("entity:membership_manage");
-  const canRunJobs = held.includes("jobs:run");
+  const canReadJobs = held.includes("jobs:read");
   const canDropTable =
     Array.isArray(permissions) && permissions.includes(DROP_TABLE_PERMISSION);
   const canData = held.includes(DATA_READ_PERMISSION);
@@ -382,7 +382,7 @@ export function EntityRecord(props: Props) {
   const followedJobId = publishJobId ?? watchedJobId;
 
   const watchedJob = useLiveStatus({
-    enabled: canRunJobs && followedJobId != null,
+    enabled: canReadJobs && followedJobId != null,
     key: followedJobId,
     fetch: async (signal) => {
       const body = await getJob(followedJobId as string, { signal });
@@ -393,7 +393,7 @@ export function EntityRecord(props: Props) {
 
   const watchedVersion = useLiveStatus({
     enabled:
-      !canRunJobs &&
+      !canReadJobs &&
       Boolean(entityId) &&
       (current?.publish_status === "publishing" || watchedJobId != null),
     key: `${entityId ?? ""}:${current?.id ?? watchedJobId ?? ""}`,
@@ -509,7 +509,7 @@ export function EntityRecord(props: Props) {
   };
 
   const openJob = (id: string | null) => {
-    if (!id || !canRunJobs) return;
+    if (!id || !canReadJobs) return;
     setJobId(id);
     setJobOpened(true);
   };
@@ -885,7 +885,7 @@ export function EntityRecord(props: Props) {
               <EntityOverviewTab
                 entity={entity}
                 formatInstant={formatInstant}
-                canOpenJob={canRunJobs}
+                canOpenJob={canReadJobs}
                 onOpenJob={openJob}
               />
             ) : summary ? (
@@ -1044,7 +1044,7 @@ export function EntityRecord(props: Props) {
                   ? (version) => void confirmPublish(version.id)
                   : undefined
               }
-              canOpenJob={canRunJobs}
+              canOpenJob={canReadJobs}
             />
           )
         }

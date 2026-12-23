@@ -45,9 +45,8 @@ const LABELS: Record<string, string> = {
   "entities.publish.queued": "Publish job queued",
   "entities.deprecate": "Deprecate",
   "entities.deprecate.confirmTitle": "Deprecate this Business Entity?",
-  "entities.deprecate.confirmBody":
-    "Deprecate “{{name}}”. Authoring stops. This cannot be undone.",
-  "entities.deprecate.consequence": "Authoring stops.",
+  "entities.deprecate.consequence":
+    "Authoring stops, and the data can no longer be read or written. If the table still holds rows, they cannot later be emptied or the table dropped through the product.",
   "feedback.confirm.body": "{{record}}: {{consequence}} This cannot be undone.",
   "feedback.success.title": "{{outcome}} — {{record}}",
   "problems.unknown": "Something went wrong.",
@@ -387,7 +386,7 @@ describe("EntityRecord lifecycle confirms", () => {
   });
 
   it("follows a publish already running when the record opens", async () => {
-    permissions.data = ["entity:read", "entity:data_read", "jobs:run"];
+    permissions.data = ["entity:read", "entity:data_read", "jobs:read"];
     let snapshot = publishingEntity();
     let resolveJob: (status: string) => void = () => {};
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -440,7 +439,7 @@ describe("EntityRecord lifecycle confirms", () => {
   it.each(["failed", "cancelled"] as const)(
     "reloads the record when the publish job %s",
     async (status) => {
-      permissions.data = ["entity:read", "jobs:run"];
+      permissions.data = ["entity:read", "jobs:read"];
       const snapshot = publishingEntity();
       vi.mocked(getEntity).mockResolvedValue({ entity: snapshot });
       vi.mocked(listVersions).mockResolvedValue({
@@ -471,7 +470,7 @@ describe("EntityRecord lifecycle confirms", () => {
   );
 
   it("follows the version job after a publish started on the open record", async () => {
-    permissions.data = ["entity:read", "entity:data_read", "jobs:run"];
+    permissions.data = ["entity:read", "entity:data_read", "jobs:read"];
     await renderRecord(unpublishedEntity());
     let snapshot = publishingEntity();
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));
@@ -512,7 +511,7 @@ describe("EntityRecord lifecycle confirms", () => {
   });
 
   it("keeps a newer entity read when an older one finishes later", async () => {
-    permissions.data = ["entity:read", "jobs:run"];
+    permissions.data = ["entity:read", "jobs:read"];
     let snapshot = publishingEntity();
     let entityReads = 0;
     let releaseStale: () => void = () => {};
@@ -596,7 +595,12 @@ describe("EntityRecord lifecycle confirms", () => {
     expect(deprecateDialog.textContent).toContain(
       "Deprecate this Business Entity?",
     );
-    expect(deprecateDialog.textContent).toContain("Authoring stops.");
+    expect(deprecateDialog.textContent).toContain(
+      "Authoring stops, and the data can no longer be read or written.",
+    );
+    expect(deprecateDialog.textContent).toContain(
+      "cannot later be emptied or the table dropped through the product.",
+    );
 
     fireEvent.click(within(deprecateDialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
@@ -640,7 +644,7 @@ describe("EntityRecord lifecycle confirms", () => {
     expect(getEntity).not.toHaveBeenCalled();
   });
 
-  it("tracks a running publish from version status without jobs:run", async () => {
+  it("tracks a running publish from version status without jobs:read", async () => {
     permissions.data = ["entity:read"];
     let snapshot = publishingEntity();
     vi.mocked(getEntity).mockImplementation(async () => ({ entity: snapshot }));

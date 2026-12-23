@@ -23,7 +23,8 @@ os.environ.setdefault("REFRAQ_SECRETS_MASTER_KEY", "test-secrets-master-key")
 os.environ.setdefault("CELERY_TASK_ALWAYS_EAGER", "1")
 os.environ.setdefault("REFRAQ_SKIP_SEED", "1")
 
-from backend.admin.models import RoleRow, UserRow  # noqa: E402
+from backend.admin.models import RoleRow, UserRoleRow, UserRow  # noqa: E402
+from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
 from backend.admin.role_store import MemoryRoleStore, RoleRecord, SqlRoleStore  # noqa: E402
 from backend.admin.roles import seed_roles  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -114,7 +115,7 @@ def _assert_user_query(store: MemoryUserStore | SqlUserStore) -> None:
             account=account,
             display_name=display_name,
             password_hash="x",
-            role_id=None,
+            role_ids=(),
             email=email,
             user_id=f"user_{account}",
         )
@@ -319,7 +320,10 @@ def test_memory_user_query() -> None:
 
 
 def test_sql_user_query() -> None:
-    with _sqlite("backend.admin.user_store", [RoleRow.__table__, UserRow.__table__]):
+    with _sqlite(
+        "backend.admin.user_store",
+        [RoleRow.__table__, UserRow.__table__, UserRoleRow.__table__],
+    ):
         _assert_user_query(SqlUserStore())
 
 
@@ -354,7 +358,7 @@ def _assert_user_identity_source(store: MemoryUserStore | SqlUserStore) -> None:
             account=account,
             display_name=name,
             password_hash="x" if source == "local" else None,
-            role_id=None,
+            role_ids=(),
             identity_source=source,
             user_id=f"user_{account}",
         )
@@ -362,7 +366,7 @@ def _assert_user_identity_source(store: MemoryUserStore | SqlUserStore) -> None:
         account="sys",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         identity_source="system",
         user_id="user_sys",
     )
@@ -442,7 +446,10 @@ def test_memory_user_identity_source() -> None:
 
 
 def test_sql_user_identity_source() -> None:
-    with _sqlite("backend.admin.user_store", [RoleRow.__table__, UserRow.__table__]):
+    with _sqlite(
+        "backend.admin.user_store",
+        [RoleRow.__table__, UserRow.__table__, UserRoleRow.__table__],
+    ):
         _assert_user_identity_source(SqlUserStore())
 
 
@@ -488,7 +495,7 @@ def client():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     session_store = MemorySessionStore()
     app.dependency_overrides[get_user_store] = lambda: user_store
@@ -526,7 +533,7 @@ def test_users_q_http(client) -> None:
             account=account,
             display_name=display_name,
             password_hash="x",
-            role_id=None,
+            role_ids=(),
             email=email,
             user_id=f"user_{account}",
         )
@@ -576,7 +583,7 @@ def test_roles_q_http(client) -> None:
     ):
         created = test_client.post(
             "/roles",
-            json={"key": key, "name": name, "permissions": ["console:access"]},
+            json={"catalog_revision": CATALOG_REVISION, "key": key, "name": name, "permissions": ["console:access"]},
         )
         assert created.status_code == 201, created.text
 
@@ -730,7 +737,7 @@ def test_users_identity_source_http(client) -> None:
             account=account,
             display_name=name,
             password_hash="x" if source == "local" else None,
-            role_id=None,
+            role_ids=(),
             identity_source=source,
             user_id=f"user_{account}",
         )

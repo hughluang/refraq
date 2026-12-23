@@ -50,6 +50,14 @@ class ScheduleListResponse(OffsetPage[ScheduleOut]):
     cron_timezone: str
 
 
+class ScheduleReceipt(BaseModel):
+    id: str
+
+
+class ScheduleWriteResponse(BaseModel):
+    schedule: ScheduleOut | ScheduleReceipt
+
+
 class ScheduleResponse(BaseModel):
     schedule: ScheduleOut
 

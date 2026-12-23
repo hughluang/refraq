@@ -21,8 +21,8 @@ from backend.admin.oauth.runtime_store import (
 )
 from backend.admin.permissions import ALL_PERMISSIONS, FORBIDDEN_DELEGATED_SCOPES, Permission
 from backend.admin.role_store import RoleStore, get_role_store
-from backend.admin.roles import effective_permissions
 from backend.admin.token_store import TokenStore, get_token_store, hash_token
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord, UserStore, get_user_store
 from backend.core.admission import await_admitted
 from backend.core.browser_host import canonical_browser_host
@@ -229,15 +229,6 @@ def principal_context(principal: Principal | None) -> Iterator[None]:
         _current_principal.reset(token)
 
 
-def _role_permissions(user: UserRecord, roles: RoleStore) -> frozenset[str]:
-    if not user.role_id:
-        return frozenset()
-    role = roles.get_by_id(user.role_id)
-    if role is None:
-        return frozenset()
-    return frozenset(effective_permissions(role))
-
-
 def request_permissions(user: UserRecord | None) -> frozenset[str]:
     """Use the bound identity for requests and resolve roles for offline callers."""
     principal = current_principal()
@@ -245,7 +236,7 @@ def request_permissions(user: UserRecord | None) -> frozenset[str]:
         return principal.effective_permissions
     if user is None:
         return frozenset()
-    return _role_permissions(user, get_role_store())
+    return frozenset(user_effective_permissions(user, get_role_store()))
 
 
 def _is_scim_deprovisioned(user_id: str, bindings: BindingStore) -> bool:
@@ -259,7 +250,7 @@ def resolve_session_principal(
     surface: ResourceSurface = ResourceSurface.API,
     roles: RoleStore,
 ) -> Principal:
-    perms = _role_permissions(user, roles) & surface.ceiling
+    perms = frozenset(user_effective_permissions(user, roles)) & surface.ceiling
     return Principal(
         user=user,
         surface=surface,
@@ -294,7 +285,7 @@ def resolve_bearer_principal(
             raise AuthPatInvalid()
         if _is_scim_deprovisioned(user.id, bindings):
             raise AuthPatInvalid()
-        role_perms = _role_permissions(user, roles)
+        role_perms = frozenset(user_effective_permissions(user, roles))
         eff = (role_perms & frozenset(record.scopes) & surface.ceiling) - {
             "console:access"
         }
@@ -322,7 +313,7 @@ def resolve_bearer_principal(
     if _is_scim_deprovisioned(user.id, bindings):
         raise AuthPatInvalid()
     tokens.touch_last_used(pat.id, now)
-    eff = _role_permissions(user, roles) & surface.ceiling
+    eff = frozenset(user_effective_permissions(user, roles)) & surface.ceiling
     return Principal(
         user=user,
         surface=surface,

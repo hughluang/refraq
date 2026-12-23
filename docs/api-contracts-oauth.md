@@ -73,7 +73,7 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
 
 ### 3.2 Resource Catalog
 
-`GET /oauth-clients/catalog` (public `GET /api/oauth-clients/catalog`) returns `issuer`, `token_endpoint`, and `surfaces`. Each surface exposes `id`, `path`, `resource_uri`, `metadata_uri`, and delegable `scopes` (`key`, `description`). Use the surface `id` in `allowed_surfaces`, not its path or URI. The URI fields use the trusted site origin and are `null` when it is unavailable.
+`GET /oauth-clients/catalog` (public `GET /api/oauth-clients/catalog`) returns `issuer`, `token_endpoint`, and `surfaces`. Each surface exposes `id`, `path`, `resource_uri`, `metadata_uri`, and delegable `scopes` (`key`, `description`, `read_preset`, `privileged`, `data_access`). Use the surface `id` in `allowed_surfaces`, not its path or URI. The URI fields use the trusted site origin and are `null` when it is unavailable.
 
 | Surface `id` | `path` | Coverage |
 | --- | --- | --- |
@@ -81,6 +81,8 @@ Permissions: `oauth_client:read` for reads; `oauth_client:write` for mutations.
 | `data_api` | `/api/data` | Entity Data API discovery, schema, dictionary codes, and rows; `entity:data_read` and `entity:data_write` only |
 | `metadata_mcp` | `/mcp/metadata` | Metadata MCP tools; `sources:read`, `metadata:read`, `metadata:write`, `query:run` |
 | `entity_mcp` | `/mcp/entity` | Read-only Entity MCP tools; `entity:data_read` only |
+
+The read preset uses catalog flags. It includes `query:run` and the three split reads, and excludes `jobs:run`, direct data scopes and sampling. The API surface alone advertises the five new scopes. With omitted scope, exchange uses the full permitted intersection. Existing tokens keep their original scope ceiling. Explicit clients must request the new scopes and exchange again.
 
 ## 4. Token Endpoint (`POST /oauth/token`)
 

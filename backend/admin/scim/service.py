@@ -488,7 +488,9 @@ def create_scim_user(
         account=account,
         display_name=display_name,
         password_hash=None,
-        role_id=principal.default_role_id,
+        role_ids=(
+            (principal.default_role_id,) if principal.default_role_id else ()
+        ),
         identity_source="oidc",
         email=email,
         status="active" if active else "disabled",

@@ -26,6 +26,7 @@ import {
 import { useConsoleNavigation } from "@/components/navigation/useConsoleNavigation";
 import { canCreateEntity } from "@/features/identity/roles/permissionDependencies";
 import { useModuleIdentityStore } from "@/features/console/module-identity";
+import { evaluateCan } from "@/features/console/module-identity/adapters";
 import type { ModuleIdentity } from "@/features/console/module-identity/types";
 import type { NavigationResponse } from "@/features/console/navigation/types";
 import { RECENTS_PALETTE_LIMIT, readRecents, subscribeRecents } from "@/lib/recents";
@@ -247,8 +248,10 @@ export function CommandPalette({
   const goTo = navigation.sections.flatMap((section) =>
     section.workspaces.flatMap((workspace) => workspace.modules),
   ).concat(navigation.utilities);
-  const visibleRecents = recents.filter((item) =>
-    matches(query, item.title, moduleLabel(item.moduleId)),
+  const visibleRecents = recents.filter(
+    (item) =>
+      evaluateCan(identities, held, item.moduleId, "list").can &&
+      matches(query, item.title, moduleLabel(item.moduleId)),
   );
   const visibleGoTo = goTo.filter((module) => matches(query, t(module.label_key)));
   const visibleCreate = createModules.filter(({ module }) => {

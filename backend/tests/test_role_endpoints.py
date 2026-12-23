@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 os.environ.setdefault("REFRAQ_SKIP_SEED", "1")
 
+from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.admin.roles import seed_roles  # noqa: E402
@@ -41,13 +42,13 @@ def store_bundle():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     user_store.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
     )
     session_store = MemorySessionStore()
     yield user_store, role_store, session_store
@@ -126,6 +127,7 @@ def test_create_and_update_role(client: TestClient) -> None:
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "analyst",
             "name": "Analyst",
             "permissions": ["console:access", "dashboard:read"],
@@ -136,7 +138,12 @@ def test_create_and_update_role(client: TestClient) -> None:
 
     updated = client.patch(
         f"/roles/{role_id}",
-        json={"name": "Analysts", "permissions": ["console:access"]},
+        json={
+            "base_revision": 1,
+            "catalog_revision": CATALOG_REVISION,
+            "name": "Analysts",
+            "permissions": ["console:access"],
+        },
     )
     assert updated.status_code == 200
     assert updated.json()["role"]["name"] == "Analysts"
@@ -148,6 +155,7 @@ def test_create_role_rejects_unknown_permission(client: TestClient) -> None:
     response = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "bad",
             "name": "Bad",
             "permissions": ["console:access", "not:a_real_perm"],
@@ -164,7 +172,7 @@ def test_cannot_patch_locked_super_admin(client: TestClient, store_bundle) -> No
     assert super_admin is not None
     response = client.patch(
         f"/roles/{super_admin.id}",
-        json={"name": "Hacked"},
+        json={"base_revision": 1, "catalog_revision": CATALOG_REVISION, "name": "Hacked"},
     )
     assert response.status_code == 403
     assert response.json()["code"] == "ROLE_LOCKED"
@@ -177,11 +185,11 @@ def test_cannot_delete_locked_or_in_use_role(client: TestClient, store_bundle) -
     operator = role_store.get_by_key("operator")
     assert super_admin is not None and operator is not None
 
-    locked = client.delete(f"/roles/{super_admin.id}")
+    locked = client.delete(f"/roles/{super_admin.id}?base_revision=1")
     assert locked.status_code == 403
     assert locked.json()["code"] == "ROLE_LOCKED"
 
-    in_use = client.delete(f"/roles/{operator.id}")
+    in_use = client.delete(f"/roles/{operator.id}?base_revision=1")
     assert in_use.status_code == 409
     assert in_use.json()["code"] == "ROLE_IN_USE"
 
@@ -191,20 +199,132 @@ def test_delete_unused_role(client: TestClient) -> None:
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "temp",
             "name": "Temp",
             "permissions": ["dashboard:read"],
         },
     )
     role_id = created.json()["role"]["id"]
-    deleted = client.delete(f"/roles/{role_id}")
+    deleted = client.delete(f"/roles/{role_id}?base_revision=1")
     assert deleted.status_code == 204
     assert client.get(f"/roles/{role_id}").status_code == 404
 
 
 def test_operator_cannot_manage_roles(client: TestClient) -> None:
-    response = client.post(
-        "/auth/login", json={"account": "op", "password": "op-pass"}
-    )
+    response = client.post("/auth/login", json={"account": "op", "password": "op-pass"})
     assert response.status_code == 200
     assert client.get("/roles").status_code == 403
+
+
+def test_revision_conflicts_noop_and_audit(client, monkeypatch):
+    _login_root(client)
+    events = []
+    monkeypatch.setattr(
+        "backend.admin.roles.persist_audit_event", lambda **kw: events.append(kw)
+    )
+    catalog = client.get("/permissions").json()
+    assert len(catalog["items"]) == 61
+    payload = {"name": "Reader", "key": "reader", "permissions": ["jobs:read"]}
+    stale = client.post("/roles", json={**payload, "catalog_revision": "old"})
+    assert (
+        stale.status_code == 409
+        and stale.json()["code"] == "PERMISSION_CATALOG_CHANGED"
+    )
+    role = client.post(
+        "/roles", json={**payload, "catalog_revision": catalog["catalog_revision"]}
+    ).json()["role"]
+    assert role["revision"] == 1
+    path = "/roles/" + role["id"]
+    for invalid in (
+        {},
+        {"base_revision": 0},
+        {"base_revision": True},
+        {"base_revision": "1"},
+    ):
+        assert client.patch(path, json=invalid).status_code == 422
+    assert client.delete(path).status_code == 422
+    assert (
+        client.patch(
+            path,
+            json={
+                "base_revision": 1,
+                "catalog_revision": catalog["catalog_revision"],
+                "name": "Reader",
+            },
+        ).json()["role"][
+            "revision"
+        ]
+        == 1
+    )
+    assert (
+        client.patch(
+            path, json={"base_revision": 1, "catalog_revision": "old"}
+        ).status_code
+        == 409
+    )
+    patch = {
+        "base_revision": 1,
+        "catalog_revision": catalog["catalog_revision"],
+        "name": "Runner",
+        "permissions": ["jobs:run"],
+    }
+    assert client.patch(path, json=patch).json()["role"]["revision"] == 2
+    for response in (
+        client.patch(path, json=patch),
+        client.delete(path + "?base_revision=1"),
+    ):
+        assert (
+            response.status_code == 409
+            and response.json()["code"] == "ROLE_REVISION_CONFLICT"
+        )
+    assert client.delete(path + "?base_revision=2").status_code == 204
+    assert [event["action"] for event in events] == [
+        "role.create",
+        "role.update",
+        "role.delete",
+    ]
+    assert events[1]["detail"]["added"] == ["jobs:run"]
+    assert events[1]["detail"]["removed"] == ["jobs:read"]
+    assert events[1]["detail"]["previous_revision"] == 1
+    assert all(
+        event["actor_user_id"] and event["resource_id"] == role["id"]
+        for event in events
+    )
+
+
+def test_concurrent_role_change_and_audit_failure(store_bundle, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.admin.errors import RoleRevisionConflict
+    from backend.admin.roles import update_role
+
+    _, store, _ = store_bundle
+
+    def change(name):
+        return update_role(
+            store,
+            "role_operator",
+            base_revision=1,
+            name=name,
+            permissions=None,
+            validate=lambda role: None,
+            actor_user_id="editor",
+            actor_token_id=None,
+        )
+
+    def fail(**kw):
+        raise RuntimeError("audit failed")
+
+    monkeypatch.setattr("backend.admin.roles.persist_audit_event", fail)
+    with pytest.raises(RuntimeError, match="audit failed"):
+        change("lost")
+    assert store.get_by_id("role_operator").revision == 1
+    events = []
+    monkeypatch.setattr(
+        "backend.admin.roles.persist_audit_event", lambda **kw: events.append(kw)
+    )
+    with ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(change, name) for name in ("one", "two")]
+    assert sum(isinstance(f.exception(), RoleRevisionConflict) for f in results) == 1
+    assert len(events) == 1
+    assert store.get_by_id("role_operator").revision == 2

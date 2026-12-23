@@ -2,10 +2,13 @@
 
 import { Anchor, Badge, Button, Group, Stack, Text } from "@mantine/core";
 import { usePermissions, useTranslate } from "@refinedev/core";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { RecordPicker } from "@/components/form/RecordPicker";
-import { dictionaryRecordAdapter } from "@/components/form/recordPickerAdapters";
+import {
+  dictionaryBindingAdapter,
+  dictionaryRecordAdapter,
+} from "@/components/form/recordPickerAdapters";
 import { getDictionary } from "@/features/entities/dictionaries/api";
 import { CreateDictionaryModal } from "@/features/entities/dictionaries/CreateDictionaryModal";
 import { DictionaryStatusBadge } from "@/features/entities/dictionaries/DictionaryStatusBadge";
@@ -20,6 +23,7 @@ export type DictionarySelection = {
 };
 
 type Props = {
+  entityId?: string;
   editable: boolean;
   value: string;
   name: string;
@@ -32,6 +36,7 @@ type Props = {
 
 export function DictionarySelect({
   editable,
+  entityId,
   value,
   name,
   displayName,
@@ -43,7 +48,12 @@ export function DictionarySelect({
   const t = useTranslate();
   const { data: permissions } = usePermissions<string[]>({});
   const canCreateDictionary =
-    Array.isArray(permissions) && permissions.includes("entity:write");
+    Array.isArray(permissions) && permissions.includes("dictionary:write");
+  const canRead = !!permissions?.includes("dictionary:read");
+  const adapter = useMemo(
+    () => (canRead ? dictionaryRecordAdapter() : dictionaryBindingAdapter("entity", entityId)),
+    [canRead, entityId],
+  );
   const [preview, setPreview] = useState<DictionaryEntry[] | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -51,7 +61,7 @@ export function DictionarySelect({
   const selectedLabel = displayName.trim() || name.trim();
 
   useEffect(() => {
-    if (!value) {
+    if (!value || !canRead) {
       setPreview(null);
       setPreviewFailed(false);
       return;
@@ -73,7 +83,7 @@ export function DictionarySelect({
     return () => {
       cancelled = true;
     };
-  }, [value]);
+  }, [value, canRead]);
 
   const active = (preview ?? []).filter((entry) => entry.active);
   const inactive = (preview ?? []).filter((entry) => !entry.active);
@@ -95,7 +105,7 @@ export function DictionarySelect({
         required
         label={t("entities.fields.dictionary")}
         description={t("entities.fields.dictionaryHint")}
-        adapter={dictionaryRecordAdapter()}
+        adapter={adapter}
         value={value || null}
         error={error}
         known={
@@ -107,16 +117,11 @@ export function DictionarySelect({
       />
       <Group gap="sm">
         {editable && canCreateDictionary ? (
-          <Button
-            type="button"
-            variant="default"
-            size="xs"
-            onClick={() => setCreateOpen(true)}
-          >
+          <Button type="button" variant="default" size="xs" onClick={() => setCreateOpen(true)}>
             {t("entities.fields.createDictionary")}
           </Button>
         ) : null}
-        {value ? (
+        {value && canRead ? (
           <Anchor href={`/console/dictionaries/${value}`} target="_blank" size="sm">
             {t("entities.fields.openDictionary")}
           </Anchor>
@@ -128,7 +133,7 @@ export function DictionarySelect({
           </Badge>
         ) : null}
       </Group>
-      {value ? (
+      {value && canRead ? (
         <Stack gap={4}>
           <Text size="sm" fw={500}>
             {t("entities.fields.dictionaryPreview")}
@@ -144,9 +149,7 @@ export function DictionarySelect({
           ) : (
             <Text size="sm">
               {active
-                .map((entry) =>
-                  entry.label ? `${entry.code} (${entry.label})` : entry.code,
-                )
+                .map((entry) => (entry.label ? `${entry.code} (${entry.label})` : entry.code))
                 .join(", ")}
             </Text>
           )}

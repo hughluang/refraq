@@ -14,6 +14,7 @@ from backend.admin.subjects.service import add_member, create_group
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
 from backend.entity.access import enforce as access_enforce
+from backend.entity.access import membership as access_membership
 from backend.entity.access import plan as access_plan
 from backend.entity.access.membership import person_of, readable_entity_ids
 from backend.entity.access.scope import ReadScope
@@ -49,7 +50,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -138,7 +139,7 @@ def test_readable_entity_ids_matches_definition(client: TestClient) -> None:
         account="membership-reader",
         display_name="Membership reader",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     admin = get_user_store().get_by_account("admin")
@@ -230,7 +231,7 @@ def test_narrow_list_does_not_compile_views(
         account="list-reader",
         display_name="List reader",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     now = utc_now()
@@ -279,7 +280,7 @@ def test_entity_detail_and_versions_compile_once_without_population(
         account="detail-reader",
         display_name="Detail reader",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     now = utc_now()
@@ -341,14 +342,14 @@ def test_entity_detail_and_versions_compile_once_without_population(
         raise AssertionError("_population must not be called for single-user reads")
 
     calls: list[tuple[str, int | None]] = []
-    original_load_policy = access_enforce.load_policy
+    original_load_policy = access_membership.load_policy
 
     def _spy_load_policy(head, revision, *, people=None):
         calls.append((head.entity_id, None if people is None else len(people)))
         return original_load_policy(head, revision, people=people)
 
     monkeypatch.setattr(access_plan, "_population", _forbid_population)
-    monkeypatch.setattr(access_enforce, "load_policy", _spy_load_policy)
+    monkeypatch.setattr(access_membership, "load_policy", _spy_load_policy)
 
     detail = client.get(f"/entities/{target_id}")
     assert detail.status_code == 200, detail.text
@@ -382,7 +383,7 @@ def test_subject_can_read_matches_compile_decisions_and_skips_ungranted(
     )
 
     now = utc_now()
-    person = Person(user_id="u1", role_id="r1", group_ids=("g1",))
+    person = Person(user_id="u1", role_ids=("r1",), group_ids=("g1",))
     attrs = (AttrFact(attribute_id="a1", name="sku", type="string"),)
     ladders = {"a1": (Level("clear", "clear"),)}
     profiles = (

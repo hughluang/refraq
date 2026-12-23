@@ -5,6 +5,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  resetSessionStoreForTests,
+  useSessionStore,
+  type CurrentUser,
+} from "@/providers/session-store";
+
 import en from "@/locales/en-US/common.json";
 import type {
   CatalogIndexState,
@@ -94,6 +100,17 @@ vi.mock("@/features/integrations/model-services/api", () => ({
 }));
 
 const copy = en as Record<string, string>;
+
+const operator: CurrentUser = {
+  id: "usr_1",
+  account: "ada",
+  display_name: "Ada",
+  email: null,
+  locale: "en-US",
+  display_timezone: "UTC",
+  permissions: ["jobs:run"],
+  identity_source: "local",
+};
 
 function schedule(id: string, cron: string): EmbedSchedule {
   return {
@@ -214,6 +231,12 @@ describe("ModelServiceList status", () => {
   beforeEach(() => {
     stubDomApis();
     getModelService.mockResolvedValue(null);
+    useSessionStore.setState({
+      user: operator,
+      permissionsReady: true,
+      identityError: null,
+      signedOutLocally: false,
+    });
   });
 
   afterEach(() => {
@@ -227,6 +250,7 @@ describe("ModelServiceList status", () => {
     access.write = true;
     access.remove = true;
     access.schedules = true;
+    resetSessionStoreForTests();
   });
 
   it("explains a closed purpose without announcing an alert", async () => {
@@ -476,11 +500,11 @@ describe("ModelServiceList status", () => {
     ).toBeTruthy();
     expect(screen.queryByText(copy["schedules.title"])).toBeNull();
     expect(
-      screen.queryByRole("button", { name: copy["modelServices.rebuild.catalog"] }),
-    ).toBeNull();
+      screen.getByRole("button", { name: copy["modelServices.rebuild.catalog"] }),
+    ).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: copy["modelServices.rebuild.entity"] }),
-    ).toBeNull();
+      screen.getByRole("button", { name: copy["modelServices.rebuild.entity"] }),
+    ).toBeTruthy();
   });
 
   it("rebuilds one index from its own schedule", async () => {

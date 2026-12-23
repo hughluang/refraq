@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobCancellation } from "@/features/operations/jobs/useJobCancellation";
 import { Button, Group, Modal, Table, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useCallback, useState } from "react";
@@ -32,6 +33,7 @@ export function ScheduleJobsModal({
   onClose,
 }: Props) {
   const t = useTranslate();
+  const mayCancel = useJobCancellation();
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const fetchPage = useCallback(
@@ -130,7 +132,7 @@ export function ScheduleJobsModal({
                     >
                       {t("jobs.view")}
                     </Button>
-                    {job.status === "queued" || job.status === "running" ? (
+                    {mayCancel(job) && (job.status === "queued" || job.status === "running") ? (
                       <JobCancelButton
                         jobId={job.id}
                         recordName={job.summary || job.id}

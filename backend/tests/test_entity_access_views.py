@@ -44,7 +44,7 @@ from backend.entity.access.views import profile_view_statements, rebuild_entity_
 from backend.entity.parameters import ENTITY_PARAMETER_SPECS
 from backend.entity.ids import new_entity_id, new_version_id
 from backend.entity.kinds import KIND_RECONCILE
-from backend.entity.lifecycle import PUBLISHED, UNPUBLISHED
+from backend.entity.lifecycle import PUBLISHED, PUBLISHING, UNPUBLISHED
 from backend.entity.records import (
     AttributeRecord,
     BusinessEntityRecord,
@@ -110,7 +110,7 @@ def _grant(grant_id: str, profile_id: str, kind: str, subject_id: str) -> GrantS
 
 
 def test_rule_literal_with_a_semicolon_stays_in_one_statement() -> None:
-    person = Person("user_1", "role_1", ("grp_1",))
+    person = Person("user_1", ("role_1",), ("grp_1",))
     literal = "a;\nGRANT SELECT ON x TO y;"
     grant = replace(
         _grant("eag_user", "eap_a", "user", "user_1"),
@@ -134,7 +134,7 @@ def test_rule_literal_with_a_semicolon_stays_in_one_statement() -> None:
 
 
 def test_profile_view_sql_drops_and_creates_and_fences_revision() -> None:
-    person = Person("user_1", "role_1", ("grp_1",))
+    person = Person("user_1", ("role_1",), ("grp_1",))
     compiled = compile_policy(
         _policy(_grant("eag_user", "eap_a", "user", "user_1"), people=(person,))
     )
@@ -221,7 +221,7 @@ def test_open_companion_guards_columns_that_are_not_clear_in_every_shape() -> No
 def test_script_statements_accepts_legacy_and_companion_scripts() -> None:
     from backend.entity.access.compiler import script_statements
 
-    person = Person("user_1", "role_1", ("grp_1",))
+    person = Person("user_1", ("role_1",), ("grp_1",))
     compiled = compile_policy(
         _policy(_grant("eag_user", "eap_a", "user", "user_1"), people=(person,))
     )
@@ -244,7 +244,7 @@ def test_stored_script_inspection_stays_with_the_compiler() -> None:
         script_source_table,
     )
 
-    person = Person("user_1", "role_1", ("grp_1",))
+    person = Person("user_1", ("role_1",), ("grp_1",))
     compiled = compile_policy(
         _policy(_grant("eag_user", "eap_a", "user", "user_1"), people=(person,))
     )
@@ -267,7 +267,7 @@ def test_stored_script_inspection_stays_with_the_compiler() -> None:
 
 
 def test_signed_context_roundtrip_and_key_rotation() -> None:
-    person = Person("user_1", "role_1", ("grp_1",))
+    person = Person("user_1", ("role_1",), ("grp_1",))
     user_grant = _grant("eag_user", "eap_a", "user", "user_1")
     role_grant = _grant("eag_role", "eap_b", "role", "role_1")
     policy = _policy(user_grant, role_grant, people=(person,))
@@ -355,7 +355,7 @@ def _published_entity() -> tuple[str, str]:
         account="ada",
         display_name="Ada",
         password_hash=hash_password("secret"),
-        role_id="role_1",
+        role_ids=("role_1",),
         status="active",
     )
     return entity.id, user.id
@@ -512,7 +512,7 @@ def test_failed_view_job_is_not_requeued_on_every_request(
     jobs, _total = get_job_store().list(kind="entity_access_views")
     assert [item.trigger_kind for item in jobs] == ["user"]
     later = utc_now() + timedelta(minutes=2)
-    monkeypatch.setattr("backend.entity.access.service.utc_now", lambda: later)
+    monkeypatch.setattr("backend.entity.access.readiness.utc_now", lambda: later)
     with pytest.raises(EntityAccessPending):
         require_subject_view(entity_id, user_id)
     jobs, _total = get_job_store().list(kind="entity_access_views")
@@ -611,6 +611,14 @@ def test_publish_builds_profile_views_in_the_same_transaction() -> None:
         summary="entity_reconcile · customer",
         trigger_kind="user",
     )
+    get_entity_store().save_version(
+        replace(
+            version,
+            publish_status=PUBLISHING,
+            latest_reconcile_job_id=job.id,
+            updated_at=utc_now(),
+        )
+    )
     assert run_job(job.id)["status"] == "succeeded"
     script = "\n".join(port.statements)
     assert "CREATE OR REPLACE" not in script
@@ -662,6 +670,14 @@ def test_publish_view_failure_rolls_the_table_back() -> None:
         },
         summary="entity_reconcile · customer",
         trigger_kind="user",
+    )
+    get_entity_store().save_version(
+        replace(
+            version,
+            publish_status=PUBLISHING,
+            latest_reconcile_job_id=job.id,
+            updated_at=utc_now(),
+        )
     )
     assert run_job(job.id)["status"] == "failed"
     stored = get_entity_store().get_version(version.id)

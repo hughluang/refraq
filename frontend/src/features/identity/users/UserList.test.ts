@@ -162,7 +162,7 @@ async function openClaimAndSubmit() {
   fireEvent.click(screen.getByRole("tab", { name: /Pending federated identities/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Claim" }));
   const dialog = await screen.findByRole("dialog");
-  fireEvent.click(within(dialog).getByLabelText(/^Role/));
+  fireEvent.click(within(dialog).getByLabelText(/^Roles/));
   fireEvent.click(await screen.findByRole("option", { name: /Analyst/ }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Claim" }));
   return dialog;
@@ -198,10 +198,32 @@ describe("UserList claim dialog", () => {
     resetNotifications();
   });
 
+  it("selects a user and offers incremental role changes", async () => {
+    usersApi.list.mockResolvedValue({
+      ...emptyPage(),
+      total: 1,
+      items: [{
+        id: "usr_a",
+        account: "ec002",
+        display_name: "Lee",
+        status: "active",
+        identity_source: "local",
+        roles: [{ id: "role-1", key: "ops", name: "Ops Lead" }],
+        roles_revision: 1,
+        last_login_at: null,
+      }],
+    });
+    const { UserList } = await import("@/features/identity/users/UserList");
+    render(shell(createElement(UserList)));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "ec002" }));
+    expect(await screen.findByRole("button", { name: "Add roles" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove roles" })).toBeTruthy();
+  });
+
   it("preserves role casing and disambiguates the disable confirmation", async () => {
     usersApi.list.mockResolvedValue({ ...emptyPage(), total: 1, items: [{
       id: "usr_a", account: "ec002", display_name: "Lee", status: "active",
-      identity_source: "local", role_name: "Ops Lead", role_key: "ops", last_login_at: null,
+      identity_source: "local", roles: [{ id: "role-1", key: "ops", name: "Ops Lead" }], last_login_at: null,
     }] });
     const { UserList } = await import("@/features/identity/users/UserList");
     render(shell(createElement(UserList)));

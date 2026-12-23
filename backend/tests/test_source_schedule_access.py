@@ -82,7 +82,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     monkeypatch.setattr(
@@ -151,7 +151,7 @@ def _collector_role() -> str:
         get_role_store(),
         key="collector",
         name="Collector",
-        permissions=["console:access", "jobs:run"],
+        permissions=["console:access", "jobs:run", "jobs:read"],
     )
     return role.id
 
@@ -161,7 +161,7 @@ def _collector(account: str, role_id: str):
         account=account,
         display_name=account,
         password_hash=hash_password(account),
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
 
@@ -673,7 +673,7 @@ def test_channel_writer_cannot_cancel_a_hidden_source_job(client: TestClient) ->
         account="author",
         display_name="Author",
         password_hash=hash_password("author"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     _login(client, "author", "author")
@@ -683,3 +683,72 @@ def test_channel_writer_cannot_cancel_a_hidden_source_job(client: TestClient) ->
     stored = get_job_store().get(hidden.id)
     assert stored is not None
     assert stored.status == "queued"
+
+
+@pytest.mark.parametrize("permission", ["jobs:read", "jobs:run"])
+def test_independent_job_observation_and_execution(client, permission):
+    source = _create_source(client, "split")
+    job = create_queued_job(
+        kind="structure", input={"source_id": source["id"]}, access_stamp=source["id"]
+    )
+    role = create_role(
+        get_role_store(),
+        key="split",
+        name="Split",
+        permissions=["console:access", permission],
+    )
+    user = _collector("split", role.id)
+    create_membership(
+        subject_type="user", subject_id=user.id, target=source["id"], level="maintainer"
+    )
+    _login(client, "split", "split")
+    for url in (
+        "/jobs",
+        f"/jobs/{job.id}",
+        f"/jobs/{job.id}/logs",
+        f"/sources/{source['id']}/schedules",
+    ):
+        response = client.get(url)
+        assert response.status_code == (200 if permission == "jobs:read" else 403), (
+            response.text
+        )
+    cancel = client.post(f"/jobs/{job.id}/cancel")
+    if permission == "jobs:read":
+        assert cancel.status_code in (403, 404)
+        assert get_job_store().get(job.id).status == "queued"
+    else:
+        assert cancel.json() == {"job": {"id": job.id}}
+
+
+def test_delegated_schedule_access_uses_the_current_scope(client):
+    from backend.admin.deps import get_current_principal
+    from backend.admin.principal import Principal, ResourceSurface
+
+    source = _create_source(client, "delegated")
+    schedule_id = _structure_schedule_id(client, source["id"])
+    user = get_user_store().get_by_account("admin")
+    assert user is not None
+
+    def principal():
+        return Principal(
+            user=user, surface=ResourceSurface.API, credential_kind="oauth_delegated",
+            actor_token_id="test", effective_permissions=frozenset(held),
+        )
+
+    held = {"jobs:read"}
+    app.dependency_overrides[get_current_principal] = principal
+    try:
+        path = f"/schedules/{schedule_id}"
+        assert client.get(path).status_code == 200
+        assert client.patch(path, json={"enabled": False}).status_code == 403
+        held = {"jobs:run"}
+        assert client.get(path).status_code == 403
+        assert client.patch(path, json={"enabled": False}).json() == {
+            "schedule": {"id": schedule_id}
+        }
+        held = {"sources:read"}
+        assert client.get("/sources").json()["items"][0]["can_read_jobs"] is False
+        held.add("jobs:read")
+        assert client.get("/sources").json()["items"][0]["can_read_jobs"] is True
+    finally:
+        app.dependency_overrides.pop(get_current_principal)

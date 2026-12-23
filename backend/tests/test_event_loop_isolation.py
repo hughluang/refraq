@@ -326,7 +326,7 @@ def _run_canceled_statement(monkeypatch: pytest.MonkeyPatch, *, fire: bool) -> s
         account="reader",
         display_name="Reader",
         password_hash=None,
-        role_id="role_1",
+        role_ids=("role_1",),
         status="active",
         created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
     )

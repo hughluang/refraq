@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ForbiddenState } from "@/components/feedback/ForbiddenState";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { FieldDisplay } from "@/components/form/FieldDisplay";
-import { RecordMultiPicker, RecordPicker } from "@/components/form/RecordPicker";
+import { RecordMultiPicker } from "@/components/form/RecordPicker";
 import {
   roleRecordAdapter,
   userGroupRecordAdapter,
@@ -38,8 +38,9 @@ import {
 import type { SubjectAttribute, SubjectValues } from "@/features/identity/subjects/types";
 import { useUserLabels } from "@/features/identity/users/useUserLabels";
 import {
+  getUserEffectivePermissions,
   getUserEntityManagement,
-  updateUserRole,
+  replaceUserRoles,
   type UserEntityManagement,
 } from "@/features/identity/users/api";
 import type { UserRow } from "@/features/identity/users/types";
@@ -48,13 +49,16 @@ import { problemMessage } from "@/lib/problem";
 import { reloadIdentity } from "@/providers/auth-provider";
 import { getCurrentUser, useSessionStore } from "@/providers/session-store";
 
-function knownRole(user: UserRow): RecordOption | null {
-  if (!user.role_id) return null;
-  return {
-    id: user.role_id,
-    name: user.role_name ?? user.role_key ?? user.role_id,
-    key: user.role_key ?? user.role_id,
-  };
+function knownRoles(user: UserRow): RecordOption[] {
+  return user.roles.map((role) => ({
+    id: role.id,
+    name: role.name,
+    key: role.key,
+  }));
+}
+
+function assignedRoleIds(user: UserRow): string[] {
+  return user.roles.map((role) => role.id);
 }
 
 type Props = { userId: string };
@@ -71,11 +75,22 @@ export function UserShow({ userId }: Props) {
   const held = Array.isArray(permissions) ? permissions : [];
   const canViewEntityManagement =
     held.includes("users:read") && held.includes("entity:membership_manage");
+  const canViewPermissions = held.includes("users:read") && held.includes("roles:read");
   const sessionUserId = useSessionStore((state) => state.user?.id ?? null);
+  const [actorHeld, setActorHeld] = useState<string[] | null>(null);
+  const viewHeld = actorHeld ?? held;
+  const canEdit = actorHeld ? actorHeld.includes("users:write") : editable;
+  const showEntityManagement =
+    viewHeld.includes("users:read") && viewHeld.includes("entity:membership_manage");
+  const showPermissions =
+    viewHeld.includes("users:read") && viewHeld.includes("roles:read");
   const [user, setUser] = useState<UserRow | null>(null);
-  const [roleId, setRoleId] = useState<string | null>(null);
-  const [roleKnown, setRoleKnown] = useState<RecordOption | null>(null);
-  const [lostConsole, setLostConsole] = useState(false);
+  const [roleIds, setRoleIds] = useState<string[]>([]);
+  const [roleKnown, setRoleKnown] = useState<RecordOption[]>([]);
+  const [permissionSources, setPermissionSources] = useState<
+    Array<{ permission: string; role_ids: string[] }>
+  >([]);
+  const [lostReason, setLostReason] = useState<string | null>(null);
   const [knownGroups, setKnownGroups] = useState<RecordOption[]>([]);
   const [groupIds, setGroupIds] = useState<string[]>([]);
   const [definitions, setDefinitions] = useState<SubjectAttribute[]>([]);
@@ -93,8 +108,9 @@ export function UserShow({ userId }: Props) {
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const loadRef = useRef<() => Promise<void>>(async () => {});
-  const roleIdRef = useRef<string | null>(null);
-  roleIdRef.current = roleId;
+  const derivedRefresh = useRef<() => Promise<void>>(async () => {});
+  const roleIdsRef = useRef<string[]>([]);
+  roleIdsRef.current = roleIds;
 
   function notifyError(err: unknown) {
     open?.({
@@ -109,7 +125,7 @@ export function UserShow({ userId }: Props) {
     setLoading(true);
     setFailure(false);
     try {
-      const [loaded, membership, values, defs, access, management] = await Promise.all([
+      const [loaded, membership, values, defs, access, management, sources] = await Promise.all([
         getUser(userId),
         getUserGroups(userId),
         getUserSubjectValues(userId),
@@ -118,13 +134,17 @@ export function UserShow({ userId }: Props) {
         canViewEntityManagement
           ? getUserEntityManagement(userId)
           : Promise.resolve(null),
+        canViewPermissions
+          ? getUserEffectivePermissions(userId)
+          : Promise.resolve({ items: [] }),
       ]);
       if (current !== generation.current) return;
       setUser(loaded.user);
       if (loaded.user) {
-        setRoleId(loaded.user.role_id);
-        setRoleKnown(knownRole(loaded.user));
+        setRoleIds(assignedRoleIds(loaded.user));
+        setRoleKnown(knownRoles(loaded.user));
       }
+      setPermissionSources(sources.items);
       setKnownGroups(membership.groups);
       setGroupIds(membership.groups.map((group) => group.id));
       setDefinitions(defs);
@@ -144,7 +164,7 @@ export function UserShow({ userId }: Props) {
     } finally {
       if (current === generation.current) setLoading(false);
     }
-  }, [canViewEntityManagement, t, userId]);
+  }, [canViewEntityManagement, canViewPermissions, t, userId]);
 
   loadRef.current = load;
 
@@ -155,38 +175,97 @@ export function UserShow({ userId }: Props) {
     };
   }, [load]);
 
+  async function refreshDerived(options: {
+    includePermissions: boolean;
+    includeManagement: boolean;
+    includeSubjectValues: boolean;
+  }) {
+    derivedRefresh.current = () => refreshDerived(options);
+    try {
+      const [access, management, sources, values] = await Promise.all([
+        getUserSourceAccess(userId),
+        options.includeManagement
+          ? getUserEntityManagement(userId)
+          : Promise.resolve(null),
+        options.includePermissions
+          ? getUserEffectivePermissions(userId)
+          : Promise.resolve({ items: [] as Array<{ permission: string; role_ids: string[] }> }),
+        options.includeSubjectValues
+          ? getUserSubjectValues(userId)
+          : Promise.resolve(null),
+      ]);
+      setSourceAccess(access.items);
+      setEntityManagement(management);
+      if (options.includePermissions) setPermissionSources(sources.items);
+      if (values) setEffective(values.effective);
+    } catch (err) {
+      setSourceAccess([]);
+      setEntityManagement(null);
+      setPermissionSources([]);
+      presentProblemNotification(t, err, {
+        onRetry: () => void derivedRefresh.current(),
+      });
+    }
+  }
+
   async function saveRole() {
-    const submitted = roleId;
+    if (!user) return;
+    const submitted = roleIds;
     const confirmed = user;
     setBusy(true);
     try {
-      const saved = await updateUserRole(userId, submitted);
+      let saved: { user: UserRow };
+      try {
+        saved = await replaceUserRoles(
+          userId,
+          submitted,
+          confirmed.roles_revision,
+        );
+      } catch (err) {
+        notifyError(err);
+        if (
+          confirmed &&
+          err instanceof ApiError &&
+          err.status < 500 &&
+          roleIdsRef.current.join() === submitted.join()
+        ) {
+          setRoleIds(assignedRoleIds(confirmed));
+          setRoleKnown(knownRoles(confirmed));
+        }
+        return;
+      }
       setUser(saved.user);
-      setRoleId(saved.user.role_id);
-      setRoleKnown(knownRole(saved.user));
+      setRoleIds(assignedRoleIds(saved.user));
+      setRoleKnown(knownRoles(saved.user));
       open?.({
         type: "success",
         message: t("users.title"),
         description: t("users.role.saved"),
       });
+      let includePermissions = canViewPermissions;
+      let includeManagement = canViewEntityManagement;
       if (sessionUserId === userId) {
         await reloadIdentity();
         const next = getCurrentUser();
-        if (next && !next.permissions.includes("console:access")) {
-          setLostConsole(true);
+        if (next) {
+          setActorHeld(next.permissions);
+          if (!next.permissions.includes("console:access")) {
+            setLostReason("console:access");
+            return;
+          }
+          if (!next.permissions.includes("users:read")) {
+            setLostReason("users:read");
+            return;
+          }
+          includePermissions = next.permissions.includes("roles:read");
+          includeManagement = next.permissions.includes("entity:membership_manage");
         }
       }
-    } catch (err) {
-      notifyError(err);
-      if (
-        confirmed &&
-        err instanceof ApiError &&
-        err.status < 500 &&
-        roleIdRef.current === submitted
-      ) {
-        setRoleId(confirmed.role_id);
-        setRoleKnown(knownRole(confirmed));
-      }
+      await refreshDerived({
+        includePermissions,
+        includeManagement,
+        includeSubjectValues: false,
+      });
     } finally {
       setBusy(false);
     }
@@ -195,13 +274,19 @@ export function UserShow({ userId }: Props) {
   async function saveGroups() {
     setBusy(true);
     try {
-      const saved = await putUserGroups(userId, groupIds);
-      setKnownGroups(saved.groups);
-      setGroupIds(saved.groups.map((group) => group.id));
-      const values = await getUserSubjectValues(userId);
-      setEffective(values.effective);
-    } catch (err) {
-      notifyError(err);
+      try {
+        const saved = await putUserGroups(userId, groupIds);
+        setKnownGroups(saved.groups);
+        setGroupIds(saved.groups.map((group) => group.id));
+      } catch (err) {
+        notifyError(err);
+        return;
+      }
+      await refreshDerived({
+        includePermissions: false,
+        includeManagement: canViewEntityManagement,
+        includeSubjectValues: true,
+      });
     } finally {
       setBusy(false);
     }
@@ -257,8 +342,17 @@ export function UserShow({ userId }: Props) {
   if (!user) {
     return <PageChrome title={t("users.title")} status="notFound" />;
   }
-  if (lostConsole) {
-    return <ForbiddenState reason="console:access" />;
+  if (lostReason) {
+    return (
+      <Stack gap="sm">
+        <ForbiddenState reason={lostReason} />
+        {lostReason !== "console:access" ? (
+          <Text size="sm">
+            {t("forbidden.requiredPermission", { permission: lostReason })}
+          </Text>
+        ) : null}
+      </Stack>
+    );
   }
 
   return (
@@ -276,22 +370,21 @@ export function UserShow({ userId }: Props) {
       <Stack gap="lg">
         <FieldDisplay label={t("users.fields.status")} value={t(`users.status.${user.status}`)} />
         <Stack gap="sm">
-          <RecordPicker
-            editable={editable}
-            label={t("users.fields.role")}
+          <RecordMultiPicker
+            editable={canEdit}
+            label={t("users.fields.roles")}
             helper={t("users.fields.role.help")}
             clearable
             placeholder={t("users.roles.none")}
             adapter={roleRecordAdapter()}
-            known={roleKnown ? [roleKnown] : undefined}
-            value={roleId}
-            onChange={(value, option) => {
-              roleIdRef.current = value;
-              setRoleId(value);
-              setRoleKnown(option);
+            known={roleKnown}
+            value={roleIds}
+            onChange={(value) => {
+              roleIdsRef.current = value;
+              setRoleIds(value);
             }}
           />
-          {editable ? (
+          {canEdit ? (
             <Group>
               <Button size="sm" loading={busy} onClick={() => void saveRole()}>
                 {t("users.role.save")}
@@ -302,17 +395,49 @@ export function UserShow({ userId }: Props) {
             {t("users.role.membershipHint")}
           </Text>
         </Stack>
+        {showPermissions ? (
+          <Stack gap="sm">
+            <Title order={4}>{t("users.permissions.title")}</Title>
+            {permissionSources.length === 0 ? (
+              <Text size="sm">{t("users.permissions.empty")}</Text>
+            ) : (
+              <Table>
+                <Table.Thead>
+                  <Table.Tr>
+                    <Table.Th>{t("users.permissions.permission")}</Table.Th>
+                    <Table.Th>{t("users.permissions.sources")}</Table.Th>
+                  </Table.Tr>
+                </Table.Thead>
+                <Table.Tbody>
+                  {permissionSources.map((item) => (
+                    <Table.Tr key={item.permission}>
+                      <Table.Td>{item.permission}</Table.Td>
+                      <Table.Td>
+                        {item.role_ids
+                          .map(
+                            (roleId) =>
+                              roleKnown.find((role) => role.id === roleId)?.name ?? roleId,
+                          )
+                          .join(", ")}
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            )}
+          </Stack>
+        ) : null}
         <Stack gap="sm">
           <Title order={4}>{t("users.groups.title")}</Title>
           <RecordMultiPicker
-            editable={editable}
+            editable={canEdit}
             label={t("users.groups.title")}
             adapter={userGroupRecordAdapter()}
             known={knownGroups}
             value={groupIds}
             onChange={setGroupIds}
           />
-          {editable ? (
+          {canEdit ? (
             <Group>
               <Button size="sm" loading={busy} onClick={() => void saveGroups()}>
                 {t("users.groups.save")}
@@ -325,12 +450,12 @@ export function UserShow({ userId }: Props) {
           <SubjectValuesEditor
             definitions={definitions}
             drafts={drafts}
-            editable={editable}
+            editable={canEdit}
             onChange={(key, texts) =>
               setDrafts((current) => ({ ...current, [key]: texts }))
             }
           />
-          {editable && definitions.length > 0 ? (
+          {canEdit && definitions.length > 0 ? (
             <Group>
               <Button size="sm" loading={busy} onClick={() => void saveValues()}>
                 {t("subjectAttributes.values.save")}
@@ -345,7 +470,7 @@ export function UserShow({ userId }: Props) {
             value={formatSubjectValues(effective, userKeys, labels) || t("subjectAttributes.values.none")}
           />
         </Stack>
-        {canViewEntityManagement ? (
+        {showEntityManagement ? (
           <Stack gap="sm">
             <Title order={4}>{t("users.entityManagement.title")}</Title>
             <Text size="sm">

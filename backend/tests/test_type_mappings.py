@@ -313,7 +313,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     ensure_product_type_mappings()

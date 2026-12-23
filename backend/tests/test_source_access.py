@@ -19,9 +19,10 @@ from backend.admin.federation.config import validate_default_role
 from backend.admin.federation.errors import ProviderDefaultRoleForbidden
 from backend.admin.permissions import (
     ALL_PERMISSIONS,
+    BY_KEY,
     GRANTING_PERMISSIONS,
-    PERMISSION_DESCRIPTIONS,
 )
+from backend.admin.errors import RoleNotFound
 from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import (
     OPERATOR_DEFAULT_PERMISSIONS,
@@ -187,7 +188,7 @@ VIEWER_KEYS = frozenset(
     {"sources:read", "sources:data_read", "metadata:read", "catalog:sample", "query:run"}
 )
 STEWARD_KEYS = VIEWER_KEYS | frozenset({"metadata:write"})
-MAINTAINER_KEYS = STEWARD_KEYS | frozenset({"sources:write", "jobs:run"})
+MAINTAINER_KEYS = STEWARD_KEYS | frozenset({"sources:write", "jobs:run", "jobs:read"})
 NO_SOURCES = SourceIdSet(all_sources=False, source_ids=frozenset())
 ALL_SOURCES = SourceIdSet(all_sources=True, source_ids=frozenset())
 
@@ -214,7 +215,7 @@ def _user(
         account=account,
         display_name=display_name,
         password_hash=None,
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status=status,  # type: ignore[arg-type]
     )
 
@@ -447,10 +448,9 @@ def test_super_admin_is_maintainer_without_a_stored_row() -> None:
     assert ("identity", "Super Admin", "maintainer", None) in kinds
     assert ("direct", "Root", "viewer", direct.id) in kinds
 
-    get_role_store().delete(role.id)
-    assert effective_level(user.id, alpha) == "viewer"
-    assert effective_permissions(user.id, alpha) == frozenset()
-    assert source_ids_for(user.id, "sources:read") == NO_SOURCES
+    get_role_store().commit_change(role.id, lambda _existing: None, lambda *_args: None)
+    with pytest.raises(RoleNotFound):
+        effective_level(user.id, alpha)
 
 
 def test_unresolved_subject_grants_nothing_and_stays_listed() -> None:
@@ -462,9 +462,9 @@ def test_unresolved_subject_grants_nothing_and_stays_listed() -> None:
     )
     assert effective_level(user.id, target) == "maintainer"
     assert {item.source_id for item in explain_user(user.id)} == {target}
-    get_role_store().delete(role.id)
-    assert effective_level(user.id, target) is None
-    assert effective_permissions(user.id, target) == frozenset()
+    get_role_store().commit_change(role.id, lambda _existing: None, lambda *_args: None)
+    with pytest.raises(RoleNotFound):
+        effective_level(user.id, target)
     listed = list_memberships(target=target)
     assert len(listed) == 1
     assert listed[0].id == created.id
@@ -472,7 +472,8 @@ def test_unresolved_subject_grants_nothing_and_stays_listed() -> None:
     assert listed[0].subject_id == role.id
     assert listed[0].level == "maintainer"
     assert listed[0].subject_name is None
-    assert explain_user(user.id) == ()
+    with pytest.raises(RoleNotFound):
+        explain_user(user.id)
 
     holder = _role("holder", "Holder", sorted(MAINTAINER_KEYS))
     member = _user("bea", "Bea", holder.id)
@@ -731,7 +732,7 @@ def test_memory_writes_ignore_the_caller_session() -> None:
 
 
 def test_sources_access_manage_is_a_granting_catalog_key() -> None:
-    assert PERMISSION_DESCRIPTIONS["sources:access_manage"] == (
+    assert BY_KEY["sources:access_manage"].description == (
         "Manage Source memberships and Source access levels"
     )
     assert "sources:access_manage" in ALL_PERMISSIONS
@@ -786,12 +787,14 @@ def source_authorization_session():
     engine = create_engine("sqlite://")
     with Session(engine) as session:
         for statement in (
-            "CREATE TABLE users (id TEXT, status TEXT, identity_source TEXT, role_id TEXT)",
+            "CREATE TABLE users (id TEXT, status TEXT, identity_source TEXT)",
             "CREATE TABLE roles (id TEXT, key TEXT, permissions TEXT)",
+            "CREATE TABLE user_roles (user_id TEXT, role_id TEXT)",
             "CREATE TABLE source_memberships (subject_type TEXT, subject_id TEXT, target TEXT, level TEXT)",
             "CREATE TABLE user_groups (id TEXT)",
             "CREATE TABLE user_group_members (group_id TEXT, user_id TEXT)",
-            "INSERT INTO users VALUES ('u', 'active', 'local', 'r')",
+            "INSERT INTO users VALUES ('u', 'active', 'local')",
+            "INSERT INTO user_roles VALUES ('u', 'r')",
             "INSERT INTO roles VALUES ('r', 'reader', '[\"sources:data_read\"]')",
             "INSERT INTO source_memberships VALUES ('user', 'u', 's', 'viewer')",
         ):

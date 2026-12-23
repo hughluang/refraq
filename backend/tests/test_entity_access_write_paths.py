@@ -181,7 +181,7 @@ def _masked_entity() -> tuple[UserRecord, str]:
         account=f"wp_{uuid.uuid4().hex[:8]}",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=None,
+        role_ids=(),
         status="active",
     )
     put_ladder(

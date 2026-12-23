@@ -131,10 +131,10 @@ def _customer_policy() -> tuple[Policy, dict[str, Person]]:
         ),
     )
     people = {
-        "wang": Person("user_wang", "role_sales", ()),
-        "sun": Person("user_sun", "role_finance", ()),
-        "liu": Person("user_liu", "role_sales", ()),
-        "both": Person("user_both", "role_sales", ("grp_service",)),
+        "wang": Person("user_wang", ("role_sales",), ()),
+        "sun": Person("user_sun", ("role_finance",), ()),
+        "liu": Person("user_liu", ("role_sales",), ()),
+        "both": Person("user_both", ("role_sales",), ("grp_service",)),
     }
     policy = Policy(
         entity_id="ent_customer",
@@ -411,7 +411,7 @@ def test_combination_cap_prefers_existing_and_marks_the_rest() -> None:
     grants = []
     people = []
     for left, right, user_id in pairs:
-        people.append(Person(user_id, None, ()))
+        people.append(Person(user_id, (), ()))
         grants.append(
             GrantSpec(
                 f"g_{user_id}_1",
@@ -493,7 +493,7 @@ def test_projection_matches_per_grant_outer_join(amounts: list[int]) -> None:
         "high",
         (("att_label", "clear"), ("att_amount", "clear")),
     )
-    person = Person("user_one", None, ())
+    person = Person("user_one", (), ())
     grants = (
         GrantSpec(
             "g_low",
@@ -643,7 +643,7 @@ def test_combination_sql_matches_per_grant_outer_join(postgres_url: str, amounts
         profiles=(low, high),
         grants=grants,
         restrictions=(),
-        people=(Person("user_one", None, ()),),
+        people=(Person("user_one", (), ()),),
         subject_attrs={},
         subject_values={"user_one": {}},
         cap=64,
@@ -689,8 +689,8 @@ def test_combination_sql_matches_per_grant_outer_join(postgres_url: str, amounts
 def _restricted_policy(*restrictions: RestrictionSpec) -> tuple[Policy, Person, Person]:
     region = AttrFact("att_region", "region", "string", max_length=16)
     note = AttrFact("att_note", "note", "string", max_length=16)
-    target = Person("user_target", None, ())
-    other = Person("user_other", None, ())
+    target = Person("user_target", (), ())
+    other = Person("user_other", (), ())
     grants = tuple(
         GrantSpec(f"g_{person.user_id}", "user", person.user_id, "eap_all", None,
                   frozenset({"read"}), "active", None)

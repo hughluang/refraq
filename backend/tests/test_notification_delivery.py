@@ -119,7 +119,7 @@ def test_router_enforces_settings_permissions_and_returns_pending(session, polic
     app.include_router(create_router(policy=policy, transaction=transaction))
     role = RoleRecord(id="role", key="notification-test", name="Notification test", permissions=["settings:read"], locked=False, created_at=0)
     get_role_store().insert(role)
-    user = UserRecord(id="operator", account="operator", display_name="Operator", role_id="role", status="active", password_hash="unused", created_at=0)
+    user = UserRecord(id="operator", account="operator", display_name="Operator", role_ids=("role",), status="active", password_hash="unused", created_at=0)
     app.dependency_overrides[get_current_user] = lambda: user
     from backend.core.errors import AppError
     from fastapi.responses import JSONResponse

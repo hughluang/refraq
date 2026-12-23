@@ -83,7 +83,7 @@ def mint_user_pat() -> str:
         account="journey",
         display_name="Journey",
         password_hash=hash_password("journey-password"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     supplied = os.environ.get("REFRAQ_JOURNEY_PAT_SECRET", "").strip()

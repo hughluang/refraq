@@ -1062,7 +1062,7 @@ def _restriction_applies(item: object, person: Person) -> bool:
     for kind, subject_id in getattr(item, "subjects"):
         if kind == "user" and person.user_id == subject_id:
             hit = True
-        elif kind == "role" and person.role_id == subject_id:
+        elif kind == "role" and subject_id in person.role_ids:
             hit = True
         elif kind == "group" and subject_id in person.group_ids:
             hit = True

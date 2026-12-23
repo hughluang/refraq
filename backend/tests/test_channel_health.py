@@ -82,7 +82,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     from backend.channel.channel_run import set_dispatcher
@@ -452,7 +452,7 @@ def test_health_routes_permission_window_and_missing_channel(client: TestClient)
         account="outsider",
         display_name="Outsider",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as limited:

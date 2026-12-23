@@ -8,7 +8,7 @@ from datetime import timedelta
 from typing import Literal, NoReturn
 
 from backend.admin.audit import persist_audit_event
-from backend.admin.deps import resolve_user_permissions
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.errors import AuthAccountDisabled, AuthConsoleAccessRequired
 from backend.admin.federation.assertion import ExternalAssertion
 from backend.admin.federation.binding_store import BindingStore
@@ -198,7 +198,7 @@ def admit_external_subject(
                 },
             )
             raise AuthAccountDisabled()
-        if mode == "console_sso" and "console:access" not in resolve_user_permissions(
+        if mode == "console_sso" and "console:access" not in user_effective_permissions(
             user, roles
         ):
             persist_audit_event(
@@ -282,7 +282,11 @@ def admit_external_subject(
                         account=account,
                         display_name=assertion.display_name or account,
                         password_hash=None,
-                        role_id=provider.config.default_role_id,
+                        role_ids=(
+                            (provider.config.default_role_id,)
+                            if provider.config.default_role_id
+                            else ()
+                        ),
                         identity_source="oidc",
                         email=assertion.email,
                         session=session,

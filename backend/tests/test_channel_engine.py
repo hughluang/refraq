@@ -1966,7 +1966,7 @@ def test_batch_read_stores_a_preview_of_a_successful_body_and_the_full_failed_bo
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )

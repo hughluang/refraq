@@ -691,7 +691,7 @@ def test_capture_check_permission_and_missing_source(client):
     assert operator is not None
     get_user_store().create_user(
         account="ops-check", display_name="Ops", password_hash=hash_password("secret"),
-        role_id=operator.id, status="active",
+        role_ids=(operator.id,), status="active",
     )
     denied = client.post("/auth/login", json={"account": "ops-check", "password": "secret"})
     assert denied.status_code == 200
@@ -707,7 +707,7 @@ def test_capture_check_permission_and_missing_source(client):
     )
     get_user_store().create_user(
         account="checker", display_name="Checker", password_hash=hash_password("secret"),
-        role_id=role.id, status="active",
+        role_ids=(role.id,), status="active",
     )
     writer = client.post("/auth/login", json={"account": "checker", "password": "secret"})
     assert writer.status_code == 200

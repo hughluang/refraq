@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import { ActionIcon, Button, Group, Stack, Text, Tooltip } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useSearchParams } from "next/navigation";
@@ -61,11 +62,8 @@ export function ChannelRunDetail({
     resource: ModuleId.channels,
     action: ModuleAction.edit,
   });
-  const { data: canJobs } = useCan({
-    resource: ModuleId.jobs,
-    action: ModuleAction.list,
-  });
-  const canStop = Boolean(canWrite?.can || canJobs?.can);
+  const canRun = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
+  const canStop = Boolean(canWrite?.can || canRun);
   const [catalog, setCatalog] = useState<NodeTypeSpec[]>([]);
   const [rerunning, setRerunning] = useState(false);
   const tRef = useRef(t);

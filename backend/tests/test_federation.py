@@ -17,6 +17,7 @@ from jwt.algorithms import RSAAlgorithm
 
 os.environ.setdefault("REFRAQ_SKIP_SEED", "1")
 
+from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
 from backend.admin.roles import seed_roles  # noqa: E402
 from backend.admin.role_store import MemoryRoleStore, get_role_store, reset_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -86,13 +87,13 @@ def store_bundle():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     users.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
     )
     sessions = MemorySessionStore()
     yield users, roles, sessions
@@ -262,7 +263,7 @@ def test_role_update_rejected_when_used_as_default(client: TestClient, store_bun
     assert operator is not None
     patched = client.patch(
         f"/roles/{operator.id}",
-        json={"permissions": ["console:access", "dashboard:read", "users:write"]},
+        json={"base_revision": 1, "catalog_revision": CATALOG_REVISION, "permissions": ["console:access", "dashboard:read", "users:write"]},
     )
     assert_problem(patched, status=409, code="IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN")
 
@@ -315,6 +316,7 @@ def test_auto_provision_requires_console_access_default_role(
     role = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "no_console",
             "name": "No Console",
             "permissions": ["dashboard:read"],
@@ -578,7 +580,7 @@ def test_oidc_user_password_login_hides_source(client: TestClient, store_bundle)
         account="alice",
         display_name="Alice",
         password_hash=None,
-        role_id=operator.id,
+        role_ids=(operator.id,),
         identity_source="oidc",
     )
     response = client.post("/auth/login", json={"account": "alice", "password": "s3cret"})
@@ -635,7 +637,7 @@ def test_claim_create_and_unfederate(client: TestClient, store_bundle, rsa_pair,
                 "account": "alice",
                 "display_name": "Alice",
                 "email": "alice@example.com",
-                "role_id": _operator_id(roles),
+                "role_ids": [_operator_id(roles)],
             }
         },
     )
@@ -649,6 +651,131 @@ def test_claim_create_and_unfederate(client: TestClient, store_bundle, rsa_pair,
     assert unfederated.json()["user"]["identity_source"] == "local"
     record = users.get_by_id(user_id)
     assert record is not None and record.password_hash is not None
+
+
+def _pending_claim_id(
+    client: TestClient,
+    store_bundle,
+    rsa_pair,
+    monkeypatch,
+    *,
+    sub: str,
+    preferred_username: str,
+) -> tuple[str, MemoryRoleStore]:
+    private_key, jwk = rsa_pair
+    holder: dict[str, str] = {"id_token": ""}
+    _install_idp(monkeypatch, jwk, holder)
+    _, roles, _ = store_bundle
+    _login_root(client)
+    provider_id = client.post(
+        "/identity-providers",
+        json=_provider_body(_operator_id(roles), auto_provision=False, group_allowlist=[]),
+    ).json()["provider"]["id"]
+    client.cookies.clear()
+    state, nonce = _start(client, provider_id)
+    holder["id_token"] = _mint(
+        private_key, nonce=nonce, sub=sub, preferred_username=preferred_username
+    )
+    _callback(client, provider_id, state=state)
+    _login_root(client)
+    pending_id = client.get("/users/pending-federated-identities").json()["items"][0]["id"]
+    return pending_id, roles
+
+
+def test_claim_create_accepts_multiple_roles_and_records_assignment(
+    client: TestClient, store_bundle, rsa_pair, monkeypatch
+) -> None:
+    users, _, _ = store_bundle
+    pending_id, roles = _pending_claim_id(
+        client,
+        store_bundle,
+        rsa_pair,
+        monkeypatch,
+        sub="claim-multi",
+        preferred_username="multi",
+    )
+    operator_id = _operator_id(roles)
+    super_admin = roles.get_by_key("super_admin")
+    assert super_admin is not None
+    seen: dict[str, object] = {}
+    original = users.create_user
+
+    def tracking_create_user(**kwargs):
+        seen.update(kwargs)
+        return original(**kwargs)
+
+    users.create_user = tracking_create_user  # type: ignore[method-assign]
+    created = client.post(
+        f"/users/pending-federated-identities/{pending_id}/claim",
+        json={
+            "create_user": {
+                "account": "multi",
+                "display_name": "Multi",
+                "email": "multi@example.com",
+                "role_ids": [operator_id, super_admin.id],
+            }
+        },
+    )
+    assert created.status_code == 200, created.text
+    user = created.json()["user"]
+    assert {item["id"] for item in user["roles"]} == {operator_id, super_admin.id}
+    root = users.get_by_account("root")
+    assert root is not None
+    assert seen.get("assigned_by") == root.id
+    events, _ = get_audit_store().list_events(action="claim")
+    assert events
+    assert events[0].detail["role_ids"] == sorted([operator_id, super_admin.id])
+
+
+def test_claim_create_rejects_empty_unknown_and_legacy_role_id(
+    client: TestClient, store_bundle, rsa_pair, monkeypatch
+) -> None:
+    pending_id, roles = _pending_claim_id(
+        client,
+        store_bundle,
+        rsa_pair,
+        monkeypatch,
+        sub="claim-invalid",
+        preferred_username="invalid",
+    )
+    empty = client.post(
+        f"/users/pending-federated-identities/{pending_id}/claim",
+        json={
+            "create_user": {
+                "account": "empty",
+                "display_name": "Empty",
+                "role_ids": [],
+            }
+        },
+    )
+    assert empty.status_code == 422
+    assert empty.json()["code"] == "REQUEST_INVALID"
+
+    unknown = client.post(
+        f"/users/pending-federated-identities/{pending_id}/claim",
+        json={
+            "create_user": {
+                "account": "unknown",
+                "display_name": "Unknown",
+                "role_ids": ["role_missing"],
+            }
+        },
+    )
+    assert unknown.status_code == 400
+    assert unknown.json()["code"] == "USER_INVALID_ROLE"
+
+    legacy = client.post(
+        f"/users/pending-federated-identities/{pending_id}/claim",
+        json={
+            "create_user": {
+                "account": "legacy",
+                "display_name": "Legacy",
+                "role_id": _operator_id(roles),
+            }
+        },
+    )
+    assert legacy.status_code == 422
+    assert legacy.json()["code"] == "REQUEST_INVALID"
 
 
 def test_pending_ttl_fixed_on_first_sight(
@@ -810,6 +937,7 @@ def test_default_role_cannot_include_roles_write(client: TestClient) -> None:
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "grantor",
             "name": "Grantor",
             "permissions": ["console:access", "dashboard:read", "roles:write"],
@@ -829,6 +957,7 @@ def test_default_role_cannot_include_identity_providers_write(
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "provider_grantor",
             "name": "Provider Grantor",
             "permissions": [
@@ -1087,6 +1216,7 @@ def test_users_read_cannot_list_pending(client: TestClient, store_bundle) -> Non
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "user_reader",
             "name": "User reader",
             "permissions": ["console:access", "dashboard:read", "users:read"],
@@ -1097,7 +1227,7 @@ def test_users_read_cannot_list_pending(client: TestClient, store_bundle) -> Non
         account="reader",
         display_name="Reader",
         password_hash=hash_password("reader-pass"),
-        role_id=created.json()["role"]["id"],
+        role_ids=(created.json()["role"]["id"],),
     )
     client.cookies.clear()
     assert (

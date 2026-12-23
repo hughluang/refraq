@@ -268,9 +268,9 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "metadata:read",
+      "list": "type_mapping:read",
       "create": null,
-      "edit": "metadata:write",
+      "edit": "type_mapping:write",
       "delete": null,
       "show": null,
       "sample": null
@@ -349,11 +349,11 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "entity:read",
-      "create": "entity:write",
-      "edit": "entity:write",
-      "delete": "entity:write",
-      "show": "entity:read",
+      "list": "dictionary:read",
+      "create": "dictionary:write",
+      "edit": "dictionary:write",
+      "delete": "dictionary:write",
+      "show": "dictionary:read",
       "sample": null
     }
   },
@@ -486,7 +486,7 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "jobs:run",
+      "list": "jobs:read",
       "create": null,
       "edit": null,
       "delete": null,
@@ -506,11 +506,11 @@ export const GENERATED_MODULE_CATALOG: ModuleIdentity[] = [
       "aliases": []
     },
     "actions": {
-      "list": "jobs:run",
+      "list": "jobs:read",
       "create": null,
       "edit": "jobs:run",
       "delete": "jobs:run",
-      "show": "jobs:run",
+      "show": "jobs:read",
       "sample": null
     }
   },

@@ -119,7 +119,7 @@ def _writer():
         account=f"entity_idx_{uuid.uuid4().hex[:8]}",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
 
@@ -264,7 +264,7 @@ def test_entity_embed_schedule_is_minted_once_and_not_by_post_jobs(
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     sessions = MemorySessionStore()
@@ -789,7 +789,7 @@ def test_purpose_read_model_includes_the_entity_index() -> None:
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     sessions = MemorySessionStore()

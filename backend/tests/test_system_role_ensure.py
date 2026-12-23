@@ -150,6 +150,7 @@ def test_seed_roles_insert_once_does_not_rewrite() -> None:
     stale = store.get_by_key(SUPER_ADMIN_KEY)
     assert stale is not None
     stale.permissions = ["console:access"]
+    store.save(stale)
 
     seed_roles(store)
 

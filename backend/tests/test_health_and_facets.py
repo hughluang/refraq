@@ -32,7 +32,7 @@ def _make_client_and_admin() -> tuple[TestClient, str]:
         account="admin_test",
         display_name="Admin Test",
         password_hash=hash_password("pw"),
-        role_id=admin_role.id,
+        role_ids=(admin_role.id,),
         status="active",
         identity_source="local",
     )
@@ -52,7 +52,7 @@ def test_users_and_jobs_facets() -> None:
         account="op_disabled",
         display_name="Op Disabled",
         password_hash=hash_password("pw"),
-        role_id=op_role.id,
+        role_ids=(op_role.id,),
         status="disabled",
         identity_source="local",
     )

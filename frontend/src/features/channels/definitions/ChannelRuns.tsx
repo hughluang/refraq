@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import { ActionIcon, Anchor, Button, Group, Select, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { useCan, useNotification, useTranslate } from "@refinedev/core";
 import { useEffect, useRef } from "react";
@@ -57,8 +58,8 @@ export function ChannelRuns({ channelId, origin = "show" }: { channelId: string;
   const status = query.select("run_status");
   const target = query.select("run_target");
   const { data: canWrite } = useCan({ resource: ModuleId.channels, action: ModuleAction.edit });
-  const { data: canJobs } = useCan({ resource: ModuleId.jobs, action: ModuleAction.list });
-  const canStop = Boolean(canWrite?.can || canJobs?.can);
+  const canRun = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
+  const canStop = Boolean(canWrite?.can || canRun);
   const stopRun = useConsoleMutation();
   const tRef = useRef(t);
   tRef.current = t;

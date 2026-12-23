@@ -91,7 +91,7 @@ test("palette jumps to a module and lists a visited record under Recent", async 
     account: `zinnia${mark}`,
     display_name: displayName,
     password: "e2e-pass-1",
-    role_id: null,
+    role_ids: [],
   });
 
   await page.goto("/console");
@@ -255,7 +255,7 @@ test("a restricted user sees the forbidden state naming the module", async ({
     account,
     display_name: `Limited ${mark}`,
     password,
-    role_id: "role_operator",
+    role_ids: ["role_operator"],
   });
   const context = await browser.newContext({
     storageState: { cookies: [], origins: [] },

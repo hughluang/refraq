@@ -498,7 +498,7 @@ def _user(prefix: str, role_id: str | None) -> UserRecord:
         account=f"{prefix}_{uuid.uuid4().hex[:8]}",
         display_name=prefix,
         password_hash=hash_password("secret"),
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
 

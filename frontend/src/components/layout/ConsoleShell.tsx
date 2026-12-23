@@ -263,7 +263,10 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
                     leftSection={<UserIcon />}
                   >
                     <Text component="span" size="xs" truncate inherit>
-                      {user.account}{user.role_name ? ` (${user.role_name})` : ""}
+                      {user.account}
+                      {user.roles.length
+                        ? ` (${user.roles.map((role) => role.name).join(", ")})`
+                        : ""}
                     </Text>
                   </Button>
                 </Menu.Target>

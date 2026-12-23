@@ -82,7 +82,7 @@ def grant_reaches(
         return (
             grant.subject_type == "role"
             and grant.subject_id == narrow.id
-            and person.role_id == narrow.id
+            and narrow.id in person.role_ids
         )
     return (
         grant.subject_type == "group"
@@ -94,8 +94,7 @@ def grant_reaches(
 def identity_narrows(person: Person) -> tuple[Narrow | None, ...]:
     """Un-narrowed, plus every one-identity narrowing this person can name."""
     options: list[Narrow | None] = [None, Narrow("user")]
-    if person.role_id:
-        options.append(Narrow("role", person.role_id))
+    options.extend(Narrow("role", role_id) for role_id in person.role_ids)
     options.extend(Narrow("group", group_id) for group_id in person.group_ids)
     return tuple(options)
 
@@ -104,5 +103,5 @@ def _subject_hit(grant: GrantSpec, person: Person) -> bool:
     if grant.subject_type == "user":
         return grant.subject_id == person.user_id
     if grant.subject_type == "role":
-        return grant.subject_id == person.role_id
+        return grant.subject_id in person.role_ids
     return grant.subject_id in person.group_ids

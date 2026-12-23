@@ -116,7 +116,9 @@ export const dataProvider: DataProvider = {
     params: CrudParams<TVariables>,
   ): Promise<{ data: T }> {
     const base = resourceBaseUrl(params.resource);
-    const data = await apiClient<T>(`/${base}/${params.id}`, { method: "DELETE" });
+    const query =
+      params.resource === "roles" ? `?base_revision=${Number(params.meta?.base_revision)}` : "";
+    const data = await apiClient<T>(`/${base}/${params.id}${query}`, { method: "DELETE" });
     return { data: (data ?? { id: params.id }) as T };
   },
 };

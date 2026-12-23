@@ -39,7 +39,7 @@ for (const [locale, t] of [["en-US", en], ["zh-CN", zh]] as const) {
       const role = await createRole(request, {
         key, name: kind, permissions: ["console:access", "metadata:read", "sources:read", ...permissions],
       });
-      const user = await createUser(request, { account: key, display_name: kind, password, role_id: role.id });
+      const user = await createUser(request, { account: key, display_name: kind, password, role_ids: [role.id] });
       const grant = await request.post(`/api/sources/src_${prefix}/memberships`, {
         data: { subject: { type: "user", id: user.id }, level: permissions.includes("sources:write") ? "maintainer" : "viewer" },
       });

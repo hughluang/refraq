@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import {
   Button,
   Group,
@@ -495,7 +496,8 @@ export function ModelServiceList() {
   );
 
   const canCleanup = Boolean(purpose?.closed || !purpose?.in_use_id);
-  const canRebuild = Boolean(showActions && canListSchedules?.can);
+  const run = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
+  const canRebuild = Boolean(showActions && run);
   const inUseService = listedInUse ?? fetchedInUse;
   const showScheduleLink = Boolean(
     canListSchedules?.can && purpose?.embed_schedule,

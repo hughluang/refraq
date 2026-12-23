@@ -40,7 +40,7 @@ def client(tmp_path) -> Iterator[TestClient]:
             account="tree-admin",
             display_name="Tree Admin",
             password_hash=hash_password("s3cret-pass"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     with TestClient(app) as tc:

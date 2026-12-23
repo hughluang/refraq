@@ -173,7 +173,7 @@ def test_authorized_operations_read_requires_no_source_data_permission(scope, mo
     from backend.metadata import source_access
     permissions = ["metadata:read"]
     app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
-        user=SimpleNamespace(id="operator", role_id="role"), effective_permissions=permissions)
+        user=SimpleNamespace(id="operator", role_ids=("role",)), effective_permissions=permissions)
     monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(
         all_sources=False, source_ids=frozenset(["source"])))
     monkeypatch.setattr(mirror_router.service, "find_mirror", lambda *_: scope.mirror)

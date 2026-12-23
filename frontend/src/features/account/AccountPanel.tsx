@@ -202,7 +202,11 @@ export function AccountPanel() {
               />
               <DisplayField
                 label={t("account.fields.role")}
-                value={identity?.role_name ?? t("users.roles.none")}
+                value={
+                  identity && identity.roles.length
+                    ? identity.roles.map((role) => role.name).join(", ")
+                    : t("users.roles.none")
+                }
               />
               <DisplayField
                 label={t("account.fields.identitySource")}

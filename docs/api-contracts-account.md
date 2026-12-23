@@ -45,9 +45,14 @@ Purpose: update the caller’s `display_name`, `email`, `locale`, and/or `displa
     "email": "alice@example.com",
     "locale": "zh-CN",
     "display_timezone": "Asia/Shanghai",
-    "role_id": "role_operator",
-    "role_key": "operator",
-    "role_name": "Operator",
+    "roles": [
+      {
+        "id": "role_operator",
+        "key": "operator",
+        "name": "Operator"
+      }
+    ],
+    "roles_revision": 1,
     "permissions": ["console:access", "dashboard:read"],
     "identity_source": "local"
   }

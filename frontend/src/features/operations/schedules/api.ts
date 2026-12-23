@@ -36,7 +36,7 @@ export function createSourceSchedule(
   sourceId: string,
   body: CreateScheduleBody,
 ) {
-  return apiClient<{ schedule: ScheduledTask }>(
+  return apiClient<{ schedule: ScheduledTask | Pick<ScheduledTask,"id"> }>(
     `/sources/${sourceId}/schedules`,
     {
       method: "POST",
@@ -60,7 +60,7 @@ export function previewCron(cron: string, startAt: string | null = null) {
 }
 
 export function patchSchedule(scheduleId: string, body: PatchScheduleBody) {
-  return apiClient<{ schedule: ScheduledTask }>(`/schedules/${scheduleId}`, {
+  return apiClient<{ schedule: ScheduledTask | Pick<ScheduledTask,"id"> }>(`/schedules/${scheduleId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -72,7 +72,7 @@ export function deleteSchedule(scheduleId: string) {
 }
 
 export function runSchedule(scheduleId: string) {
-  return apiClient<{ job: Job }>(`/schedules/${scheduleId}/run`, {
+  return apiClient<{ job: Job | Pick<Job, "id"> }>(`/schedules/${scheduleId}/run`, {
     method: "POST",
   });
 }

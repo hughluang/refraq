@@ -28,6 +28,7 @@ _ANALYST_PERMISSIONS = [
     "catalog:sample",
     "query:run",
     "jobs:run",
+    "jobs:read",
 ]
 
 
@@ -81,7 +82,7 @@ def world() -> Iterator[World]:
             account=account,
             display_name=display_name,
             password_hash=hash_password("secret"),
-            role_id=role_id,
+            role_ids=((role_id,) if role_id else ()),
             status="active",
         )
 

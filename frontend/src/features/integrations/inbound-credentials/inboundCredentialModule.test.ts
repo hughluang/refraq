@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 
 import { moduleIcon } from "@/components/icons";
 import { GENERATED_MODULE_CATALOG } from "@/features/console/module-identity/generated-catalog";
-import { permissionGroupId } from "@/features/identity/roles/permissionGroups";
 import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
 
@@ -83,15 +82,7 @@ describe("inbound credential module", () => {
     });
   });
 
-  it("groups the credential permissions on that module", () => {
-    expect(permissionGroupId("http_account:read", GENERATED_MODULE_CATALOG)).toBe("http-accounts");
-    expect(permissionGroupId("inbound_credential:read", GENERATED_MODULE_CATALOG)).toBe(
-      "inbound-credentials",
-    );
-    expect(permissionGroupId("inbound_credential:write", GENERATED_MODULE_CATALOG)).toBe(
-      "inbound-credentials",
-    );
-  });
+
 
   it("resolves the lock icon instead of the apps fallback", () => {
     const rendered = renderToStaticMarkup(createElement(moduleIcon("lock")));

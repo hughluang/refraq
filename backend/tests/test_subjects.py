@@ -56,21 +56,21 @@ def client() -> TestClient:
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     users.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     users.create_user(
         account="reader",
         display_name="Reader",
         password_hash=hash_password("read-pass"),
-        role_id="role_reader",
+        role_ids=("role_reader",),
         status="active",
     )
     now = utc_now()
@@ -145,7 +145,7 @@ def test_group_membership_and_effective_values(client: TestClient) -> None:
         account="ada",
         display_name="Ada",
         password_hash=hash_password("ada-pass"),
-        role_id="role_reader",
+        role_ids=("role_reader",),
         status="disabled",
     )
     added = client.put(f"/user-groups/{group['id']}/members/{ada.id}")

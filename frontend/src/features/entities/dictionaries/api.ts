@@ -28,6 +28,17 @@ function querySuffix(
   return encoded ? `?${encoded}` : "";
 }
 
+export function dictionaryOptions(
+  purpose: "entity" | "subject",
+  entity_id: string | undefined,
+  params: { q?: string; dictionary_id?: string; limit?: number },
+  signal?: AbortSignal,
+) {
+  return apiClient<
+    OffsetPage<Pick<Dictionary, "id" | "name" | "display_name" | "deprecated_at">>
+  >(`/dictionary-options${querySuffix({ purpose, entity_id, ...params })}`, { signal });
+}
+
 export function listDictionaries(params?: {
   q?: string;
   status?: readonly DictionaryListStatus[];
@@ -48,7 +59,7 @@ export function getDictionary(id: string, init?: { signal?: AbortSignal }) {
 }
 
 export function createDictionary(body: DictionaryCreateBody) {
-  return apiClient<{ dictionary: Dictionary }>("/dictionaries", {
+  return apiClient<{ dictionary: Dictionary | Pick<Dictionary, "id"> }>("/dictionaries", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -56,7 +67,7 @@ export function createDictionary(body: DictionaryCreateBody) {
 }
 
 export function patchDictionary(id: string, body: DictionaryPatchBody) {
-  return apiClient<{ dictionary: Dictionary }>(`/dictionaries/${id}`, {
+  return apiClient<{ dictionary: Dictionary | Pick<Dictionary, "id"> }>(`/dictionaries/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

@@ -14,7 +14,7 @@ os.environ.pop("DATABASE_URL", None)
 os.environ.pop("REDIS_URL", None)
 os.environ.setdefault("CELERY_BROKER_URL", "memory://")
 
-from backend.admin.permissions import GRANTING_PERMISSIONS  # noqa: E402
+from backend.admin.permissions import CATALOG_REVISION, GRANTING_PERMISSIONS  # noqa: E402
 from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -43,7 +43,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -74,7 +74,7 @@ def _user(key: str, permissions: list[str]) -> str:
         account=key,
         display_name=key,
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     return user.id
@@ -98,6 +98,7 @@ def test_role_rejects_missing_permission_dependencies(client: TestClient) -> Non
     denied = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "assigned_only",
             "name": "Assigned only",
             "permissions": ["console:access", "entity:write_assigned"],
@@ -108,6 +109,7 @@ def test_role_rejects_missing_permission_dependencies(client: TestClient) -> Non
     create_denied = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "create_only",
             "name": "Create only",
             "permissions": ["console:access", "entity:read", "entity:create"],
@@ -365,7 +367,7 @@ def test_role_and_group_memberships_and_revoke(client: TestClient) -> None:
     _login(client, "admin")
     paused = client.patch(
         f"/roles/{role.id}",
-        json={"permissions": ["console:access", "entity:read"]},
+        json={"base_revision": 1, "catalog_revision": CATALOG_REVISION, "permissions": ["console:access", "entity:read"]},
     )
     assert paused.status_code == 200, paused.text
     reverse = client.get(f"/users/{member_id}/entity-management")
@@ -380,7 +382,8 @@ def test_role_and_group_memberships_and_revoke(client: TestClient) -> None:
     _login(client, "admin")
     restored = client.patch(
         f"/roles/{role.id}",
-        json={
+        json={"base_revision": 2,
+            "catalog_revision": CATALOG_REVISION,
             "permissions": [
                 "console:access",
                 "entity:read",

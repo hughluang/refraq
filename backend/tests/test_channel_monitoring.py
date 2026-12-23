@@ -143,7 +143,7 @@ def _login(client: TestClient) -> None:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     response = client.post("/auth/login", json={"account": "admin", "password": "secret"})
@@ -352,7 +352,7 @@ def test_fleet_orders_by_urgency_then_how_long_the_issue_has_lasted() -> None:
             account="ops",
             display_name="Ops",
             password_hash=None,
-            role_id=None,
+            role_ids=(),
             status="active",
         ),
         frozenset({"channel:read"}),
@@ -482,7 +482,7 @@ def _reader(
 
 def _home_codes() -> list[str]:
     viewer = UserRecord(
-        id="usr", account="ops", display_name="Ops", password_hash=None, role_id=None, status="active"
+        id="usr", account="ops", display_name="Ops", password_hash=None, role_ids=(), status="active"
     )
     return [
         item["code"]
@@ -786,7 +786,7 @@ def test_settlement_writes_runs_unhealthy_for_the_list_and_the_domain_graph() ->
             account="ops",
             display_name="Ops",
             password_hash=None,
-            role_id=None,
+            role_ids=(),
             status="active",
         ),
         domain_ids=frozenset({"dom_ops"}),
@@ -843,7 +843,7 @@ def test_an_entity_assessment_failure_is_not_an_empty_link_list(
         account="ops",
         display_name="Ops",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
     )
 
@@ -953,7 +953,7 @@ def test_assess_fleet_and_signals_share_evaluation_and_project_windows(
         account="u_shared",
         display_name="Shared",
         password_hash="x",
-        role_id=None,
+        role_ids=(),
         status="active",
     )
 

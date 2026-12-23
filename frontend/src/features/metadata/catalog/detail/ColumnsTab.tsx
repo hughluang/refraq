@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import {
   ActionIcon,
   Badge,
@@ -157,6 +158,9 @@ export function ColumnsTab({
   const normalizedTypeOptions = useMemo(
     () => distinctNormalizedTypes(object.columns),
     [object.columns],
+  );
+  const canReadTypes = useSessionStore(
+    (state) => state.user?.permissions.includes("type_mapping:read") ?? false,
   );
   const hasUnknownType = useMemo(
     () => hasUnknownNormalizedType(object.columns),
@@ -434,7 +438,7 @@ export function ColumnsTab({
             ]}
             w={180}
           />
-          {hasUnknownType ? (
+          {hasUnknownType && canReadTypes ? (
             <ConsoleLink href="/console/type-mappings">
               <Text size="xs">{t("catalog.columns.typeMappingsLink")}</Text>
             </ConsoleLink>

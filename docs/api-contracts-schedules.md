@@ -5,7 +5,7 @@
 Contracts for operator management of domain **Scheduled Task** definitions (the schedule layer) and firing them.
 
 Business rules: `docs/business-scheduled-tasks.md` (platform Scheduled Task), `docs/business-metadata.md` §4.2 (Metadata structure facade onto schedules — not schedule ownership by Source) and §6.1 (Source access), and `docs/business-data-channel.md` §7.2 (Data Channel publish sync).
-Auth: Session or User PAT. Permission: `jobs:run`.
+Auth requires a Session or User PAT. Reads require `jobs:read` and mutations require `jobs:run`. Without read access, creation and updates return only `schedule.id` and run-now returns only `job.id` with unchanged success statuses.
 Instants: [`docs/conventions-time.md`](conventions-time.md) (UTC `Z` on the wire).
 HTTP protocol failures: [`docs/conventions-errors.md`](conventions-errors.md).
 
@@ -96,22 +96,22 @@ Rules:
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/sources/{id}/schedules` | `jobs:run` | Insert a Source-targeted schedule (`work_kind=structure` or `join_detection`) |
-| `GET` | `/sources/{id}/schedules` | `jobs:run` | List schedules whose target is this Source (both work kinds; **Offset Page**) |
-| `GET` | `/schedules` | `jobs:run` | Platform list (default excludes `hidden`; tests may pass `?hidden=true`; **Offset Page**), filtered by Source access stamp |
+| `GET` | `/sources/{id}/schedules` | `jobs:read` | List schedules whose target is this Source (both work kinds; **Offset Page**) |
+| `GET` | `/schedules` | `jobs:read` | Platform list (default excludes `hidden`; tests may pass `?hidden=true`; **Offset Page**), filtered by Source access stamp |
 | `POST` | `/schedules/cron-preview` | `jobs:run` | Next 5 cron fires from now (not before an optional `start_at`). Read-only; no row write and no audit |
-| `GET` | `/schedules/{id}` | `jobs:run` | Get by id (hidden rows visible for debug) |
+| `GET` | `/schedules/{id}` | `jobs:read` | Get by id (hidden rows visible for debug) |
 | `PATCH` | `/schedules/{id}` | `jobs:run` | Partial update: `enabled`, cadence, `start_at`, `name`, `running_timeout_sec` |
 | `DELETE` | `/schedules/{id}` | `jobs:run` | Delete definition; unfinished Jobs for this schedule immediately cancelled |
 | `POST` | `/schedules/{id}/run` | `jobs:run` | Mint a Job now (does not move `last_run_at` / `next_run_at`) |
-| `GET` | `/schedules/{id}/jobs` | `jobs:run` | Jobs this schedule minted — see `docs/api-contracts-jobs.md` |
+| `GET` | `/schedules/{id}/jobs` | `jobs:read` | Jobs this schedule minted — see `docs/api-contracts-jobs.md` |
 
 There is no `PUT/GET/DELETE /sources/{id}/schedule` (singular replace).
 
-A Source-bound Scheduled Task carries an opaque access stamp. It is not a response field, not a Source foreign key, and distinct from `owner_ref`. A null stamp keeps the Role rule (`jobs:run` on the route). `GET /schedules` and the Source facade list include a stamped row when the caller holds `jobs:run` on that Source, and include null-stamp rows. The page and `total` count that set.
+A Source-bound Scheduled Task carries an opaque access stamp. It is not a response field, not a Source foreign key, and distinct from `owner_ref`. A null stamp keeps the Role rule (`jobs:read` on the route). `GET /schedules` and the Source facade list include a stamped row when the caller holds `jobs:read` on that Source, and include null-stamp rows. The page and `total` count that set.
 
-`GET /schedules/{id}` and `GET /schedules/{id}/jobs` of a stamped row the caller cannot `jobs:run` are `404` `SCHEDULE_NOT_FOUND`, whether the caller has no level or has a level without the key. `PATCH`, `DELETE`, and `POST /schedules/{id}/run` of a stamped row with no level are `404` `SCHEDULE_NOT_FOUND`. The same three with a level and without `jobs:run` are `403` `AUTH_FORBIDDEN`.
+`GET /schedules/{id}` and `GET /schedules/{id}/jobs` of a stamped row the caller cannot `jobs:read` are `404` `SCHEDULE_NOT_FOUND`, whether the caller has no level or has a level without the key. `PATCH`, `DELETE`, and `POST /schedules/{id}/run` of a stamped row with no level are `404` `SCHEDULE_NOT_FOUND`. The same three with a level and without `jobs:run` are `403` `AUTH_FORBIDDEN`.
 
-`POST /sources/{id}/schedules` and `GET /sources/{id}/schedules` require Role `jobs:run` first. No level on that Source is `404` `SOURCE_NOT_FOUND`. A level without `jobs:run` is `403` `AUTH_FORBIDDEN`. `POST /schedules/cron-preview` stays the Role key only.
+The Source facade requires `jobs:read` for GET and `jobs:run` for POST. No Source level returns `404 SOURCE_NOT_FOUND`. An insufficient level returns `403 AUTH_FORBIDDEN`. Cron preview requires only the Role permission `jobs:run`.
 
 ### `POST /sources/{id}/schedules` body
 
@@ -195,8 +195,8 @@ Same **Offset Page** envelope, including `cron_timezone`, defaults, max, and ord
 
 | code | When |
 | --- | --- |
-| `SCHEDULE_NOT_FOUND` | No Scheduled Task for this id, or a stamped row the caller cannot `jobs:run` on GET. PATCH, DELETE, and run-now use this code when the caller has no level |
-| `AUTH_FORBIDDEN` | Role lacks `jobs:run`, or PATCH, DELETE, and run-now of a stamped row where the caller has a level and lacks `jobs:run`. The Source facade uses this code when the caller has a level and lacks `jobs:run` |
+| `SCHEDULE_NOT_FOUND` | No Scheduled Task for this id, or a stamped row the caller cannot `jobs:read` on GET. PATCH, DELETE, and run-now use this code when the caller has no level |
+| `AUTH_FORBIDDEN` | Missing the operation permission, or insufficient Source level for facade access, mutation or run-now |
 | `SCHEDULE_SYSTEM_IMMUTABLE` | PATCH or run-now of a locked row |
 | `SCHEDULE_UNDELETABLE` | DELETE of an undeletable row |
 | `SCHEDULE_CADENCE_INVALID` | Neither or both cadence fields; invalid cron (out-of-range value, step less than 1, reversed `a-b`, non-numeric); no fire within 8 years; day-of-month and day-of-week both restricted; non-positive interval; interval above 252460800 seconds; blank or whitespace cron on preview |
@@ -211,8 +211,8 @@ Same **Offset Page** envelope, including `cron_timezone`, defaults, max, and ord
 
 ## 5. Console
 
-- Schedules (`schedules`, `/console/schedules`) in Monitoring & jobs (`operations`, list permission `jobs:run`): platform-wide domain schedules, including site `catalog_embed` and `entity_embed`; edit cadence / enabled; delete when `deletable`; run-now; related Jobs. No hidden rows. No global create. The list identity column is the raw work kind. The platform list appends the Source key in that same cell (`{work_kind} · {source_key}`, or `source_id` when the key is absent). `catalog_embed` shows only `catalog_embed`. `channel_run` shows `channel_run · {channel_name} · {node_name}`, falling back to ids. The Source-specific schedule page shows only the work kind. The Enabled column displays the value and does not change it. Editable rows change `enabled` on the create/edit form. `channel_run` rows offer no edit, delete, or run-now action; related Jobs stay available. A custom name appears on a second line only when it differs from the work-kind default (`structure · {source_key}`, `join_detection · {source_key}`, or `catalog embed`). The list does not show the schedule id.
-- The Source-specific schedule page (`/console/sources/:id/schedules`) is `schedules.show`, not `sources.show`. It requires `jobs:run` on that Source and adds toolbar create to the global list’s row actions (edit, delete, run-now, related Jobs). The Enabled column displays the value; create and edit change it. Console delete asks for confirmation; HTTP `DELETE` remains immediate.
+- Schedules (`schedules`, `/console/schedules`) in Monitoring & jobs (`operations`, list permission `jobs:read`): platform-wide domain schedules, including site `catalog_embed` and `entity_embed`; edit cadence / enabled; delete when `deletable`; run-now; related Jobs. No hidden rows. No global create. The list identity column is the raw work kind. The platform list appends the Source key in that same cell (`{work_kind} · {source_key}`, or `source_id` when the key is absent). `catalog_embed` shows only `catalog_embed`. `channel_run` shows `channel_run · {channel_name} · {node_name}`, falling back to ids. The Source-specific schedule page shows only the work kind. The Enabled column displays the value and does not change it. Editable rows change `enabled` on the create/edit form. `channel_run` rows offer no edit, delete, or run-now action; related Jobs stay available. A custom name appears on a second line only when it differs from the work-kind default (`structure · {source_key}`, `join_detection · {source_key}`, or `catalog embed`). The list does not show the schedule id.
+- The Source-specific schedule page (`/console/sources/:id/schedules`) is `schedules.show`, not `sources.show`. It requires `jobs:read` on that Source and adds toolbar create with `jobs:run` to the global list’s row actions (edit, delete, run-now, related Jobs). The Enabled column displays the value; create and edit change it. Console delete asks for confirmation; HTTP `DELETE` remains immediate.
 - Related Jobs use the same visible Delayed recovery badge and single Time column as global Jobs: labeled Created and Started lines, "Not started" for null start, no created-time fallback or extra planned-time column. The recent-runs tooltip supports hover and keyboard focus and shows Delayed recovery only for true, original scheduled time, actual creation/start times, finish time, and execution duration (absent before start). Details show those times separately. All use Display Timezone and shared Job presentation (`docs/business-jobs.md` §3).
 - Do not label `last_run_at` as Last run; the list shows a Recent runs strip from `recent_jobs` for observation (one bar per Job, colored by status, height by duration, hover for details, click opens related Jobs) and `next_run_at` for commitment. Disabled → paused (not “unknown next”).
 - Create/edit may set optional **Running Time Limit**. Empty = no control. No schedule-list timezone column. The next-run column header names the **Display Timezone** once (the browser zone when the preference is null). Cell text and recent-run times do not repeat the zone. Job detail may show the minted Running Time Limit snapshot when non-null.

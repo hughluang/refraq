@@ -66,7 +66,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -269,7 +269,7 @@ def test_query_permission_denied(client: TestClient) -> None:
         account="ops",
         display_name="Ops",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     with TestClient(app) as op_client:
@@ -340,7 +340,7 @@ def test_query_no_level_audits_not_found(
         account="hiddenq",
         display_name="Hidden",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as hidden:
@@ -465,7 +465,7 @@ def test_mcp_run_sql_success_and_forbidden(
         account="ops2",
         display_name="Ops2",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
 

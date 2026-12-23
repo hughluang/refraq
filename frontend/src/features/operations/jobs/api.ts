@@ -26,5 +26,5 @@ export function getJobLogs(jobId: string, init?: { signal?: AbortSignal }) {
 }
 
 export function cancelJob(jobId: string) {
-  return apiClient<{ job: Job }>(`/jobs/${jobId}/cancel`, { method: "POST" });
+  return apiClient<{ job: Job | Pick<Job, "id"> }>(`/jobs/${jobId}/cancel`, { method: "POST" });
 }

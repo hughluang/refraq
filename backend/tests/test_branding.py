@@ -21,7 +21,7 @@ from backend.admin.branding.store import (  # noqa: E402
     get_branding_store,
 )
 from backend.tests.problem import assert_problem  # noqa: E402
-from backend.admin.permissions import ALL_PERMISSIONS  # noqa: E402
+from backend.admin.permissions import ALL_PERMISSIONS, CATALOG_REVISION  # noqa: E402
 from backend.admin.role_store import MemoryRoleStore, get_role_store  # noqa: E402
 from backend.admin.roles import seed_roles  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -65,13 +65,13 @@ def stores():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=root_role.id,
+        role_ids=(root_role.id,),
     )
     users.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator_role.id,
+        role_ids=(operator_role.id,),
     )
     sessions = MemorySessionStore()
     branding = MemoryBrandingStore()
@@ -194,6 +194,7 @@ def test_existing_custom_roles_do_not_gain_branding_write(client: TestClient) ->
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "editor",
             "name": "Editor",
             "permissions": ["console:access", "dashboard:read", "settings:write"],

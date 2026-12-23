@@ -254,7 +254,7 @@ def test_metadata_signals_no_duplicate_with_service_health() -> None:
         account="sig_admin",
         display_name="Sig Admin",
         password_hash=hash_password("pass"),
-        role_id="role_super_admin",
+        role_ids=("role_super_admin",),
     )
     for _ in range(25):
         _obs(surface="metadata_mcp", target="run_sql", code="PLATFORM_TIMEOUT", duration_ms=6000)
@@ -296,19 +296,19 @@ def test_http_metadata_service_health_rbac_and_redaction() -> None:
         account="plain_u",
         display_name="Plain",
         password_hash=hash_password("pw"),
-        role_id=plain_role.id,
+        role_ids=(plain_role.id,),
     )
     users.create_user(
         account="meta_u",
         display_name="Meta",
         password_hash=hash_password("pw"),
-        role_id=meta_role.id,
+        role_ids=(meta_role.id,),
     )
     users.create_user(
         account="ops_u",
         display_name="Ops",
         password_hash=hash_password("pw"),
-        role_id="role_super_admin",
+        role_ids=("role_super_admin",),
     )
     _obs(surface="metadata_mcp", target="search_objects", user_id="usr_x", token_id="pat_x")
 

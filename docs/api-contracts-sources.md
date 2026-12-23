@@ -48,6 +48,8 @@ Registered Metadata engines: `postgresql`, `mssql`, `oracle`, `mysql`. PostgreSQ
 **Read projection:** list/get/`SourceOut` decrypt then **strip** every `x-secret` property before returning `access`. Decrypt failure surfaces as `SOURCE_SECRET_REQUIRED` (does not silently null `access` while `has_access` stays true). Non-secret fields (host, port, username, ssl_mode, dialect scope keys, extra, …) remain.
 **Write capability:** Full HTTP Source projections include `can_write`, the caller's effective `sources:write` permission on this Source. Identity-only list rows omit it. Every write and stored probe still checks the current permission at request time.
 
+Member rows on `GET /sources` also include `can_read_jobs`, evaluated with the current Principal and the Source level. Identity-only rows omit this field.
+
 **Write/edit full tree:** `GET /sources/{id}/access` (`sources:write`) returns the decrypted document including secrets.
 For non-database kinds (future), `engine` / `access` may be absent.
 

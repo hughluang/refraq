@@ -39,9 +39,14 @@ These contracts are intentionally small:
   "email": null,
   "locale": "en-US",
   "display_timezone": null,
-  "role_id": "role_super_admin",
-  "role_key": "super_admin",
-  "role_name": "Super Admin",
+  "roles": [
+    {
+      "id": "role_super_admin",
+      "key": "super_admin",
+      "name": "Super Admin"
+    }
+  ],
+  "roles_revision": 1,
   "permissions": [
     "console:access",
     "dashboard:read",
@@ -54,7 +59,7 @@ These contracts are intentionally small:
 }
 ```
 
-`role_id`, `role_key`, and `role_name` are `null` when the User has no Role. Console login never returns that state because login requires `console:access`.
+`roles` is the User's assigned Role set, sorted by `key` then `id`. `roles_revision` is the assignment version. Console login never returns a Permission set without `console:access`.
 `email` may be `null`. `locale` is a supported Console locale code (`zh-CN`, `en-US`).
 `display_timezone` is an optional IANA zone for **Management Console** Instant formatting (`null` = follow browser); it does not change Instant JSON on HTTP or MCP (outbound remains UTC `Z`).
 `identity_source` is `local` or `oidc`; `oidc` means the User has no usable local password. Login and `GET /auth/me` return the same field for the authenticated User.
@@ -94,9 +99,14 @@ HTTP failures use Problem Details. First-party clients branch on **Problem Code*
     "display_name": "System Admin",
     "email": null,
     "locale": "en-US",
-    "role_id": "role_super_admin",
-    "role_key": "super_admin",
-    "role_name": "Super Admin",
+    "roles": [
+      {
+        "id": "role_super_admin",
+        "key": "super_admin",
+        "name": "Super Admin"
+      }
+    ],
+    "roles_revision": 1,
     "permissions": [
       "console:access",
       "dashboard:read",
@@ -141,7 +151,7 @@ Additional behavior:
 }
 ```
 
-`403` missing console access (no role, or role without `console:access`):
+`403` missing console access (the Role permission union lacks `console:access`):
 
 ```json
 {

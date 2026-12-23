@@ -43,13 +43,15 @@ class SourceMembershipNotFound(AppError):
         return "Source membership not found"
 
 
-def explained_sources_for_user(user_id: str) -> list[dict[str, Any]]:
+def explained_sources_for_user(
+    user_id: str, *, role_ids: tuple[str, ...] | None = None
+) -> list[dict[str, Any]]:
     """Effective Source access with key and name from the Source store.
 
     ``explain_user`` names the Source id, the level, and contributions. It does
     not carry the Source key or name.
     """
-    explained = explain_user(user_id)
+    explained = explain_user(user_id, role_ids=role_ids)
     if not explained:
         return []
     sources, _total = get_source_store().list_sources(limit=None)

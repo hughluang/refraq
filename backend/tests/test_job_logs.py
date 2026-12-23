@@ -49,7 +49,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -150,7 +150,7 @@ def test_channel_write_cancels_channel_run_only(client: TestClient) -> None:
         account="author",
         display_name="Author",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     channel_job = create_queued_job(
@@ -166,7 +166,7 @@ def test_channel_write_cancels_channel_run_only(client: TestClient) -> None:
         assert denied.status_code == 403
         allowed = author.post(f"/jobs/{channel_job.id}/cancel")
         assert allowed.status_code == 200
-        assert allowed.json()["job"]["status"] == "cancelled"
+        assert allowed.json()["job"] == {"id": channel_job.id}
 
 
 def test_cancel_returns_log_updated_at(client: TestClient) -> None:

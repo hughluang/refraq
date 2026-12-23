@@ -133,12 +133,12 @@ Session expiry has two clocks frozen at creation. Lookup renews the idle deadlin
 
 The first version uses RBAC with **Role** as a first-class entity.
 
-- People are **User** records; each User has at most one Role (nullable).
-- Permissions are chosen from a fixed catalog (`console:access`, `dashboard:read`, `users:*`, `roles:*`, `settings:*`, `branding:*`, plus `sources:*`, `metadata:*`, `identity_providers:*`, `model_services:*`, `domain:read` / `domain:write`, `entity:read` / `entity:write` / `entity:write_assigned` / `entity:create` / `entity:drop_table` / `entity:access_manage` / `entity:access_manage_assigned` / `entity:access_log_read` / `entity:membership_manage` / `entity:data_read` / `entity:data_write`, `channel:read` / `channel:write` / `channel:code_write` / `channel:source_query`, `tag:read` / `tag:write`, `webhook:read` / `webhook:write`, `email_account:read` / `email_account:write`, `http_account:read` / `http_account:write`, `inbound_credential:read` / `inbound_credential:write`, platform-mechanism `jobs:run`, `query:run`, `catalog:sample`, `tokens:*`, `audit:read`).
+- People are **User** records; each User may hold zero or more Roles. Effective Permissions are the union of those Roles.
+- Permissions are chosen from a fixed catalog (`console:access`, `dashboard:read`, `users:*`, `roles:*`, `settings:*`, `branding:*`, plus `sources:*`, `metadata:*`, `identity_providers:*`, `model_services:*`, `domain:read` / `domain:write`, `entity:read` / `entity:write` / `entity:write_assigned` / `entity:create` / `entity:drop_table` / `entity:access_manage` / `entity:access_manage_assigned` / `entity:access_log_read` / `entity:membership_manage` / `entity:data_read` / `entity:data_write`, `channel:read` / `channel:write` / `channel:code_write` / `channel:source_query`, `tag:read` / `tag:write`, `webhook:read` / `webhook:write`, `email_account:read` / `email_account:write`, `http_account:read` / `http_account:write`, `inbound_credential:read` / `inbound_credential:write`, platform-mechanism `jobs:read` / `jobs:run`, `dictionary:*`, `type_mapping:*`, `query:run`, `catalog:sample`, `tokens:*`, `audit:read`).
 - The backend owns Console Module Identities (`backend/admin/console/catalog.py`) separately from their placement (`backend/admin/console/structure.py`). `GET /console/module-identities` supplies all routes and action requirements. `GET /console/navigation` supplies ordered sections, workspaces and modules plus independent global utilities, filtered by list permission. Identity-only modules never appear in navigation. Both APIs require `console:access`. See `docs/api-contracts-console.md`.
 - Seeded roles: locked `super_admin` (effective permissions = full catalog by identity) and editable `operator` (`console:access` + `dashboard:read` by default; metadata write/query/sample/token permissions are not implied).
 - Machine principals are reserved as **Client** and remain out of scope; person-owned **User PAT** is in scope for metadata foundation.
-- Console login requires the User's Role to include `console:access`.
+- Console login requires the union of the User's Roles to include `console:access`.
 - Business Entity data adds **Entity Access Control** on top of the Permission check: `entity:data_read` / `entity:data_write` are master switches, and rows, columns, and cells come from **Access Grant**s to Users, Roles, and **User Group**s, enforced inside the entity database (`docs/business-entity-access.md`). No Permission bypasses grants.
 - Restricted Entity management adds **Entity Membership** on top of the assigned Role switches: `entity:write_assigned` and `entity:access_manage_assigned` take effect only on Entities where the caller has the matching membership capability. Site-wide `entity:write` and `entity:access_manage` are not narrowed by membership (`docs/business-entity.md` §6).
 
@@ -149,7 +149,7 @@ Frontend checks are only for UX and must never be treated as the final enforceme
 
 1. The caller uses the Console origin (`/api` to the API process; `/mcp/metadata` streamed to the Metadata MCP process; `/mcp/entity` streamed to the Entity MCP process)
 2. The target route selects its Resource Surface. The API resolves the User from a Session or Bearer credential; HTTP MCP uses `Authorization: Bearer` only
-3. The backend loads the User's Role and Permissions and applies any delegated scope limits
+3. The backend loads the User's Roles, unions their Permissions, and applies any delegated scope limits
 4. Backend checks permission against requested resource/action
 5. Backend returns:
    - `200` for allowed access

@@ -59,7 +59,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     from backend.worker.app import celery_app
@@ -611,7 +611,7 @@ def test_source_probe_forbidden_without_write(client: TestClient) -> None:
         account="ops",
         display_name="Ops",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     login = client.post("/auth/login", json={"account": "ops", "password": "secret"})

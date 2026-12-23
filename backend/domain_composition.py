@@ -6,8 +6,8 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from backend.admin.deps import resolve_user_permissions
 from backend.admin.role_store import get_role_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.channel.entity_refs import effective_call_refs, resolve
 from backend.channel.stats_store import get_stats_store
@@ -152,7 +152,7 @@ class _DomainUsage:
         self, user: object
     ) -> tuple[dict[str, tuple[int, int]], tuple[int, int]]:
         assert isinstance(user, UserRecord)
-        perms = resolve_user_permissions(user, get_role_store())
+        perms = user_effective_permissions(user, get_role_store())
         ent_by_dom: dict[str, int] = {}
         ch_by_dom: dict[str, int] = {}
         uncat_ent = 0

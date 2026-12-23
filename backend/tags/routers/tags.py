@@ -8,11 +8,11 @@ from backend.admin.deps import (
     get_actor_token_id,
     get_current_user,
     require_permission,
-    resolve_user_permissions,
 )
 from backend.admin.errors import AuthForbidden
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.core.pagination import PageParams, page_params
 from backend.tags.api import count_subjects
@@ -44,7 +44,7 @@ def require_tag_list_access(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),
 ) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     if any(permissions_include(perms, key) for key in _LIST_PERMISSIONS):
         return user
     raise AuthForbidden()
@@ -114,7 +114,7 @@ def http_list_tag_subjects(
     user: UserRecord = Depends(require_permission("tag:read")),
     roles: RoleStore = Depends(get_role_store),
 ) -> TagSubjectListResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     rows, total = list_tag_subjects(
         tag_id=tag_id,
         user=user,

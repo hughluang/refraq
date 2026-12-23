@@ -315,9 +315,9 @@ def create_definition(
         if not isinstance(dictionary_id, str) or not dictionary_id.strip():
             raise SubjectAttributeInvalid("dictionary_id is required for dictionary")
         bound = dictionary_id.strip()
-        if dictionary_codes().active_codes(bound) is None:
+        if not dictionary_codes().available_for_binding(bound):
             raise SubjectAttributeInvalid(
-                f"dictionary_id '{bound}' does not name a Dictionary"
+                f"dictionary_id '{bound}' does not name an available Dictionary"
             )
     elif dictionary_id is not None:
         raise SubjectAttributeInvalid("dictionary_id is only allowed for dictionary")

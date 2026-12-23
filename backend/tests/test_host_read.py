@@ -13,8 +13,8 @@ os.environ.setdefault("REFRAQ_SKIP_SEED", "1")
 
 from backend.admin.permissions import (  # noqa: E402
     ALL_PERMISSIONS,
+    BY_KEY,
     GRANTING_PERMISSIONS,
-    PERMISSION_DESCRIPTIONS,
 )
 from backend.admin.role_store import MemoryRoleStore, reset_role_store  # noqa: E402
 from backend.admin.roles import (  # noqa: E402
@@ -208,13 +208,13 @@ def store_bundle():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     user_store.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
     )
     session_store = MemorySessionStore()
     yield user_store, role_store, session_store
@@ -276,13 +276,16 @@ def _user(store_bundle, account: str, permissions: list[str]) -> None:
         account=account,
         display_name=account,
         password_hash=hash_password("s3cret"),
-        role_id=role.id,
+        role_ids=(role.id,),
     )
 
 
 def test_host_read_is_appended_after_inbound_credential_write() -> None:
-    assert ALL_PERMISSIONS[-2:] == ("inbound_credential:write", "host:read")
-    assert PERMISSION_DESCRIPTIONS["host:read"] == "View host and Postgres occupancy"
+    assert "host:read" in ALL_PERMISSIONS
+    assert ALL_PERMISSIONS.index("host:read") == ALL_PERMISSIONS.index(
+        "inbound_credential:write"
+    ) + 1
+    assert BY_KEY["host:read"].description == "View host and Postgres occupancy"
     assert "host:read" not in OPERATOR_DEFAULT_PERMISSIONS
     assert "host:read" not in GRANTING_PERMISSIONS
     roles = MemoryRoleStore()

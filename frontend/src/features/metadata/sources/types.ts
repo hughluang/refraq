@@ -150,6 +150,7 @@ export type Source = {
   /** Omitted when the caller has no level. Do not treat absence as an empty document. */
   access?: SourceAccess | null;
   write_target_fingerprint?: string | null;
+  can_read_jobs?: boolean;
   can_write?: boolean;
   has_access?: boolean;
   access_updated_at?: string | null;
@@ -391,6 +392,7 @@ export type StructureDiff = {
   id: string;
   source_id: string;
   job_id: string;
+  can_read_jobs?: boolean;
   class: string;
   counts: Record<string, number>;
   created_at: string;

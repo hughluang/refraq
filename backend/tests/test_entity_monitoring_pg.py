@@ -59,7 +59,7 @@ def test_unanalyzed_physical_table_is_analyzed_on_the_owner_pool(
         account="vol_pg",
         display_name="Volume",
         password_hash=hash_password("pw"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
         identity_source="local",
     )

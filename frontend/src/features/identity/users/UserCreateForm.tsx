@@ -4,7 +4,7 @@ import { Button, Stack } from "@mantine/core";
 
 import { presentSaveFailure } from "@/components/feedback/presentSaveFailure";
 import { PasswordInput } from "@/components/form/PasswordInput";
-import { RecordPicker } from "@/components/form/RecordPicker";
+import { RecordMultiPicker } from "@/components/form/RecordPicker";
 import { roleRecordAdapter } from "@/components/form/recordPickerAdapters";
 import { TextField } from "@/components/form/TextField";
 import { useConsoleForm } from "@/components/form/useConsoleForm";
@@ -37,7 +37,7 @@ export function UserCreateForm() {
       account: "",
       display_name: "",
       password: "",
-      role_id: null,
+      role_ids: [],
     },
     validate: {
       account: (value) =>
@@ -79,10 +79,7 @@ export function UserCreateForm() {
           id={USER_CREATE_FORM_ID}
           onSubmit={form.onSubmit(async (values) => {
             try {
-              await onFinish({
-                ...values,
-                role_id: values.role_id || null,
-              });
+              await onFinish(values);
               suppressLeaveGuard();
             } catch (error) {
               presentSaveFailure(t, error, form.applyApiError);
@@ -110,14 +107,13 @@ export function UserCreateForm() {
               maxLength={256}
               {...form.fieldProps("password")}
             />
-            <RecordPicker
+            <RecordMultiPicker
               editable
-              label={t("users.fields.role")}
+              label={t("users.fields.roles")}
               helper={t("users.fields.role.help")}
-              clearable
               placeholder={t("users.roles.none")}
               adapter={roleRecordAdapter()}
-              {...form.fieldProps("role_id")}
+              {...form.fieldProps("role_ids")}
             />
           </Stack>
         </form>

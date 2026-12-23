@@ -36,6 +36,14 @@ class JobListResponse(OffsetPage[JobOut]):
     pass
 
 
+class JobReceipt(BaseModel):
+    id: str
+
+
+class JobWriteResponse(BaseModel):
+    job: JobOut | JobReceipt
+
+
 class JobResponse(BaseModel):
     job: JobOut
 

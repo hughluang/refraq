@@ -11,9 +11,8 @@ export type CurrentUser = {
   locale: string;
   /** IANA zone for Console Instant formatting; null = follow browser. */
   display_timezone: string | null;
-  role_id: string | null;
-  role_key: string | null;
-  role_name: string | null;
+  roles: Array<{ id: string; key: string; name: string }>;
+  roles_revision: number;
   permissions: string[];
   identity_source: "local" | "oidc";
 };
@@ -70,9 +69,8 @@ function userFromDisplaySummary(display: UserDisplaySummary): CurrentUser {
     email: null,
     locale: display.locale,
     display_timezone: display.display_timezone,
-    role_id: null,
-    role_key: null,
-    role_name: null,
+    roles: [],
+    roles_revision: 1,
     permissions: [],
     identity_source: "local",
   };

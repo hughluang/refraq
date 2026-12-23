@@ -28,7 +28,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool
 
 from backend.metadata.capture.engines import engine_for_entry
-from backend.admin.models import RoleRow, UserGroupMemberRow, UserGroupRow, UserRow
+from backend.admin.models import RoleRow, UserGroupMemberRow, UserGroupRow, UserRoleRow, UserRow
 from backend.core.time import utc_now
 from backend.core.secrets import encrypt_secret
 from backend.metadata.capture import control, delivery_composition, engines, runtime
@@ -453,13 +453,14 @@ def reconcile_open_publication_observation(transaction, target_dsn, restricted, 
         with pytest.raises(RuntimeBlocked, match="publication_observation_rejected"):
             reconcile(changed, pytest.fail)
 
-    for model in (RoleRow, UserRow, UserGroupRow, UserGroupMemberRow, SourceMembershipRow, HistoryInvalidationRow):
+    for model in (RoleRow, UserRow, UserRoleRow, UserGroupRow, UserGroupMemberRow, SourceMembershipRow, HistoryInvalidationRow):
         model.__table__.create(management_db)
     now = utc_now()
     with transaction() as session:
         session.add(RoleRow(id="reader-role", key="reader", name="Reader", permissions=["sources:data_read"],
                             created_at=now.timestamp()))
-        session.add(UserRow(id="reader", role_id="reader-role", account="reader", display_name="Reader", created_at=now))
+        session.add(UserRow(id="reader", account="reader", display_name="Reader", created_at=now))
+        session.add(UserRoleRow(user_id="reader", role_id="reader-role", assigned_at=now))
         session.add(SourceMembershipRow(id="reader-membership", subject_type="user", subject_id="reader", target=SOURCE,
                                         level="viewer", created_at=now, updated_at=now))
         gate = session.get(HistoryGateRow, mirror_id)

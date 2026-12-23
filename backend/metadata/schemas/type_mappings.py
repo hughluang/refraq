@@ -12,7 +12,8 @@ __all__ = [
     "TypeMappingListResponse",
     "TypeMappingOut",
     "TypeMappingPatchRequest",
-    "TypeMappingResponse",
+    "TypeMappingReceipt",
+    "TypeMappingWriteResponse",
 ]
 
 TypeMappingOrigin = Literal["product", "job", "user"]
@@ -50,8 +51,12 @@ class TypeMappingListResponse(OffsetPage[TypeMappingOut]):
     pass
 
 
-class TypeMappingResponse(BaseModel):
-    mapping: TypeMappingOut
+class TypeMappingReceipt(BaseModel):
+    id: str
+
+
+class TypeMappingWriteResponse(BaseModel):
+    mapping: TypeMappingOut | TypeMappingReceipt
 
 
 class TypeMappingPatchRequest(BaseModel):

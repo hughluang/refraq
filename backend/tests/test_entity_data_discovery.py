@@ -73,7 +73,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password(PASSWORD),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -99,7 +99,7 @@ def _create_pat_account(
         account=account,
         display_name=account,
         password_hash=hash_password(PASSWORD),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     login = client.post(

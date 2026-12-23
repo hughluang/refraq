@@ -12,6 +12,12 @@ UserStatus = Literal["active", "disabled"]
 IdentitySource = Literal["local", "oidc", "system"]
 
 
+class RoleRef(BaseModel):
+    id: str
+    key: str
+    name: str
+
+
 class UserSummary(BaseModel):
     id: str
     account: str
@@ -19,9 +25,8 @@ class UserSummary(BaseModel):
     email: str | None = None
     locale: str = "en-US"
     display_timezone: str | None = None
-    role_id: str | None
-    role_key: str | None
-    role_name: str | None
+    roles: list[RoleRef] = []
+    roles_revision: int = 1
     status: UserStatus
     identity_source: IdentitySource
     last_login_at: Instant | None = None
@@ -40,10 +45,12 @@ class UserFacetsResponse(BaseModel):
 
 
 class CreateUserRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     account: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
-    role_id: str | None = None
+    role_ids: list[str] | None = None
     email: str | None = Field(default=None, max_length=256)
     locale: str | None = Field(default=None, max_length=16)
 
@@ -65,12 +72,50 @@ class UpdateStatusResponse(BaseModel):
     user: UserSummary
 
 
-class UpdateRoleRequest(BaseModel):
-    role_id: str | None
-
-
 class UpdateRoleResponse(BaseModel):
     user: UserSummary
+
+
+class ReplaceRolesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role_ids: list[str]
+    base_revision: int = Field(ge=1)
+
+
+class RoleAssignmentUser(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=64)
+    base_revision: int = Field(ge=1)
+
+
+class PatchRoleAssignmentsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    users: list[RoleAssignmentUser] = Field(min_length=1, max_length=200)
+    add_role_ids: list[str] = Field(default_factory=list)
+    remove_role_ids: list[str] = Field(default_factory=list)
+
+
+class PreviewRoleAssignmentsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str | None = None
+    role_ids: list[str] | None = None
+    base_revision: int | None = Field(default=None, ge=1)
+    users: list[RoleAssignmentUser] | None = None
+    add_role_ids: list[str] = Field(default_factory=list)
+    remove_role_ids: list[str] = Field(default_factory=list)
+
+
+class EffectivePermissionItem(BaseModel):
+    permission: str
+    role_ids: list[str]
+
+
+class EffectivePermissionsResponse(BaseModel):
+    items: list[EffectivePermissionItem]
 
 
 class UserLabelsRequest(BaseModel):

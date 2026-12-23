@@ -1044,11 +1044,11 @@ def test_data_api_and_management_delegations_are_not_interchangeable(
         consumer = get_user_store().get_by_account("consumer")
         assert consumer is not None
         manager = _create_role("policy_manager", "Policy manager", [*permissions, policy])
-        get_user_store().update_role(consumer.id, manager.id)
+        get_user_store().replace_roles(consumer.id, (manager.id,))
         delegated = authorize(api_uri, policy, policy)
         managed = client.get("/entities/summaries?purpose=management", headers=delegated)
         assert managed.status_code == 200 and managed.json()["total"] == 0
-        get_user_store().update_role(consumer.id, role.id)
+        get_user_store().replace_roles(consumer.id, (role.id,))
         assert client.get("/entities/summaries", headers=delegated).status_code == 403
         data = authorize(data_uri, read, read)
         assert client.get("/entities/summaries", headers=api).status_code == 200

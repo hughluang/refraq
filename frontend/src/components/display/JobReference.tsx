@@ -24,13 +24,14 @@ type Props = {
   jobId: string;
   kind: string;
   status?: string | null;
-  onOpen: (jobId: string) => void;
+  onOpen?: (jobId: string) => void;
 };
 
 export function JobReference({ jobId, kind, status, onOpen }: Props) {
   const t = useTranslate();
   const presentation = status ? presentJobStatus(status) : null;
   const summary = t(jobKindLabelKey(kind));
+  if (!onOpen) return <Text size="sm">{summary} · {jobId}</Text>;
   return (
     <Button
       type="button"

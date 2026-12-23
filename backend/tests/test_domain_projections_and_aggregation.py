@@ -45,7 +45,7 @@ def client(tmp_path) -> Iterator[TestClient]:
             account="proj-admin",
             display_name="Projection Admin",
             password_hash=hash_password("s3cret-pass"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     with TestClient(app) as tc:
@@ -446,7 +446,7 @@ def test_tree_and_facets_aggregation_and_restricted_reader(
         account="restricted-reader",
         display_name="Restricted Reader",
         password_hash=hash_password("reader-pass"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
 

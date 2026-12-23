@@ -42,7 +42,7 @@ def store_bundle():
         account="root",
         display_name="Root Admin",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     session_store = MemorySessionStore()
@@ -76,7 +76,7 @@ def test_login_success_returns_user_and_cookie(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["user"]["account"] == "root"
-    assert body["user"]["role_key"] == "super_admin"
+    assert [item["key"] for item in body["user"]["roles"]] == ["super_admin"]
     assert "users:write" in body["user"]["permissions"]
     assert "console:access" in body["user"]["permissions"]
     assert "refraq_sid" in response.cookies
@@ -137,7 +137,7 @@ def test_login_without_console_access_is_rejected(
         account="guest",
         display_name="Guest",
         password_hash=hash_password("guest-pass"),
-        role_id=no_console.id,
+        role_ids=(no_console.id,),
     )
 
     response = client.post(
@@ -155,7 +155,7 @@ def test_login_without_role_is_rejected(store_bundle, client: TestClient) -> Non
         account="norole",
         display_name="No Role",
         password_hash=hash_password("norole-pass"),
-        role_id=None,
+        role_ids=(),
     )
 
     response = client.post(

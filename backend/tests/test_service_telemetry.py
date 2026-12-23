@@ -58,7 +58,7 @@ def _make_user(user_id: str = "usr_1", role_id: str = "role_super_admin") -> Use
         account="ops",
         display_name="Ops",
         password_hash="hash",
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
         locale="en-US",
         display_timezone=None,
@@ -323,7 +323,7 @@ def test_console_service_health_http_and_correlation() -> None:
         account="ops_admin",
         display_name="Ops Admin",
         password_hash=hash_password("ops-pass"),
-        role_id="role_super_admin",
+        role_ids=("role_super_admin",),
     )
 
     now = utc_now()

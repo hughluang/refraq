@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobCancellation } from "@/features/operations/jobs/useJobCancellation";
 import {
   Button,
   Code,
@@ -42,6 +43,7 @@ type Props = {
 
 export function JobDetailModal({ jobId, opened, onClose, onChanged }: Props) {
   const t = useTranslate();
+  const mayCancel = useJobCancellation();
   const showInstant = useShowInstant();
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const unloadedNotice = useRef(false);
@@ -100,7 +102,8 @@ export function JobDetailModal({ jobId, opened, onClose, onChanged }: Props) {
     logEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [logBody]);
 
-  const canCancel = job && (job.status === "queued" || job.status === "running");
+  const canCancel =
+    job && mayCancel(job) && (job.status === "queued" || job.status === "running");
   const errorLine = job?.error_code
     ? formatJobError(t, job.error_code, job.error_message)
     : null;

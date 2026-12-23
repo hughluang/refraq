@@ -117,7 +117,15 @@ const CATALOG: OAuthDelegationCatalog = {
       resource_uri: "https://console.example.com/mcp/entity",
       metadata_uri:
         "https://console.example.com/.well-known/oauth-protected-resource/mcp/entity",
-      scopes: [{ key: "entity:data_read", description: "Read published entity data" }],
+      scopes: [
+        {
+          key: "entity:data_read",
+          description: "Read published entity data",
+          data_access: true,
+          privileged: true,
+          read_preset: false,
+        },
+      ],
     },
     {
       id: "metadata_mcp",
@@ -125,14 +133,30 @@ const CATALOG: OAuthDelegationCatalog = {
       resource_uri: "https://console.example.com/mcp/metadata",
       metadata_uri:
         "https://console.example.com/.well-known/oauth-protected-resource/mcp/metadata",
-      scopes: [{ key: "metadata:read", description: "Read catalog metadata" }],
+      scopes: [
+        {
+          key: "metadata:read",
+          description: "Read catalog metadata",
+          data_access: false,
+          privileged: false,
+          read_preset: true,
+        },
+      ],
     },
     {
       id: "data_api",
       path: "/api/data",
       resource_uri: "https://console.example.com/api/data",
       metadata_uri: "https://console.example.com/.well-known/oauth-protected-resource/api/data",
-      scopes: [{ key: "entity:data_read", description: "Read published entity data" }],
+      scopes: [
+        {
+          key: "entity:data_read",
+          description: "Read published entity data",
+          data_access: true,
+          privileged: true,
+          read_preset: false,
+        },
+      ],
     },
   ],
 };

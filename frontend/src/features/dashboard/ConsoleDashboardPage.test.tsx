@@ -86,9 +86,6 @@ const USER: CurrentUser = {
   email: null,
   locale: "en-US",
   display_timezone: null,
-  role_id: null,
-  role_key: null,
-  role_name: null,
   permissions: ["dashboard:read"],
   identity_source: "local",
 };

@@ -119,7 +119,11 @@ export function EntityDataBrowser({ tableName, physicalHidden, active }: Props) 
   if (!active || search === null) return null;
   return (
     <DataView
-      key={JSON.stringify([tableName, me?.id, me?.role_id])}
+      key={JSON.stringify([
+        tableName,
+        me?.id,
+        (me?.roles ?? []).map((role) => role.id).sort(),
+      ])}
       tableName={tableName}
       physicalHidden={physicalHidden}
       search={search}
@@ -143,7 +147,14 @@ function DataView({
   const params = new URLSearchParams(search);
   const kind = params.get("dataView") ?? "none";
   const groupId = params.get("dataGroup");
-  const roleId = me?.role_id;
+  const selectedRoleId = params.get("dataRole");
+  const heldRoles = me?.roles ?? [];
+  const roleId =
+    heldRoles.length === 1
+      ? heldRoles[0].id
+      : selectedRoleId && heldRoles.some((role) => role.id === selectedRoleId)
+        ? selectedRoleId
+        : null;
   const [groups, setGroups] = useState<{ id: string; name: string }[] | null>(null);
   const [groupsFailed, setGroupsFailed] = useState(false);
   const [groupRetry, setGroupRetry] = useState(0);
@@ -177,22 +188,37 @@ function DataView({
     updateDataLocation((next) => {
       clearDataOptions(next);
       next.delete("dataGroup");
+      next.delete("dataRole");
       if (value === "none") next.delete("dataView");
       else next.set("dataView", value);
       if (group) next.set("dataGroup", group);
+    });
+  const selectRole = (id: string | null) =>
+    updateDataLocation((next) => {
+      clearDataOptions(next);
+      next.set("dataView", "role");
+      next.delete("dataGroup");
+      if (id) next.set("dataRole", id);
+      else next.delete("dataRole");
     });
   const validKind = kind === "none" || kind === "user" || kind === "role" || kind === "group";
   const invalidIdentity =
     !validKind ||
     params.getAll("dataView").length > 1 ||
     params.getAll("dataGroup").length > 1 ||
+    params.getAll("dataRole").length > 1 ||
     (kind !== "group" && groupId !== null) ||
-    (kind === "role" && !roleId) ||
+    (kind !== "role" && selectedRoleId !== null) ||
+    (kind === "role" && heldRoles.length === 0) ||
+    (kind === "role" && selectedRoleId !== null && !heldRoles.some((role) => role.id === selectedRoleId)) ||
     (kind === "group" &&
       groupId !== null &&
       groups !== null &&
       !groups.some((g) => g.id === groupId));
-  const ready = !invalidIdentity && (kind !== "group" || Boolean(groupId && groups));
+  const ready =
+    !invalidIdentity &&
+    (kind !== "group" || Boolean(groupId && groups)) &&
+    (kind !== "role" || Boolean(roleId));
   const scopeId = (kind === "group" ? groupId : kind === "role" ? roleId : "") ?? "";
   const narrow = useMemo(() => narrowBody(kind as ViewAs, scopeId), [kind, scopeId]);
 
@@ -212,20 +238,35 @@ function DataView({
           data={[
             { value: "none", label: t("entities.data.narrow.none") },
             { value: "user", label: t("entities.data.narrow.user") },
-            ...(roleId
+            ...(heldRoles.length === 1
               ? [
                   {
                     value: "role",
-                    label: t("entities.data.narrow.role", { name: me?.role_name || roleId }),
+                    label: t("entities.data.narrow.role", {
+                      name: heldRoles[0]?.name || heldRoles[0]?.id,
+                    }),
                   },
                 ]
-              : []),
+              : heldRoles.length > 1
+                ? [{ value: "role", label: t("entities.data.narrow.roles") }]
+                : []),
             { value: "group", label: t("entities.data.narrow.group") },
           ]}
           value={validKind ? kind : null}
           onChange={(v) => v && selectIdentity(v)}
         />
       </Tooltip>
+      {kind === "role" && heldRoles.length > 1 && (
+        <Select
+          aria-label={t("entities.data.role")}
+          placeholder={t("entities.data.role")}
+          w={150}
+          searchable
+          value={roleId}
+          data={heldRoles.map(({ id, name }) => ({ value: id, label: name }))}
+          onChange={(id) => selectRole(id)}
+        />
+      )}
       {kind === "group" && !groupsFailed && (groups === null || groups.length > 0) && (
         <Select
           aria-label={t("entities.data.group")}

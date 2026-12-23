@@ -10,7 +10,6 @@ from fastapi import APIRouter, Cookie, Depends, Request, Response
 from backend.admin.deps import (
     SESSION_COOKIE_NAME,
     get_current_user,
-    resolve_user_permissions,
     session_cookie_attrs,
 )
 from backend.admin.errors import (
@@ -24,6 +23,7 @@ from backend.admin.system_parameters import resolve_int
 from backend.admin.user_payload import build_current_user
 from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.session_store import SessionStore, get_session_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord, UserStore, get_user_store
 from backend.admin.schemas.auth import (
     LoginRequest,
@@ -54,7 +54,7 @@ def login(
     if record.status != "active":
         raise AuthAccountDisabled()
 
-    permissions = resolve_user_permissions(record, roles)
+    permissions = user_effective_permissions(record, roles)
     if "console:access" not in permissions:
         raise AuthConsoleAccessRequired()
 

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.admin.federation.service import ExistingUserTarget, NewUserTarget
 from backend.admin.federation.spec import AdmissionMode
 from backend.admin.schemas.user import UserSummary
 from backend.core.pagination import OffsetPage
@@ -193,13 +194,17 @@ class PendingList(OffsetPage[PendingOut]):
 
 
 class CreateFederatedUserIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     account: str = Field(min_length=1, max_length=64)
     display_name: str = Field(min_length=1, max_length=64)
     email: str | None = Field(default=None, max_length=256)
-    role_id: str
+    role_ids: list[str] = Field(min_length=1)
 
 
 class ClaimPendingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     user_id: str | None = None
     create_user: CreateFederatedUserIn | None = None
 
@@ -208,6 +213,18 @@ class ClaimPendingIn(BaseModel):
         if (self.user_id is None) == (self.create_user is None):
             raise ValueError("Exactly one of user_id or create_user is required")
         return self
+
+    def target(self) -> ExistingUserTarget | NewUserTarget:
+        if self.user_id is not None:
+            return ExistingUserTarget(self.user_id)
+        created = self.create_user
+        assert created is not None
+        return NewUserTarget(
+            account=created.account,
+            display_name=created.display_name,
+            email=created.email,
+            role_ids=tuple(created.role_ids),
+        )
 
 
 class ClaimPendingResponse(BaseModel):

@@ -415,7 +415,7 @@ def volume_database(monkeypatch: pytest.MonkeyPatch | None = None) -> Iterator[A
             account="admin",
             display_name="Admin",
             password_hash=hash_password("secret"),
-            role_id=admin_role.id,
+            role_ids=(admin_role.id,),
             status="active",
         )
         admin = get_user_store().get_by_account("admin")

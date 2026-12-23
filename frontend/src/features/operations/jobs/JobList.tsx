@@ -1,5 +1,6 @@
 "use client";
 
+import { useJobCancellation } from "@/features/operations/jobs/useJobCancellation";
 import { Button, Table, Text } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useCallback, useState } from "react";
@@ -24,6 +25,7 @@ const PAGE_SIZE = 50;
 
 export function JobList() {
   const t = useTranslate();
+  const mayCancel = useJobCancellation();
   const [detailId, setDetailId] = useState<string | null>(null);
 
   const query = useListQuery({ search: false });
@@ -101,6 +103,7 @@ export function JobList() {
                     },
                     {
                       key: "cancel",
+                      hidden: !mayCancel(job),
                       label: t("jobs.cancel"),
                       color: "red",
                       disabledReason: cancellable

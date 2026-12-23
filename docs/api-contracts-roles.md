@@ -18,6 +18,7 @@ Transport rules match `docs/api-contracts-auth.md` §2.
   "key": "operator",
   "name": "Operator",
   "permissions": ["console:access", "dashboard:read"],
+  "revision": 1,
   "locked": false,
   "user_count": 1
 }
@@ -31,10 +32,24 @@ For `super_admin`, `permissions` in API responses is the **effective** full Perm
 
 ```json
 {
-  "key": "users:read",
-  "description": "List and view users"
+  "key": "entity:create",
+  "description": "Create a Business Entity",
+  "group": "entity_assigned",
+  "access_level": "write",
+  "scope": [
+    "site", "assigned_entity"
+  ],
+  "requires": [
+    "entity:write_assigned",
+    "entity:read"
+  ],
+  "data_access": false,
+  "privileged": false,
+  "read_preset": false
 }
 ```
+
+The catalog owns group order (first occurrence), purpose, scope labels and save dependencies. Access levels are `read`, `write`, `execute` and `manage_permissions`. Risk flags and OAuth presets are descriptive. They do not grant access, determine delegation or define Identity Provider default-role eligibility.
 
 ### Error Response
 
@@ -48,67 +63,19 @@ Purpose: return the fixed Permission catalog for Role editing UIs.
 
 ### Response: `200`
 
-```json
-{
-  "items": [
-    { "key": "console:access", "description": "Sign in to the Management Console" },
-    { "key": "dashboard:read", "description": "View the console home" },
-    { "key": "users:read", "description": "List and view users" },
-    { "key": "users:write", "description": "Create users and change user status" },
-    { "key": "roles:read", "description": "List roles and the permission catalog" },
-    { "key": "roles:write", "description": "Create, update, and delete roles" },
-    { "key": "settings:read", "description": "View platform system parameters" },
-    { "key": "settings:write", "description": "Change platform system parameters" },
-    { "key": "branding:read", "description": "View site branding configuration" },
-    { "key": "branding:write", "description": "Change and reset site branding and assets" },
-    { "key": "sources:read", "description": "List and view Sources (non-secret fields)" },
-    { "key": "sources:write", "description": "Create, update, and hard-delete (disabled only) Sources; set secrets; run reachability tests; creating a database Source also inserts the product-default structure Scheduled Task" },
-    { "key": "sources:access_manage", "description": "Manage Source memberships and Source access levels" },
-    { "key": "metadata:read", "description": "Browse catalog objects, semantics, and joins" },
-    { "key": "metadata:write", "description": "Write semantics and join edges" },
-    { "key": "jobs:run", "description": "Enqueue and manage Jobs; manage domain Scheduled Tasks" },
-    { "key": "query:run", "description": "Run controlled read-only SQL against a Source endpoint" },
-    { "key": "catalog:sample", "description": "Run Catalog Sample (structured live peek) on a Catalog Object" },
-    { "key": "tokens:read", "description": "List own User PAT metadata" },
-    { "key": "tokens:write", "description": "Create, deactivate, restore, and soft-delete (deactivated only) own User PATs" },
-    { "key": "audit:read", "description": "Read management audit events" },
-    { "key": "identity_providers:read", "description": "View identity providers" },
-    { "key": "identity_providers:write", "description": "Create, update, test, and delete identity providers" },
-    { "key": "model_services:read", "description": "View Model Services and embedding purpose state" },
-    { "key": "model_services:write", "description": "Create, update, test, activate, close, open, clean, rebuild, and delete Model Services" },
-    { "key": "domain:read", "description": "List and view Business Domains, Domain Relations, and cross-domain couplings" },
-    { "key": "domain:write", "description": "Create, update, reorder, transfer, and delete Business Domains" },
-    { "key": "entity:read", "description": "Read Business Entity definitions, versions, and attributes" },
-    { "key": "entity:write", "description": "Create and save unpublished Business Entity definitions, publish, open versions, deprecate, and delete a never-published definition" },
-    { "key": "entity:write_assigned", "description": "Manage definitions of assigned Business Entities" },
-    { "key": "entity:create", "description": "Create a Business Entity" },
-    { "key": "entity:drop_table", "description": "Enqueue an Entity Table drop" },
-    { "key": "entity:access_manage", "description": "Manage Entity access ladders, profiles, grants, and restrictions" },
-    { "key": "entity:access_manage_assigned", "description": "Manage access policy of assigned Business Entities" },
-    { "key": "entity:access_log_read", "description": "Read site-wide Entity access logs, consumer identities, and SQL summaries" },
-    { "key": "entity:membership_manage", "description": "Assign Entity Memberships" },
-    { "key": "entity:data_read", "description": "Entity Data API schema, get, and query" },
-    { "key": "entity:data_write", "description": "Entity Data API write verbs (required together with entity:data_read)" },
-    { "key": "channel:read", "description": "Read Data Channels, drafts, versions, and run lists" },
-    { "key": "channel:write", "description": "Create, edit, save drafts, validate, publish, delete Data Channels, change the activation switch, start on-demand runs, and cancel channel runs; reference an existing Webhook, Email Account, or HTTP Account" },
-    { "key": "channel:code_write", "description": "Add or edit a Data Channel Code node, and publish a draft that contains one" },
-    { "key": "channel:source_query", "description": "Add or edit a Data Channel live Source query node, and publish a draft that contains one" },
-    { "key": "tag:read", "description": "List and view Tags" },
-    { "key": "tag:write", "description": "Create, rename, describe, and delete Tags" },
-    { "key": "webhook:read", "description": "List and view Webhooks" },
-    { "key": "webhook:write", "description": "Create, update, test, and delete Webhooks" },
-    { "key": "email_account:read", "description": "List and view Email Accounts" },
-    { "key": "email_account:write", "description": "Create, update, test, and delete Email Accounts" },
-    { "key": "http_account:read", "description": "List and view HTTP Accounts" },
-    { "key": "http_account:write", "description": "Create, update, and delete HTTP Accounts" },
-    { "key": "inbound_credential:read", "description": "List and view Inbound Credentials" },
-    { "key": "inbound_credential:write", "description": "Create, update, and delete Inbound Credentials" },
-    { "key": "host:read", "description": "View host and Postgres occupancy" }
-  ]
-}
-```
+The object contains `catalog_revision` (opaque, stable for identical ordered definitions) and `items` (all 61 entries in catalog order). See [Permission evaluation](business-login-auth.md#8-permission-evaluation-rule) for the keys. POST and PATCH require this revision. A stale revision returns `409 PERMISSION_CATALOG_CHANGED`. Reload the catalog and review the draft again.
 
-`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage`, `entity:access_manage`, `entity:access_manage_assigned`, and `entity:membership_manage` are granting Permissions. They are not seeded onto `operator`, and a Role that effectively holds one cannot be an Identity Provider default Role. Of these four, only the two Entity policy permissions are delegable. The independent `entity:access_log_read` permission is non-delegable. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permission `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
+The Console groups independently of menus. Group selection applies only to visible matches. It previews prerequisites and asks before adding hidden keys or removing dependents. Removing a leaf keeps its prerequisites. The final review covers the entire change against the loaded Role, including automatic changes and the assigned User count at load (including disabled accounts). High-impact additions, new self-grant combinations and loss of the editor's own Console or Role access require confirmation.
+
+### `POST /roles/{id}/preview`
+
+Purpose: compute holder impact of a proposed Permission set without writing.
+
+- Permission: `roles:write`
+
+The response reports `user_count`, cross-Role high-impact combinations among current holders, and whether the editor would lose Console or Role access. Other Roles the holders already have still contribute to the union.
+
+`host:read` views host and Postgres occupancy. It is not implied by `console:access` or `jobs:run`, it is not seeded onto `operator`, and it is not a **Source Access Level**. `sources:access_manage`, `entity:access_manage`, `entity:access_manage_assigned`, and `entity:membership_manage` are granting Permissions. They are not seeded onto `operator`, and a Role that effectively holds one cannot be an Identity Provider default Role. Of these four, only the two Entity policy permissions are delegable. The independent `entity:access_log_read` permission is non-delegable. `entity:write_assigned` requires `entity:read`. `entity:create` requires `entity:write_assigned` and `entity:read`. Catalog meanings for metadata-phase keys: `docs/business-metadata.md` §6 and `docs/business-user-tokens.md`. Platform **Job** / **Scheduled Task** permissions `jobs:read` and `jobs:run`: `docs/business-jobs.md`. Entity keys: `docs/business-entity.md` §6. Entity Data API keys: `docs/api-contracts-entity-data.md`. Entity access control: `docs/business-entity-access.md` §18. Business Domain keys: `docs/business-domains.md` §7.
 
 ## 4. `GET /roles`
 
@@ -126,9 +93,9 @@ Purpose: list Role records.
 {
   "items": [
     {
-      "id": "role_super_admin",
-      "key": "super_admin",
-      "name": "Super Admin",
+      "id": "role_operator",
+      "key": "operator",
+      "name": "Operator",
       "permissions": [
         "console:access",
         "dashboard:read",
@@ -139,7 +106,8 @@ Purpose: list Role records.
         "settings:read",
         "settings:write"
       ],
-      "locked": true,
+      "revision": 1,
+      "locked": false,
       "user_count": 1
     }
   ],
@@ -159,6 +127,7 @@ Purpose: create a Role.
 
 ```json
 {
+  "catalog_revision": "rev",
   "key": "analyst",
   "name": "Analyst",
   "permissions": ["console:access", "dashboard:read"]
@@ -177,6 +146,7 @@ Purpose: create a Role.
     "key": "analyst",
     "name": "Analyst",
     "permissions": ["console:access", "dashboard:read"],
+    "revision": 1,
     "locked": false,
     "user_count": 0
   }
@@ -206,6 +176,7 @@ Purpose: fetch one Role.
     "key": "operator",
     "name": "Operator",
     "permissions": ["console:access", "dashboard:read"],
+    "revision": 1,
     "locked": false,
     "user_count": 1
   }
@@ -226,12 +197,17 @@ Purpose: update display name and/or permissions.
 
 ```json
 {
+  "base_revision": 1,
+  "catalog_revision": "rev",
   "name": "Operations",
   "permissions": ["console:access", "dashboard:read", "users:read"]
 }
 ```
 
-Both fields are optional; omitted fields stay unchanged.
+Only `name` and `permissions` are optional changes. Omitted fields stay unchanged.
+PATCH requires the positive integer `base_revision` in the body, including for renames. DELETE requires the same query parameter. Missing or invalid revisions return `422`. A stale revision returns `409 ROLE_REVISION_CONFLICT` without writing. Fetch the latest Role and explicitly review any reapplication of local changes. Never resubmit a stale snapshot automatically. On delete, refresh the list and require a new decision.
+
+Creation starts at revision 1. Each effective update increments it once. Equal names and permission sets leave it unchanged. Role creation, effective updates and deletion write `role.create`, `role.update` and `role.delete` in the same transaction as the Role. The audit includes actor and token attribution, Role id and key, catalog revision, old and new name and revision, and permissions added and removed.
 `key` cannot be changed via this endpoint.
 Locked roles (`super_admin`) reject permission changes with `403 ROLE_LOCKED`.
 
@@ -244,6 +220,7 @@ Locked roles (`super_admin`) reject permission changes with `403 ROLE_LOCKED`.
     "key": "operator",
     "name": "Operations",
     "permissions": ["console:access", "dashboard:read", "users:read"],
+    "revision": 2,
     "locked": false,
     "user_count": 1
   }
@@ -258,7 +235,7 @@ Locked roles (`super_admin`) reject permission changes with `403 ROLE_LOCKED`.
 
 `404 ROLE_NOT_FOUND`
 
-## 8. `DELETE /roles/{id}`
+## 8. `DELETE /roles/{id}?base_revision=1`
 
 Purpose: delete a Role.
 
@@ -279,6 +256,5 @@ Empty body.
 ## 9. Non-Goals
 
 - Free-form permission strings outside the catalog
-- Multi-role assignment to a User
 - Hierarchical / inherited roles
 - A Grant that binds a Role to one Source. Source instance access is **Source Membership** (`docs/business-metadata.md` §6)

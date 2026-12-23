@@ -51,7 +51,7 @@ The backend walks the registered placements in order. It keeps a module when the
 
 ### 3.2 Example Response (`200`)
 
-For `console:access`, `metadata:read` and `jobs:run`, Data Access opens Catalog rather than Sources, and Operations opens Schedules rather than a monitoring page:
+For `console:access`, `metadata:read`, `type_mapping:read` and `jobs:read`, Data Access opens Catalog rather than Sources, and Operations opens Schedules rather than a monitoring page:
 
 ```json
 {
@@ -172,17 +172,17 @@ Placement below identifies a workspace, `utilities` or `identity_only`; it is no
 | `sources` | `data-access` | `database` | `/console/sources` | `sources:read` or `sources:access_manage` | `show` `/console/sources/:id` and the two `show` aliases in §4.2; `create` `/console/sources/new`, `edit` `/console/sources/:id/edit` and `delete` require `sources:write` |
 | `catalog` | `data-access` | `table` | `/console/catalog` | `metadata:read` | `show` `/console/catalog/:id`; `edit` requires `metadata:write`; `sample` requires `catalog:sample` |
 | `mirrors` | `data-access` | `database` | `/console/mirrors` | Any of `metadata:read`, `sources:write`, `settings:read`, `settings:write` | `show` requires `metadata:read` at `/console/mirrors/:id`; `list` aliases `/console/mirrors/diagnostics`, `/console/mirrors/inventory`, `/console/mirrors/setup`; `edit` and `delete` require `sources:write` |
-| `type-mappings` | `data-access` | `arrows-exchange` | `/console/type-mappings` | `metadata:read` | `edit` on the list page requires `metadata:write` |
+| `type-mappings` | `data-access` | `arrows-exchange` | `/console/type-mappings` | `type_mapping:read` | `edit` on the list page requires `type_mapping:write` |
 | `entities` | `business-entities` | `box` | `/console/entities` | `entity:read`, `entity:data_read`, `entity:access_manage`, `entity:access_manage_assigned` or `entity:membership_manage` | `show` `/console/entities/:id`; `create` `/console/entities/new` admits `entity:write` or `entity:create`; `edit` `/console/entities/:id/edit` and `delete` admit `entity:write` or `entity:write_assigned`. Create, edit, and delete still require the full combination or the per-Entity `management_capabilities` |
-| `dictionaries` | `business-entities` | `book` | `/console/dictionaries` | `entity:read` | `show` `/console/dictionaries/:id`; `create` `/console/dictionaries/new`, `edit` `/console/dictionaries/:id/edit` and `delete` require `entity:write` |
+| `dictionaries` | `business-entities` | `book` | `/console/dictionaries` | `dictionary:read` | `show` `/console/dictionaries/:id`; `create` `/console/dictionaries/new`, `edit` `/console/dictionaries/:id/edit` and `delete` require `dictionary:write` |
 | `channels` | `data-channels` | `route` | `/console/channels` | `channel:read` | `show` `/console/channels/:id` and alias `/console/channels/:id/runs/:jobId`; `create` `/console/channels/new`, `edit` `/console/channels/:id/edit` and `delete` require `channel:write` |
 | `channel-variables` | `data-channels` | `variable` | `/console/channels/variables` | `channel:read` | `delete` requires `channel:write` |
 | `domains` | `governance` | `stack-2` | `/console/domains` | `domain:read` | `show` `/console/domains/:id`; `create`, `edit` and `delete` require `domain:write` |
 | `tags` | `governance` | `tag` | `/console/tags` | `tag:read` | `show` `/console/tags/:id`; `create` `/console/tags/new`, `edit` `/console/tags/:id/edit` and `delete` require `tag:write` |
 | `entity-monitoring` | `operations` | `activity` | `/console/monitoring/entities` | `entity:read`, `entity:access_manage` or `entity:data_read` | `show` `/console/monitoring/entities/:id` |
 | `channel-monitoring` | `operations` | `activity` | `/console/monitoring/channels` | `channel:read` | `show` `/console/monitoring/channels/:id` |
-| `schedules` | `operations` | `clock` | `/console/schedules` | `jobs:run` | `show` `/console/sources/:id/schedules`; `edit` on the list page and `delete` require `jobs:run` |
-| `jobs` | `operations` | `list-check` | `/console/jobs` | `jobs:run` | None |
+| `schedules` | `operations` | `clock` | `/console/schedules` | `jobs:read` | `show` `/console/sources/:id/schedules`; `edit` on the list page and `delete` require `jobs:run` |
+| `jobs` | `operations` | `list-check` | `/console/jobs` | `jobs:read` | None |
 | `http-accounts` | `integrations` | `world` | `/console/http-accounts` | `http_account:read` | `show` `/console/http-accounts/:id`; `create` `/console/http-accounts/new`, `edit` `/console/http-accounts/:id/edit` and `delete` require `http_account:write` |
 | `webhooks` | `integrations` | `webhook` | `/console/webhooks` | `webhook:read` | `show` `/console/webhooks/:id`; `create` `/console/webhooks/new`, `edit` `/console/webhooks/:id/edit` and `delete` require `webhook:write` |
 | `email-accounts` | `integrations` | `mail` | `/console/email-accounts` | `email_account:read` | `show` `/console/email-accounts/:id`; `create` `/console/email-accounts/new`, `edit` `/console/email-accounts/:id/edit` and `delete` require `email_account:write` |
@@ -220,7 +220,7 @@ Purpose: persist and serve each authenticated User's 12-column free-grid home la
   - `biz_channels_overview` (multi-instance; `channel:read`; config `{ "domain_id"?: string, "window"?: "24h" | "7d" | "30d" }`; omitted `window` is `30d`. That window changes history totals and the trend. The badge follows current Channel Monitoring status, `docs/business-channel-monitoring.md`)
   - `biz_channel_watch` (multi-instance; `channel:read`; config `{ "channel_id"?: string }`; the window reads the last 24 hours)
   - `biz_domain_landscape` (single instance; `domain:read | entity:read`)
-  - `ops_jobs_schedules` (multi-instance; `jobs:run`; config `{ "kind"?: string }`)
+  - `ops_jobs_schedules` (multi-instance; `jobs:read`; config `{ "kind"?: string }`)
   - `ops_mirror_replication` (multi-instance; `metadata:read`; config `{ "source_id"?: string, "window"?: "1h" | "6h" | "24h" }`)
   - `ops_host_vitals` (single instance; `host:read`; config `{ "range"?: "hour" | "day" }`)
   - `ops_service_health` (single instance; `host:read`; config `{ "window"?: "1h" | "24h" }`)

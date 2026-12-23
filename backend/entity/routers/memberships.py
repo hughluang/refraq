@@ -59,7 +59,7 @@ def _require_view(entity_id: str, viewer: Principal) -> None:
 def _audit_source(viewer: Principal, subject_type: str, subject_id: str) -> str:
     if subject_type == "user" and subject_id == viewer.user.id:
         return "self"
-    if subject_type == "role" and viewer.user.role_id == subject_id:
+    if subject_type == "role" and subject_id in viewer.user.role_ids:
         return "self"
     return "assignment"
 

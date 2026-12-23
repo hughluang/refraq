@@ -10,7 +10,7 @@ from backend.entity.errors import EntityRequestInvalid
 
 
 def _person() -> Person:
-    return Person(user_id="user_1", role_id="role_1", group_ids=("grp_1",))
+    return Person(user_id="user_1", role_ids=("role_1",), group_ids=("grp_1",))
 
 
 def test_omitted_narrow_is_unrestricted() -> None:

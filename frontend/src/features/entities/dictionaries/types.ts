@@ -25,6 +25,7 @@ export type Dictionary = {
   deprecated_at: string | null;
   entry_count: number;
   entries?: DictionaryEntry[];
+  in_use?: boolean;
   usages?: DictionaryUsage[];
   created_at: string;
   updated_at: string;

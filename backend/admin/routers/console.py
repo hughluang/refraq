@@ -16,9 +16,8 @@ from backend.admin.dashboard import (
     validate_dashboard_items,
     CATALOG_BY_KIND,
 )
-from backend.admin.deps import get_actor_token_id, get_current_user, require_permission, resolve_user_permissions
-from backend.admin.errors import AuthForbidden
-from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.deps import get_actor_token_id, get_current_principal, require_permission
+from backend.admin.principal import Principal
 from backend.admin.user_store import UserRecord
 from backend.admin.schemas.console import (
     DashboardLayoutItemOut,
@@ -36,10 +35,10 @@ router = APIRouter(prefix="/console", tags=["console"])
 
 @router.get("/navigation", response_model=NavigationResponse)
 def get_navigation(
-    user: UserRecord = Depends(require_permission("console:access")),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(get_current_principal),
 ) -> NavigationResponse:
-    permissions = resolve_user_permissions(user, roles)
+    principal.require("console:access")
+    permissions = list(principal.effective_permissions)
     return NavigationResponse.model_validate(build_navigation(permissions), from_attributes=True)
 
 
@@ -83,21 +82,18 @@ def _present_layout_items(
 
 
 def _require_dashboard_user(
-    user: UserRecord = Depends(get_current_user),
-    roles: RoleStore = Depends(get_role_store),
-) -> UserRecord:
-    perms = set(resolve_user_permissions(user, roles))
-    if "console:access" not in perms or "dashboard:read" not in perms:
-        raise AuthForbidden()
-    return user
+    principal: Principal = Depends(get_current_principal),
+) -> Principal:
+    principal.require("console:access", "dashboard:read")
+    return principal
 
 
 @router.get("/dashboard", response_model=DashboardLayoutResponse)
 def get_console_dashboard(
-    user: UserRecord = Depends(_require_dashboard_user),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(_require_dashboard_user),
 ) -> DashboardLayoutResponse:
-    permissions = resolve_user_permissions(user, roles)
+    user = principal.user
+    permissions = list(principal.effective_permissions)
     stored = get_dashboard_store().get(user.id)
     if stored is not None:
         return DashboardLayoutResponse(
@@ -119,11 +115,11 @@ def get_console_dashboard(
 @router.put("/dashboard", response_model=DashboardLayoutResponse)
 def put_console_dashboard(
     payload: DashboardLayoutUpdateRequest,
-    user: UserRecord = Depends(_require_dashboard_user),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(_require_dashboard_user),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> DashboardLayoutResponse:
-    permissions = resolve_user_permissions(user, roles)
+    user = principal.user
+    permissions = list(principal.effective_permissions)
     cleaned = validate_dashboard_items(
         [item.model_dump() for item in payload.items],
         permissions,
@@ -153,11 +149,11 @@ def put_console_dashboard(
 
 @router.delete("/dashboard", response_model=DashboardLayoutResponse)
 def delete_console_dashboard(
-    user: UserRecord = Depends(_require_dashboard_user),
-    roles: RoleStore = Depends(get_role_store),
+    principal: Principal = Depends(_require_dashboard_user),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> DashboardLayoutResponse:
-    permissions = resolve_user_permissions(user, roles)
+    user = principal.user
+    permissions = list(principal.effective_permissions)
     deleted = get_dashboard_store().delete(user.id)
     if deleted:
         persist_audit_event(
@@ -180,9 +176,9 @@ def delete_console_dashboard(
 
 @router.get("/dashboard/signals", response_model=DashboardSignalsResponse)
 def get_console_dashboard_signals(
-    user: UserRecord = Depends(_require_dashboard_user),
+    principal: Principal = Depends(_require_dashboard_user),
 ) -> DashboardSignalsResponse:
-    items, total = collect_attention_signals(user)
+    items, total = collect_attention_signals(principal.user)
     return DashboardSignalsResponse(
         total=total,
         items=[DashboardSignalItemOut.model_validate(item) for item in items],

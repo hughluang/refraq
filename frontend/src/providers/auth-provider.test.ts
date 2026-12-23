@@ -64,9 +64,6 @@ const sampleUser: CurrentUser = {
   email: null,
   locale: "en",
   display_timezone: null,
-  role_id: null,
-  role_key: null,
-  role_name: null,
   permissions: ["console:access"],
   identity_source: "local",
 };

@@ -369,7 +369,7 @@ def test_get_channel_node_types_publishes_output_view() -> None:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as client:

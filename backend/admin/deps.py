@@ -23,7 +23,6 @@ from backend.admin.principal import (
     resolve_session_principal,
 )
 from backend.admin.role_store import RoleStore, get_role_store
-from backend.admin.roles import effective_permissions
 from backend.admin.session_store import SessionStore, get_session_store
 from backend.admin.token_store import TokenStore, get_token_store
 from backend.admin.user_store import UserRecord, UserStore, get_user_store
@@ -63,17 +62,6 @@ def session_cookie_attrs(request: Request) -> SessionCookieAttrs:
         "samesite": "lax",
         "secure": browser_facing_https(request),
     }
-
-
-def resolve_user_permissions(
-    user: UserRecord, roles: RoleStore
-) -> list[str]:
-    if not user.role_id:
-        return []
-    role = roles.get_by_id(user.role_id)
-    if role is None:
-        return []
-    return effective_permissions(role)
 
 
 def bind_resource_surface(surface: ResourceSurface) -> Callable[[Request], Awaitable[None]]:

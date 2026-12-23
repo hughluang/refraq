@@ -58,7 +58,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -86,7 +86,7 @@ def test_read_permission_cannot_write() -> None:
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as client:
@@ -999,7 +999,7 @@ def _writer_client(
         account=account,
         display_name=account,
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     client = TestClient(app)
@@ -2028,7 +2028,7 @@ def test_execution_list_filters_pages_and_requires_read(client: TestClient) -> N
         account="plain",
         display_name="Plain",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     reader = create_role(
@@ -2041,7 +2041,7 @@ def test_execution_list_filters_pages_and_requires_read(client: TestClient) -> N
         account="reader",
         display_name="Reader",
         password_hash=hash_password("secret"),
-        role_id=reader.id,
+        role_ids=(reader.id,),
         status="active",
     )
     rows = f"/channels/{channel_id}/runs/{job_id}/datasets/dmissing/rows"
@@ -2497,7 +2497,7 @@ def test_channel_reader_reads_site_capacity_without_settings_read() -> None:
         account="capacity_reader",
         display_name="Capacity reader",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as reader:
@@ -2637,7 +2637,7 @@ def test_dataset_capacity_refuses_without_channel_read() -> None:
         account="capacity_denied",
         display_name="Capacity denied",
         password_hash=hash_password("secret"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     with TestClient(app) as denied:
@@ -3188,7 +3188,7 @@ def test_channel_datasets_requires_channel_read() -> None:
         account="dataset_list_denied",
         display_name="Dataset list denied",
         password_hash=hash_password("secret"),
-        role_id=denied_role.id,
+        role_ids=(denied_role.id,),
         status="active",
     )
     reader_role = create_role(
@@ -3201,7 +3201,7 @@ def test_channel_datasets_requires_channel_read() -> None:
         account="dataset_list_reader",
         display_name="Dataset list reader",
         password_hash=hash_password("secret"),
-        role_id=reader_role.id,
+        role_ids=(reader_role.id,),
         status="active",
     )
     with TestClient(app) as denied:

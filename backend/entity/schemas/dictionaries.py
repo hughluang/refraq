@@ -43,7 +43,19 @@ class DictionaryUsageOut(BaseModel):
     behind: bool
 
 
+class DictionaryOption(BaseModel):
+    id: str
+    name: str
+    display_name: str
+    deprecated_at: Instant | None = None
+
+
+class DictionaryOptions(OffsetPage[DictionaryOption]):
+    pass
+
+
 class DictionaryOut(BaseModel):
+    in_use: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     id: str
     name: str
     display_name: str
@@ -61,6 +73,14 @@ class DictionaryOut(BaseModel):
     )
     created_at: Instant
     updated_at: Instant
+
+
+class DictionaryReceipt(BaseModel):
+    id: str
+
+
+class DictionaryWriteResponse(BaseModel):
+    dictionary: DictionaryOut | DictionaryReceipt
 
 
 class DictionaryResponse(BaseModel):

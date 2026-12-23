@@ -151,9 +151,6 @@ const viewer: CurrentUser = {
   email: null,
   locale: "en-US",
   display_timezone: "UTC",
-  role_id: null,
-  role_key: null,
-  role_name: null,
   permissions: [],
   identity_source: "local",
 };
@@ -740,13 +737,18 @@ describe("ChannelRunDetail load feedback", () => {
     expect(screen.getByTestId("execution-table").getAttribute("data-reload-token")).toBe("0");
   });
 
-  it("offers header Stop when the caller can list jobs, and hides it when they can do neither", async () => {
+  it("offers header Stop when the caller can run jobs, and hides it when they can do neither", async () => {
     api.getRun.mockResolvedValue(detail("queued"));
     const view = renderDetail();
     await advance(0);
     expect(screen.queryByRole("button", { name: "channels.run.stop" })).toBeNull();
 
-    access.grants.add("jobs:list");
+    useSessionStore.setState({
+      user: { ...viewer, permissions: ["jobs:run"] },
+      permissionsReady: true,
+      identityError: null,
+      signedOutLocally: false,
+    });
     view.rerender(detailElement());
     expect(screen.getByRole("button", { name: "channels.run.stop" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "channels.runDetail.rerun" })).toBeNull();

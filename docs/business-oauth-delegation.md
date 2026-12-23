@@ -18,7 +18,7 @@ Related boundaries:
 
 An external application that shares an **Identity Provider** with `refraq` exchanges a signed user identity assertion for a short-lived **Delegated Access Token** (`rfq_oat_`). The token acts on behalf of the resolved **User** and never grants authority beyond the intersection of:
 
-1. the User's current **Role** effective **Permission**s,
+1. the union of the User's current **Role** effective **Permission**s,
 2. the registered **OAuth Client**'s `allowed_scopes`,
 3. the requested `scope` (when provided), and
 4. the target **Resource Surface** permission ceiling.
@@ -27,7 +27,9 @@ An external application that shares an **Identity Provider** with `refraq` excha
 
 Every authenticated request resolves to an immutable `Principal` bound to a single **Resource Surface** (§5) with pre-intersected `effective_permissions`. Background worker threads invoked through platform admission carry the `Principal` by value so scope ceilings and credential ids (`oat_<12hex>` or `pat_<12hex>`) never drop across thread boundaries.
 
-OAuth delegation and automatic Role assignment have separate policies. The delegation catalog excludes `console:access`, `tokens:write`, `users:write`, `roles:write`, `identity_providers:write`, `oauth_client:write`, `sources:access_manage`, `entity:membership_manage`, and `entity:access_log_read`. Both Entity policy management permissions are delegable on `api`. An administrator must add them to the Client's allowed scopes. The User's current Role and Entity Memberships still determine the managed range.
+OAuth delegation and automatic Role assignment have separate policies. The delegation catalog excludes `console:access`, `tokens:write`, `users:write`, `roles:write`, `identity_providers:write`, `oauth_client:write`, `sources:access_manage`, `entity:membership_manage`, and `entity:access_log_read`. Both Entity policy management permissions are delegable on `api`. An administrator must add them to the Client's allowed scopes. The User's current Roles and Entity Memberships still determine the managed range.
+
+The API surface supports independent Dictionary, Type Mapping and Job observation scopes. Other surfaces retain their own ceilings. The read preset uses catalog flags and includes controlled query execution. It never implies that selected scopes have low impact. An omitted scope uses the entire permitted intersection. A token issued before a permission split keeps its original ceiling until a new exchange.
 
 ## 3. OAuth Client Model
 
@@ -86,7 +88,7 @@ All four resources use the issuer `{origin}/api/oauth`. For RFC 8414 and RFC 972
 
 ## 6. Headless Admission And Instant Revocation
 
-- Delegated token issuance uses headless admission (`mode=headless_oauth`): it does **not** require `console:access` on the User's Role or on the provider's `default_role_id`.
+- Delegated token issuance uses headless admission (`mode=headless_oauth`): it does **not** require `console:access` on the User's Role union or on the provider's `default_role_id`.
 - When `auto_provision` is enabled on the Identity Provider, an unbound External Subject passing `group_allowlist` and account availability is provisioned atomically with `identity_source=oidc` and `default_role_id`. Unadmitted headless attempts are audited and rejected without writing to the interactive **Pending Identity** queue.
 - Scoped `group_mappings` on the Identity Provider synchronize only the mapped **User Group**s without disturbing manually assigned groups.
 - Disabling a User through any path (Console status change, Identity Provider disable/delete cascade, or SCIM `active=false` / `DELETE`) runs through the single User lifecycle seam and immediately clears all active Sessions and revokes all active Delegated Access Tokens for that User.

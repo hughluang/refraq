@@ -104,7 +104,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     previous = set_dispatcher(lambda job_id: run_channel_job(job_id))

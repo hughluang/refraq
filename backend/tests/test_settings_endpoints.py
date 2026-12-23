@@ -99,13 +99,13 @@ def store_bundle():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
     )
     user_store.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
     )
     session_store = MemorySessionStore()
     yield user_store, role_store, session_store

@@ -655,7 +655,7 @@ def test_read_changes_pages_and_folds_one_execution(change_log_database) -> None
         account="outsider",
         display_name="Outsider",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="local",
     )

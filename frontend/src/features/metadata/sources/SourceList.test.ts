@@ -112,6 +112,7 @@ const LEDGER = {
   access: { host: "db.internal", database: "ledger" },
   has_access: true,
   can_write: true,
+  can_read_jobs: true,
   access_updated_at: null,
 };
 

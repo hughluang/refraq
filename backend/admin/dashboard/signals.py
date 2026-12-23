@@ -10,7 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 from backend.admin.dashboard.ports import get_dashboard_signal_providers
-from backend.admin.deps import resolve_user_permissions
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import get_role_store
@@ -78,7 +78,7 @@ def _collect_admin_signals(
 
 
 def collect_attention_signals(user: UserRecord) -> tuple[list[dict[str, Any]], int]:
-    perms = frozenset(resolve_user_permissions(user, get_role_store()))
+    perms = frozenset(user_effective_permissions(user, get_role_store()))
     collected = _collect_admin_signals(user, perms)
     providers = get_dashboard_signal_providers()
     if providers:

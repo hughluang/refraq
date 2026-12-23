@@ -87,7 +87,7 @@ export function StructureDiffList({ sourceId }: Props) {
                   jobId={diff.job_id}
                   kind="structure"
                   status="succeeded"
-                  onOpen={setJobId}
+                  onOpen={diff.can_read_jobs ? setJobId : undefined}
                 />
               </Table.Td>
               <Table.Td>

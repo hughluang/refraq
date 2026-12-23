@@ -193,7 +193,7 @@ def _serve(urls: Any):
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin_role.id,
+        role_ids=(admin_role.id,),
         status="active",
     )
 
@@ -331,7 +331,7 @@ def _serve(urls: Any):
                 account=account,
                 display_name=account,
                 password_hash=hash_password("secret"),
-                role_id=role.id,
+                role_ids=(role.id,),
                 status="active",
             )
             return user.id

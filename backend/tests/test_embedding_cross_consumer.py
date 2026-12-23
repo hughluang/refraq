@@ -161,7 +161,7 @@ def _serving(monkeypatch: pytest.MonkeyPatch) -> str:
         account=f"cross_{uuid.uuid4().hex[:8]}",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     assemble_system_parameters()

@@ -17,8 +17,7 @@ import { writeDataQuery, EMPTY_DATA_QUERY } from "./entityDataQuery";
 import { ApiError } from "@/lib/api";
 
 const session = vi.hoisted(() => ({
-  role_id: "role_operator" as string | null,
-  role_name: "Operator" as string | null,
+  extra_roles: [] as { id: string; key: string; name: string }[],
 }));
 
 vi.mock("@refinedev/core", () => ({
@@ -31,9 +30,13 @@ vi.mock("@refinedev/core", () => ({
       email: null,
       locale: "zh-CN",
       display_timezone: null,
-      role_id: session.role_id,
-      role_key: "operator",
-      role_name: session.role_name,
+      roles: [
+        ...(session.role_id
+          ? [{ id: session.role_id, key: "operator", name: session.role_name ?? "Operator" }]
+          : []),
+        ...session.extra_roles,
+      ],
+      roles_revision: 1,
       permissions: ["entity:data_read"],
       identity_source: "local" as const,
     },
@@ -130,6 +133,7 @@ describe("EntityDataBrowser", () => {
     resetNotifications();
     session.role_id = "role_operator";
     session.role_name = "Operator";
+    session.extra_roles = [];
     vi.mocked(loadDataSchema).mockResolvedValue(schema);
     vi.mocked(queryDataRows).mockResolvedValue({
       items: [{ row_id: 1, sku: "ABC" }],
@@ -283,6 +287,26 @@ describe("EntityDataBrowser", () => {
       resolve_references: true,
     });
     expect(listAccountGroups).not.toHaveBeenCalled();
+  });
+
+  it("lists every held role when narrowing a multi-role session", async () => {
+    session.extra_roles = [{ id: "role_finance", key: "finance", name: "Finance" }];
+    renderBrowser();
+    await screen.findByText("ABC");
+    chooseView("entities.data.narrow.roles");
+    const roleBox = screen.getByRole("combobox", { name: "entities.data.role" });
+    fireEvent.mouseDown(roleBox);
+    const lists = screen.getAllByRole("listbox", { hidden: true });
+    const list = lists.find((item) =>
+      within(item).queryByRole("option", { name: "Finance", hidden: true }),
+    );
+    if (!list) throw new Error("no role listbox");
+    fireEvent.click(within(list).getByRole("option", { name: "Finance", hidden: true }));
+    await waitFor(() => {
+      expect(loadDataSchema).toHaveBeenCalledWith("material", {
+        narrow: { type: "role", id: "role_finance" },
+      });
+    });
   });
 
   it("omits the role choice when the session has no role", async () => {

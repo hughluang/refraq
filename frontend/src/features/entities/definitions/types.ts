@@ -243,8 +243,8 @@ export type ShapeWrite = {
 export type EntityJobEnqueue = {
   job: {
     id: string;
-    kind: string;
-    status: string;
+    kind?: string;
+    status?: string;
   } | null;
   version: EntityVersion | null;
 };

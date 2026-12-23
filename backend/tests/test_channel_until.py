@@ -660,7 +660,7 @@ def test_a_stored_until_round_keeps_index_and_records_the_condition() -> None:
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )

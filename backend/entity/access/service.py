@@ -817,7 +817,7 @@ def _grant_audit_detail(grant: GrantRecord, actor_id: str) -> dict[str, Any]:
         matches = key in user_group_ids(actor_id)
     elif kind == "role":
         actor = get_user_store().get_by_id(actor_id)
-        matches = actor is not None and key == actor.role_id
+        matches = actor is not None and key in actor.role_ids
     else:
         matches = key == actor_id
     return {"subject": {"type": kind, "id": key}, "includes_actor": matches}
@@ -938,13 +938,13 @@ def _preview_identities(person: Person) -> list[dict[str, Any]]:
             "display_name": user_info.display_name if user_info else person.user_id,
         }
     )
-    if person.role_id:
-        role = get_role_store().get_by_id(person.role_id)
+    for role_id in person.role_ids:
+        role = get_role_store().get_by_id(role_id)
         items.append(
             {
                 "type": "role",
-                "id": person.role_id,
-                "display_name": role.name if role else person.role_id,
+                "id": role_id,
+                "display_name": role.name if role else role_id,
             }
         )
     if person.group_ids:

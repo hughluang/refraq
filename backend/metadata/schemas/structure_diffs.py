@@ -21,6 +21,7 @@ class StructureDiffListItemOut(BaseModel):
 
     id: str
     source_id: str
+    can_read_jobs: bool
     job_id: str
     class_: str = Field(alias="class", serialization_alias="class")
     counts: dict[str, int]

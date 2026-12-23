@@ -342,7 +342,7 @@ describe("EntityRecord job observation", () => {
     cleanup();
   });
 
-  it("does not open job detail after publish without jobs:run", async () => {
+  it("does not open job detail after publish without jobs:read", async () => {
     permissions.data = ["entity:read"];
     let snapshot = unpublishedEntity();
     await renderRecord(snapshot);
@@ -371,8 +371,8 @@ describe("EntityRecord job observation", () => {
     expect(getJobLogs).not.toHaveBeenCalled();
   });
 
-  it("opens job detail after publish with jobs:run", async () => {
-    permissions.data = ["entity:read", "jobs:run"];
+  it("opens job detail after publish with jobs:read", async () => {
+    permissions.data = ["entity:read", "jobs:read"];
     await renderRecord(unpublishedEntity());
     vi.mocked(publishVersion).mockResolvedValue({
       job: { id: "job_pub", status: "queued" },
@@ -385,7 +385,7 @@ describe("EntityRecord job observation", () => {
     expect(getJob).toHaveBeenCalledWith("job_pub", expect.anything());
   });
 
-  it("does not open job detail after drop without jobs:run", async () => {
+  it("does not open job detail after drop without jobs:read", async () => {
     permissions.data = ["entity:read", "entity:drop_table"];
     const entity = deprecatedEntity();
     await renderRecord(entity);
@@ -406,8 +406,8 @@ describe("EntityRecord job observation", () => {
     expect(getJobLogs).not.toHaveBeenCalled();
   });
 
-  it("opens job detail after drop with jobs:run", async () => {
-    permissions.data = ["entity:read", "entity:drop_table", "jobs:run"];
+  it("opens job detail after drop with jobs:read", async () => {
+    permissions.data = ["entity:read", "entity:drop_table", "jobs:read"];
     await renderRecord(deprecatedEntity());
     vi.mocked(enqueueDropTable).mockResolvedValue({
       job: { id: "job_drop", status: "queued" },

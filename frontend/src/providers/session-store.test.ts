@@ -32,9 +32,8 @@ const sampleUser: CurrentUser = {
   email: "alice@example.com",
   locale: "en",
   display_timezone: "Asia/Shanghai",
-  role_id: "r1",
-  role_key: "operator",
-  role_name: "Operator",
+  roles: [{ id: "r1", key: "operator", name: "Operator" }],
+  roles_revision: 1,
   permissions: ["console:access", "jobs:run"],
   identity_source: "local",
 };

@@ -60,7 +60,7 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     previous = set_dispatcher(run_job)
@@ -825,7 +825,7 @@ def test_rejection_list_requires_channel_read(client: TestClient) -> None:
         account="op",
         display_name="Op",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     anon = client.get(f"/channels/{channel_id}/inbound-rejections")

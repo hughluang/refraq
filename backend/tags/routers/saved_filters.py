@@ -6,7 +6,8 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
-from backend.admin.deps import get_current_user, resolve_user_permissions
+from backend.admin.deps import get_current_user
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.errors import AuthForbidden
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import RoleStore, get_role_store
@@ -37,7 +38,7 @@ _PAGE = page_params(default_limit=50, max_limit=50)
 
 def _require_list_read(list_name: str, user: UserRecord, roles: RoleStore) -> None:
     key = "entity:read" if list_name == "entities" else "channel:read"
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     if not permissions_include(perms, key):
         raise AuthForbidden()
 

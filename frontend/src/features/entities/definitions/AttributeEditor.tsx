@@ -507,6 +507,7 @@ export function AttributeEditor({
             ) : null}
             {draft.type === "dictionary" ? (
               <DictionarySelect
+                entityId={selfEntityId ?? undefined}
                 editable
                 value={draft.dictionary_id}
                 name={draft.dictionary_name}

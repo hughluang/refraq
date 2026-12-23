@@ -53,7 +53,7 @@ def client(monkeypatch):
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin_role.id,
+        role_ids=(admin_role.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -228,7 +228,7 @@ def test_mysql_full_access_edit_obeys_role_and_source_membership(client):
         account="operator",
         display_name="Operator",
         password_hash=hash_password("secret"),
-        role_id="role_mysql_operator",
+        role_ids=("role_mysql_operator",),
         status="active",
     )
     login = client.post(

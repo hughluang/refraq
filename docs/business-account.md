@@ -30,7 +30,7 @@ Platform Settings (`settings`) in Platform management presents System Parameters
 | Field | Rules |
 | --- | --- |
 | account | Read-only in Account Center |
-| role / identity_source | Read-only |
+| roles / identity_source | Read-only |
 | display_name | Self-service editable |
 | email | Optional contact field: nullable, not unique, not verified, not used for login or mail |
 | locale | Persisted on the User; must be a supported Console locale code (`zh-CN`, `en-US`); applied on login / identity restore |

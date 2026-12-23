@@ -97,6 +97,6 @@ export type ClaimPendingBody =
         account: string;
         display_name: string;
         email: string | null;
-        role_id: string;
+        role_ids: string[];
       };
     };

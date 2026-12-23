@@ -1405,15 +1405,18 @@ def _assert_dataset_viewer_grants(
 ) -> None:
     from contextlib import closing
 
+    from backend.admin.permissions import CATALOG_REVISION
+
     ordinary_permissions = ["console:access", "channel:read"]
     role = channel_client.post("/roles", json={
+        "catalog_revision": CATALOG_REVISION,
         "key": "dataset_viewer", "name": "Dataset viewer", "permissions": ordinary_permissions,
     })
     assert role.status_code == 201, role.text
     role_id = role.json()["role"]["id"]
     credentials = {"account": "dataset_viewer", "password": "dataset-test-only"}
     user = channel_client.post("/users", json={
-        **credentials, "display_name": "Dataset viewer", "role_id": role_id,
+        **credentials, "display_name": "Dataset viewer", "role_ids": [role_id],
     })
     assert user.status_code == 201, user.text
     url = f"/channels/{channel_id}/runs/{job_id}/datasets/{dataset_id}/rows"

@@ -5,16 +5,16 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
 from backend.admin.errors import AuthForbidden
 from backend.admin.principal import Principal
 from backend.admin.role_store import RoleRecord, get_role_store
 from backend.admin.roles import SUPER_ADMIN_KEY
-from backend.admin.roles import effective_permissions as role_effective_permissions
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.subjects import (
     SubjectLabel,
     existing_group_ids,
@@ -47,7 +47,7 @@ _VIEWER_KEYS = frozenset(
     {"sources:read", "metadata:read", "catalog:sample", "query:run", "sources:data_read"}
 )
 _STEWARD_KEYS = _VIEWER_KEYS | frozenset({"metadata:write"})
-_MAINTAINER_KEYS = _STEWARD_KEYS | frozenset({"sources:write", "jobs:run"})
+_MAINTAINER_KEYS = _STEWARD_KEYS | frozenset({"sources:write", "jobs:run", "jobs:read"})
 _LEVEL_KEYS: dict[str, frozenset[str]] = {
     "viewer": _VIEWER_KEYS,
     "steward": _STEWARD_KEYS,
@@ -62,9 +62,10 @@ _ALL_SOURCES = SourceIdSet(all_sources=True, source_ids=frozenset())
 @dataclass(frozen=True, slots=True)
 class _Actor:
     user_id: str | None
-    role: RoleRecord | None
+    roles: tuple[RoleRecord, ...]
     group_ids: frozenset[str]
     permission_ceiling: frozenset[str] | None = None
+    held_permissions: frozenset[str] = frozenset()
 
 
 _SubjectLabels = dict[tuple[str, str], SubjectLabel]
@@ -181,31 +182,47 @@ def allows(
 def authorize_source_read_on(*, session: Session, execution_user_id: str, source_id: str | None) -> None:
     """Resolve current identity, Role and Source grants in the caller transaction."""
     actor = session.execute(text(
-        "SELECT u.id, u.status, u.identity_source, r.id AS role_id, r.key, r.permissions "
-        "FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = :user"
+        "SELECT u.id, u.status, u.identity_source FROM users u WHERE u.id = :user"
     ), {"user": execution_user_id}).mappings().one_or_none()
     if actor is None or actor["status"] != "active" or actor["identity_source"] == "system":
         raise AuthForbidden()
-    if actor["role_id"] is None:
+    role_rows = session.execute(text(
+        "SELECT r.id, r.key, r.permissions FROM user_roles ur "
+        "JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = :user"
+    ), {"user": execution_user_id}).mappings().all()
+    if not role_rows:
         raise AuthForbidden()
-    permissions = actor["permissions"]
-    if isinstance(permissions, str):
-        permissions = json.loads(permissions)
-    if actor["key"] != SUPER_ADMIN_KEY and "sources:data_read" not in permissions:
-        raise AuthForbidden()
+    is_super = any(row["key"] == SUPER_ADMIN_KEY for row in role_rows)
+    if not is_super:
+        permissions: set[str] = set()
+        for row in role_rows:
+            raw = row["permissions"]
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            permissions.update(raw or [])
+        if "sources:data_read" not in permissions:
+            raise AuthForbidden()
     if source_id is None:
         raise SourceNotFound()
-    if actor["key"] == SUPER_ADMIN_KEY:
+    if is_super:
         return
-    granted = session.execute(text(
-        "SELECT m.level FROM source_memberships m WHERE m.target IN (:source, :every) AND ("
-        "(m.subject_type = 'user' AND m.subject_id = :user) OR "
-        "(m.subject_type = 'role' AND m.subject_id = :role) OR "
-        "(m.subject_type = 'group' AND EXISTS (SELECT 1 FROM user_group_members gm "
-        "JOIN user_groups g ON g.id = gm.group_id "
-        "WHERE gm.user_id = :user AND gm.group_id = m.subject_id)))"
-    ), {"source": source_id, "every": EVERY_SOURCE_TARGET,
-        "user": execution_user_id, "role": actor["role_id"]}).scalars().all()
+    role_ids = [row["id"] for row in role_rows]
+    granted = session.execute(
+        text(
+            "SELECT m.level FROM source_memberships m WHERE m.target IN (:source, :every) AND ("
+            "(m.subject_type = 'user' AND m.subject_id = :user) OR "
+            "(m.subject_type = 'role' AND m.subject_id IN :roles) OR "
+            "(m.subject_type = 'group' AND EXISTS (SELECT 1 FROM user_group_members gm "
+            "JOIN user_groups g ON g.id = gm.group_id "
+            "WHERE gm.user_id = :user AND gm.group_id = m.subject_id)))"
+        ).bindparams(bindparam("roles", expanding=True)),
+        {
+            "source": source_id,
+            "every": EVERY_SOURCE_TARGET,
+            "user": execution_user_id,
+            "roles": role_ids,
+        },
+    ).scalars().all()
     if not granted:
         raise SourceNotFound()
     if not any("sources:data_read" in _LEVEL_KEYS.get(level, ()) for level in granted):
@@ -246,8 +263,10 @@ def source_ids_for(user_id: Principal | str, permission: str) -> SourceIdSet:
     return SourceIdSet(all_sources=False, source_ids=frozenset(ids))
 
 
-def explain_user(user_id: str) -> tuple[ExplainedSource, ...]:
-    actor = _actor(user_id)
+def explain_user(
+    user_id: str, *, role_ids: tuple[str, ...] | None = None
+) -> tuple[ExplainedSource, ...]:
+    actor = _actor(user_id, role_ids=role_ids)
     if actor.user_id is None:
         return ()
     rows = get_source_access_store().list_memberships()
@@ -301,7 +320,11 @@ def _require_subject(subject_type: str, subject_id: str) -> None:
     raise SourceMembershipSubjectUnknown()
 
 
-def _actor(user_or_principal: Principal | str) -> _Actor:
+def _actor(
+    user_or_principal: Principal | str,
+    *,
+    role_ids: tuple[str, ...] | None = None,
+) -> _Actor:
     if isinstance(user_or_principal, Principal):
         user_id = user_or_principal.user_id
         ceiling: frozenset[str] | None = user_or_principal.effective_permissions
@@ -310,13 +333,25 @@ def _actor(user_or_principal: Principal | str) -> _Actor:
         ceiling = None
     user = get_user_store().get_by_id(user_id)
     if user is None:
-        return _Actor(user_id=None, role=None, group_ids=frozenset(), permission_ceiling=ceiling)
-    role = get_role_store().get_by_id(user.role_id) if user.role_id else None
+        return _Actor(
+            user_id=None,
+            roles=(),
+            group_ids=frozenset(),
+            permission_ceiling=ceiling,
+        )
+    assigned_ids = user.role_ids if role_ids is None else tuple(sorted(role_ids))
+    assigned = get_role_store().get_by_ids(assigned_ids)
+    roles = tuple(
+        assigned[role_id] for role_id in sorted(assigned_ids) if role_id in assigned
+    )
+    simulated = user if role_ids is None else replace(user, role_ids=assigned_ids)
+    held = frozenset(user_effective_permissions(simulated, get_role_store()))
     return _Actor(
         user_id=user.id,
-        role=role,
+        roles=roles,
         group_ids=frozenset(user_group_ids(user.id)),
         permission_ceiling=ceiling,
+        held_permissions=held,
     )
 
 
@@ -335,13 +370,11 @@ def _level(actor: _Actor, source_id: str) -> str | None:
 
 
 def _is_super(actor: _Actor) -> bool:
-    return actor.role is not None and actor.role.key == SUPER_ADMIN_KEY
+    return any(role.key == SUPER_ADMIN_KEY for role in actor.roles)
 
 
 def _held(actor: _Actor) -> frozenset[str]:
-    if actor.role is None:
-        return frozenset()
-    role_perms = frozenset(role_effective_permissions(actor.role))
+    role_perms = actor.held_permissions
     if actor.permission_ceiling is not None:
         return role_perms & actor.permission_ceiling
     return role_perms
@@ -353,7 +386,7 @@ def _subject_matches(actor: _Actor, row: StoredMembership) -> bool:
     if row.subject_type == "user":
         return row.subject_id == actor.user_id
     if row.subject_type == "role":
-        return actor.role is not None and row.subject_id == actor.role.id
+        return any(row.subject_id == role.id for role in actor.roles)
     if row.subject_type == "group":
         return row.subject_id in actor.group_ids
     return False
@@ -402,15 +435,16 @@ def _contributions(
     source_id: str,
 ) -> list[AccessContribution]:
     contributions: list[AccessContribution] = []
-    if _is_super(actor) and actor.role is not None:
+    if _is_super(actor):
+        super_role = next(role for role in actor.roles if role.key == SUPER_ADMIN_KEY)
         contributions.append(
             AccessContribution(
                 kind="identity",
-                subject_name=actor.role.name,
+                subject_name=super_role.name,
                 level="maintainer",
                 membership_id=None,
                 subject_type="role",
-                subject_id=actor.role.id,
+                subject_id=super_role.id,
             )
         )
     for row in rows:

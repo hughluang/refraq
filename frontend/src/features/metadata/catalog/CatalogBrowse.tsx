@@ -1,5 +1,6 @@
 "use client";
 
+import { useSessionStore } from "@/providers/session-store";
 import { Anchor, Button, Group, Table, Text, Tooltip } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -35,11 +36,17 @@ import type { PageQuery } from "@/lib/pagination";
 
 function CollectStructure({ sourceId }: { sourceId: string }) {
   const t = useTranslate();
+  const read = useSessionStore((state) => state.user?.permissions.includes("jobs:read") ?? false);
+  const run = useSessionStore((state) => state.user?.permissions.includes("jobs:run") ?? false);
   const [schedule, setSchedule] = useState("");
   const [state, setState] = useState<"loading" | "contact" | "ready" | "error" | "running" | "queued">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
+    if (!read || !run) {
+      setState("contact");
+      return;
+    }
     async function discover() {
       for (let offset = 0; ; ) {
         const page = await listSourceSchedules(sourceId, { limit: 100, offset });
@@ -62,7 +69,7 @@ function CollectStructure({ sourceId }: { sourceId: string }) {
       if (current) setState(err instanceof ApiError && [403, 404].includes(err.status) ? "contact" : "error");
     });
     return () => { current = false; };
-  }, [sourceId, attempt]);
+  }, [sourceId, attempt,read,run]);
   if (state === "loading") return null;
   if (state === "contact" || state === "queued") return <Text size="sm">{t(`catalog.collect.${state}`)}</Text>;
   if (state === "error") return <Button variant="light" onClick={() => setAttempt(attempt + 1)}>{t("common.retry")}</Button>;

@@ -28,16 +28,21 @@ The former `/admins` resource is retired; clients must use `/users`.
   "email": null,
   "locale": "en-US",
   "display_timezone": null,
-  "role_id": "role_super_admin",
-  "role_key": "super_admin",
-  "role_name": "Super Admin",
+  "roles": [
+    {
+      "id": "role_super_admin",
+      "key": "super_admin",
+      "name": "Super Admin"
+    }
+  ],
+  "roles_revision": 1,
   "status": "active",
   "identity_source": "local",
   "last_login_at": "2026-07-30T08:00:00Z"
 }
 ```
 
-`role_id`, `role_key`, and `role_name` may be `null` when the User has no Role. `identity_source=oidc` means the local password is unavailable.
+`roles` is the assigned Role set, sorted by `key` then `id`. `roles_revision` starts at 1 and increases only when that set actually changes. Management User lists do not include Permission details. `identity_source=oidc` means the local password is unavailable.
 `last_login_at` may be `null` if the User has never signed in.
 `email` may be `null` (optional contact; not unique, not verified).
 `locale` is a supported Console locale code; new Users default to the platform default locale unless provided.
@@ -78,9 +83,14 @@ Purpose: list User records.
       "display_name": "System Admin",
       "email": null,
       "locale": "en-US",
-      "role_id": "role_super_admin",
-      "role_key": "super_admin",
-      "role_name": "Super Admin",
+      "roles": [
+        {
+          "id": "role_super_admin",
+          "key": "super_admin",
+          "name": "Super Admin"
+        }
+      ],
+      "roles_revision": 1,
       "status": "active",
       "identity_source": "local",
       "last_login_at": "2026-07-30T08:00:00Z"
@@ -120,11 +130,11 @@ Purpose: create a new User.
   "display_name": "Alice",
   "email": "alice@example.com",
   "password": "initial-secret",
-  "role_id": "role_operator"
+  "role_ids": ["role_operator"]
 }
 ```
 
-`role_id` may be `null` or omitted to create a User without a Role.
+`role_ids` may be omitted or empty to create a User without a Role. An unknown field, including `role_id`, is `422 REQUEST_INVALID`.
 `email` is optional; omit or `null` for no contact email.
 `locale` may be omitted; the server applies the default supported locale.
 
@@ -138,9 +148,14 @@ Purpose: create a new User.
     "display_name": "Alice",
     "email": "alice@example.com",
     "locale": "en-US",
-    "role_id": "role_operator",
-    "role_key": "operator",
-    "role_name": "Operator",
+    "roles": [
+      {
+        "id": "role_operator",
+        "key": "operator",
+        "name": "Operator"
+      }
+    ],
+    "roles_revision": 1,
     "status": "active",
     "identity_source": "local",
     "last_login_at": null
@@ -150,7 +165,7 @@ Purpose: create a new User.
 
 ### Failure Responses
 
-`400 USER_INVALID_ROLE` if `role_id` is not null and does not exist.
+`400 USER_INVALID_ROLE` if any supplied Role id does not exist.
 
 `409 USER_ACCOUNT_DUPLICATE` if the account already exists.
 
@@ -182,9 +197,14 @@ When `status` is set to `disabled`, the backend invalidates all sessions belongi
     "display_name": "Alice",
     "email": "alice@example.com",
     "locale": "en-US",
-    "role_id": "role_operator",
-    "role_key": "operator",
-    "role_name": "Operator",
+    "roles": [
+      {
+        "id": "role_operator",
+        "key": "operator",
+        "name": "Operator"
+      }
+    ],
+    "roles_revision": 1,
     "status": "disabled",
     "identity_source": "local",
     "last_login_at": null
@@ -200,53 +220,84 @@ When `status` is set to `disabled`, the backend invalidates all sessions belongi
 
 `404 USER_NOT_FOUND` if the target User does not exist.
 
-## 6. `PATCH /users/{id}/role`
+## 6. Role Assignment
 
-Purpose: set or clear the Role of an existing User.
+Changing a User's Roles does not delete **Entity Membership**s. A missing Role switch suspends the matching membership capability. A later Role may reactivate a stored membership. Site-wide Entity Permissions may cover a local membership. The next request evaluates permissions from the current Role set. Assignment does not invalidate Sessions or **User PAT**s. Existing personal tokens follow the latest Permission set.
+
+### 6.1 `PUT /users/{id}/roles`
+
+Purpose: replace the Role set of an existing User.
 
 - Permission: `users:write`
 
-### Request
-
 ```json
 {
-  "role_id": "role_operator"
+  "role_ids": ["role_operator"],
+  "base_revision": 1
 }
 ```
 
-`role_id` is required. `null` clears the Role. Omitting `role_id` is `422 REQUEST_INVALID`.
-
-Setting the `role_id` the User already holds succeeds and changes no other field. The call does not invalidate Sessions or **User PAT**s. The next request evaluates permissions from the current `users.role_id`. Changing a User's Role does not delete **Entity Membership**s. A missing Role switch suspends the matching membership capability. A later Role may reactivate a stored membership. Site-wide Entity Permissions may cover a local membership.
+`role_ids` is required. An empty array clears every Role. `base_revision` must match the current `roles_revision`. Success returns the updated User and `roles_revision`. A no-op replace does not increase the revision and writes no success audit event.
 
 ### Success Response: `200`
 
-```json
-{
-  "user": {
-    "id": "user_002",
-    "account": "alice",
-    "display_name": "Alice",
-    "email": "alice@example.com",
-    "locale": "en-US",
-    "role_id": "role_operator",
-    "role_key": "operator",
-    "role_name": "Operator",
-    "status": "active",
-    "identity_source": "local",
-    "last_login_at": null
-  }
-}
-```
+The User Summary shape in §2.
 
 ### Failure Responses
 
-`400 USER_INVALID_ROLE` if `role_id` is not null and does not exist.
+`400 USER_INVALID_ROLE` if a Role id does not exist.
 
 `404 USER_NOT_FOUND` if the target User does not exist.
 
 `409 USER_SYSTEM_IMMUTABLE` if the target is the system identity.
 
-`409 USER_LAST_LOCAL_SUPER_ADMIN` if the target is the last active local User on the `super_admin` Role and `role_id` is not that Role.
+`409 USER_LAST_LOCAL_SUPER_ADMIN` if the change would leave no active local User holding `super_admin`.
+
+`409 USER_ROLES_REVISION_CONFLICT` if `base_revision` is stale.
+
+### 6.2 `PATCH /users/role-assignments`
+
+Purpose: add and remove Roles for up to 200 Users without replacing unspecified Roles.
+
+- Permission: `users:write`
+
+```json
+{
+  "users": [
+    { "id": "usr_a", "base_revision": 2 },
+    { "id": "usr_b", "base_revision": 1 }
+  ],
+  "add_role_ids": ["role_policy_manager"],
+  "remove_role_ids": []
+}
+```
+
+Adding a Role the User already holds, or removing a Role the User does not hold, is a no-op for that User. Adding and removing the same Role is `422 REQUEST_INVALID`. The batch is atomic: any target failure writes nothing. Only Users whose Role set actually changes increase `roles_revision`.
+
+### 6.3 `POST /users/role-assignments/preview`
+
+Purpose: compute the effect of a single replace or a bulk add/remove without writing.
+
+- Permission: `users:write`
+
+The response reports, for each target, Roles before and after, Permissions gained and lost, remaining Role sources, Entity management range changes, Source access changes, newly matched or lost Access Grants and Restrictions, high-impact and cross-Role combinations, Console login change, and whether the operator would lose Console or current management capability. Data-access details are returned only when the administrator may view them. Preview does not read business rows and does not change authorization state.
+
+### 6.4 `GET /users/{id}/effective-permissions`
+
+- Permission: `users:read` and `roles:read`
+
+```json
+{
+  "items": [
+    {
+      "permission": "entity:data_read",
+      "role_ids": ["role_consumer"]
+    }
+  ]
+}
+```
+
+Entity and Source range explanations stay on their existing dedicated endpoints.
 
 ## 7. Pending Federated Identities
 
@@ -265,8 +316,10 @@ Claim either an existing User or create one with a selected Role:
 ```
 
 ```json
-{ "create_user": { "account": "alice", "display_name": "Alice", "email": "alice@example.com", "role_id": "role_operator" } }
+{ "create_user": { "account": "alice", "display_name": "Alice", "email": "alice@example.com", "role_ids": ["role_operator"] } }
 ```
+
+`create_user.role_ids` is required and must contain at least one Role id. An unknown field, including `role_id`, is `422 REQUEST_INVALID`.
 
 Existing-user claim changes no Role. New-user claim sets `identity_source=oidc` and no usable local password. A User with another binding cannot be claimed. The last active local `super_admin` cannot be converted. Codes include `PENDING_IDENTITY_NOT_FOUND`, `PENDING_IDENTITY_EXPIRED`, `FEDERATION_ALREADY_BOUND`, `FEDERATION_LAST_LOCAL_SUPER_ADMIN`, and `USER_ACCOUNT_DUPLICATE`.
 
@@ -386,7 +439,7 @@ The read is assembled by composition. Entity owns the membership query. The User
 }
 ```
 
-`global_capabilities` lists site-wide definition and access-policy management the User currently holds. `kind` is `global`, `direct`, `role`, or `group`. Site-wide capabilities are listed separately, and stored personal and group sources remain so a later demotion can be judged. `effective` is false when the matching Role switch is missing; `missing_permissions` names those keys. Membership writes stay on the Entity membership endpoints (`docs/api-contracts-entity.md` §5a).
+`global_capabilities` lists site-wide definition and access-policy management the User currently holds. `kind` is `global`, `direct`, `role`, or `group`. Site-wide capabilities are listed separately, and stored personal and group sources remain so a later demotion can be judged. `effective` is false when the matching Role switch is missing; `missing_permissions` names those keys. Role contributions name the contributing Role. A membership that stores both `definition` and `access_policy` explains each capability separately. Membership writes stay on the Entity membership endpoints (`docs/api-contracts-entity.md` §5a).
 
 ## 10a. User Facets (`GET /users/facets`)
 

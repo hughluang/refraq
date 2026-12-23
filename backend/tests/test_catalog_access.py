@@ -245,7 +245,7 @@ def _user(account: str, role_id: str) -> str:
         account=account,
         display_name=account,
         password_hash=hash_password(PASSWORD),
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
     return record.id
@@ -930,9 +930,12 @@ def test_catalog_mirror_routes_use_the_request_role_store(world):
     world.login("maintainer")
     roles = get_role_store()
     viewer = get_user_store().get_by_id(world.users["maintainer"])
-    role = roles.get_by_id(viewer.role_id)
+    role = roles.get_by_id(viewer.role_ids[0])
     writer = replace(role, permissions=["console:access", "metadata:read", "sources:write"])
-    app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(get_by_id=lambda _: writer)
+    app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(
+        get_by_id=lambda _: writer,
+        get_by_ids=lambda ids: {role_id: writer for role_id in ids},
+    )
     try:
         path = f"/objects/{world.object_a}/mirror"
         accepted = world.client.post(path)

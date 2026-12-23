@@ -12,6 +12,8 @@ from sqlalchemy import create_engine, text
 
 from backend.admin.model_services.records import ModelServiceRecord, PurposeState
 from backend.admin.model_services.store import get_model_service_store
+from backend.admin.principal import Principal, ResourceSurface
+from backend.admin.user_store import UserRecord
 from backend.core.time import utc_now
 from backend.entity.dictionaries.service import create_dictionary
 from backend.entity.ids import new_version_id
@@ -42,6 +44,23 @@ _RENAMED_HASH = "3d23db15f6e8527a7f6ea43c57c312852efe7901976c9f6d71545a0c0c4da62
 _CONTRACT = "prefix-1024-l2-v1"
 
 
+def _dictionary_viewer() -> Principal:
+    return Principal(
+        user=UserRecord(
+            id="user_projection",
+            account="projection",
+            display_name="Projection",
+            password_hash=None,
+            role_ids=(),
+            status="active",
+        ),
+        surface=ResourceSurface.API,
+        credential_kind="session",
+        actor_token_id=None,
+        effective_permissions=frozenset(),
+    )
+
+
 def _entity_with_excluded_detail() -> str:
     dictionary = create_dictionary(
         name="kinds",
@@ -50,6 +69,7 @@ def _entity_with_excluded_detail() -> str:
         entries=[{"code": "hidden_code_zz", "label": "hidden label zz", "active": True}],
         actor_user_id=None,
         actor_token_id=None,
+        viewer=_dictionary_viewer(),
     )
     zulu = create_tag(
         name="Zulu",
@@ -133,7 +153,7 @@ def _writer():
         account=f"projection_{uuid.uuid4().hex[:12]}",
         display_name="Writer",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
 

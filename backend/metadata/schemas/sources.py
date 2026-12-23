@@ -44,6 +44,7 @@ class SourceOut(BaseModel):
     engine: str | None
     access: dict[str, Any] | None = None
     write_target_fingerprint: str | None = None
+    can_read_jobs: bool | None = None
     can_write: bool | None = None
     has_access: bool | None = None
     access_updated_at: Instant | None = None

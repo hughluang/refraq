@@ -28,7 +28,7 @@ export function patchTypeMapping(
   id: string,
   body: { normalized_type: PatchableNormalizedType },
 ) {
-  return apiClient<{ mapping: TypeMapping }>(`/type-mappings/${id}`, {
+  return apiClient<{ mapping: TypeMapping | Pick<TypeMapping, "id"> }>(`/type-mappings/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

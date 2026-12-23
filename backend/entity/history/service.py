@@ -495,7 +495,7 @@ def _authorize(
 ) -> tuple[Any, Any, Person]:
     person = Person(
         user_id=user.id,
-        role_id=user.role_id,
+        role_ids=tuple(sorted(user.role_ids)),
         group_ids=user_group_ids(user.id),
     )
     policy = load_policy(head, revision, people=(person,))

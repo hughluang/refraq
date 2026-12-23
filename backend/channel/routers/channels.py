@@ -10,9 +10,9 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from backend.admin.deps import (
     get_actor_token_id,
     require_permission,
-    resolve_user_permissions,
 )
 from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.channel.dataset_registry import (
     DatasetRecord,
@@ -153,7 +153,7 @@ def _channels_out(
     displays_by_id: dict[str, Any] = {}
     can_read_entities = False
     if user is not None and all_entity_ids:
-        perms = resolve_user_permissions(user, get_role_store())
+        perms = user_effective_permissions(user, get_role_store())
         can_read_entities = "entity:read" in perms
         if can_read_entities:
             for item in entity_subject_displays(user, all_entity_ids):
@@ -695,7 +695,7 @@ def http_put_draft(
         graph=body.graph.model_dump(mode="json"),
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
-        permissions=resolve_user_permissions(user, roles),
+        permissions=user_effective_permissions(user, roles),
     )
     return _draft_out(saved, user.id)
 
@@ -765,7 +765,7 @@ def http_publish(
         draft_revision=body.draft_revision,
         actor_user_id=user.id,
         actor_token_id=actor_token_id,
-        permissions=resolve_user_permissions(user, roles),
+        permissions=user_effective_permissions(user, roles),
     )
     names = display_names({version.published_by_user_id})
     return PublishResponse(

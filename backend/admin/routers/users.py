@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, Request, status
 
 from backend.core.pagination import PageParams, page_params
 
-from backend.admin.deps import get_actor_token_id, require_permission
+from backend.admin.deps import get_actor_token_id, get_current_principal, require_permission
 from backend.admin.lifecycle import disable_user, enable_user
 from backend.admin.oauth.runtime_store import (
     OAuthRuntimeStore,
@@ -14,30 +14,49 @@ from backend.admin.oauth.runtime_store import (
 )
 from backend.admin.errors import (
     AccountInvalidLocale,
-    UserInvalidRole,
+    AuthForbidden,
     UserInvalidStatus,
-    UserLastLocalSuperAdmin,
     UserNotFound,
     UserSelfDisableForbidden,
-    UserSystemImmutable,
 )
 from backend.admin.locales import DEFAULT_LOCALE, is_supported_locale
+from backend.admin.permissions import permissions_include
+from backend.admin.principal import Principal
 from backend.admin.security import hash_password
 from backend.admin.user_payload import build_user_summary
 from backend.admin.role_store import RoleStore, get_role_store
-from backend.admin.roles import is_last_local_active_super_admin
 from backend.admin.session_store import SessionStore, get_session_store
-from backend.admin.user_store import IdentitySource, UserRecord, UserStore, get_user_store
+from backend.admin.user_permissions import permission_sources
+from backend.admin.user_role_assignment import (
+    AssignmentPreviewReaders,
+    AssignmentTarget,
+    patch_user_roles,
+    plan_patch,
+    preview_assignments,
+    replace_user_roles,
+    require_roles_exist,
+)
+from backend.admin.user_store import (
+    IdentitySource,
+    UserRecord,
+    UserStore,
+    get_user_store,
+    normalize_role_ids,
+)
 from backend.admin.federation.binding_store import get_binding_store
 from backend.admin.federation.pending_store import get_pending_store
 from backend.admin.schemas.user import (
+    EffectivePermissionItem,
+    EffectivePermissionsResponse,
+    PatchRoleAssignmentsRequest,
+    PreviewRoleAssignmentsRequest,
+    ReplaceRolesRequest,
     UserLabelOut,
     UserLabelsRequest,
     UserLabelsResponse,
     CreateUserRequest,
     CreateUserResponse,
     GetUserResponse,
-    UpdateRoleRequest,
     UpdateRoleResponse,
     UpdateStatusRequest,
     UpdateStatusResponse,
@@ -46,6 +65,10 @@ from backend.admin.schemas.user import (
 )
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+def get_assignment_preview_readers() -> AssignmentPreviewReaders:
+    raise RuntimeError("assignment preview readers are not bound")
 
 VALID_STATUSES = {"active", "disabled"}
 
@@ -86,9 +109,7 @@ def create_user(
     users: UserStore = Depends(get_user_store),
     roles: RoleStore = Depends(get_role_store),
 ) -> CreateUserResponse:
-    role_id = payload.role_id
-    if role_id is not None and roles.get_by_id(role_id) is None:
-        raise UserInvalidRole()
+    role_ids = require_roles_exist(payload.role_ids or (), roles)
 
     locale = payload.locale or DEFAULT_LOCALE
     if not is_supported_locale(locale):
@@ -102,7 +123,8 @@ def create_user(
         account=payload.account,
         display_name=payload.display_name,
         password_hash=hash_password(payload.password),
-        role_id=role_id,
+        role_ids=role_ids,
+        assigned_by=_user.id,
         status="active",
         email=email,
         locale=locale,
@@ -140,6 +162,58 @@ def read_user_labels(
             UserLabelOut.model_validate(records[key], from_attributes=True)
             for key in ids if key in records
         ]
+    )
+
+
+@router.patch("/role-assignments")
+def patch_role_assignments(
+    payload: PatchRoleAssignmentsRequest,
+    request: Request,
+    caller: UserRecord = Depends(require_permission("users:write")),
+    users: UserStore = Depends(get_user_store),
+    roles: RoleStore = Depends(get_role_store),
+) -> dict[str, object]:
+    updated = patch_user_roles(
+        [(item.id, item.base_revision) for item in payload.users],
+        add_role_ids=payload.add_role_ids,
+        remove_role_ids=payload.remove_role_ids,
+        actor_user_id=caller.id,
+        actor_token_id=get_actor_token_id(request),
+        users=users,
+        roles=roles,
+    )
+    return {"items": [build_user_summary(record, roles) for record in updated]}
+
+
+@router.post("/role-assignments/preview")
+def preview_role_assignments(
+    payload: PreviewRoleAssignmentsRequest,
+    caller: UserRecord = Depends(require_permission("users:write")),
+    users: UserStore = Depends(get_user_store),
+    roles: RoleStore = Depends(get_role_store),
+    readers: AssignmentPreviewReaders = Depends(get_assignment_preview_readers),
+) -> dict[str, object]:
+    if payload.user_id and payload.role_ids is not None and payload.base_revision is not None:
+        planned = [
+            AssignmentTarget(
+                user_id=payload.user_id,
+                base_revision=payload.base_revision,
+                role_ids=normalize_role_ids(payload.role_ids),
+            )
+        ]
+    elif payload.users:
+        planned = plan_patch(
+            [(item.id, item.base_revision) for item in payload.users],
+            add_role_ids=payload.add_role_ids,
+            remove_role_ids=payload.remove_role_ids,
+            users=users,
+        )
+    else:
+        from backend.admin.errors import UserRolesInvalid
+
+        raise UserRolesInvalid()
+    return preview_assignments(
+        planned, actor=caller, users=users, roles=roles, readers=readers
     )
 
 
@@ -192,29 +266,47 @@ def update_user_status(
     return UpdateStatusResponse(user=build_user_summary(updated, roles))
 
 
-@router.patch("/{user_id}/role", response_model=UpdateRoleResponse)
-def update_user_role(
+@router.put("/{user_id}/roles", response_model=UpdateRoleResponse)
+def replace_user_role_set(
     user_id: str,
-    payload: UpdateRoleRequest,
-    _caller: UserRecord = Depends(require_permission("users:write")),
+    payload: ReplaceRolesRequest,
+    request: Request,
+    caller: UserRecord = Depends(require_permission("users:write")),
     users: UserStore = Depends(get_user_store),
     roles: RoleStore = Depends(get_role_store),
 ) -> UpdateRoleResponse:
+    updated = replace_user_roles(
+        user_id,
+        payload.role_ids,
+        base_revision=payload.base_revision,
+        actor_user_id=caller.id,
+        actor_token_id=get_actor_token_id(request),
+        users=users,
+        roles=roles,
+    )
+    return UpdateRoleResponse(user=build_user_summary(updated, roles))
+
+
+@router.get("/{user_id}/effective-permissions", response_model=EffectivePermissionsResponse)
+def read_effective_permissions(
+    user_id: str,
+    principal: Principal = Depends(get_current_principal),
+    users: UserStore = Depends(get_user_store),
+    roles: RoleStore = Depends(get_role_store),
+) -> EffectivePermissionsResponse:
+    if not permissions_include(principal.effective_permissions, "users:read"):
+        raise AuthForbidden()
+    if not permissions_include(principal.effective_permissions, "roles:read"):
+        raise AuthForbidden()
     record = users.get_by_id(user_id)
     if record is None:
         raise UserNotFound()
-    if record.identity_source == "system":
-        raise UserSystemImmutable()
-
-    role_id = payload.role_id
-    if role_id is not None and roles.get_by_id(role_id) is None:
-        raise UserInvalidRole()
-    if role_id != record.role_id and is_last_local_active_super_admin(
-        record, users, roles
-    ):
-        raise UserLastLocalSuperAdmin()
-
-    updated = users.update_role(user_id, role_id)
-    if updated is None:
-        raise UserNotFound()
-    return UpdateRoleResponse(user=build_user_summary(updated, roles))
+    return EffectivePermissionsResponse(
+        items=[
+            EffectivePermissionItem(
+                permission=str(item["permission"]),
+                role_ids=list(item["role_ids"]),  # type: ignore[arg-type]
+            )
+            for item in permission_sources(record, roles)
+        ]
+    )

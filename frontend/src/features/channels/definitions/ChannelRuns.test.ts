@@ -101,9 +101,6 @@ const viewer: CurrentUser = {
   email: null,
   locale: "en-US",
   display_timezone: "UTC",
-  role_id: null,
-  role_key: null,
-  role_name: null,
   permissions: [],
   identity_source: "local",
 };
@@ -790,13 +787,18 @@ describe("ChannelRuns load feedback", () => {
     expect(api.listRuns.mock.calls[1]?.[0]).toBe("chn_1");
   });
 
-  it("offers Stop when the caller can list jobs, and hides it when they can do neither", async () => {
+  it("offers Stop when the caller can run jobs, and hides it when they can do neither", async () => {
     api.listRuns.mockResolvedValue(page([run("running")]));
     const view = renderRuns();
     await advance(0);
     expect(screen.queryByRole("button", { name: "channels.run.stop" })).toBeNull();
 
-    access.grants.add("jobs:list");
+    useSessionStore.setState({
+      user: { ...viewer, permissions: ["jobs:run"] },
+      permissionsReady: true,
+      identityError: null,
+      signedOutLocally: false,
+    });
     view.rerender(
       createElement(
         MantineProvider,

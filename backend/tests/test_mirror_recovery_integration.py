@@ -200,7 +200,7 @@ def test_recovery_admission_requires_replacement_to_own_epoch(recovery_store, mo
     app.include_router(router.router)
     from backend.metadata import source_access
     app.dependency_overrides[get_current_principal] = lambda: SimpleNamespace(
-        user=SimpleNamespace(id="user", role_id="role"), effective_permissions=["metadata:read", "sources:write"])
+        user=SimpleNamespace(id="user", role_ids=("role",)), effective_permissions=["metadata:read", "sources:write"])
     monkeypatch.setattr(source_access, "allows", lambda *_: True)
     monkeypatch.setattr(source_access, "source_ids_for", lambda *_: SimpleNamespace(all_sources=True))
     app.dependency_overrides[get_role_store] = lambda: SimpleNamespace(

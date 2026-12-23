@@ -92,7 +92,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
             account=account,
             display_name=account,
             password_hash=hash_password("secret"),
-            role_id=role.id,
+            role_ids=(role.id,),
             status="active",
         )
     with TestClient(app) as test_client:

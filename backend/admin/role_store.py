@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Protocol
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from backend.admin.errors import RoleKeyDuplicate
 from backend.admin.models import RoleRow
@@ -27,8 +29,18 @@ class RoleRecord:
     permissions: list[str]
     locked: bool = False
     created_at: float = field(default_factory=time.time)
+    revision: int = 1
+
+
+RoleChange = Callable[[RoleRecord | None], RoleRecord | None]
+RoleAudit = Callable[[RoleRecord | None, RoleRecord | None, Session | None], None]
+
 
 class RoleStore(Protocol):
+    def commit_change(
+        self, role_id: str, change: RoleChange, audit: RoleAudit
+    ) -> RoleRecord | None: ...
+
     def count(self) -> int: ...
     def get_by_id(self, role_id: str) -> RoleRecord | None: ...
 
@@ -40,8 +52,6 @@ class RoleStore(Protocol):
 
     def insert(self, record: RoleRecord) -> None: ...
     def save(self, record: RoleRecord) -> None: ...
-
-    def delete(self, role_id: str) -> RoleRecord | None: ...
 
 
 def _query_needle(q: str | None) -> str:
@@ -65,6 +75,27 @@ def _role_query_sql(q: str | None):
 
 
 class MemoryRoleStore:
+    def commit_change(
+        self, role_id: str, change: RoleChange, audit: RoleAudit
+    ) -> RoleRecord | None:
+        with self._lock:
+            before = self._by_id.get(role_id)
+            after = change(deepcopy(before))
+            if after == before:
+                return after
+            if before is None and after and after.key in self._by_key:
+                raise RoleKeyDuplicate()
+            # Stage the value and audit first. Readers are excluded until publication.
+            staged = deepcopy(after)
+            audit(before, after, None)
+            if staged is not None:
+                self._by_id[role_id] = staged
+                self._by_key[staged.key] = role_id
+            elif before is not None:
+                del self._by_id[role_id]
+                del self._by_key[before.key]
+            return after
+
     def __init__(self) -> None:
         self._by_id: dict[str, RoleRecord] = {}
         self._by_key: dict[str, str] = {}
@@ -76,18 +107,22 @@ class MemoryRoleStore:
 
     def get_by_id(self, role_id: str) -> RoleRecord | None:
         with self._lock:
-            return self._by_id.get(role_id)
+            return deepcopy(self._by_id.get(role_id))
 
     def get_by_ids(self, ids: Iterable[str]) -> dict[str, RoleRecord]:
         with self._lock:
-            return {key: self._by_id[key] for key in set(ids) if key in self._by_id}
+            return {
+                key: deepcopy(self._by_id[key])
+                for key in set(ids)
+                if key in self._by_id
+            }
 
     def get_by_key(self, key: str) -> RoleRecord | None:
         with self._lock:
             role_id = self._by_key.get(key)
             if role_id is None:
                 return None
-            return self._by_id.get(role_id)
+            return deepcopy(self._by_id.get(role_id))
 
     def list_roles(
         self, *, q: str | None = None, limit: int | None = None, offset: int = 0
@@ -102,13 +137,13 @@ class MemoryRoleStore:
                 ),
                 key=lambda record: (0 if record.locked else 1, record.key, record.id),
             )
-            return apply_offset_page(items, limit=limit, offset=offset)
+            return deepcopy(apply_offset_page(items, limit=limit, offset=offset))
 
     def insert(self, record: RoleRecord) -> None:
         with self._lock:
             if record.key in self._by_key or record.id in self._by_id:
                 raise RoleKeyDuplicate()
-            self._by_id[record.id] = record
+            self._by_id[record.id] = deepcopy(record)
             self._by_key[record.key] = record.id
 
     def save(self, record: RoleRecord) -> None:
@@ -117,18 +152,37 @@ class MemoryRoleStore:
             if previous is None:
                 return
             previous.name = record.name
-            previous.permissions = record.permissions
+            previous.permissions = list(record.permissions)
             previous.locked = record.locked
 
-    def delete(self, role_id: str) -> RoleRecord | None:
-        with self._lock:
-            record = self._by_id.pop(role_id, None)
-            if record is None:
-                return None
-            self._by_key.pop(record.key, None)
-            return record
 
 class SqlRoleStore:
+    def commit_change(
+        self, role_id: str, change: RoleChange, audit: RoleAudit
+    ) -> RoleRecord | None:
+        with session_scope() as session:
+            row = session.get(RoleRow, role_id, with_for_update=True)
+            before = _row_to_role(row) if row is not None else None
+            after = change(before)
+            if before == after:
+                return after
+            if after is None:
+                session.delete(row)
+            elif row is None:
+                session.add(RoleRow(**vars(after)))
+            else:
+                row.name = after.name
+                row.permissions = list(after.permissions)
+                row.revision = after.revision
+            try:
+                session.flush()
+            except IntegrityError as exc:
+                if before is None:
+                    raise RoleKeyDuplicate() from exc
+                raise
+            audit(before, after, session)
+            return after
+
     def count(self) -> int:
         with session_scope() as session:
             return session.query(RoleRow).count()
@@ -184,6 +238,7 @@ class SqlRoleStore:
                         permissions=list(record.permissions),
                         locked=record.locked,
                         created_at=record.created_at,
+                        revision=record.revision,
                     )
                 )
                 session.flush()
@@ -200,14 +255,6 @@ class SqlRoleStore:
             row.locked = record.locked
             session.flush()
 
-    def delete(self, role_id: str) -> RoleRecord | None:
-        with session_scope() as session:
-            row = session.get(RoleRow, role_id)
-            if row is None:
-                return None
-            record = _row_to_role(row)
-            session.delete(row)
-            return record
 
 def _row_to_role(row: object) -> RoleRecord:
     assert isinstance(row, RoleRow)
@@ -218,12 +265,15 @@ def _row_to_role(row: object) -> RoleRecord:
         permissions=list(row.permissions or []),
         locked=bool(row.locked),
         created_at=float(row.created_at),
+        revision=row.revision,
     )
+
 
 RoleStoreImpl = MemoryRoleStore
 
 _memory_singleton: MemoryRoleStore | None = None
 _memory_lock = threading.Lock()
+
 
 @lru_cache
 def get_role_store() -> RoleStore:
@@ -235,6 +285,7 @@ def get_role_store() -> RoleStore:
                 _memory_singleton = MemoryRoleStore()
             return _memory_singleton
     return SqlRoleStore()
+
 
 def reset_role_store() -> None:
     global _memory_singleton

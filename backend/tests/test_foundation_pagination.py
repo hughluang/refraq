@@ -73,7 +73,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -95,7 +95,7 @@ def test_users_http_envelope_and_pages(client: TestClient) -> None:
                 "account": account,
                 "display_name": account,
                 "password": "pw",
-                "role_id": operator.id,
+                "role_ids": [operator.id],
             },
         )
         assert created.status_code == 201, created.text

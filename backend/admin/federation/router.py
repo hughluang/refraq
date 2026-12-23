@@ -614,14 +614,9 @@ def claim(
     roles: RoleStore = Depends(get_role_store),
     actor_token_id: str | None = Depends(get_actor_token_id),
 ) -> ClaimPendingResponse:
-    created = payload.create_user
     user = claim_pending(
         pending_id=pending_id,
-        user_id=payload.user_id,
-        create_account=created.account if created else None,
-        create_display_name=created.display_name if created else None,
-        create_email=created.email if created else None,
-        create_role_id=created.role_id if created else None,
+        target=payload.target(),
         pending=pending,
         bindings=bindings,
         users=users,

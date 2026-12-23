@@ -16,3 +16,15 @@ export function listRoles(query: PageQuery & { q?: string; signal?: AbortSignal 
 export function getRole(id: string, init?: { signal?: AbortSignal }) {
   return apiClient<{ role: RoleRow }>(`/roles/${id}`, { signal: init?.signal });
 }
+
+export function previewRole(id: string, permissions: string[]) {
+  return apiClient<{
+    user_count: number;
+    high_impact: string[];
+    actor_self_risk: boolean;
+  }>(`/roles/${id}/preview`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ permissions }),
+  });
+}

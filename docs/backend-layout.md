@@ -92,7 +92,8 @@ Each **platform kernel / platform primitive / product domain** package has an ex
 
 | Module | Published for |
 |--------|----------------|
-| `backend.admin.deps` | Current user, permission, PAT/Bearer resolution, actor token id, session cookie helpers and `bind_resource_surface` for the Entity Data API |
+| `backend.admin.deps` | Current user, PAT/Bearer resolution, actor token id, session cookie helpers and `bind_resource_surface` for the Entity Data API |
+| `backend.admin.user_permissions` | Effective Permission union and Role-source resolution for a User |
 | `backend.admin.principal` | Sealed immutable `Principal`, `VerifiedOrigin`, `ResourceSurface`, `current_principal`, `current_actor_token_id`. Resource paths are `/api`, `/api/data`, `/mcp/metadata` and `/mcp/entity` |
 | `backend.admin.mcp_gate` | Shared `McpResourceGate` ASGI gate for `/mcp/metadata` and `/mcp/entity` with RFC 9728 `WWW-Authenticate` challenges |
 | `backend.admin.lifecycle` | Single User disable/enable/cascade-revocation seam (`disable_user`, `enable_user`) |

@@ -200,7 +200,7 @@ def _user(account: str, *, role_id: str | None = None) -> UserRecord:
         account=account,
         display_name=account,
         password_hash="x",
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
 

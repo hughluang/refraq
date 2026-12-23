@@ -53,7 +53,7 @@ __all__ = [
 def person_of(user: UserRecord) -> Person:
     return Person(
         user_id=user.id,
-        role_id=user.role_id,
+        role_ids=tuple(sorted(user.role_ids)),
         group_ids=user_group_ids(user.id),
     )
 

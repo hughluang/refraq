@@ -205,7 +205,7 @@ def _person_hit(person: Person, kind: str, subject_id: str) -> bool:
     if kind == "user":
         return person.user_id == subject_id
     if kind == "role":
-        return person.role_id == subject_id
+        return subject_id in person.role_ids
     return subject_id in person.group_ids
 
 

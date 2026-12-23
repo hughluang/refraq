@@ -11,13 +11,14 @@ from backend.core.pagination import SOURCE_LIST, PageParams, page_params
 from backend.admin.audit import persist_audit_event
 from backend.admin.deps import (
     get_actor_token_id,
+    get_current_principal,
     get_current_user,
     require_permission,
-    resolve_user_permissions,
 )
 from backend.admin.errors import AuthForbidden
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.metadata.capture.control import capture_status
 from backend.metadata.capture.transport_check import TransportCheck, check_transport
@@ -30,6 +31,7 @@ from backend.metadata.errors import (
     SourceAccessRequired,
     SourceSecretRequired,
 )
+from backend.admin.principal import Principal
 from backend.metadata.source_access import effective_level, effective_permissions
 from backend.metadata.source_writes import inspect_target, preview_creation
 from backend.metadata.sources.access import (
@@ -67,12 +69,10 @@ _SOURCE_LIST_KEYS = ("sources:read", "sources:access_manage")
 
 
 def require_source_list_access(
-    user: UserRecord = Depends(get_current_user),
-    roles: RoleStore = Depends(get_role_store),
-) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
-    if any(permissions_include(perms, key) for key in _SOURCE_LIST_KEYS):
-        return user
+    principal: Principal = Depends(get_current_principal),
+) -> Principal:
+    if any(principal.has(key) for key in _SOURCE_LIST_KEYS):
+        return principal
     raise AuthForbidden()
 
 
@@ -91,7 +91,7 @@ def require_source_collection_access(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),
 ) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     if any(permissions_include(perms, key) for key in _SOURCE_COLLECTION_KEYS):
         return user
     raise AuthForbidden()
@@ -147,13 +147,13 @@ def get_collection_health(
     response_model_exclude_unset=True,
 )
 def list_sources(
-    user: UserRecord = Depends(require_source_list_access),
+    principal: Principal = Depends(require_source_list_access),
     page: PageParams = Depends(page_params(SOURCE_LIST)),
     q: str | None = Query(default=None),
     engine: Literal["postgresql", "mssql", "oracle", "mysql"] | None = Query(default=None),
 ) -> SourceListResponse:
     items, total = source_service.list_sources_for_user(
-        user,
+        principal,
         query_text=(q or "").strip() or None,
         engine=engine,
         limit=page.limit,

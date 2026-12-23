@@ -1,5 +1,11 @@
 export type UserStatus = "active" | "disabled";
 
+export type UserRoleRef = {
+  id: string;
+  key: string;
+  name: string;
+};
+
 export type UserRow = {
   id: string;
   account: string;
@@ -7,9 +13,8 @@ export type UserRow = {
   email: string | null;
   locale: string;
   display_timezone: string | null;
-  role_id: string | null;
-  role_key: string | null;
-  role_name: string | null;
+  roles: UserRoleRef[];
+  roles_revision: number;
   status: UserStatus;
   identity_source: "local" | "oidc";
   last_login_at: string | null;
@@ -19,5 +24,5 @@ export type UserCreateValues = {
   account: string;
   display_name: string;
   password: string;
-  role_id: string | null;
+  role_ids: string[];
 };

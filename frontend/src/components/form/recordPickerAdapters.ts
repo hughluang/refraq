@@ -1,5 +1,9 @@
 import { ApiError } from "@/lib/api";
-import { listDictionaries, getDictionary } from "@/features/entities/dictionaries/api";
+import {
+  dictionaryOptions,
+  listDictionaries,
+  getDictionary,
+} from "@/features/entities/dictionaries/api";
 import type { Dictionary } from "@/features/entities/dictionaries/types";
 import {
   getEntity,
@@ -103,7 +107,9 @@ function entityOption(entity: BusinessEntity): RecordOption {
   };
 }
 
-function dictionaryOption(dictionary: Dictionary): RecordOption {
+function dictionaryOption(
+  dictionary: Pick<Dictionary, "id" | "display_name" | "name">,
+): RecordOption {
   return {
     id: dictionary.id,
     name: dictionary.display_name,
@@ -262,6 +268,29 @@ export function entitySummaryRecordAdapter(
       return resolveEach(ids, async (id) => {
         const item = await getEntitySummary(id, { signal, purpose });
         return { id: item.id, name: item.name, key: item.table_name };
+      });
+    },
+  };
+}
+
+export function dictionaryBindingAdapter(
+  purpose: "entity" | "subject",
+  entityId?: string,
+): RecordPickerAdapter {
+  return {
+    async search(q, signal) {
+      const result = await dictionaryOptions(
+        purpose,
+        entityId,
+        { q: trimmed(q), limit: RECORD_PICKER_LIMIT },
+        signal,
+      );
+      return result.items.map(dictionaryOption);
+    },
+    resolve(ids, signal) {
+      return resolveEach(ids, async (dictionary_id) => {
+        const result = await dictionaryOptions(purpose, entityId, { dictionary_id }, signal);
+        return dictionaryOption(result.items[0]);
       });
     },
   };

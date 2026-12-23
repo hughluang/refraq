@@ -297,7 +297,7 @@ def context_attribute_keys(policy: Policy) -> frozenset[str]:
         if item.mode != "all":
             keys.add("__access_subject")
             if any(kind == "role" for kind, _sid in item.subjects):
-                keys.add("__access_role")
+                keys.add("__access_roles")
             if any(kind == "group" for kind, _sid in item.subjects):
                 keys.add("__access_groups")
     return frozenset(keys)
@@ -487,6 +487,14 @@ def exposure_view_statements(
         f"GRANT SELECT ON {view} TO {reader}",
         f"ALTER VIEW {view} OWNER TO {owner}",
     ]
+
+
+ACCESS_COMPILE_FORMAT = "2"
+
+
+def is_current_role_script(script: str) -> bool:
+    """True when a stored profile script uses the multi-Role access context."""
+    return "acl.subject_text('__access_role')" not in script
 
 
 def is_current_exposure_script(script: str) -> bool:
@@ -728,7 +736,9 @@ def _make_shape(
         and item.row_rule is not None
     )
     withheld = any(column.row_varying for column in columns) and len(ordered_ids) > 1
-    signature = f"{action}|{key}|{','.join(included)}|{','.join(excluded)}"
+    signature = (
+        f"{ACCESS_COMPILE_FORMAT}|{action}|{key}|{','.join(included)}|{','.join(excluded)}"
+    )
     shape_key = hashlib.sha256(signature.encode()).hexdigest()
     return Shape(
         action=action,
@@ -1298,7 +1308,7 @@ def _person_hit(person: Person, kind: str, subject_id: str) -> bool:
     if kind == "user":
         return person.user_id == subject_id
     if kind == "role":
-        return person.role_id == subject_id
+        return subject_id in person.role_ids
     return subject_id in person.group_ids
 
 
@@ -1324,7 +1334,10 @@ def _match_sql(subjects: tuple[tuple[str, str], ...]) -> str:
         if kind == "user":
             parts.append(f"(SELECT acl.subject_text('__access_subject')) = '{quoted}'")
         elif kind == "role":
-            parts.append(f"(SELECT acl.subject_text('__access_role')) = '{quoted}'")
+            parts.append(
+                "(SELECT acl.subject_text_array('__access_roles')) "
+                f"&& ARRAY['{quoted}']::text[]"
+            )
         else:
             parts.append(
                 "(SELECT acl.subject_text_array('__access_groups')) "

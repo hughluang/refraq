@@ -15,6 +15,7 @@ os.environ["CELERY_TASK_ALWAYS_EAGER"] = "1"
 os.environ.setdefault("CELERY_BROKER_URL", "memory://")
 
 from backend.admin.audit_store import get_audit_store  # noqa: E402
+from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
 from backend.admin.model_services import (  # noqa: E402
     bind_catalog_embed_jobs,
     bind_entity_embed_jobs,
@@ -180,13 +181,13 @@ def stores():
         account="root",
         display_name="Root",
         password_hash=hash_password("s3cret"),
-        role_id=root_role.id,
+        role_ids=(root_role.id,),
     )
     users.create_user(
         account="op",
         display_name="Operator",
         password_hash=hash_password("op-pass"),
-        role_id=operator_role.id,
+        role_ids=(operator_role.id,),
     )
     sessions = MemorySessionStore()
     app.dependency_overrides[get_user_store] = lambda: users
@@ -328,7 +329,7 @@ def test_existing_custom_roles_do_not_gain_write(client: TestClient, stores) -> 
     roles = stores["roles"]
     created = client.post(
         "/roles",
-        json={"key": "reviewer", "name": "Reviewer", "permissions": ["console:access"]},
+        json={"catalog_revision": CATALOG_REVISION, "key": "reviewer", "name": "Reviewer", "permissions": ["console:access"]},
     )
     assert created.status_code == 201
     stored = roles.get_by_key("reviewer")

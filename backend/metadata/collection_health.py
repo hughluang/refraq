@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from backend.admin.deps import resolve_user_permissions
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import get_role_store
 from backend.admin.user_store import UserRecord
@@ -39,7 +39,7 @@ def _visible_source_ids(user: UserRecord, perms: frozenset[str]) -> tuple[bool, 
 def get_source_collection_health(
     user: UserRecord, *, source_id: str | None = None
 ) -> dict[str, Any]:
-    perms = resolve_user_permissions(user, get_role_store())
+    perms = user_effective_permissions(user, get_role_store())
     all_sources_visible, visible_ids = _visible_source_ids(user, perms)
     all_sources, _total = get_source_store().list_sources()
     if source_id is not None:

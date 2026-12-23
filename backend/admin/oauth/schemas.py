@@ -86,6 +86,9 @@ class OAuthClientList(OffsetPage[OAuthClientOut]):
 
 
 class OAuthCatalogPermissionOut(BaseModel):
+    data_access: bool
+    privileged: bool
+    read_preset: bool
     key: str
     description: str
 

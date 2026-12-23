@@ -14,14 +14,28 @@ const catalog: PermissionCatalogEntry[] = [
   { key: "entity:read", description: "Read entities" },
   { key: "entity:write_assigned", description: "Write assigned entities" },
   { key: "entity:create", description: "Create entities" },
-];
+].map((entry) => ({
+  ...entry,
+  group: entry.key.split(":")[0],
+  scope: ["site"],
+  access_level: "read" as const,
+  data_access: false,
+  privileged: false,
+  read_preset: false,
+  requires:
+    entry.key === "entity:create"
+      ? ["entity:write_assigned", "entity:read"]
+      : entry.key === "entity:write_assigned"
+        ? ["entity:read"]
+        : [],
+}));
 
 vi.mock("@refinedev/core", () => ({
-  useTranslate: () => (key: string) =>
+  useTranslate: () => (key: string, _options?: unknown, defaultMessage?: string) =>
     (
-      {
-        "users.title": "Users",
-        "roles.title": "Roles",
+      ({
+        "roles.group.users": "Users",
+        "roles.group.roles": "Roles",
         "roles.fields.permissions": "Permissions",
         "roles.permissions.filter": "Filter permissions",
         "roles.permissions.selectAll": "Select all in this group",
@@ -33,8 +47,8 @@ vi.mock("@refinedev/core", () => ({
         "recordReference.copy": "Copy {{value}}",
         "common.copy.success": "Copied",
         "common.copy.failed": "Copy failed",
-      } as Record<string, string>
-    )[key] ?? key,
+      }) as Record<string, string>
+    )[key] ?? defaultMessage ?? key,
   useNotification: () => ({ open: vi.fn() }),
 }));
 
@@ -89,12 +103,12 @@ describe("permission editor", () => {
       target: { value: "" },
     });
     fireEvent.click(screen.getAllByRole("checkbox", { name: "Select all in this group" })[0]!);
-    expect((screen.getByRole("checkbox", { name: "Read users" }) as HTMLInputElement).checked).toBe(
-      true,
-    );
-    expect((screen.getByRole("checkbox", { name: "Write users" }) as HTMLInputElement).checked).toBe(
-      true,
-    );
+    expect(
+      (screen.getByRole("checkbox", { name: "Read users" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Write users" }) as HTMLInputElement).checked,
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Write users" }));
     const selectAll = screen.getAllByRole("checkbox", {
@@ -135,20 +149,60 @@ describe("permission editor", () => {
     render(shell(createElement(Live)));
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Create entities" }));
-    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement)
+        .checked,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked,
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Read entities" }));
     expect(screen.getByText("Remove dependent permissions?")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked,
+    ).toBe(true);
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Read entities" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove permissions" }));
-    expect((screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked).toBe(false);
-    expect((screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement).checked).toBe(false);
+    expect(
+      (screen.getByRole("checkbox", { name: "Read entities" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(
+      (screen.getByRole("checkbox", { name: "Create entities" }) as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(
+      (screen.getByRole("checkbox", { name: "Write assigned entities" }) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+  });
+  it("confirms hidden prerequisites before changing the draft", async () => {
+    const { PermissionEditor } = await import("@/features/identity/roles/PermissionEditor");
+    const onChange = vi.fn();
+    render(
+      shell(
+        createElement(PermissionEditor, { catalog, selected: [], locked: false, onChange }),
+      ),
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "entity:create" } });
+    expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(onChange).toHaveBeenCalledWith([
+      "entity:create",
+      "entity:write_assigned",
+      "entity:read",
+    ]);
   });
 });

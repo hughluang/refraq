@@ -8,11 +8,11 @@ from backend.admin.deps import (
     get_actor_token_id,
     get_current_user,
     require_permission,
-    resolve_user_permissions,
 )
 from backend.admin.errors import AuthForbidden
 from backend.admin.permissions import permissions_include
 from backend.admin.role_store import RoleStore, get_role_store
+from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.domains.records import DomainRecord
 from backend.domains.schemas.domains import (
@@ -67,7 +67,7 @@ def require_domain_read_access(
     user: UserRecord = Depends(get_current_user),
     roles: RoleStore = Depends(get_role_store),
 ) -> UserRecord:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     if any(permissions_include(perms, key) for key in _READ_PERMISSIONS):
         return user
     raise AuthForbidden()
@@ -131,7 +131,7 @@ def http_domain_couplings(
     user: UserRecord = Depends(require_domain_read_access),
     roles: RoleStore = Depends(get_role_store),
 ) -> DomainCouplingsResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     rows = get_domain_couplings(
         user=user,
         include_entities=permissions_include(perms, "entity:read"),
@@ -149,7 +149,7 @@ def http_domain_landscape(
     store: DomainStore = Depends(get_domain_store),
     relations: DomainRelationsPort = Depends(get_domain_relations_port),
 ) -> DomainLandscapeResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     assets, edges = relations.build_landscape(
         user,
         include_entities=permissions_include(perms, "entity:read"),
@@ -171,7 +171,7 @@ def http_domain_landscape_activity(
     roles: RoleStore = Depends(get_role_store),
     relations: DomainRelationsPort = Depends(get_domain_relations_port),
 ) -> DomainLandscapeActivityResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     rows = relations.build_landscape_activity(
         user,
         include_entities=permissions_include(perms, "entity:read"),
@@ -292,7 +292,7 @@ def http_domain_relations(
     user: UserRecord = Depends(require_domain_read_access),
     roles: RoleStore = Depends(get_role_store),
 ) -> DomainRelationsResponse:
-    perms = resolve_user_permissions(user, roles)
+    perms = user_effective_permissions(user, roles)
     payload = get_domain_relations(
         domain_id,
         user=user,

@@ -28,12 +28,53 @@ export function getUserEntityManagement(userId: string) {
   return apiClient<UserEntityManagement>(`/users/${userId}/entity-management`);
 }
 
-export function updateUserRole(userId: string, roleId: string | null) {
-  return apiClient<{ user: UserRow }>(`/users/${userId}/role`, {
+export function replaceUserRoles(
+  userId: string,
+  roleIds: string[],
+  baseRevision: number,
+) {
+  return apiClient<{ user: UserRow }>(`/users/${userId}/roles`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ role_ids: roleIds, base_revision: baseRevision }),
+  });
+}
+
+export function patchUserRoleAssignments(body: {
+  users: Array<{ id: string; base_revision: number }>;
+  add_role_ids: string[];
+  remove_role_ids: string[];
+}) {
+  return apiClient<{ items: UserRow[] }>("/users/role-assignments", {
     method: "PATCH",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ role_id: roleId }),
+    body: JSON.stringify(body),
   });
+}
+
+export type UserRoleAssignmentPreviewItem = {
+  user_id: string;
+  permissions_gained: string[];
+  permissions_lost: string[];
+  high_impact: string[];
+  actor_self_risk: boolean;
+};
+
+export function previewUserRoleAssignments(body: Record<string, unknown>) {
+  return apiClient<{ items: UserRoleAssignmentPreviewItem[] }>(
+    "/users/role-assignments/preview",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function getUserEffectivePermissions(userId: string) {
+  return apiClient<{ items: Array<{ permission: string; role_ids: string[] }> }>(
+    `/users/${userId}/effective-permissions`,
+  );
 }
 
 export function listUsers(

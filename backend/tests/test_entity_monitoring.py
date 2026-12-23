@@ -75,7 +75,7 @@ def _create_user(account: str, role_key: str) -> tuple[str, TestClient]:
         account=account,
         display_name=f"User {account}",
         password_hash=hash_password("pw"),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
         identity_source="local",
     )

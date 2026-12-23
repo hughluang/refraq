@@ -36,7 +36,7 @@ The workspaces follow the work of building and operating a data product, not a m
 | Command palette | Opens from the header or with Ctrl+K or Cmd+K (§3.5). |
 | MCP | The `mcp` utility opens `/console/mcp` from any workspace. It is not a Workbench module or an Account Center section. |
 | Color scheme and language | Personal controls, not structural navigation. |
-| Account menu | Identifies the current User and Role. Opens **Account Center** at `/console/account`, shows About with **Brand Attribution**, and offers sign-out. About is not a Console Module. |
+| Account menu | Identifies the current User and assigned Roles. Opens **Account Center** at `/console/account`, shows About with **Brand Attribution**, and offers sign-out. About is not a Console Module. |
 
 The MCP overview links to `/console/mcp/metadata` and `/console/mcp/entity`. These are Console pages, not connection URLs. Clients connect to `/mcp/metadata` or `/mcp/entity`. Opening the pages requires `console:access`, not token-management permissions, and grants no tool permissions.
 
@@ -58,7 +58,7 @@ The sidebar renders the sections and workspaces in **Console Navigation**. Secti
 | `platform` | `identity` | `users`, `user-groups`, `roles`, `subject-attributes`, `identity-providers`, `oauth-clients` |
 | `platform` | `platform` | `settings`, `branding`, `host`, `services` |
 
-The backend removes modules whose `actions.list` requirement the caller does not meet, then removes empty workspaces and sections. Selecting a workspace opens the **first remaining module's list page**, not a workspace index or a remembered page. For example, a User with only `console:access` and `jobs:run` enters Monitoring & jobs (`operations`) at `/console/schedules`, with Schedules followed by Jobs. With `console:access` alone the sidebar has no workspaces and MCP remains available.
+The backend removes modules whose `actions.list` requirement the caller does not meet, then removes empty workspaces and sections. Selecting a workspace opens the **first remaining module's list page**, not a workspace index or a remembered page. For example, a User with only `console:access` and `jobs:read` enters Monitoring & jobs (`operations`) at `/console/schedules`, with Schedules followed by Jobs. With `console:access` alone the sidebar has no workspaces and MCP remains available.
 
 When two or more modules remain, the active workspace presents them as horizontal page links in the same order. A single module opens directly without a link row. The sidebar does not repeat modules as nested items. A module's detail, edit and alias routes belong to the same module; they are not additional links. For example, Entity access and data are part of the Entity record, not separate modules. The shell resolves the active module by its registered route and action, not by a URL prefix.
 

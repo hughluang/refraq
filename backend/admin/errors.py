@@ -259,3 +259,35 @@ class DashboardLayoutInvalid(AuthError):
     def _default_message(self) -> str:
         return "Dashboard layout or window configuration is invalid"
 
+
+class UserRolesRevisionConflict(AuthError):
+    code = "USER_ROLES_REVISION_CONFLICT"
+    http_status = 409
+
+    def _default_message(self) -> str:
+        return "User Roles changed. Review the latest assignment before saving."
+
+
+class UserRolesInvalid(AuthError):
+    code = "REQUEST_INVALID"
+    http_status = 422
+
+    def _default_message(self) -> str:
+        return "Role assignment request is invalid"
+
+
+class RoleRevisionConflict(AuthError):
+
+    code = "ROLE_REVISION_CONFLICT"
+    http_status = 409
+
+    def _default_message(self) -> str:
+        return "Role changed. Review the latest version before saving."
+
+
+class PermissionCatalogChanged(AuthError):
+    code = "PERMISSION_CATALOG_CHANGED"
+    http_status = 409
+
+    def _default_message(self) -> str:
+        return "Permission catalog changed. Review the latest permissions."

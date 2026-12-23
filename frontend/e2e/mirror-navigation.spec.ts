@@ -97,7 +97,7 @@ test("a Catalog writer can enable a table on mobile and sees the accepted Open",
   const role = await createRole(request, {
     key: account, name: account, permissions: ["console:access", "metadata:read", "sources:write"],
   });
-  const user = await createUser(request, { account, display_name: account, password, role_id: role.id });
+  const user = await createUser(request, { account, display_name: account, password, role_ids: [role.id] });
   const sourceId = "src_relations-author";
   const grant = await request.post(`/api/sources/${sourceId}/memberships`, {
     data: { subject: { type: "user", id: user.id }, level: "maintainer" },

@@ -56,7 +56,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=super_admin.id,
+        role_ids=(super_admin.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -85,7 +85,7 @@ def _user(account: str, role_id: str) -> None:
         account=account,
         display_name=account,
         password_hash=hash_password("secret"),
-        role_id=role_id,
+        role_ids=((role_id,) if role_id else ()),
         status="active",
     )
 

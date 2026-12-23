@@ -45,21 +45,21 @@ def client() -> TestClient:
         account="admin",
         display_name="Admin",
         password_hash=hash_password("secret"),
-        role_id=admin.id,
+        role_ids=(admin.id,),
         status="active",
     )
     users.create_user(
         account="manager",
         display_name="Manager",
         password_hash=hash_password("secret"),
-        role_id="role_access",
+        role_ids=("role_access",),
         status="active",
     )
     users.create_user(
         account="op",
         display_name="Op",
         password_hash=hash_password("secret"),
-        role_id=operator.id,
+        role_ids=(operator.id,),
         status="active",
     )
     with TestClient(app) as test_client:
@@ -412,7 +412,7 @@ def test_summary_and_preview_project_capabilities_and_identities(
     assert preview_res.status_code == 200, preview_res.text
     identities = preview_res.json()["identities"]
     assert {"type": "user", "id": None, "display_name": "Op"} in identities
-    assert any(item["type"] == "role" and item["id"] == subject.role_id for item in identities)
+    assert any(item["type"] == "role" and item["id"] in subject.role_ids for item in identities)
     assert {"type": "group", "id": "grp_sales", "display_name": "Sales"} in identities
 
 
@@ -553,7 +553,7 @@ def test_policy_subject_search_and_grant_audit(
         ("system_account", "system", "active"),
     ]:
         users.create_user(
-            account=account, display_name="Staff", password_hash=None, role_id=None,
+            account=account, display_name="Staff", password_hash=None, role_ids=(),
             status=status, identity_source=source,
         )
     url = base + "/subjects"
@@ -578,7 +578,7 @@ def test_policy_subject_search_and_grant_audit(
     for kind, query, key in [
         ("user", "Manager", actor.id),
         ("group", "Sales", group["id"]),
-        ("role", "Access manager", actor.role_id),
+        ("role", "Access manager", actor.role_ids[0]),
     ]:
         page = client.get(url, params={"type": kind, "q": query, "limit": 1}).json()
         assert page["items"][0]["id"] == key

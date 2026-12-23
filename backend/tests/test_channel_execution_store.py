@@ -179,7 +179,7 @@ def test_success_under_batch_read_stores_the_full_output() -> None:
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )
@@ -849,7 +849,7 @@ def test_batch_round_stores_clipped_rows_and_the_body_reads_every_row(
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )
@@ -980,7 +980,7 @@ def _run_preview_graph(run, *, step_retry: dict | None) -> str:
         account="system",
         display_name="System",
         password_hash=None,
-        role_id=None,
+        role_ids=(),
         status="active",
         identity_source="system",
     )

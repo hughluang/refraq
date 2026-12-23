@@ -153,7 +153,7 @@ export function StructureDiffDetail({ sourceId, diffId }: Props) {
             jobId={diff.job_id}
             kind="structure"
             status="succeeded"
-            onOpen={() => setJobOpened(true)}
+            onOpen={diff.can_read_jobs ? () => setJobOpened(true) : undefined}
           />
         </Group>
 

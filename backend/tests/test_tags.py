@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 os.environ["REFRAQ_STORE_BACKEND"] = "memory"
 os.environ.setdefault("CELERY_BROKER_URL", "memory://")
 
+from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
 from backend.admin.role_store import get_role_store  # noqa: E402
 from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -58,7 +59,7 @@ def _open_client(account: str, password: str, permissions: list[str] | None) -> 
         account=account,
         display_name=account,
         password_hash=hash_password(password),
-        role_id=role.id,
+        role_ids=(role.id,),
         status="active",
     )
     client = TestClient(app)
@@ -387,6 +388,7 @@ def test_catalog_grants_super_admin_and_not_operator_or_custom_roles(
     created = client.post(
         "/roles",
         json={
+            "catalog_revision": CATALOG_REVISION,
             "key": "catalog_only",
             "name": "Catalog only",
             "permissions": ["console:access", "metadata:read"],

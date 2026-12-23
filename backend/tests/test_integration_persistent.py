@@ -173,7 +173,7 @@ def test_unfederate_rolls_back_all_changes_on_failure(
         account=f"rollback-{uuid.uuid4().hex[:8]}",
         display_name="Rollback User",
         password_hash=None,
-        role_id=operator.id,
+        role_ids=(operator.id,),
         identity_source="oidc",
     )
     bindings.save(
@@ -228,7 +228,7 @@ def test_disable_user_revokes_sessions(persistent_client: TestClient) -> None:
             "account": "op1",
             "display_name": "Op One",
             "password": "op-pass-1",
-            "role_id": operator["id"],
+            "role_ids": [operator["id"]],
         },
     )
     assert created.status_code == 201
