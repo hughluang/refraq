@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 
 from jsonschema import Draft202012Validator
 
+from backend.admin.federation import default_roles
 from backend.admin.federation.errors import (
     ProviderConfigInvalid,
     ProviderDefaultRoleForbidden,
@@ -19,9 +20,7 @@ from backend.admin.federation.spec import (
     ProviderRecord,
     SUPPORTED_PROTOCOLS,
 )
-from backend.admin.permissions import GRANTING_PERMISSIONS
 from backend.admin.role_store import RoleRecord, RoleStore
-from backend.admin.roles import effective_permissions
 from backend.admin.subjects.store import SubjectStore
 from backend.core.secrets import SecretsDecryptError, decrypt_secret, encrypt_secret
 
@@ -82,7 +81,7 @@ def parse_oidc_config(data: dict[str, Any]) -> OidcConfig:
 def validate_default_role(role: RoleRecord | None) -> None:
     if role is None:
         raise ProviderConfigInvalid("Configured default Role does not exist")
-    if GRANTING_PERMISSIONS.intersection(effective_permissions(role)):
+    if not default_roles.eligible(role):
         raise ProviderDefaultRoleForbidden()
 
 
@@ -125,7 +124,7 @@ def decrypt_config(ciphertext: str) -> OidcConfig:
 def validate_role_not_default_for_providers(
     role: RoleRecord, providers: list[ProviderRecord]
 ) -> None:
-    if not GRANTING_PERMISSIONS.intersection(effective_permissions(role)):
+    if default_roles.eligible(role):
         return
     if any(item.config.default_role_id == role.id for item in providers):
         raise ProviderDefaultRoleForbidden()

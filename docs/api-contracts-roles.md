@@ -83,7 +83,9 @@ Purpose: list Role records.
 
 - Permission: `roles:read`
 
-**Offset Page** (locked first, then `key ASC`, `id ASC`). Query params: `limit` (default **50**, max **200**), `offset` (default **0**), optional `q`.
+**Offset Page** (locked first, then `key ASC`, `id ASC`). Query params: `limit` (default **50**, max **200**), `offset` (default **0**), optional `q` and `purpose`.
+
+With `purpose=identity_provider_default`, only Roles eligible under `docs/business-identity-providers.md` §6 match. Both eligibility and search apply before counting and paging. Omitting `purpose` includes all Roles matching the search. Any other purpose returns `422 REQUEST_INVALID`. The response shape and `roles:read` requirement are unchanged.
 
 `q` is a case-insensitive substring of `key` or `name`. A blank or whitespace-only `q` is the same as omitting it. `%` and `_` match themselves. `total` counts the filtered set. Ordering and the envelope are unchanged.
 
@@ -234,6 +236,8 @@ Locked roles (`super_admin`) reject permission changes with `403 ROLE_LOCKED`.
 `403 ROLE_LOCKED` if the role is locked and permissions would change (name-only updates on locked roles may still be rejected for simplicity; this slice rejects any PATCH on locked roles).
 
 `404 ROLE_NOT_FOUND`
+
+`409 IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN` if the update would disqualify a Role used as a default by any Identity Provider.
 
 ## 8. `DELETE /roles/{id}?base_revision=1`
 

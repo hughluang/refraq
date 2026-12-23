@@ -17,7 +17,7 @@ from jwt.algorithms import RSAAlgorithm
 
 os.environ.setdefault("REFRAQ_SKIP_SEED", "1")
 
-from backend.admin.permissions import CATALOG_REVISION  # noqa: E402
+from backend.admin.permissions import CATALOG_REVISION, GRANTING_PERMISSIONS  # noqa: E402
 from backend.admin.roles import seed_roles  # noqa: E402
 from backend.admin.role_store import MemoryRoleStore, get_role_store, reset_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -323,6 +323,8 @@ def test_auto_provision_requires_console_access_default_role(
         },
     )
     assert role.status_code == 201
+    candidates = client.get("/roles", params={"purpose": "identity_provider_default"})
+    assert role.json()["role"]["id"] in {item["id"] for item in candidates.json()["items"]}
     provider_id = client.post(
         "/identity-providers", json=_provider_body(role.json()["role"]["id"])
     ).json()["provider"]["id"]
@@ -980,6 +982,84 @@ def test_default_role_cannot_include_identity_providers_write(
     )
 
 
+@pytest.mark.parametrize("permission", sorted(GRANTING_PERMISSIONS))
+def test_default_role_candidates_agree_with_writes(client, store_bundle, permission):
+    _login_root(client)
+    _, roles, _ = store_bundle
+    operator = _operator_id(roles)
+    query = {"purpose": "identity_provider_default"}
+    created = client.post(
+        "/roles",
+        json={
+            "catalog_revision": CATALOG_REVISION,
+            "key": "grantor",
+            "name": "Grantor",
+            "permissions": ["entity:access_log_read"],
+        },
+    )
+    assert created.status_code == 201
+    role_id = created.json()["role"]["id"]
+    page = client.get("/roles", params={**query, "limit": 1}).json()
+    assert page["total"] == 2
+    assert [item["id"] for item in page["items"]] == [role_id]
+    update = {
+        "base_revision": 1,
+        "catalog_revision": CATALOG_REVISION,
+        "permissions": [permission],
+    }
+    assert client.patch(f"/roles/{role_id}", json=update).status_code == 200
+    assert client.get("/roles", params={**query, "q": "GRANT"}).json()["total"] == 0
+    assert client.get("/roles", params={"q": "GRANT"}).json()["total"] == 1
+    remaining = client.get("/roles", params=query).json()
+    assert remaining["total"] == 1
+    assert [item["id"] for item in remaining["items"]] == [operator]
+    forbidden = "IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN"
+    response = client.post("/identity-providers", json=_provider_body(role_id))
+    assert_problem(response, status=409, code=forbidden)
+
+    provider = client.post("/identity-providers", json=_provider_body(operator)).json()[
+        "provider"
+    ]
+    path = f"/identity-providers/{provider['id']}"
+    response = client.patch(path, json={"default_role_id": role_id})
+    assert_problem(response, status=409, code=forbidden)
+    response = client.patch(f"/roles/{operator}", json=update)
+    assert_problem(response, status=409, code=forbidden)
+    saved = roles.get_by_id(operator)
+    assert saved is not None and saved.revision == 1
+    assert permission not in saved.permissions
+    assert client.get(path).json()["provider"]["default_role_id"] == operator
+
+
+def test_default_role_patch_distinguishes_null_and_omission(client, store_bundle):
+    _login_root(client)
+    operator = _operator_id(store_bundle[1])
+    provider = client.post("/identity-providers", json=_provider_body(operator)).json()[
+        "provider"
+    ]
+    path = f"/identity-providers/{provider['id']}"
+    for value in (None, "missing"):
+        response = client.patch(path, json={"default_role_id": value})
+        assert_problem(response, status=400, code="IDENTITY_PROVIDER_INVALID_CONFIG")
+    assert client.get(path).json()["provider"]["default_role_id"] == operator
+    clear = {"default_role_id": None}
+    response = client.patch(path, json={**clear, "admission_mode": "manual"})
+    assert response.json()["provider"]["default_role_id"] is None
+    assert client.patch(path, json={"default_role_id": operator}).status_code == 200
+    response = client.patch(path, json={"display_name": "Renamed"})
+    assert response.json()["provider"]["default_role_id"] == operator
+    assert client.patch(path, json=clear).status_code == 200
+    assert client.get(path).json()["provider"]["default_role_id"] is None
+
+
+def test_default_role_query_requires_role_read_and_known_purpose(client):
+    client.post("/auth/login", json={"account": "op", "password": "op-pass"})
+    response = client.get("/roles", params={"purpose": "identity_provider_default"})
+    assert response.status_code == 403
+    _login_root(client)
+    assert client.get("/roles", params={"purpose": "unknown"}).status_code == 422
+
+
 def test_missing_provider_is_not_found(client: TestClient) -> None:
     _login_root(client)
     response = client.get("/identity-providers/idp_missing")
@@ -1589,3 +1669,53 @@ def test_omitted_console_sso_enabled_infers_from_both_credentials() -> None:
         )
 
 
+@pytest.mark.integration
+def test_postgres_default_role_filter_matches_memory_before_paging(monkeypatch):
+    from contextlib import nullcontext
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from backend.admin import role_store
+
+    url = os.getenv("REFRAQ_INTEGRATION_MAINTENANCE_DATABASE_URL")
+    if not url:
+        pytest.skip("PostgreSQL integration URL required")
+    memory = MemoryRoleStore()
+    seed_roles(memory)
+    for index, permission in enumerate(sorted(GRANTING_PERMISSIONS)):
+        memory.insert(
+            role_store.RoleRecord(
+                id=f"blocked_{index}",
+                key=f"blocked_{index}",
+                name="Team",
+                permissions=["console:access", permission],
+            )
+        )
+    for key in ("reader", "viewer"):
+        memory.insert(
+            role_store.RoleRecord(
+                id=key,
+                key=key,
+                name="Team",
+                permissions=["entity:access_log_read"],
+            )
+        )
+
+    with create_engine(url).begin() as conn, Session(bind=conn) as session:
+        conn.exec_driver_sql("SET LOCAL search_path TO pg_temp")
+        conn.exec_driver_sql("""CREATE TEMP TABLE roles(id text primary key,key text unique,
+            name text,permissions jsonb,revision int,locked boolean,created_at float) ON COMMIT DROP""")
+        monkeypatch.setattr(role_store, "session_scope", lambda: nullcontext(session))
+        sql = role_store.SqlRoleStore()
+        for record in memory.list_roles()[0]:
+            sql.insert(record)
+
+        def page(store, q, offset):
+            rows, total = store.list_roles(
+                q=q, limit=1, offset=offset, for_provider_default=True
+            )
+            return [row.id for row in rows], total
+
+        for q, offset in [(None, 0), ("TEAM", 0), ("team", 1), ("team", 2)]:
+            assert page(sql, q, offset) == page(memory, q, offset)

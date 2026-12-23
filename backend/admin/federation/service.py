@@ -181,7 +181,7 @@ def patch_provider(
     merged = existing.config.to_dict()
     if config_data:
         for key, value in config_data.items():
-            if value is not None:
+            if value is not None or key == "default_role_id":
                 merged[key] = value
         if not config_data.get("client_secret"):
             merged["client_secret"] = existing.config.client_secret

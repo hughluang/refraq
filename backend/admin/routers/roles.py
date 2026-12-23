@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from backend.admin import roles as role_domain
@@ -56,9 +58,13 @@ def list_roles(
     users: UserStore = Depends(get_user_store),
     page: PageParams = Depends(page_params(default_limit=50, max_limit=200)),
     q: str | None = Query(default=None),
+    purpose: Literal["identity_provider_default"] | None = Query(default=None),
 ) -> RoleListResponse:
     records, total = roles.list_roles(
-        q=(q or "").strip() or None, limit=page.limit, offset=page.offset
+        q=q,
+        limit=page.limit,
+        offset=page.offset,
+        for_provider_default=purpose == "identity_provider_default",
     )
     return RoleListResponse(
         items=[_to_summary(record, users) for record in records],

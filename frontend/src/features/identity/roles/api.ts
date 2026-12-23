@@ -2,12 +2,17 @@ import type { RoleRow } from "@/features/identity/roles/types";
 import { apiClient } from "@/lib/api";
 import type { OffsetPage, PageQuery } from "@/lib/pagination";
 
-export function listRoles(query: PageQuery & { q?: string; signal?: AbortSignal }) {
+export function listRoles(query: PageQuery & {
+  q?: string;
+  purpose?: "identity_provider_default";
+  signal?: AbortSignal;
+}) {
   const qs = new URLSearchParams({
     limit: String(query.limit),
     offset: String(query.offset),
   });
   if (query.q) qs.set("q", query.q);
+  if (query.purpose) qs.set("purpose", query.purpose);
   return apiClient<OffsetPage<RoleRow>>(`/roles?${qs.toString()}`, {
     signal: query.signal,
   });

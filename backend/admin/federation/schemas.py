@@ -100,8 +100,9 @@ class ProviderPatchIn(BaseModel):
                 else None
             ),
             "scim_subject_source": self.scim_subject_source,
-            "default_role_id": self.default_role_id,
         }
+        if "default_role_id" in self.model_fields_set:
+            data["default_role_id"] = self.default_role_id
         for key, value in mapping.items():
             if value is not None:
                 data[key] = value

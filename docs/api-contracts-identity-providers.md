@@ -41,6 +41,8 @@ All endpoints use JSON success and RFC 9457 Problem Details failures. They accep
 ```
 `issuer` is normalized and unique. `client_secret` is accepted on write and represented only by `client_secret_configured` on read. `bound_user_count` is the number of Users currently bound to this issuer and drives the disable and delete confirmations. Protocol-specific fields are governed by the protocol spec; unknown fields are rejected.
 
+Default Role candidates come from `GET /roles?purpose=identity_provider_default` (`roles:read`, `docs/api-contracts-roles.md` §4). A supplied Role must exist and satisfy `docs/business-identity-providers.md` §6 at save time, including in manual mode.
+
 ## 4. Provider Endpoints
 ### `GET /identity-providers/spec`
 Permission: `identity_providers:read`. Returns the protocol specification used to drive create and edit forms. Query `protocol` defaults to `oidc`; unimplemented protocols are rejected with `IDENTITY_PROVIDER_PROTOCOL_UNSUPPORTED`.
@@ -62,6 +64,8 @@ Permission: `identity_providers:read`. Returns the provider shape and non-secret
 
 ### `PATCH /identity-providers/{id}`
 Permission: `identity_providers:write`. Updates display name, enabled state, and protocol configuration. Issuer is immutable after create; a different issuer is rejected with `IDENTITY_PROVIDER_ISSUER_IMMUTABLE`. Default-Role safety is rechecked. It does not rewrite existing bindings. When `enabled` is set to `false`, the request may pass the query parameter `disable_bound_users=true` (a query parameter, not a body field). Without the flag, bound Users remain enabled and the provider cannot start new federation handoffs. With the flag, each bound User follows the existing disable path and is audited. The currently signed-in User is never cascaded. Enabling a provider never cascades.
+
+Omitting `default_role_id` preserves the saved value. An explicit `null` clears it when the resulting `admission_mode` is `manual`, including when switching modes in the same request. Both `auto_all` and `auto_groups` require a default Role. A missing required default or an unknown Role id returns `400 IDENTITY_PROVIDER_INVALID_CONFIG`.
 
 ### `POST /identity-providers/{id}/test`
 Permission: `identity_providers:write`. Performs discovery and provider validation, then returns public metadata and the configured `group_claim` name. An unreachable discovery endpoint is `AUTH_SSO_PROVIDER_UNAVAILABLE`; a reachable but invalid document (issuer differs from the configured issuer, missing endpoints, or unusable signing algorithms) is `AUTH_SSO_ASSERTION_REJECTED`. It does not return user group values, tokens, or secrets, and it does not create a User or pending identity. Administrators copy exact group strings from a real login's pending-identity record (`users:write`).

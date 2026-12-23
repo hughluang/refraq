@@ -72,7 +72,6 @@ import {
 import { listOAuthClients } from "@/features/identity/oauth-clients/api";
 import type { OAuthClient } from "@/features/identity/oauth-clients/types";
 import { listRoles } from "@/features/identity/roles/api";
-import type { RoleRow } from "@/features/identity/roles/types";
 import { listUserGroups } from "@/features/identity/subjects/api";
 import type { UserGroup } from "@/features/identity/subjects/types";
 import { useConfirmAction } from "@/hooks/useConfirmAction";
@@ -82,11 +81,6 @@ import { ApiError } from "@/lib/api";
 
 const FORM_ID = "identity-provider-record-form";
 const LIST_HREF = "/console/identity-providers";
-const GRANTING_PERMISSIONS = new Set([
-  "roles:write",
-  "users:write",
-  "permissions:write",
-]);
 
 type GroupMappingRow = {
   externalGroup: string;
@@ -112,11 +106,6 @@ type FormValues = {
 type Props =
   | { mode: "create" }
   | { mode: "show" | "edit"; providerId: string };
-
-function isRoleForbiddenForDefault(role: RoleRow): boolean {
-  if (role.key === "super_admin") return true;
-  return role.permissions.some((p) => GRANTING_PERMISSIONS.has(p));
-}
 
 function toGroupMappingRows(mappings: GroupMapping[]): GroupMappingRow[] {
   return mappings.map((m) => ({
@@ -210,9 +199,10 @@ export function IdentityProviderRecord(props: Props) {
 
 const defaultRoles: PagedRecordPickerAdapter = {
   async searchPage(q, offset, signal) {
-    const page = await listRoles({ q, offset, limit: RECORD_PICKER_LIMIT, signal });
-    const items = page.items.filter(role => !isRoleForbiddenForDefault(role))
-      .map(({ id, key, name }) => ({ id, key, name }));
+    const page = await listRoles({
+      purpose: "identity_provider_default", q, offset, limit: RECORD_PICKER_LIMIT, signal,
+    });
+    const items = page.items.map(({ id, key, name }) => ({ id, key, name }));
     const end = offset + page.items.length;
     return { items, nextOffset: page.items.length && end < page.total ? end : null };
   },
@@ -328,7 +318,7 @@ function IdentityProviderCreate() {
         id={FORM_ID}
         noValidate
         onSubmit={form.onSubmit((values) => {
-          void createIdentityProvider(buildPayload(values))
+          return createIdentityProvider(buildPayload(values))
             .then((created) => {
               form.markSaved();
               suppressLeaveGuard();
@@ -738,7 +728,7 @@ function IdentityProviderExisting({
                   ) {
                     payload.client_secret = values.client_secret.trim();
                   }
-                  void patchIdentityProvider(provider.id, payload)
+                  return patchIdentityProvider(provider.id, payload)
                     .then((updated) => {
                       setProvider(updated.provider);
                       const next = providerToFormValues(updated.provider);

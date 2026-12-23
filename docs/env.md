@@ -412,7 +412,7 @@ Console configuration (Platform → Identity & access → Identity providers):
 - Issuer and client values from the table
 - Scopes `openid`, `profile`, `email`
 - Group claim `groups`
-- For auto-provisioning: allowlist `/dept/analytics` and a default Role that is not `super_admin` and does not include `users:write`, `roles:write`, or `identity_providers:write`
+- For auto-provisioning: allowlist `/dept/analytics` and a default Role eligible under `docs/business-identity-providers.md` §6 with `console:access` for this interactive login
 
 Walkthrough against that realm (Management Console on `http://127.0.0.1:3000`):
 

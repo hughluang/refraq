@@ -47,7 +47,12 @@ class RoleStore(Protocol):
     def get_by_ids(self, ids: Iterable[str]) -> dict[str, RoleRecord]: ...
     def get_by_key(self, key: str) -> RoleRecord | None: ...
     def list_roles(
-        self, *, q: str | None = None, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        for_provider_default: bool = False,
     ) -> tuple[list[RoleRecord], int]: ...
 
     def insert(self, record: RoleRecord) -> None: ...
@@ -125,8 +130,15 @@ class MemoryRoleStore:
             return deepcopy(self._by_id.get(role_id))
 
     def list_roles(
-        self, *, q: str | None = None, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        for_provider_default: bool = False,
     ) -> tuple[list[RoleRecord], int]:
+        from backend.admin.federation.default_roles import eligible
+
         needle = _query_needle(q).lower()
         with self._lock:
             items = sorted(
@@ -134,6 +146,7 @@ class MemoryRoleStore:
                     record
                     for record in self._by_id.values()
                     if _role_matches_query(record, needle)
+                    and (not for_provider_default or eligible(record))
                 ),
                 key=lambda record: (0 if record.locked else 1, record.key, record.id),
             )
@@ -206,7 +219,12 @@ class SqlRoleStore:
             return _row_to_role(row) if row else None
 
     def list_roles(
-        self, *, q: str | None = None, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        for_provider_default: bool = False,
     ) -> tuple[list[RoleRecord], int]:
         with session_scope() as session:
             count_stmt = select(func.count()).select_from(RoleRow)
@@ -215,6 +233,12 @@ class SqlRoleStore:
             if match is not None:
                 count_stmt = count_stmt.where(match)
                 stmt = stmt.where(match)
+            if for_provider_default:
+                from backend.admin.federation.default_roles import eligible_sql
+
+                condition = eligible_sql()
+                count_stmt = count_stmt.where(condition)
+                stmt = stmt.where(condition)
             total = int(session.scalar(count_stmt) or 0)
             stmt = apply_sql_page(
                 stmt.order_by(

@@ -149,6 +149,7 @@ describe("IdentityProviderRecord", () => {
     access.can = true;
     searchParamsState.value = "";
     getIdentityProvider.mockReset();
+    getRole.mockReset();
     createIdentityProvider.mockReset();
     patchIdentityProvider.mockReset();
     deleteIdentityProvider.mockReset();
@@ -163,7 +164,7 @@ describe("IdentityProviderRecord", () => {
       limit: 20,
       offset: 0,
     });
-    listRoles.mockResolvedValue({ items: [], total: 0, limit: 200, offset: 0 });
+    listRoles.mockReset().mockResolvedValue({ items: [], total: 0, limit: 200, offset: 0 });
     listUserGroups.mockResolvedValue({
       items: [],
       total: 0,
@@ -213,20 +214,74 @@ describe("IdentityProviderRecord", () => {
     }));
     listRoles.mockImplementation(async ({ offset }) => ({
       items: [offset ? { id: "r2", name: "Analyst", key: "analyst", permissions: [] }
-        : { id: "r1", name: "Root", key: "super_admin", permissions: [] }], total: 2,
+        : { id: "r1", name: "Reader", key: "reader" }], total: 2,
     }));
     const { IdentityProviderRecord } = await import("@/features/identity/identity-providers/IdentityProviderRecord");
     render(shell(createElement(IdentityProviderRecord, { mode: "edit", providerId: PROVIDER.id })));
     expect(await screen.findByText("Operations")).toBeTruthy();
     const role = screen.getByText("identityProviders.fields.defaultRole").closest(".field-chrome")!;
     fireEvent.click(role.querySelector("button")!);
+    expect(await screen.findByText("Reader")).toBeTruthy();
     fireEvent.click(await screen.findByText("recordPicker.more"));
-    expect(screen.queryByText("Root")).toBeNull();
     fireEvent.click(await screen.findByText("Analyst"));
+    for (const offset of [0, 1]) {
+      expect(listRoles).toHaveBeenCalledWith(expect.objectContaining({
+        purpose: "identity_provider_default", q: "", offset, limit: 20,
+      }));
+    }
     fireEvent.submit(document.querySelector("form")!);
     await waitFor(() => expect(patchIdentityProvider).toHaveBeenCalledWith(
       PROVIDER.id, expect.objectContaining({ default_role_id: "r2", group_mappings: provider.group_mappings }),
     ));
+  });
+
+  it("searches only eligible roles on create", async () => {
+    const { IdentityProviderRecord } = await import("./IdentityProviderRecord");
+    render(shell(createElement(IdentityProviderRecord, { mode: "create" })));
+    const role = screen.getByText("identityProviders.fields.defaultRole").closest(".field-chrome")!;
+    fireEvent.click(role.querySelector("button")!);
+    fireEvent.change(await screen.findByPlaceholderText("recordPicker.placeholder"), {
+      target: { value: "  analyst  " },
+    });
+    await waitFor(() => expect(listRoles).toHaveBeenCalledWith(expect.objectContaining({
+      purpose: "identity_provider_default", q: "analyst", offset: 0,
+    })));
+  });
+
+  it("clears the saved default in manual mode with an explicit null", async () => {
+    getIdentityProvider.mockResolvedValue({ provider: { ...PROVIDER, default_role_id: "r1" } });
+    getRole.mockResolvedValue({ role: { id: "r1", key: "reader", name: "Reader" } });
+    patchIdentityProvider.mockResolvedValue({ provider: PROVIDER });
+    const { IdentityProviderRecord } = await import("./IdentityProviderRecord");
+    render(shell(createElement(IdentityProviderRecord, { mode: "edit", providerId: PROVIDER.id })));
+    const role = (await screen.findByText("Reader")).closest(".field-chrome")!;
+    fireEvent.click(role.querySelector('button[aria-hidden="true"]')!);
+    fireEvent.submit(document.querySelector("form")!);
+    await waitFor(() => expect(patchIdentityProvider).toHaveBeenCalledWith(
+      PROVIDER.id, expect.objectContaining({ default_role_id: null }),
+    ));
+    expect(screen.queryByText("Reader")).toBeNull();
+  });
+
+  it("keeps the draft after a role changes and refreshes candidates on reopen", async () => {
+    getIdentityProvider.mockResolvedValue({ provider: PROVIDER });
+    listRoles.mockResolvedValueOnce({ items: [{ id: "r1", key: "reader", name: "Reader" }], total: 1 });
+    patchIdentityProvider.mockRejectedValue(
+      new ApiError(409, "IDENTITY_PROVIDER_DEFAULT_ROLE_FORBIDDEN", "Role changed"),
+    );
+    const { IdentityProviderRecord } = await import("./IdentityProviderRecord");
+    const { isLeaveBlocked } = await import("@/components/navigation/leaveGuard");
+    render(shell(createElement(IdentityProviderRecord, { mode: "edit", providerId: PROVIDER.id })));
+    const role = (await screen.findByText("identityProviders.fields.defaultRole")).closest(".field-chrome")!;
+    fireEvent.click(role.querySelector("button")!);
+    fireEvent.click(await screen.findByText("Reader"));
+    fireEvent.submit(document.querySelector("form")!);
+    await waitFor(() => expect(patchIdentityProvider).toHaveBeenCalledTimes(1));
+    expect(isLeaveBlocked()).toBe(true);
+    expect(screen.getByText("Reader")).toBeTruthy();
+    fireEvent.click(role.querySelector("button")!);
+    await waitFor(() => expect(listRoles).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("option", { name: /Reader/ })).toBeNull();
   });
 
   it("renders issuer as immutable display text on edit and stays on edit after save", async () => {
