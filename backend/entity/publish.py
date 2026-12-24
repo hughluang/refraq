@@ -240,7 +240,7 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
         return _fail(job_id, exc.code, exc.message)
     access_store = get_access_store()
     previous_bindings = access_store.bindings(entity.id)
-    previous_views_revision = access_store.views_revision(entity.id)
+    previous_progress = access_store.view_progress([entity.id])[entity.id]
     planned = replace(
         version,
         attributes=definition,
@@ -390,8 +390,11 @@ def execute(job_id: str, job_input: dict[str, Any]) -> dict[str, str]:
                 view_names=[item.view_name for item in previous_bindings] + view_names,
             )
             if persisted:
-                access_store.replace_bindings(entity.id, previous_bindings)
-                access_store.set_views_revision(entity.id, previous_views_revision)
+                with access_store.transaction(entity.id):
+                    progress = access_store.view_progress([entity.id])[entity.id]
+                    access_store.replace_bindings(entity.id, previous_bindings)
+                    access_store.set_views_revision(entity.id, previous_progress.views_revision)
+                    access_store.set_generations(entity.id, progress.requested, previous_progress.applied)
             if undo_error is not None:
                 summary = f"{summary}; restore view failed: {undo_error}"
         if not rollback_status(version.id, job_id, prior_profile=prior_profile):
@@ -447,7 +450,7 @@ def _complete_publication(
             else None,
         }
     try:
-        with access_store.transaction() as session:
+        with access_store.transaction(entity.id) as session:
             fresh = entity_store.get_version(version.id)
             job = get_job_store().get(job_id)
             if (

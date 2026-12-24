@@ -342,7 +342,7 @@ Tool failures use §2's envelope. HTTP status below is the `AppError` status; th
 | `DOMAIN_NOT_FOUND` | 404 | Unknown `domain_id` on `list_entities` or `search_entities` |
 | `ENTITY_DEPRECATED` | 422 | Deprecated Entity |
 | `ENTITY_NOT_SERVING` | 422 | No serving head |
-| `ENTITY_ACCESS_PENDING` | 503 | Views do not match the policy revision, or the combination view is still being generated |
+| `ENTITY_ACCESS_PENDING` | 503 | Views do not match the serving head, policy revision or compiler format, or the combination view is still being generated |
 | `ENTITY_ACCESS_COMBINATION_LIMIT` | 409 | Combination above `max_profile_combinations` |
 | `ENTITY_ROW_NOT_FOUND` | 404 | `get_row` row missing or not visible |
 | `ENTITY_ROW_INVALID` | 422 | `query_rows` filter tree, operator, operand, or unknown, hidden, or unsortable field |

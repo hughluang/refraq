@@ -62,6 +62,7 @@ def create_celery_app() -> Celery:
             "backend.metadata.catalog_embed_jobs.schedule",
             "backend.entity.embed_jobs.schedule",
             "backend.entity.tasks",
+            "backend.entity.access.jobs",
             "backend.channel.tasks",
             "backend.channel.schedules",
             "backend.worker.tasks",

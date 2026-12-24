@@ -39,7 +39,7 @@ from backend.entity.access.service import (  # noqa: E402
     create_profile,
     put_ladder,
 )
-from backend.entity.access.views import rebuild_entity_views  # noqa: E402
+from backend.tests.entity_access_oracle import rebuild_entity_views  # noqa: E402
 from backend.entity.access.store import get_access_store  # noqa: E402
 from backend.entity.data import sql as data_sql  # noqa: E402
 from backend.entity.data.service import (  # noqa: E402

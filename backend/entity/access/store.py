@@ -45,8 +45,10 @@ from backend.entity.access.records import (
     OUTCOME_OK,
     ProfileRecord,
     RestrictionRecord,
+    ViewProgress,
     infer_surface,
 )
+from backend.entity.models import BusinessEntityRow
 
 
 _ROLLUP_STATE_KEY = "hourly"
@@ -79,7 +81,7 @@ _TX: ContextVar[Session | None] = ContextVar("entity_access_tx", default=None)
 
 
 class AccessStore(Protocol):
-    def transaction(self) -> Iterator[Session | None]: ...
+    def transaction(self, entity_id: str | None = None) -> Iterator[Session | None]: ...
 
     def revision(self, entity_id: str) -> int: ...
 
@@ -153,7 +155,9 @@ class AccessStore(Protocol):
 
     def roll_hourly(self, now: datetime | None = None) -> int: ...
 
-    def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]: ...
+    def view_progress(self, entity_ids: Sequence[str]) -> dict[str, ViewProgress]: ...
+
+    def set_generations(self, entity_id: str, requested: int, applied: int) -> None: ...
 
     def fleet_monitoring_facts(
         self, entity_ids: Sequence[str], *, since: datetime
@@ -198,6 +202,7 @@ class MemoryAccessStore:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._revision: dict[str, int] = {}
+        self._generations: dict[str, tuple[int, int]] = {}
         self._views_revision: dict[str, int] = {}
         self._ladders: dict[tuple[str, str], LadderRecord] = {}
         self._profiles: dict[str, ProfileRecord] = {}
@@ -209,11 +214,12 @@ class MemoryAccessStore:
         self._rolled_through: datetime | None = None
 
     @contextmanager
-    def transaction(self) -> Iterator[Session | None]:
+    def transaction(self, entity_id: str | None = None) -> Iterator[Session | None]:
         with self._lock:
             snapshot = (
                 dict(self._revision),
                 dict(self._views_revision),
+                dict(self._generations),
                 deepcopy(self._ladders),
                 deepcopy(self._profiles),
                 deepcopy(self._grants),
@@ -226,6 +232,7 @@ class MemoryAccessStore:
                 (
                     self._revision,
                     self._views_revision,
+                    self._generations,
                     self._ladders,
                     self._profiles,
                     self._grants,
@@ -444,19 +451,17 @@ class MemoryAccessStore:
             self._rolled_through = upper
             return len(buckets)
 
-    def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
-        wanted = set(entity_ids)
-        if not wanted:
-            return set()
+    def view_progress(self, entity_ids: Sequence[str]) -> dict[str, ViewProgress]:
         with self._lock:
-            pending: set[str] = set()
-            for eid in wanted:
-                if self._revision.get(eid, 0) > self._views_revision.get(eid, 0):
-                    pending.add(eid)
-            for (eid, _shape), binding in self._bindings.items():
-                if eid in wanted and binding.status != "ready":
-                    pending.add(eid)
-            return pending
+            return {
+                eid: ViewProgress(self.revision(eid), self.views_revision(eid),
+                                  *self._generations.get(eid, (0, 0)))
+                for eid in entity_ids
+            }
+
+    def set_generations(self, entity_id: str, requested: int, applied: int) -> None:
+        with self._lock:
+            self._generations[entity_id] = requested, applied
 
     def fleet_monitoring_facts(
         self, entity_ids: Sequence[str], *, since: datetime
@@ -564,11 +569,18 @@ class MemoryAccessStore:
 
 class SqlAccessStore:
     @contextmanager
-    def transaction(self) -> Iterator[Session | None]:
+    def transaction(self, entity_id: str | None = None) -> Iterator[Session | None]:
         if _TX.get() is not None:
             yield _TX.get()
             return
         with session_scope() as session:
+            if entity_id is not None:
+                # The parent always exists, even before the first policy revision.
+                session.execute(
+                    select(BusinessEntityRow.id)
+                    .where(BusinessEntityRow.id == entity_id)
+                    .with_for_update()
+                ).scalar_one()
             token = _TX.set(session)
             try:
                 yield session
@@ -1018,30 +1030,32 @@ class SqlAccessStore:
                 break
         return total_buckets
 
-    def pending_view_entity_ids(self, entity_ids: Sequence[str]) -> set[str]:
-        wanted = list(dict.fromkeys(entity_ids))
-        if not wanted:
-            return set()
-
-        def read(session: Session) -> set[str]:
-            pending: set[str] = set()
-            rev_rows = session.scalars(
-                select(PolicyRevisionRow.entity_id).where(
-                    PolicyRevisionRow.entity_id.in_(wanted),
-                    PolicyRevisionRow.revision > PolicyRevisionRow.views_revision,
+    def view_progress(self, entity_ids: Sequence[str]) -> dict[str, ViewProgress]:
+        def read(session: Session) -> dict[str, ViewProgress]:
+            session.flush()
+            rows = session.scalars(
+                select(PolicyRevisionRow).where(PolicyRevisionRow.entity_id.in_(entity_ids))
+            )
+            result = dict.fromkeys(entity_ids, ViewProgress())
+            for row in rows:
+                result[row.entity_id] = ViewProgress(
+                    row.revision, row.views_revision, row.requested_generation, row.applied_generation
                 )
-            ).all()
-            pending.update(rev_rows)
-            bind_rows = session.scalars(
-                select(ProfileViewBindingRow.entity_id).where(
-                    ProfileViewBindingRow.entity_id.in_(wanted),
-                    ProfileViewBindingRow.status != "ready",
-                )
-            ).all()
-            pending.update(bind_rows)
-            return pending
+            return result
 
         return self._run(read)
+
+    def set_generations(self, entity_id: str, requested: int, applied: int) -> None:
+        def write(session: Session) -> None:
+            session.flush()
+            row = session.get(PolicyRevisionRow, entity_id)
+            if row is None:
+                row = PolicyRevisionRow(entity_id=entity_id, revision=0, views_revision=0)
+                session.add(row)
+            row.requested_generation = requested
+            row.applied_generation = applied
+
+        self._run(write)
 
     def fleet_monitoring_facts(
         self, entity_ids: Sequence[str], *, since: datetime

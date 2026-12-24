@@ -689,7 +689,7 @@ def _make_shape(
 ) -> Shape:
     ordered_ids = tuple(sorted(profile_ids))
     key = combo_key(profile_ids)
-    subject_specific = tuple(
+    subject_specific = sorted(
         item.id
         for item in policy.restrictions
         if item.mode != "all"

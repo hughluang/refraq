@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     ForeignKey,
     Index,
     Integer,
@@ -93,6 +94,14 @@ class AccessRestrictionRow(Base):
 
 class PolicyRevisionRow(Base):
     __tablename__ = "entity_access_revisions"
+    __table_args__ = (
+        CheckConstraint(
+            "requested_generation >= applied_generation AND applied_generation >= 0",
+            name="ck_entity_access_generations",
+        ),
+    )
+    requested_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    applied_generation: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
 
     entity_id: Mapped[str] = mapped_column(
         String(64),

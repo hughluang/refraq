@@ -33,7 +33,7 @@ from backend.entity.access.service import (
     put_ladder,
 )
 from backend.entity.access.store import get_access_store
-from backend.entity.access.views import rebuild_entity_views
+from backend.tests.entity_access_oracle import rebuild_entity_views
 from backend.entity.change_log import (
     SOURCE_CHANNEL_RUN,
     SOURCE_GUC,

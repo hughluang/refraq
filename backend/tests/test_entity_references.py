@@ -285,7 +285,7 @@ def test_unheld_narrow_is_request_invalid(client: TestClient) -> None:
 def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
     from backend.admin.roles import create_role
     from backend.entity.access.service import create_grant, list_profiles
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.entity.data.service import schema_for
 
     target_id, source_id = _make_target_and_source(client)

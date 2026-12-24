@@ -200,8 +200,11 @@ def _publish(label: str, *, arm_change_log: bool) -> tuple[str, str]:
     from backend.entity.store import get_entity_store
     from backend.entity.table_name import compose_physical_table_name
     from backend.entity.table_port import PostgresEntityTablePort
-    from backend.entity.access.views import rebuild_entity_views
-    from backend.tests.entity_access_oracle import prepare_legacy_entity, stamped_attributes
+    from backend.tests.entity_access_oracle import (
+        prepare_legacy_entity,
+        rebuild_entity_views,
+        stamped_attributes,
+    )
 
     attrs = _sku_attrs()
     stem = f"cd_{uuid.uuid4().hex[:8]}"

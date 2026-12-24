@@ -838,7 +838,7 @@ def test_masked_writer_never_sees_the_raw_value(data_client) -> None:
     from backend.admin.user_store import get_user_store
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile, put_ladder
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     raw = "card-1234-5678"
     created = client.post(
@@ -928,7 +928,7 @@ def test_partial_mask_on_a_string_column_returns_the_masked_value(data_client) -
     from backend.admin.user_store import get_user_store
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile, put_ladder
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     raw = "ABCDEFGH"
     created = client.post(f"/data/v1/entities/{stem}/create", json={"values": {"sku": raw}})
@@ -1029,7 +1029,7 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
     from backend.channel.tasks import run_job
     from backend.entity.access.seed import ensure_system_grant
     from backend.entity.access.store import get_access_store
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.entity.lifecycle import latest_published_of
     from backend.entity.rows import read_rows, write_rows
     from backend.entity.store import get_entity_store
@@ -1151,7 +1151,7 @@ def test_write_rows_upsert_is_idempotent_and_channel_run_writes(data_client) -> 
 
 
 def _publish_entity(attrs: list[AttributeRecord]) -> str:
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.entity.ids import new_entity_id, new_version_id
     from backend.entity.lifecycle import PUBLISHED
     from backend.entity.records import BusinessEntityRecord, EntityVersionRecord
@@ -1696,7 +1696,7 @@ def _writer(entity_id: str, *, account: str, columns: list[dict[str, str]], row_
     from backend.admin.security import hash_password
     from backend.admin.user_store import get_user_store
     from backend.entity.access.service import create_grant, create_profile
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     role = create_role(
         get_role_store(),
@@ -1833,7 +1833,7 @@ def test_one_grant_must_accept_every_written_row(data_client) -> None:
     from backend.admin.user_store import get_user_store
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.entity.errors import EntityRowWriteFailed
     from backend.entity.rows import read_rows, write_rows
 
@@ -2161,7 +2161,7 @@ def test_get_and_query_rows_carry_withheld_on_a_multi_profile_shape(data_client)
     from backend.admin.user_store import get_user_store
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     admin_schema = client.post(f"/data/v1/entities/{stem}/schema", json={})
     assert admin_schema.status_code == 200, admin_schema.text
@@ -2313,7 +2313,7 @@ def test_un_narrowed_combination_pages_the_most_revealing_level(data_client) -> 
     from backend.admin.user_store import get_user_store
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile, put_ladder
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     for sku, qty, note in (
         ("ABCDWXYZ", 5, "secret-note-narrow"),

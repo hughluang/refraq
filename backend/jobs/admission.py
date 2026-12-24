@@ -55,6 +55,7 @@ DeliverFn = Callable[[str], object]
 class _KindRegistration:
     classify: ClassifierFn
     deliver: DeliverFn
+    replenish_on_terminal: bool
 
 
 _registry_lock = threading.Lock()
@@ -67,10 +68,11 @@ def register_admission_kind(
     *,
     classify: ClassifierFn,
     deliver: DeliverFn,
+    replenish_on_terminal: bool = True,
 ) -> None:
     """Register admission classification and post-commit delivery for a Job kind."""
     with _registry_lock:
-        _registry[kind] = _KindRegistration(classify=classify, deliver=deliver)
+        _registry[kind] = _KindRegistration(classify, deliver, replenish_on_terminal)
 
 
 def is_admission_managed(kind: str) -> bool:
@@ -305,8 +307,9 @@ def _replenish_sql(kind: str, reg: _KindRegistration) -> int:
         for bkey in budget_keys:
             _acquire_xact_lock(session, f"job_admission:{kind}:{bkey}")
         if budget_keys:
+            # Discard pre-lock ORM state. Admission may have just claimed delivery.
             active_rows = session.scalars(
-                select(JobRow).where(
+                select(JobRow).execution_options(populate_existing=True).where(
                     JobRow.kind == kind,
                     JobRow.status.in_(("queued", "running")),
                 )
@@ -315,7 +318,7 @@ def _replenish_sql(kind: str, reg: _KindRegistration) -> int:
         by_budget: dict[str, list[tuple[JobRow, AdmissionTicket]]] = {}
         for row in active_rows:
             ticket = reg.classify(_row_to_job(row))
-            if ticket.budget_key is None:
+            if ticket.budget_key not in budget_keys:
                 continue
             by_budget.setdefault(ticket.budget_key, []).append((row, ticket))
 
@@ -348,7 +351,7 @@ def _replenish_sql(kind: str, reg: _KindRegistration) -> int:
 
 def _on_job_terminal(record: JobRecord, session: Session | None) -> None:
     reg = _get_registration(record.kind)
-    if reg is None:
+    if reg is None or not reg.replenish_on_terminal:
         return
     ticket = reg.classify(record)
     if ticket.budget_key is None:

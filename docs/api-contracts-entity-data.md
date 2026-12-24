@@ -312,7 +312,7 @@ Per-Entity order: route (unknown verb / method) → authentication → permissio
 | No valid Session and a missing or invalid Bearer (including a delegated token for another resource) | 401 | `AUTH_UNAUTHENTICATED` / `AUTH_PAT_INVALID` |
 | Missing Permission | 403 | `AUTH_FORBIDDEN` |
 | `table_name` not registered, or no effective grant for the action | 404 | `ENTITY_NOT_FOUND` |
-| Views do not match the policy revision, or the caller's combination view is being generated | 503 + `Retry-After` | `ENTITY_ACCESS_PENDING` |
+| Views do not match the serving head, policy revision or compiler format, or the caller's combination view is being generated | 503 + `Retry-After` | `ENTITY_ACCESS_PENDING` |
 | The caller's profile combination exceeds the cap | 409 | `ENTITY_ACCESS_COMBINATION_LIMIT` |
 | No single `write` grant attributes the write | 403 | `ENTITY_ACCESS_WRITE_DENIED` |
 | Unknown route or verb | 404 | `HTTP_NOT_FOUND` |

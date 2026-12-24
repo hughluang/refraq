@@ -11,6 +11,8 @@ from celery import Celery
 from celery.signals import worker_ready, worker_shutdown
 from kombu import Connection, Consumer, Exchange, Queue
 
+from backend.core.celery_broker import JOB_QUEUE
+
 __all__ = [
     "CONTROL_QUEUE",
     "CONTROL_TASK_NAMES",
@@ -23,7 +25,7 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 CONTROL_QUEUE = "refraq.control"
-HEAVY_QUEUE = "celery"
+HEAVY_QUEUE = JOB_QUEUE
 
 CONTROL_TASK_NAMES: frozenset[str] = frozenset(
     {

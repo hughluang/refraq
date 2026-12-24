@@ -17,6 +17,7 @@ from backend.admin.mcp_gate import McpResourceGate
 from backend.admin.principal import ResourceSurface
 from backend.admin.service_health import observe_call_usage, observe_service_event
 from backend.core.bulkhead import reset_peek_bulkhead
+from backend.core.celery_broker import bind_job_producer
 from backend.core.config import get_settings
 from backend.core.health import readyz_bounded
 from backend.core.http_runtime import apply_http_runtime, loop_heartbeat
@@ -61,6 +62,7 @@ def ensure_entity_reader_pool_or_abort() -> None:
 def create_mcp_http_app() -> Starlette:
     assemble_system_parameters()
     settings = get_settings()
+    bind_job_producer(settings)
     inner = mcp.streamable_http_app(
         streamable_http_path=MCP_PUBLIC_PATH,
         stateless_http=True,

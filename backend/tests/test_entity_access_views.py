@@ -34,13 +34,14 @@ from backend.entity.access.reconcile import enqueue_stale_view_jobs
 from backend.entity.access.service import create_grant, create_profile, summary
 from backend.tests.entity_access_oracle import (
     install_signing_keys,
+    rebuild_entity_views,
     require_subject_view,
     rotate_key,
     stamped_attributes,
     verify_token,
 )
 from backend.entity.access.store import get_access_store
-from backend.entity.access.views import profile_view_statements, rebuild_entity_views
+from backend.entity.access.views import profile_view_statements
 from backend.entity.parameters import ENTITY_PARAMETER_SPECS
 from backend.entity.ids import new_entity_id, new_version_id
 from backend.entity.kinds import KIND_RECONCILE
@@ -789,19 +790,190 @@ def test_reconcile_continues_after_one_entity_fails(monkeypatch: pytest.MonkeyPa
 
     first = _dropped_head_entity("first_one")
     second = _dropped_head_entity("second_one")
+    for entity in (first, second):
+        get_entity_store().save_entity(replace(entity, deprecated_at=None))
     seen: list[str] = []
 
-    def fake_one(entity: BusinessEntityRecord) -> int:
+    def fake_one(entity: BusinessEntityRecord, inventory) -> int:
         seen.append(entity.id)
         if entity.id == first.id:
             raise TypeError("boom")
         return 1
 
     monkeypatch.setattr(reconcile, "_reconcile_one", fake_one)
-    monkeypatch.setattr(
-        reconcile,
-        "get_entity_store",
-        lambda: type("S", (), {"list_all_entities": lambda self: [first, second]})(),
-    )
     assert reconcile.enqueue_stale_view_jobs() == 1
     assert seen == [first.id, second.id]
+
+
+def _add_profile(entity_id: str, user_id: str, key: str) -> str:
+    return create_profile(
+        entity_id,
+        key=key,
+        name=key,
+        description=None,
+        columns=[{"attribute_id": "att_name", "level": "clear"}],
+        actor_user_id=user_id,
+        actor_token_id=None,
+    )["profile"]["id"]
+
+
+def _view_jobs():
+    return get_job_store().list(kind="entity_access_views")[0]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "backend.entity.access.jobs.create_queued_job",
+        "backend.entity.access.service.persist_audit_event",
+    ],
+)
+def test_policy_and_rebuild_request_commit_together(monkeypatch, failure):
+    entity_id, user_id = _published_entity()
+
+    def interrupted(**kwargs):
+        raise RuntimeError("interrupted before commit")
+
+    monkeypatch.setattr(failure, interrupted)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        _add_profile(entity_id, user_id, "sales")
+    assert get_access_store().revision(entity_id) == 0
+    assert get_access_store().profile_by_key(entity_id, "sales") is None
+    assert not _view_jobs()
+
+
+def test_failed_view_handoff_recovers_without_another_read(monkeypatch):
+    from backend.jobs.admission import sweep_admitted_jobs
+
+    entity_id, user_id = _published_entity()
+    attempts = []
+
+    def delivery(job):
+        attempts.append(job.id)
+        if len(attempts) == 1:
+            raise ConnectionError("unavailable")
+        run_job(job.id)
+
+    monkeypatch.setattr("backend.entity.access.jobs.dispatch_entity_job", delivery)
+    _add_profile(entity_id, user_id, "sales")
+    (job,) = _view_jobs()
+    assert job.status == "queued" and job.dispatched_at is not None
+    assert sweep_admitted_jobs() == 0
+    job.dispatched_at -= timedelta(minutes=2)
+    assert sweep_admitted_jobs() == 1
+    assert attempts == [job.id, job.id]
+    assert job.status == "succeeded"
+    assert sweep_admitted_jobs() == 0
+
+
+def test_role_free_format_drift_is_visible_and_reconciled(monkeypatch):
+    from backend.entity.access import compiler
+    from backend.entity.access.alignment import pending_view_entity_ids
+
+    entity_id, user_id = _published_entity()
+    entities = get_entity_store().list_all_entities()
+    versions = get_entity_store().versions_for([entity_id])
+    monkeypatch.setattr(
+        "backend.entity.access.jobs.dispatch_entity_job", lambda job: job.id
+    )
+    _add_profile(entity_id, user_id, "sales")
+    run_job(_view_jobs()[0].id)
+    assert enqueue_stale_view_jobs() == 0
+    assert all(
+        "__access_role" not in b.sql for b in get_access_store().bindings(entity_id)
+    )
+    assert pending_view_entity_ids(entities, versions) == set()
+    monkeypatch.setattr(compiler, "ACCESS_COMPILE_FORMAT", "next")
+    assert pending_view_entity_ids(entities, versions) == {entity_id}
+    assert summary(entity_id)["views"]["state"] == "pending"
+    assert enqueue_stale_view_jobs() == 1
+    assert len(_view_jobs()) == 2
+    run_job(_view_jobs()[0].id)
+    assert summary(entity_id)["views"]["state"] == "ready"
+    assert enqueue_stale_view_jobs() == 0
+
+
+@pytest.mark.parametrize("change", ["policy", "membership"])
+def test_completion_covers_requests_during_ddl(monkeypatch, change):
+    entity_id, user_id = _published_entity()
+    delivered = []
+    monkeypatch.setattr(
+        "backend.entity.access.jobs.dispatch_entity_job",
+        lambda job: delivered.append(job.id),
+    )
+    actor = dict(actor_user_id=user_id, actor_token_id=None)
+    group = create_group(key="east", name="East", description=None, **actor)
+    for key, kind, subject in [
+        ("sales", "user", user_id),
+        ("finance", "group", group.id),
+    ]:
+        create_grant(
+            entity_id,
+            subject={"type": kind, "id": subject},
+            profile_id=_add_profile(entity_id, user_id, key),
+            row_rule=None,
+            actions=["read"],
+            status="active",
+            valid_until=None,
+            **actor,
+        )
+    port = get_entity_table_port()
+    ddl = port.execute_ddl
+
+    def concurrent_edit(statements):
+        if change == "policy":
+            _add_profile(entity_id, user_id, "later")
+        else:
+            add_member(group.id, user_id, **actor)
+        for _ in range(3):
+            with pytest.raises(EntityAccessPending):
+                require_subject_view(entity_id, user_id)
+        assert len(_view_jobs()) == 1
+        ddl(statements)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(port, "execute_ddl", concurrent_edit)
+        assert run_job(delivered[0])["status"] == "succeeded"
+    assert len(delivered) == len(_view_jobs()) == 2
+    assert summary(entity_id)["views"]["state"] == "pending"
+    assert run_job(delivered[1])["status"] == "succeeded"
+    assert summary(entity_id)["views"]["state"] == "ready"
+    assert require_subject_view(entity_id, user_id).shape
+    assert len(_view_jobs()) == 2
+
+
+def test_restriction_fetch_order_does_not_invalidate_bindings():
+    from backend.entity.access.facts import RestrictionSpec
+
+    rules = tuple(
+        RestrictionSpec(
+            key, "only", (("role", "r"),), None, ("att_name",), (), frozenset({"read"})
+        )
+        for key in ("z", "a")
+    )
+    first = compile_policy(replace(_policy(), restrictions=rules))
+    second = compile_policy(replace(_policy(), restrictions=rules[::-1]))
+    assert {b.shape_key for b in first.bindings} == {
+        b.shape_key for b in second.bindings
+    }
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_terminal_view_job_redelivery_cannot_run_ddl(monkeypatch, cancel):
+    from backend.jobs.admission import sweep_admitted_jobs
+    from backend.jobs.store import mark_cancelled
+
+    entity_id, user_id = _published_entity()
+    monkeypatch.setattr(
+        "backend.entity.access.jobs.dispatch_entity_job", lambda job: job.id
+    )
+    _add_profile(entity_id, user_id, "sales")
+    (job,) = _view_jobs()
+    if cancel:
+        mark_cancelled(job.id)
+    else:
+        assert run_job(job.id)["status"] == "succeeded"
+    before = list(get_entity_table_port().statements)
+    assert run_job(job.id)["status"] == ("cancelled" if cancel else "succeeded")
+    assert sweep_admitted_jobs() == 0
+    assert get_entity_table_port().statements == before

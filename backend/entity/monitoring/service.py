@@ -12,6 +12,7 @@ from backend.admin.user_store import UserRecord
 from backend.core.memo import SingleFlightMemo
 from backend.core.pagination import apply_offset_page
 from backend.core.time import format_instant, utc_now
+from backend.entity.access.alignment import pending_view_entity_ids
 from backend.entity.access.records import (
     OUTCOME_OK,
     WRITE_VERBS,
@@ -157,7 +158,7 @@ def _build_context(
                         (ent.id, ent.name)
                     )
 
-    pending_views = get_access_store().pending_view_entity_ids(entity_ids)
+    pending_views = pending_view_entity_ids(entities, versions_by)
     channel_links = read_channel_links(entity_ids, user=user)
     volumes = get_volume_store().list_for_entities(entity_ids, since_day=since_day)
     volumes_by: dict[str, list[Any]] = {}

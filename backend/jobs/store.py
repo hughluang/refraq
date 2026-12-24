@@ -7,7 +7,9 @@ import logging
 import os
 import threading
 import uuid
-from collections.abc import Callable, Set as AbstractSet
+from collections.abc import Callable, Iterator, Set as AbstractSet
+from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -161,7 +163,18 @@ def _is_unique_violation(exc: BaseException) -> bool:
 class MemoryJobStore:
     def __init__(self) -> None:
         self._by_id: dict[str, JobRecord] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Roll back Job inserts and status transitions with a memory domain write."""
+        with self._lock:
+            before = {key: copy(job) for key, job in self._by_id.items()}
+            try:
+                yield
+            except Exception:
+                self._by_id = before
+                raise
 
     def create(
         self, record: JobRecord, *, session: Session | None = None
@@ -193,6 +206,28 @@ class MemoryJobStore:
             if record is None or not stamp_visible(record.access_stamp, access_stamps):
                 return None
             return record
+
+    def latest_for_input(
+        self,
+        kind: str,
+        key: str,
+        value: str,
+        *,
+        unfinished: bool = False,
+        session: Session | None = None,
+    ) -> JobRecord | None:
+        with self._lock:
+            return max(
+                (
+                    job
+                    for job in self._by_id.values()
+                    if job.kind == kind
+                    and job.input.get(key) == value
+                    and (not unfinished or job.status in _UNFINISHED)
+                ),
+                key=lambda job: (job.created_at, job.id),
+                default=None,
+            )
 
     def get_many(self, job_ids: Sequence[str]) -> dict[str, JobRecord]:
         ids = list(dict.fromkeys(job_ids))
@@ -493,6 +528,29 @@ class SqlJobStore:
         with session_scope() as owned:
             row = owned.get(JobRow, job_id)
             return _job_if_visible(row, access_stamps)
+
+    def latest_for_input(
+        self,
+        kind: str,
+        key: str,
+        value: str,
+        *,
+        unfinished: bool = False,
+        session: Session | None = None,
+    ) -> JobRecord | None:
+        stmt = select(JobRow).where(
+            JobRow.kind == kind, JobRow.input[key].astext == value
+        )
+        if unfinished:
+            stmt = stmt.where(JobRow.status.in_(_UNFINISHED))
+        stmt = stmt.order_by(JobRow.created_at.desc(), JobRow.id.desc()).limit(1)
+        if session is not None:
+            row = session.scalar(stmt)
+        else:
+            with session_scope() as owned:
+                row = owned.scalar(stmt)
+                return _row_to_job(row) if row else None
+        return _row_to_job(row) if row else None
 
     def get_many(self, job_ids: Sequence[str]) -> dict[str, JobRecord]:
         ids = list(dict.fromkeys(job_ids))

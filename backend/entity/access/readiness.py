@@ -11,6 +11,7 @@ from datetime import timedelta
 from backend.admin.subjects import user_group_ids
 from backend.admin.user_store import get_user_store
 from backend.core.time import utc_now
+from backend.entity.access.alignment import matches
 from backend.entity.access.compiler import Outcome
 from backend.entity.access.errors import EntityAccessInvalid, EntityAccessPending
 from backend.entity.access.facts import Person
@@ -40,8 +41,7 @@ def view_ready(head: Head, outcome: Outcome, revision: int) -> bool:
     if store.views_revision(head.entity_id) != revision:
         return False
     return any(
-        item.shape_key == outcome.shape.shape_key
-        and item.policy_revision == revision
+        matches(item, head, revision, outcome.shape)
         for item in store.bindings(head.entity_id)
     )
 

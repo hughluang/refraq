@@ -60,8 +60,10 @@ from backend.entity.access.facts import (
 )
 from backend.entity.access.scope import resolve_scope
 from backend.entity.access.jobs import (
-    enqueue_view_job,
+    admit_view_job,
+    request_view_job,
     view_generation_state,
+    view_transaction,
 )
 from backend.entity.access.readiness import (
     _ensure_generated,
@@ -86,7 +88,7 @@ from backend.entity.data.head import HeadTarget
 from backend.entity.data.paging import resolve_limit
 from backend.entity.data.schema import build_schema
 from backend.entity.entity_db import get_entity_engine
-from backend.entity.errors import EntityNotServing, EntityRowInvalid
+from backend.entity.errors import EntityNotServing
 from backend.entity.ids import (
     new_access_grant_id,
     new_access_log_id,
@@ -132,7 +134,7 @@ def summary(entity_id: str, *, viewer: Principal | None = None) -> dict[str, Any
         "entity_id": entity_id,
         "head_version_id": None if head.physical is None else head.version_id,
         "policy_revision": revision,
-        "views": _views(entity_id, head, compiled, revision),
+        "views": _views(head, compiled, revision),
         "ladders": _ladder_outs(head),
         "profiles": [_profile_out(head, compiled, item) for item in _ordered_profiles(entity_id)],
         "grants": [_grant_out(labels, compiled, item) for item in grants],
@@ -835,10 +837,22 @@ def _commit(
     audit_detail: dict[str, Any] | None = None,
 ) -> int:
     store = get_access_store()
-    with store.transaction() as session:
+    head = _require_head(entity_id)
+    job = None
+    with view_transaction(entity_id) as session:
         mutate()
         revision = store.revision(entity_id) + 1
         store.set_revision(entity_id, revision)
+        if head.physical is not None:
+            job = request_view_job(
+                entity_id,
+                session=session,
+                policy_revision=revision,
+                trigger_kind="user" if actor_user_id else "system",
+                trigger_ref=actor_user_id,
+                created_by=actor_user_id,
+                label=head.table_name,
+            )
         persist_audit_event(
             actor_user_id=actor_user_id,
             actor_token_id=actor_token_id,
@@ -849,27 +863,15 @@ def _commit(
             detail={"entity_id": entity_id, "policy_revision": revision, **(audit_detail or {})},
             session=session,
         )
-    head = _require_head(entity_id)
-    if head.physical is not None:
-        enqueue_view_job(
-            entity_id,
-            policy_revision=revision,
-            trigger_kind="user" if actor_user_id else "system",
-            trigger_ref=actor_user_id,
-            created_by=actor_user_id,
-            label=head.table_name,
-        )
+    if job is not None:
+        admit_view_job(job)
     return revision
 
 
 def _views(
-    entity_id: str, head: _Head, compiled: CompiledPolicy, revision: int
+    head: _Head, compiled: CompiledPolicy, revision: int
 ) -> dict[str, Any]:
-    state = view_generation_state(
-        entity_id,
-        policy_revision=revision,
-        has_head=head.physical is not None,
-    )
+    state = view_generation_state(head, compiled, revision)
     return {
         "state": state["state"],
         "revision": revision,

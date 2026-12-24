@@ -38,6 +38,9 @@ from backend.entity.mcp.server import mcp  # noqa: E402
 from backend.entity.mcp.sql import validate_entity_sql  # noqa: E402
 from backend.entity.table_name import physical_table_name  # noqa: E402
 from backend.entity.store import get_entity_store  # noqa: E402
+from backend.entity.tasks import run_job  # noqa: E402
+from backend.jobs.admission import sweep_admitted_jobs  # noqa: E402
+from backend.jobs.store import get_job_store  # noqa: E402
 from backend.main import app  # noqa: E402
 from backend.worker.app import celery_app  # noqa: E402
 
@@ -479,3 +482,27 @@ def test_validate_sql_requires_the_actor_permission(world: dict[str, Any]) -> No
             "message": "Missing permission entity:data_read",
         }
     }
+
+
+def test_first_sql_delivery_failure_stays_pending_until_sweep(world, monkeypatch):
+    seen = []
+
+    def deliver(job):
+        seen.append(job.id)
+        if len(seen) == 1:
+            raise ConnectionError("broker unavailable")
+        return run_job(job.id)
+
+    monkeypatch.setattr("backend.entity.access.jobs.dispatch_entity_job", deliver)
+    secret = world["secrets"]["reader"]
+    sql = "SELECT sku FROM ent_wait"
+    for _ in range(2):
+        assert _error(secret, sql)["error"]["code"] == "ENTITY_ACCESS_PENDING"
+    (job_id,) = seen
+    job = get_job_store().get(job_id)
+    assert job.status == "queued" and "delivery failed" in job.log_body
+    job.dispatched_at -= timedelta(minutes=1)
+    assert sweep_admitted_jobs() == 1
+    assert seen == [job_id, job_id]
+    assert _ok(secret, sql) == {"entities": ["ent_wait"]}
+    _assert_no_logs(world["ids"]["ent_wait"])

@@ -26,7 +26,7 @@ from backend.admin.user_store import get_user_store  # noqa: E402
 from backend.core.time import format_instant, utc_now  # noqa: E402
 from backend.entity.access.records import GrantRecord, ProfileRecord  # noqa: E402
 from backend.entity.access.store import get_access_store  # noqa: E402
-from backend.entity.access.views import rebuild_entity_views  # noqa: E402
+from backend.tests.entity_access_oracle import rebuild_entity_views  # noqa: E402
 from backend.entity.attribute_type import resolve  # noqa: E402
 from backend.entity.dictionaries.records import (  # noqa: E402
     DictionaryEntryRecord,

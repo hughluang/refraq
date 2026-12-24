@@ -37,6 +37,10 @@ This document records the stable development conventions for contributors workin
 - Stop: `docker compose down`
 - A leftover PG16 volume or container data directory cannot start under PG18. Dump, replace the image, restore (`scripts/upgrade_platform_postgres_to_pg18.sh`), then Foundation Upgrade.
 
+### Profile View generation upgrade (0140)
+
+Drain active work and upgrade the metadata database before restarting API, workers, Beat and Entity MCP on matching images. Migration 0140 adds requested and applied generations. Startup verifies actual compiler coverage for serving Entities, including older installations with equal revision counters. Existing queued view Jobs are eligible for delivery by the admission sweep. Check the sweep, failed Jobs, serving Entities with pending views and an authorized Entity MCP read after upgrade. Standalone Entity MCP and Job child producers use the same broker resolution as the API and worker.
+
 ### Multi-Role assignment upgrade
 
 Ship the API, workers, Metadata MCP, Entity MCP and Console together in a minor release. Stop writers and scheduling, drain running Jobs, and take a verified database backup. Apply the normal Alembic upgrade once. The migration creates `user_roles`, adds `users.roles_revision`, copies each non-empty `users.role_id` into one assignment, verifies per-User assignments and Role holder counts, then drops `users.role_id`. It does not create Roles, add a second Role, change Role permissions, memberships, Access Grants or Access Restrictions. After start, confirm assignment counts, effective Permission equivalence for previously single-Role Users, existing Entity and Source grants, and that incompatible Profile Views have been rebuilt. Roll back by restoring the backup and matching application versions. After multi-Role assignments are written, a simple downgrade cannot restore single-Role semantics.

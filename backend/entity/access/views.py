@@ -5,15 +5,19 @@ Shape changes use DROP + CREATE. CREATE OR REPLACE cannot change a view's column
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
+from backend.entity.access.alignment import covers
 from backend.entity.access.compiler import (
     Binding,
     CompiledPolicy,
+    compile_decisions,
     compile_policy,
     script_source_table,
     script_statements,
 )
+from backend.entity.access.jobs import request_view_job, view_transaction
 from backend.entity.access.plan import Head, load_head, load_policy
 from backend.entity.access.records import BindingRecord
 from backend.entity.access.store import get_access_store
@@ -24,13 +28,15 @@ from backend.entity.ddl import (
     qualified_table,
 )
 from backend.entity.table_port import get_entity_table_port
+from backend.jobs.store import JobRecord, get_job_store, mark_succeeded
 
 __all__ = [
     "READY",
+    "build_views",
     "clear_profile_bindings",
+    "finish_view_job",
     "persist_ready",
     "profile_view_statements",
-    "rebuild_entity_views",
     "restore_profile_views",
 ]
 
@@ -81,46 +87,106 @@ def clear_profile_bindings(entity_id: str) -> None:
     binding catalog so it matches that database.
     """
     store = get_access_store()
-    store.replace_bindings(entity_id, [])
-    store.set_views_revision(entity_id, store.revision(entity_id))
+    with store.transaction(entity_id):
+        progress = store.view_progress([entity_id])[entity_id]
+        store.replace_bindings(entity_id, [])
+        store.set_views_revision(entity_id, progress.revision)
+        store.set_generations(entity_id, progress.requested, progress.requested)
 
 
-def rebuild_entity_views(entity_id: str) -> dict[str, Any]:
-    """Recompile the latest revision and replace that Entity's profile views."""
+@dataclass(frozen=True)
+class ViewBuild:
+    head: Head
+    generation: int
+    compiled: CompiledPolicy | None
+    result: dict[str, Any]
+
+
+def build_views(entity_id: str) -> ViewBuild:
+    """No metadata transaction spans the entity-database DDL."""
     store = get_access_store()
     head = load_head(entity_id)
-    revision = store.revision(entity_id)
+    progress = store.view_progress([entity_id])[entity_id]
+    revision = progress.revision
     previous = store.bindings(entity_id)
-    if head.physical is None or head.version_id is None:
-        store.replace_bindings(entity_id, [])
-        store.set_views_revision(entity_id, revision)
-        return _result(revision, created=0, dropped=len(previous), compiled=None)
-    compiled = compile_policy(load_policy(head, revision))
-    statements = profile_view_statements(
-        compiled,
-        [item.view_name for item in previous],
-        source_sql=head.source_sql or None,
-    )
-    get_entity_table_port().execute_ddl(statements)
-    created = persist_ready(head, compiled, revision)
-    return _result(
+    compiled = None
+    if head.physical is not None and head.version_id is not None:
+        compiled = compile_policy(load_policy(head, revision))
+        statements = profile_view_statements(
+            compiled,
+            [item.view_name for item in previous],
+            source_sql=head.source_sql or None,
+        )
+        get_entity_table_port().execute_ddl(statements)
+    result = _result(
         revision,
-        created=created,
+        created=len(compiled.bindings) if compiled else 0,
         dropped=len({item.view_name for item in previous}),
         compiled=compiled,
     )
+    return ViewBuild(head, progress.requested, compiled, result)
 
 
-def persist_ready(head: Head, compiled: CompiledPolicy, revision: int) -> int:
-    """Store bindings after the entity-database transaction has committed."""
-    if head.version_id is None:
-        get_access_store().replace_bindings(head.entity_id, [])
-        get_access_store().set_views_revision(head.entity_id, revision)
-        return 0
-    records = [_ready_record(head, item, revision) for item in compiled.bindings]
+def finish_view_job(job_id: str, build: ViewBuild) -> JobRecord | None:
+    """Close the request or create its successor in the same metadata commit."""
+    head = build.head
+    eid = head.entity_id
+    revision = build.result["policy_revision"]
     store = get_access_store()
-    store.replace_bindings(head.entity_id, records)
-    store.set_views_revision(head.entity_id, revision)
+    with view_transaction(eid) as session:
+        job = get_job_store().get(job_id, session=session, for_update=True)
+        if job is None or job.status != "running":
+            raise RuntimeError("view job is no longer running")
+        progress = store.view_progress([eid])[eid]
+        persist_ready(head, build.compiled, revision, build.generation)
+        # Membership can change without advancing the policy revision. Re-evaluate
+        # against the emitted combinations, which now have priority under the cap.
+        current = progress.revision == revision
+        if current and build.compiled is not None:
+            required = compile_decisions(load_policy(head, revision))
+            bindings = store.bindings(eid)
+            if not covers(head, revision, build.compiled, bindings):
+                raise RuntimeError(
+                    "generated views failed the compiler compatibility check"
+                )
+            current = covers(head, revision, required, bindings)
+        done = mark_succeeded(job_id, result=build.result, session=session)
+        if done is None or done.status != "succeeded":
+            raise RuntimeError("view job lost its claim")
+        if current:
+            store.set_generations(eid, progress.requested, progress.requested)
+            return None
+        return request_view_job(
+            eid,
+            session=session,
+            policy_revision=progress.revision,
+            trigger_kind="system",
+            trigger_ref=None,
+            created_by=None,
+            label=head.table_name,
+        )
+
+
+def persist_ready(
+    head: Head,
+    compiled: CompiledPolicy | None,
+    revision: int,
+    generation: int | None = None,
+) -> int:
+    """Store bindings and their applied revision and generation atomically."""
+    eid = head.entity_id
+    records = (
+        [_ready_record(head, item, revision) for item in compiled.bindings]
+        if head.version_id is not None and compiled is not None
+        else []
+    )
+    store = get_access_store()
+    with store.transaction(eid):
+        progress = store.view_progress([eid])[eid]
+        store.replace_bindings(eid, records)
+        store.set_views_revision(eid, revision)
+        applied = progress.requested if generation is None else generation
+        store.set_generations(eid, progress.requested, applied)
     return len(records)
 
 

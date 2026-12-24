@@ -1035,7 +1035,7 @@ def test_opaque_cursor_pages_and_rejects_a_rebound_token(client: TestClient) -> 
     from backend.entity.access.context import CONTEXT_TTL_SEC
     from backend.entity.access.service import create_grant
     from backend.entity.access.store import get_access_store
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.main import app
 
     entity = _create_logged(client)
@@ -1223,7 +1223,7 @@ def test_one_visible_side_is_returned_and_an_equal_update_is_not(
 ) -> None:
     from backend.entity.access.service import create_grant, create_profile, update_grant
     from backend.entity.access.store import get_access_store
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     created = client.post(
         "/entities",
@@ -1370,7 +1370,7 @@ def test_one_visible_side_is_returned_and_an_equal_update_is_not(
 def test_withheld_marker_hides_the_clear_value(client: TestClient) -> None:
     from backend.entity.access.service import create_grant, create_profile, update_grant
     from backend.entity.access.store import get_access_store
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     entity = _create_logged(client)
     version = _publish(client, entity)
@@ -1554,7 +1554,7 @@ def test_pending_entity_does_not_block_another(client: TestClient) -> None:
 
 def test_combination_limit_is_a_conflict(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from backend.entity.access.service import create_grant, create_profile
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
 
     entity = _create_logged(client)
     version = _publish(client, entity)

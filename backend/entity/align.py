@@ -7,7 +7,8 @@ from dataclasses import replace
 from celery import current_task
 
 from backend.core.time import utc_now
-from backend.entity.access.views import clear_profile_bindings, rebuild_entity_views
+from backend.entity.access.jobs import admit_view_job
+from backend.entity.access.views import build_views, clear_profile_bindings, finish_view_job
 from backend.entity.ddl import ENTITY_DATA_SCHEMA
 from backend.entity.errors import EntityTableInService
 from backend.entity.kinds import KIND_ACCESS_VIEWS, KIND_DROP, KIND_RECONCILE
@@ -86,13 +87,14 @@ def _access_views(job_id: str, current: object) -> dict[str, str]:
             f"entity table lock held for {entity.id}",
         )
     try:
-        result = rebuild_entity_views(entity.id)
+        successor = finish_view_job(job_id, build_views(entity.id))
     except Exception as exc:  # noqa: BLE001
         return _fail(job_id, "JOB_EXECUTION_FAILED", str(exc))
     finally:
         lock.release()
+    if successor is not None:
+        admit_view_job(successor)
     append_job_log(job_id, level="info", message="profile views regenerated")
-    mark_succeeded(job_id, result=result)
     return {"status": "succeeded"}
 
 

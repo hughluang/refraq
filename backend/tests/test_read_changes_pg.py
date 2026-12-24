@@ -28,7 +28,7 @@ from backend.entity.access.records import (
 )
 from backend.entity.access.seed import ensure_system_grant
 from backend.entity.access.store import get_access_store
-from backend.entity.access.views import rebuild_entity_views
+from backend.tests.entity_access_oracle import rebuild_entity_views
 from backend.entity.ids import (
     new_access_grant_id,
     new_access_profile_id,

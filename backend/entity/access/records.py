@@ -112,6 +112,18 @@ class RestrictionRecord:
     updated_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class ViewProgress:
+    revision: int = 0
+    views_revision: int = 0
+    requested: int = 0
+    applied: int = 0
+
+    @property
+    def pending(self) -> bool:
+        return self.revision != self.views_revision or self.requested != self.applied
+
+
 @dataclass
 class BindingRecord:
     entity_id: str

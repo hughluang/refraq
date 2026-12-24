@@ -84,7 +84,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, urls: Any):
     from backend.entity.access.plan import load_head
     from backend.entity.access.service import create_grant, create_profile, put_ladder
     from backend.entity.access.store import get_access_store
-    from backend.entity.access.views import rebuild_entity_views
+    from backend.tests.entity_access_oracle import rebuild_entity_views
     from backend.entity.data import sql as data_sql
     from backend.entity.entity_db import (
         get_entity_engine,

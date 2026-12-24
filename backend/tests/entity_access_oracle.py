@@ -41,7 +41,7 @@ from backend.entity.access.masks import CLEAR, ModeError
 from backend.entity.access.records import GrantRecord
 from backend.entity.access.seed import _ensure_profile, _grant_exists
 from backend.entity.access.store import get_access_store
-from backend.entity.access.views import rebuild_entity_views
+from backend.entity.access.views import build_views, persist_ready
 from backend.entity.ids import new_access_grant_id
 from backend.entity.lifecycle import PUBLISHED, latest_published_of
 from backend.entity.records import AttributeRecord
@@ -55,6 +55,7 @@ __all__ = [
     "mask_value",
     "prepare_legacy_entity",
     "project_subject",
+    "rebuild_entity_views",
     "render_grant_select",
     "require_subject_view",
     "rotate_key",
@@ -395,6 +396,15 @@ def seed_entity_entitlements(entity_id: str) -> bool:
     if inserted or store.revision(entity_id) == 0:
         store.set_revision(entity_id, store.revision(entity_id) + (1 if inserted else 0))
     return inserted
+
+
+def rebuild_entity_views(entity_id: str) -> dict[str, Any]:
+    """Build and persist Profile Views without the Job protocol."""
+    build = build_views(entity_id)
+    persist_ready(
+        build.head, build.compiled, build.result["policy_revision"], build.generation
+    )
+    return build.result
 
 
 def prepare_legacy_entity(entity_id: str) -> None:

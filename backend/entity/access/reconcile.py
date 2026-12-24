@@ -1,14 +1,11 @@
-"""Enqueue profile-view rebuilds for Entities whose views lag the policy revision."""
+"""Enqueue profile-view rebuilds for Entities with outdated or incomplete bindings."""
 
 from __future__ import annotations
 
 import logging
 
-from backend.entity.access.compiler import is_current_exposure_script, is_current_role_script
+from backend.entity.access.alignment import ViewInventory
 from backend.entity.access.jobs import enqueue_view_job
-from backend.entity.access.plan import load_head
-from backend.entity.access.store import get_access_store
-from backend.entity.errors import EntityNotFound
 from backend.entity.records import BusinessEntityRecord
 from backend.entity.store import get_entity_store
 
@@ -21,9 +18,16 @@ def enqueue_stale_view_jobs() -> int:
     """Startup reconciliation. One Entity failing never stops the others."""
     queued = 0
     failed = 0
-    for entity in get_entity_store().list_all_entities():
+    store = get_entity_store()
+    entities = [
+        item for item in store.list_all_entities() if item.deprecated_at is None
+    ]
+    inventory = ViewInventory(
+        entities, store.versions_for([item.id for item in entities])
+    )
+    for entity in entities:
         try:
-            queued += _reconcile_one(entity)
+            queued += _reconcile_one(entity, inventory)
         except Exception:  # noqa: BLE001
             failed += 1
             logger.exception(
@@ -34,28 +38,12 @@ def enqueue_stale_view_jobs() -> int:
     return queued
 
 
-def _reconcile_one(entity: BusinessEntityRecord) -> int:
-    store = get_access_store()
-    try:
-        head = load_head(entity.id)
-    except EntityNotFound:
-        return 0
-    if head.physical is None:
-        return 0
-    revision = store.revision(entity.id)
-    if revision == 0 and not store.profiles(entity.id):
-        return 0
-    bindings = store.bindings(entity.id)
-    if (
-        store.views_revision(entity.id) == revision
-        and bindings
-        and all(is_current_exposure_script(item.sql or "") for item in bindings)
-        and all(is_current_role_script(item.sql or "") for item in bindings)
-    ):
+def _reconcile_one(entity: BusinessEntityRecord, inventory: ViewInventory) -> int:
+    if not inventory.pending(entity):
         return 0
     enqueue_view_job(
         entity.id,
-        policy_revision=revision,
+        policy_revision=inventory.progress[entity.id].revision,
         trigger_kind="system",
         trigger_ref=None,
         created_by=None,

@@ -37,7 +37,7 @@ Management paths address the Entity by opaque `id` under `/entities/{id}/access`
 
 ### 2.4 Revision
 
-Every successful write in §4 increments the Entity's `policy_revision` in the same transaction and enqueues the view regeneration **Job** (`docs/business-jobs.md`). Responses carry the new `policy_revision`. Data requests on the Entity answer `503 ENTITY_ACCESS_PENDING` until regeneration completes.
+Every successful write in §4 increments the Entity's `policy_revision` in the same transaction and, for a serving Entity, records or joins the view regeneration **Job** (`docs/business-jobs.md`). Responses carry the new `policy_revision`. Data requests requiring regeneration answer `503 ENTITY_ACCESS_PENDING` until the required view is ready.
 
 ### 2.5 Audit
 
@@ -181,7 +181,7 @@ A rule that fails type checking, names an unknown attribute or Subject Attribute
 }
 ```
 
-`views.state` is `ready` (views match `policy_revision`), `pending` (regeneration queued or running), or `failed` (the latest regeneration Job failed; data requests stay pending). `head_version_id` is `null` and the lists may still be edited when the Entity has no serving head; ladders and profiles then reference the attributes of the latest published version. When `head_version_id` is null, `ready` means there is no serving table to compile. It does not mean profile views exist.
+`views.state` is `ready` when all required bindings cover the serving head, policy revision and current compiler format. It is `pending` while regeneration is outstanding or required shapes are missing, and `failed` when coverage is incomplete and the latest Job failed. `head_version_id` is `null` and the lists may still be edited when the Entity has no serving head; ladders and profiles then reference the attributes of the latest published version. When `head_version_id` is null, `ready` means there is no serving table to compile. It does not mean profile views exist.
 
 ## 4. Management Endpoints
 
@@ -306,7 +306,7 @@ For a `reference` attribute, `target` is `null` when the caller has no effective
 
 | Situation | HTTP | Code |
 | --- | --- | --- |
-| Policy committed but views not regenerated, or the caller's combination view is being generated | 503 + `Retry-After` | `ENTITY_ACCESS_PENDING` |
+| The required view is missing, incompatible or awaiting regeneration | 503 + `Retry-After` | `ENTITY_ACCESS_PENDING` |
 | The caller's combination exceeds `max_profile_combinations` | 409 | `ENTITY_ACCESS_COMBINATION_LIMIT` |
 
 Both are reported only to callers that have an effective grant on the Entity; other callers receive `404 ENTITY_NOT_FOUND`.
@@ -347,7 +347,7 @@ The first successful publish of an Entity that has no published version creates 
 | `ENTITY_ACCESS_RESTRICTION_NOT_FOUND` | 404 | Unknown restriction id on this Entity |
 | `ENTITY_ACCESS_KEY_DUP` | 409 | Profile `key` already used on this Entity |
 | `ENTITY_ACCESS_IN_USE` | 409 | Delete a profile a grant references, or remove a ladder level a profile or ceiling names |
-| `ENTITY_ACCESS_PENDING` | 503 + `Retry-After` | Data request while views do not match the policy revision or the caller's combination view is being generated |
+| `ENTITY_ACCESS_PENDING` | 503 + `Retry-After` | Data request requires a missing, incompatible or outdated view |
 | `ENTITY_ACCESS_COMBINATION_LIMIT` | 409 | Data request whose combination exceeds the cap |
 | `ENTITY_ACCESS_WRITE_DENIED` | 403 | No single `write` grant attributes the write |
 
