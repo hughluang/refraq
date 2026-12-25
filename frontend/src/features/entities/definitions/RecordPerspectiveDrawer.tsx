@@ -31,25 +31,16 @@ import {
 } from "@/features/entities/definitions/accessApi";
 import {
   dataAccessExpired,
-  isMaskedPresentation,
-  withheldNames,
   type DataSchemaBody,
 } from "@/features/entities/definitions/accessLogic";
 import type {
   DataAttribute,
   DataReferenceMap,
-  DataReferenceResolved,
   DataSchema,
 } from "@/features/entities/definitions/accessTypes";
-import { stringifyEntityDataJson } from "@/features/entities/definitions/entityDataJson";
 import { attributeTitle } from "@/features/entities/definitions/entityPresentation";
-import {
-  SchemaCache,
-  dictionaryCodeLabel,
-  indexReferenceGroup,
-  presentReferenceCell,
-} from "@/features/entities/definitions/referencePresentation";
-import { useUserCells } from "./useUserCells";
+import { SchemaCache } from "@/features/entities/definitions/referencePresentation";
+import { columnState, useEntityValuePresentation } from "./entityValuePresentation";
 import { ApiError } from "@/lib/api";
 import { copyText } from "@/lib/copy-text";
 import { presentConsoleNotification } from "@/providers/notification-provider";
@@ -60,7 +51,6 @@ const MAX_PERSPECTIVE_FRAMES = 32;
 const ROW_ID: DataAttribute = { name: "row_id", type: "integer" };
 
 type Row = Record<string, unknown>;
-type Translate = (key: string, values?: Record<string, unknown>) => string;
 
 export type PerspectiveSeed = {
   tableName: string;
@@ -121,26 +111,6 @@ function frameShortLabel(frame: PerspectiveFrame): string {
   return locatorLabel(frame.locator);
 }
 
-function columnState(attribute: DataAttribute, t: Translate): string {
-  const labels: string[] = [];
-  if (isMaskedPresentation(attribute.presentation?.levels)) labels.push(t("entities.access.cell.masked"));
-  if (attribute.presentation?.row_varying) labels.push(t("entities.access.cell.rowVarying"));
-  if (attribute.writable === false) labels.push(t("entities.data.readOnly"));
-  return labels.join(" · ");
-}
-
-function plainCellValue(row: Row, attribute: DataAttribute, withheld: string[], t: Translate) {
-  const value = row[attribute.name];
-  if (withheld.includes(attribute.name)) return { text: t("entities.access.cell.withheld"), muted: true };
-  if (value === null || value === undefined) return { text: "NULL", muted: true };
-  if (attribute.type === "json") return { text: stringifyEntityDataJson(value, 2), muted: false };
-  if (value === "") return { text: t("entities.data.grid.emptyString"), muted: true };
-  if (attribute.type === "reference" && attribute.target == null) {
-    return { text: t("entities.access.cell.inaccessibleRecord"), muted: true };
-  }
-  return { text: String(value), muted: false };
-}
-
 type Props = {
   includeClearUserFields: boolean;
   initialSeed: PerspectiveSeed;
@@ -190,7 +160,9 @@ export function RecordPerspectiveDrawer({
   const active = frames[frames.length - 1]!;
   const isRootFrame = frames.length === 1;
   const rows = useMemo(() => active.row ? [active.row] : [], [active.row]);
-  const userLabel = useUserCells(rows, active.schema?.attributes ?? [], active.clearUserFields);
+  const presentation = useEntityValuePresentation({
+    kind: "data", rows, schema: active.schema, references: active.references, clearUserFields: active.clearUserFields,
+  });
 
   useEffect(() => {
     if (!active.loading) return;
@@ -314,15 +286,6 @@ export function RecordPerspectiveDrawer({
     );
   }
 
-  const indexedByTable = useMemo(() => {
-    const map = new Map<string, Map<string, DataReferenceResolved>>();
-    if (!active.references) return map;
-    for (const [table, group] of Object.entries(active.references)) {
-      map.set(table, indexReferenceGroup(group));
-    }
-    return map;
-  }, [active.references]);
-
   async function copy(text: string) {
     try {
       await copyText(text);
@@ -334,7 +297,6 @@ export function RecordPerspectiveDrawer({
 
   const entityLabel = active.schema?.entity.name ?? active.entityName ?? active.tableName;
   const entityId = active.entityId ?? active.schema?.entity.id;
-  const withheld = active.row ? withheldNames(active.row, active.schema?.withheld_field ?? null) : [];
   const columns = active.schema ? [ROW_ID, ...active.schema.attributes] : [ROW_ID];
   const hiddenMiddle = frames.length > 3 ? frames.slice(1, -2) : [];
   const tailStartIndex = frames.length > 3 ? frames.length - 2 : 1;
@@ -480,25 +442,10 @@ export function RecordPerspectiveDrawer({
               .filter((attribute) => Object.hasOwn(active.row!, attribute.name))
               .map((attribute) => {
                 const row = active.row!;
-                const rawVal = row[attribute.name];
-                const plain = plainCellValue(row, attribute, withheld, t);
+                const plain = presentation.cell(row, attribute, true);
                 const state = columnState(attribute, t);
                 const title = attributeTitle(attribute);
                 const hasDisplayName = Boolean(attribute.display_name?.trim());
-                const isWithheld = withheld.includes(attribute.name);
-                const refCell =
-                  !isWithheld && attribute.type === "reference"
-                    ? presentReferenceCell({
-                        attribute,
-                        value: rawVal,
-                        references: active.references,
-                        indexedByTable,
-                      })
-                    : null;
-                const dictLabel = !isWithheld
-                  ? dictionaryCodeLabel(attribute, rawVal)
-                  : null;
-
                 return (
                   <div key={attribute.name} className={styles.detailField}>
                     <dt>
@@ -515,7 +462,7 @@ export function RecordPerspectiveDrawer({
                           {state}
                         </Text>
                       )}
-                      {!plain.muted && (
+                      {plain.stored !== undefined && (
                         <Tooltip label={t("entities.data.grid.copyValue", { field: title })}>
                           <ActionIcon
                             type="button"
@@ -523,7 +470,7 @@ export function RecordPerspectiveDrawer({
                             size="sm"
                             color="gray"
                             aria-label={t("entities.data.grid.copyValue", { field: title })}
-                            onClick={() => void copy(plain.text)}
+                            onClick={() => void copy(plain.stored!)}
                           >
                             <CopyIcon />
                           </ActionIcon>
@@ -534,68 +481,20 @@ export function RecordPerspectiveDrawer({
                       data-json={attribute.type === "json" || undefined}
                       data-muted={plain.muted || undefined}
                     >
-                      {refCell ? (
-                        refCell.kind === "resolved" ? (
-                          <UnstyledButton
-                            type="button"
-                            className={styles.drawerRefLink}
-                            title={
-                              refCell.titleText
-                                ? `${refCell.titleText} · ${refCell.keyText} (${refCell.targetName})`
-                                : `${refCell.keyText} (${refCell.targetName})`
-                            }
-                            onClick={() =>
-                              pushFrame({
-                                tableName: refCell.targetTable,
-                                entityId: refCell.targetEntityId,
-                                entityName: refCell.targetName,
-                                locator: { row_id: refCell.entry.row_id },
-                                narrow: rootNarrow,
-                                previewTitle: refCell.titleText,
-                              })
-                            }
-                          >
-                            <span className={styles.refContent}>
-                              <span className={styles.refTitle}>{refCell.titleText ?? refCell.keyText}</span>
-                              <ArrowRightIcon size={13} className={styles.refArrow} aria-hidden />
-                            </span>
-                          </UnstyledButton>
-                        ) : refCell.kind === "inaccessible" ? (
-                          <span className={styles.refInaccessible}>
-                            <span className={styles.refKey}>{refCell.keyText}</span>
-                            <span className={styles.refMutedTag}>
-                              {t("entities.access.cell.inaccessibleRecord")}
-                            </span>
+                      {plain.link ? (
+                        <UnstyledButton type="button" className={styles.drawerRefLink} title={plain.hint}
+                          onClick={() => pushFrame({ ...plain.link!, narrow: rootNarrow })}>
+                          <span className={styles.refContent}>
+                            <span className={styles.refTitle}>{plain.text}</span>
+                            <ArrowRightIcon size={13} className={styles.refArrow} aria-hidden />
                           </span>
-                        ) : refCell.clickable ? (
-                          <UnstyledButton
-                            type="button"
-                            className={styles.drawerRefLink}
-                            onClick={() =>
-                              pushFrame({
-                                tableName: refCell.targetTable,
-                                entityId: refCell.targetEntityId,
-                                entityName: refCell.targetName,
-                                locator: {
-                                  business_key: rawVal as string | number | bigint,
-                                },
-                                narrow: rootNarrow,
-                              })
-                            }
-                          >
-                            <span className={styles.refContent}>
-                              <span className={styles.refTitle}>{refCell.keyText}</span>
-                              <ArrowRightIcon size={13} className={styles.refArrow} aria-hidden />
-                            </span>
-                          </UnstyledButton>
-                        ) : (
-                          plain.text
-                        )
-                      ) : dictLabel ? (
-                        <span title={`${dictLabel.label} (${dictLabel.code})`}>{dictLabel.label}</span>
-                      ) : (
-                        userLabel(row, attribute) ?? plain.text
-                      )}
+                        </UnstyledButton>
+                      ) : plain.status === "inaccessible" && plain.stored ? (
+                        <span className={styles.refInaccessible}>
+                          <span className={styles.refKey}>{plain.text}</span>
+                          <span className={styles.refMutedTag}>{t("entities.access.cell.inaccessibleRecord")}</span>
+                        </span>
+                      ) : <span title={plain.hint}>{plain.text}</span>}
                     </dd>
                   </div>
                 );

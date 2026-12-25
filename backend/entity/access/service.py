@@ -86,6 +86,7 @@ from backend.entity.access.store import get_access_store
 from backend.entity.data.filters import compile_filters
 from backend.entity.data.head import HeadTarget
 from backend.entity.data.paging import resolve_limit
+from backend.entity.data.references import resolve_preview_references
 from backend.entity.data.schema import build_schema
 from backend.entity.entity_db import get_entity_engine
 from backend.entity.errors import EntityNotServing
@@ -674,6 +675,7 @@ def preview(
     subject: dict[str, str],
     narrow: dict[str, Any] | None,
     include_rows: bool,
+    resolve_references: bool = False,
     filters: dict[str, Any] | None,
     limit: int,
     offset: int,
@@ -692,7 +694,8 @@ def preview(
     limit = resolve_limit(limit, maximum=page_limit_max)
     head, policy, compiled, revision = _decisions(entity_id)
     person = _person(user_id)
-    parsed_narrow = resolve_scope(person, narrow).narrow
+    scope = resolve_scope(person, narrow)
+    parsed_narrow = scope.narrow
     policy = replace(
         policy,
         subject_values={
@@ -794,6 +797,10 @@ def preview(
         row_count=len(rows),
         outcome_code=OUTCOME_OK,
     )
+    if resolve_references and rows:
+        resolve_preview_references(
+            rows, head.attributes, outcome, scope, caller_user_id=caller_user_id
+        )
     body["rows"] = {"items": rows, "total": total, "limit": limit, "offset": offset}
     return body
 

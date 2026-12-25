@@ -133,6 +133,7 @@ class DataAccess:
         duration_ms: int | None = None,
         query_shape: dict[str, Any] | None = None,
         unchanged_rows: int | None = None,
+        preview_subject_user_id: str | None = None,
     ) -> None:
         elapsed = (
             duration_ms
@@ -158,11 +159,11 @@ class DataAccess:
                 row_count=row_count,
                 unchanged_rows=unchanged_rows,
                 outcome_code=outcome_code,
-                preview_subject_user_id=None,
+                preview_subject_user_id=preview_subject_user_id,
                 duration_ms=elapsed,
                 sql_sha256=None,
                 statement_summary=None,
-                surface=chosen,
+                surface="console" if preview_subject_user_id else chosen,
                 query_shape=query_shape,
             )
         )

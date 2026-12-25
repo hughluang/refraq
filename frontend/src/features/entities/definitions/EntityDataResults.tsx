@@ -4,56 +4,34 @@ import {
   Button, Checkbox, Group, NativeSelect, Popover, Stack, Table, Text, TextInput, UnstyledButton,
 } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
-import { useUserCells } from "./useUserCells";
+import { columnState, useEntityValuePresentation } from "./entityValuePresentation";
 import { useDirectoryViewer } from "@/features/identity/users/useUserLabels";
 import { ListTable, type ListTableList } from "@/components/display/ListTable";
 import { ArrowRightIcon, AdjustmentsIcon, SearchIcon, SortAscIcon, SortDescIcon, SortIcon } from "@/components/icons";
-import {
-  isMaskedPresentation, withheldNames, type DataSchemaBody,
-} from "@/features/entities/definitions/accessLogic";
+import type { DataSchemaBody } from "@/features/entities/definitions/accessLogic";
 import type {
   DataAttribute,
   DataReferenceMap,
-  DataReferenceResolved,
   DataSchema,
   DataSort,
 } from "@/features/entities/definitions/accessTypes";
 import { attributeDisplayLabel, attributeTitle } from "@/features/entities/definitions/entityPresentation";
-import { stringifyEntityDataJson } from "@/features/entities/definitions/entityDataJson";
 import {
   RecordPerspectiveDrawer,
   type PerspectiveSeed,
 } from "@/features/entities/definitions/RecordPerspectiveDrawer";
-import {
-  SchemaCache,
-  dictionaryCodeLabel,
-  indexReferenceGroup,
-  presentReferenceCell,
-} from "@/features/entities/definitions/referencePresentation";
+import { SchemaCache } from "@/features/entities/definitions/referencePresentation";
 
 import styles from "./EntityDataResults.module.css";
 
 type Row = Record<string, unknown>;
 type RowId = number | bigint;
-type Translate = (key: string, values?: Record<string, unknown>) => string;
 const ROW_ID: DataAttribute = { name: "row_id", type: "integer" };
 
-function cellValue(row: Row, attribute: DataAttribute, withheld: string[], t: Translate, expanded = false) {
-  const value = row[attribute.name];
-  if (withheld.includes(attribute.name)) return { text: t("entities.access.cell.withheld"), muted: true };
-  if (value === null || value === undefined) return { text: "NULL", muted: true };
-  if (attribute.type === "json") return { text: stringifyEntityDataJson(value, expanded ? 2 : undefined), muted: false };
-  if (value === "") return { text: t("entities.data.grid.emptyString"), muted: true };
-  if (attribute.type === "reference" && attribute.target == null) {
-    return { text: t("entities.access.cell.inaccessibleRecord"), muted: true };
-  }
-  return { text: String(value), muted: false };
-}
-
 type ColumnProps = {
-  schema: DataSchema | null;
+  schema: Pick<DataSchema, "attributes"> | null;
   visibleFields: string[] | null;
   onChange: (fields: string[] | null) => void;
 };
@@ -105,14 +83,6 @@ export function EntityDataColumns({ schema, visibleFields, onChange }: ColumnPro
   );
 }
 
-function columnState(attribute: DataAttribute, t: Translate): string {
-  const labels: string[] = [];
-  if (isMaskedPresentation(attribute.presentation?.levels)) labels.push(t("entities.access.cell.masked"));
-  if (attribute.presentation?.row_varying) labels.push(t("entities.access.cell.rowVarying"));
-  if (attribute.writable === false) labels.push(t("entities.data.readOnly"));
-  return labels.join(" · ");
-}
-
 type ResultsProps = {
   schema: DataSchema | null;
   rows: Row[];
@@ -144,7 +114,7 @@ export function EntityDataResults({
   const pageSizeId = useId();
   const selected = visibleFields && new Set(visibleFields);
   const fields = (schema?.attributes ?? []).filter(({ name }) => !selected || selected.has(name));
-  const userLabel = useUserCells(rows, fields, clearUserFields);
+  const presentation = useEntityValuePresentation({ kind: "data", rows, schema, fields, clearUserFields, references });
   const primary = fields.find((attr) => attr.name === schema?.business_key) ?? ROW_ID;
   const columns = [primary, ...fields.filter((attr) => attr.name !== primary.name)];
   const currentSort = sort ?? { field: "row_id", direction: "asc" };
@@ -181,15 +151,6 @@ export function EntityDataResults({
       };
     });
   }, [initialRowId, narrow, schema, tableName]);
-
-  const indexedByTable = useMemo(() => {
-    const map = new Map<string, Map<string, DataReferenceResolved>>();
-    if (!references) return map;
-    for (const [table, group] of Object.entries(references)) {
-      map.set(table, indexReferenceGroup(group));
-    }
-    return map;
-  }, [references]);
 
   function openSeed(seed: PerspectiveSeed, trigger: HTMLButtonElement | null, rootRowId?: RowId) {
     opener.current = trigger;
@@ -243,26 +204,10 @@ export function EntityDataResults({
       >
         {rows.map((row) => {
           const rowId = row.row_id as RowId;
-          const withheld = withheldNames(row, schema?.withheld_field ?? null);
           return (
             <Table.Tr key={String(rowId)}>
               {columns.map((attribute, index) => {
-                const value = cellValue(row, attribute, withheld, t);
-                const isWithheld = withheld.includes(attribute.name);
-                const rawVal = row[attribute.name];
-                const refCell =
-                  !isWithheld && attribute.type === "reference"
-                    ? presentReferenceCell({
-                        attribute,
-                        value: rawVal,
-                        references,
-                        indexedByTable,
-                      })
-                    : null;
-                const dictLabel = !isWithheld
-                  ? dictionaryCodeLabel(attribute, rawVal)
-                  : null;
-
+                const value = presentation.cell(row, attribute);
                 return <Table.Td key={attribute.name}>
                   {index === 0 ? (
                     <UnstyledButton type="button" className={styles.recordLink}
@@ -288,78 +233,22 @@ export function EntityDataResults({
                       }}>
                       {value.text}
                     </UnstyledButton>
-                  ) : refCell ? (
-                    refCell.kind === "resolved" ? (
-                      <UnstyledButton
-                        type="button"
-                        className={styles.refCellButton}
-                        title={
-                          refCell.titleText
-                            ? `${refCell.titleText} · ${refCell.keyText} (${refCell.targetName})`
-                            : `${refCell.keyText} (${refCell.targetName})`
-                        }
-                        onClick={(event) =>
-                          openSeed(
-                            {
-                              tableName: refCell.targetTable,
-                              entityId: refCell.targetEntityId,
-                              entityName: refCell.targetName,
-                              locator: { row_id: refCell.entry.row_id },
-                              narrow,
-                              previewTitle: refCell.titleText,
-                            },
-                            event.currentTarget,
-                          )
-                        }
-                      >
-                        <span className={styles.refContent}>
-                          <span className={styles.refTitle}>{refCell.titleText ?? refCell.keyText}</span>
-                          <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
-                        </span>
-                      </UnstyledButton>
-                    ) : refCell.kind === "inaccessible" ? (
-                      <span
-                        className={styles.refInaccessible}
-                        title={`${refCell.keyText} — ${t("entities.access.cell.inaccessibleRecord")}`}
-                      >
-                        <span className={styles.refKey}>{refCell.keyText}</span>
-                        <span className={styles.refMutedTag}>
-                          {t("entities.access.cell.inaccessibleRecord")}
-                        </span>
+                  ) : value.link ? (
+                    <UnstyledButton type="button" className={styles.refCellButton} title={value.hint}
+                      onClick={(event) => openSeed({ ...value.link!, narrow }, event.currentTarget)}>
+                      <span className={styles.refContent}>
+                        <span className={styles.refTitle}>{value.text}</span>
+                        <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
                       </span>
-                    ) : refCell.clickable ? (
-                      <UnstyledButton
-                        type="button"
-                        className={styles.refCellButton}
-                        title={`${refCell.keyText} (${refCell.targetName})`}
-                        onClick={(event) =>
-                          openSeed(
-                            {
-                              tableName: refCell.targetTable,
-                              entityId: refCell.targetEntityId,
-                              entityName: refCell.targetName,
-                              locator: { business_key: rawVal as string | number | bigint },
-                              narrow,
-                            },
-                            event.currentTarget,
-                          )
-                        }
-                      >
-                        <span className={styles.refContent}>
-                          <span className={styles.refTitle}>{refCell.keyText}</span>
-                          <ArrowRightIcon size={12} className={styles.refArrow} aria-hidden />
-                        </span>
-                      </UnstyledButton>
-                    ) : (
-                      <span className={styles.cell}>{refCell.keyText}</span>
-                    )
-                  ) : dictLabel ? (
-                    <span className={styles.cell} title={`${dictLabel.label} (${dictLabel.code})`}>
-                      {dictLabel.label}
+                    </UnstyledButton>
+                  ) : value.status === "inaccessible" && value.stored ? (
+                    <span className={styles.refInaccessible} title={value.hint}>
+                      <span className={styles.refKey}>{value.text}</span>
+                      <span className={styles.refMutedTag}>{t("entities.access.cell.inaccessibleRecord")}</span>
                     </span>
                   ) : (
-                    <span className={styles.cell} data-muted={value.muted || undefined}
-                      data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{userLabel(row, attribute) ?? value.text}</span>
+                    <span className={styles.cell} title={value.hint} data-muted={value.muted || undefined}
+                      data-number={["integer", "number", "decimal"].includes(attribute.type) || undefined}>{value.text}</span>
                   )}
                 </Table.Td>;
               })}

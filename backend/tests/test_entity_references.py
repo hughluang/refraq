@@ -46,10 +46,10 @@ def client() -> TestClient:
         yield test_client
 
 
-def _make_target_and_source(client: TestClient) -> tuple[str, str]:
-    login = client.post(
-        "/auth/login", json={"account": "admin", "password": "secret"}
-    )
+def _make_target_and_source(
+    client: TestClient, *, self_reference: bool = False
+) -> tuple[str, str]:
+    login = client.post("/auth/login", json={"account": "admin", "password": "secret"})
     assert login.status_code == 200, login.text
 
     target_res = client.post(
@@ -116,7 +116,9 @@ def _make_target_and_source(client: TestClient) -> tuple[str, str]:
                     "name": "primary_loc",
                     "display_name": "Primary Locator",
                     "type": "reference",
-                    "config": {"target_entity_id": target["id"]},
+                    "config": {
+                        "target_entity_id": "self" if self_reference else target["id"]
+                    },
                     "required": False,
                     "unique": False,
                     "indexed": False,
@@ -326,7 +328,9 @@ def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
     grant(source_id, {"type": "role", "id": role.id})
 
     plain = schema_for("items", {}, reader)
-    primary = next(attr for attr in plain["attributes"] if attr["name"] == "primary_loc")
+    primary = next(
+        attr for attr in plain["attributes"] if attr["name"] == "primary_loc"
+    )
     assert primary["target"]["entity_id"] == target_id
 
     narrowed = schema_for(
@@ -334,7 +338,9 @@ def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
         {"narrow": {"type": "role", "id": role.id}},
         reader,
     )
-    hidden = next(attr for attr in narrowed["attributes"] if attr["name"] == "primary_loc")
+    hidden = next(
+        attr for attr in narrowed["attributes"] if attr["name"] == "primary_loc"
+    )
     assert hidden["target"] is None
 
     access = begin_data(
@@ -353,3 +359,239 @@ def test_narrowed_cross_entity_target_is_invisible(client: TestClient) -> None:
             [{"row_id": 1, "sku": "SKU-1", "primary_loc": "LOC-1", "__withheld": []}],
         )
     assert "locators" not in resolved
+
+    # The management schema names the target even for this narrowed identity.
+    # It does not authorize looking up its records.
+    grant_id = access.outcome.grant_ids[0]
+    with (
+        patch(
+            "backend.entity.access.service.query_preview_page",
+            return_value=(
+                [{"row_id": 1, "primary_loc": "LOC-1", "__g_" + grant_id: True}],
+                1,
+            ),
+        ),
+        patch("backend.entity.data.references.data_sql.query_in_rows") as query,
+    ):
+        preview = client.post(
+            f"/entities/{source_id}/access/preview",
+            json={
+                "subject": {"type": "user", "id": reader.id},
+                "narrow": {"type": "role", "id": role.id},
+                "include_rows": True,
+                "resolve_references": True,
+            },
+        )
+        assert preview.status_code == 200, preview.text
+        cell = preview.json()["rows"]["items"][0]["__references"]["primary_loc"]
+        assert cell == {"status": "inaccessible"}
+        query.assert_not_called()
+
+    request = {
+        "subject": {"type": "user", "id": reader.id},
+        "include_rows": True,
+        "resolve_references": True,
+    }
+    # The subject can read this record but the operator's row policy excludes it.
+    match = [{"row_id": 2, "code": "LOC-1", "label": "Bin A"}]
+    with (
+        patch(
+            "backend.entity.access.service.query_preview_page",
+            return_value=(
+                [{"row_id": 1, "primary_loc": "LOC-1", "__g_" + grant_id: True}],
+                1,
+            ),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.entity_read_connection",
+            return_value=nullcontext(object()),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.query_in_rows",
+            side_effect=[match, [], match, match],
+        ),
+    ):
+        for expected in (
+            {"status": "inaccessible"},
+            {"status": "resolved", "label": "Bin A"},
+        ):
+            response = client.post(
+                f"/entities/{source_id}/access/preview", json=request
+            )
+            assert (
+                response.json()["rows"]["items"][0]["__references"]["primary_loc"]
+                == expected
+            )
+    logs = get_access_store().logs_for_entity(target_id)
+    assert all(
+        log.user_id == admin.id and log.preview_subject_user_id == reader.id
+        for log in logs[-4:]
+    )
+
+
+def test_preview_self_reference_uses_target_view(client: TestClient) -> None:
+    _, source_id = _make_target_and_source(client, self_reference=True)
+    admin = get_user_store().get_by_account("admin")
+    assert admin
+    access = begin_data("items", admin, {}, action="read", for_write=False)
+    flag = "__g_" + access.outcome.grant_ids[0]
+    with (
+        patch(
+            "backend.entity.access.service.query_preview_page",
+            return_value=([{"row_id": 1, "primary_loc": "S", flag: True}], 1),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.entity_read_connection",
+            return_value=nullcontext(object()),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.query_in_rows",
+            return_value=[{"row_id": 2, "sku": "S"}],
+        ) as query,
+    ):
+        response = client.post(
+            f"/entities/{source_id}/access/preview",
+            json={
+                "subject": {"type": "user", "id": admin.id},
+                "include_rows": True,
+                "resolve_references": True,
+            },
+        )
+        assert response.json()["rows"]["items"][0]["__references"]["primary_loc"] == {
+            "status": "resolved"
+        }
+        assert query.call_args.args[1].read_relation == access.target.read_relation
+
+
+def test_preview_reference_titles_are_opt_in_and_scoped_to_each_cell(
+    client: TestClient,
+) -> None:
+    target_id, source_id = _make_target_and_source(client)
+    admin = get_user_store().get_by_account("admin")
+    assert admin
+    access = begin_data("items", admin, {}, action="read", for_write=False)
+    flag = "__g_" + access.outcome.grant_ids[0]
+    source = [
+        {"row_id": 1, "primary_loc": "X", "backup_loc": "X", flag: True},
+        {"row_id": 2, "primary_loc": "Y", flag: True},
+        {"row_id": 3, "primary_loc": "Z", flag: True},
+    ]
+    target = [
+        {"row_id": 100, "code": "X", "label": "Bin A1"},
+        {"row_id": 101, "code": "Y", "label": None},
+    ]
+    url = f"/entities/{source_id}/access/preview"
+    body = {"subject": {"type": "user", "id": admin.id}}
+    with (
+        patch(
+            "backend.entity.access.service.query_preview_page", return_value=(source, 3)
+        ) as page,
+        patch(
+            "backend.entity.data.references.data_sql.entity_read_connection",
+            return_value=nullcontext(object()),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.query_in_rows", return_value=target
+        ) as query,
+    ):
+        assert (
+            client.post(url, json={**body, "resolve_references": True}).json()["rows"]
+            is None
+        )
+        page.assert_not_called()
+        body["include_rows"] = True
+        assert (
+            "__references" not in client.post(url, json=body).json()["rows"]["items"][0]
+        )
+        query.assert_not_called()
+        body["resolve_references"] = True
+        response = client.post(url, json=body)
+        assert response.status_code == 200, response.text
+        first, second, third = response.json()["rows"]["items"]
+        assert first["primary_loc"] == "X"
+        assert first["__sources"]["primary_loc"] == [access.outcome.grant_ids[0]]
+        assert first["__references"] == {
+            name: {"status": "resolved", "label": "Bin A1"}
+            for name in ("primary_loc", "backup_loc")
+        }
+        assert second["__references"] == {"primary_loc": {"status": "resolved"}}
+        assert third["__references"] == {"primary_loc": {"status": "inaccessible"}}
+        query.assert_called_once()
+        log = get_access_store().logs_for_entity(target_id)[-1]
+        assert (log.verb, log.user_id, log.preview_subject_user_id, log.surface) == (
+            "resolve",
+            admin.id,
+            admin.id,
+            "console",
+        )
+        query.side_effect = RuntimeError("target unavailable")
+        fallback = client.post(url, json=body).json()["rows"]["items"][0]
+        assert fallback["__references"]["primary_loc"] == {"status": "unavailable"}
+
+
+def test_preview_never_reuses_a_clear_label_for_a_masked_or_withheld_key(
+    client: TestClient,
+) -> None:
+    from dataclasses import replace
+
+    from backend.entity.access.scope import ReadScope
+    from backend.entity.data.references import resolve_preview_references
+
+    _make_target_and_source(client)
+    admin = get_user_store().get_by_account("admin")
+    assert admin
+    access = begin_data("items", admin, {}, action="read", for_write=False)
+    column = next(c for c in access.outcome.columns if c.attr.name == "primary_loc")
+    mixed = replace(
+        column, grant_modes=(("clear", "clear"), ("masked", {"type": "redact"}))
+    )
+    outcome = replace(access.outcome, columns=(mixed,))
+    rows = [
+        {"primary_loc": "X", "__sources": {"primary_loc": ["clear"]}},
+        {"primary_loc": "X", "__sources": {"primary_loc": ["masked"]}},
+        {
+            "primary_loc": "X",
+            "__sources": {"primary_loc": ["clear"]},
+            "__withheld": ["primary_loc"],
+        },
+    ]
+    with (
+        patch(
+            "backend.entity.data.references.data_sql.entity_read_connection",
+            return_value=nullcontext(object()),
+        ),
+        patch(
+            "backend.entity.data.references.data_sql.query_in_rows",
+            return_value=[{"row_id": 7, "code": "X", "label": "Visible"}],
+        ),
+    ):
+        resolve_preview_references(
+            rows,
+            access.head.attributes,
+            outcome,
+            ReadScope(access.person, None),
+            caller_user_id=admin.id,
+        )
+    assert rows[0]["__references"]["primary_loc"]["label"] == "Visible"
+    assert rows[1]["__references"] == rows[2]["__references"] == {}
+
+
+def test_preview_reference_resolution_marks_unavailable_when_caller_is_missing(
+    client: TestClient,
+) -> None:
+    from backend.entity.access.scope import ReadScope
+    from backend.entity.data.references import resolve_preview_references
+
+    _make_target_and_source(client)
+    admin = get_user_store().get_by_account("admin")
+    assert admin
+    access = begin_data("items", admin, {}, action="read", for_write=False)
+    rows = [{"primary_loc": "X", "__sources": {"primary_loc": list(access.outcome.grant_ids)}}]
+    resolve_preview_references(
+        rows,
+        access.head.attributes,
+        access.outcome,
+        ReadScope(access.person, None),
+        caller_user_id="missing-caller",
+    )
+    assert rows[0]["__references"]["primary_loc"] == {"status": "unavailable"}

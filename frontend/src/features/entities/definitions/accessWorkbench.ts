@@ -1,3 +1,4 @@
+import { pageToOffset } from "@/lib/pagination";
 import {
   copyProfile,
   createGrant,
@@ -61,12 +62,15 @@ export type WorkbenchSelection =
   | { kind: "restriction_new" };
 
 export type SpecimenPin =
+  | { kind: "idle" }
   | { kind: "profiles" }
   | {
       kind: "user";
       user: AccessSubject;
       narrow: NarrowSelection;
       includeRows: boolean;
+      page: number;
+      pageSize: 25 | 50;
     };
 
 export type HoverTarget =
@@ -150,16 +154,7 @@ export type AccessPort = {
     },
   ): Promise<{ restriction: AccessRestriction; policy_revision: number }>;
   deleteRestriction(entityId: string, restrictionId: string): Promise<void>;
-  preview(
-    entityId: string,
-    body: {
-      subject: { type: "user"; id: string };
-      narrow?: { type: "user" | "role" | "group"; id?: string } | null;
-      include_rows: boolean;
-      limit?: number;
-      offset?: number;
-    },
-  ): Promise<PreviewAccessResponse>;
+  preview: typeof previewAccess;
 };
 
 export type LiveSchedulePort = {
@@ -198,10 +193,12 @@ export type WorkbenchIntent =
   | { kind: "reload" }
   | { kind: "select"; selection: WorkbenchSelection }
   | { kind: "hover"; hover: HoverTarget }
+  | { kind: "clear_user" }
   | { kind: "pin_profiles" }
-  | { kind: "pin_user"; user: AccessSubject; includeRows?: boolean }
+  | { kind: "pin_user"; user: AccessSubject }
   | { kind: "set_narrow"; narrow: NarrowSelection }
   | { kind: "set_include_rows"; includeRows: boolean }
+  | { kind: "preview_page"; page: number; pageSize?: 25 | 50 }
   | { kind: "refresh_preview" }
   | { kind: "mutate"; busyId: string; savedKey: string; work: (port: AccessPort) => Promise<void> }
   | { kind: "set_profile_cell"; profileId: string; attributeId: string; level: string }
@@ -270,7 +267,7 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
     freshness: "current",
     busyId: null,
     selection: null,
-    pin: { kind: "profiles" },
+    pin: { kind: "idle" },
     hover: null,
     preview: null,
     previewBusy: false,
@@ -403,6 +400,9 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
         subject: { type: "user", id: pin.user.id },
         narrow,
         include_rows: pin.includeRows,
+        ...(pin.includeRows ? {
+          limit: pin.pageSize, offset: pageToOffset(pin.page, pin.pageSize), resolve_references: true,
+        } : {}),
       });
       if (disposed || sequence !== previewSequence) return false;
       state = { ...state, preview: res, previewBusy: false };
@@ -500,9 +500,14 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
           state = { ...state, hover: intent.hover };
           emit();
           return true;
+        case "clear_user":
         case "pin_profiles":
           ++previewSequence;
-          state = { ...state, pin: { kind: "profiles" }, preview: null, previewBusy: false, hover: null };
+          state = {
+            ...state,
+            pin: { kind: intent.kind === "clear_user" ? "idle" : "profiles" },
+            preview: null, previewBusy: false, hover: null,
+          };
           emit();
           return true;
         case "pin_user": {
@@ -510,19 +515,34 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
             kind: "user",
             user: intent.user,
             narrow: { kind: "none" },
-            includeRows: Boolean(intent.includeRows && deps.canPreviewRows),
+            includeRows: false,
+            page: 1,
+            pageSize: 25,
           };
           return runPreview(pin);
         }
         case "set_narrow": {
           if (state.pin.kind !== "user") return false;
-          const pin = { ...state.pin, narrow: intent.narrow };
+          const pin = { ...state.pin, narrow: intent.narrow, page: 1, includeRows: false };
           return runPreview(pin);
         }
         case "set_include_rows": {
           if (state.pin.kind !== "user") return false;
-          const pin = { ...state.pin, includeRows: intent.includeRows && deps.canPreviewRows };
+          const pin = { ...state.pin, page: 1, includeRows: intent.includeRows && deps.canPreviewRows };
+          if (!pin.includeRows && state.preview) {
+            state = { ...state, pin, preview: { ...state.preview, rows: null }, hover: null };
+            emit();
+            return true;
+          }
           return runPreview(pin);
+        }
+        case "preview_page": {
+          if (state.pin.kind !== "user" || !state.pin.includeRows || !deps.canPreviewRows) return false;
+          return runPreview({
+            ...state.pin,
+            pageSize: intent.pageSize ?? state.pin.pageSize,
+            page: intent.pageSize ? 1 : intent.page,
+          });
         }
         case "refresh_preview":
           if (state.pin.kind !== "user") return false;

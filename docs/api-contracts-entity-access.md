@@ -234,7 +234,7 @@ The grants list keeps the management-list bounds: omitted `limit` is 50, accepte
 `POST /entities/{id}/access/preview` body:
 
 ```json
-{ "subject": { "type": "user", "id": "user_01HZX" }, "narrow": null, "include_rows": false, "filters": null, "limit": 50, "offset": 0 }
+{ "subject": { "type": "user", "id": "user_01HZX" }, "narrow": null, "include_rows": false, "resolve_references": false, "filters": null, "limit": 50, "offset": 0 }
 ```
 
 `subject.type` must be `user`. `narrow` follows the Entity Data API narrowing shape (§5.6) and must name an identity of that User. Response:
@@ -253,6 +253,17 @@ The grants list keeps the management-list bounds: omitted `limit` is 50, accepte
 ```
 
 `identities` lists the previewed User's narrowing identities (the direct `user` entry with `id: null`, each Role the User currently holds, and each `group` the User belongs to). `schema` follows §5.2 for the subject, except a reference `target` is still named when that subject has no effective `read` grant on the target Entity. Entity Data API schema and Entity MCP `describe_entity` return `target: null` in that case. `include_rows: true` additionally requires `entity:data_read` and returns `rows` as an **Offset Page** of that subject's rows, each row adding `__sources`: per column, the grant ids that contributed the presented level. When the shape withholds, those rows include `__withheld`. A preview with rows appends an Entity Access Log record naming the caller and the subject. Filters and limits follow the Entity Data API query rules.
+
+Optional boolean `resolve_references` defaults to `false` and has no effect without rows. When enabled, each row can include `__references`, keyed by reference attribute name. The scalar Business Key and `__sources` stay unchanged. Only nonempty, clear cells certified by the contributing grants qualify. A masked or withheld cell has no entry, even when its presented value equals a clear key elsewhere on the page.
+
+| Entry | Meaning |
+| --- | --- |
+| `{"status":"resolved","label":"Research"}` | Both read scopes can see this target record and the same title |
+| `{"status":"resolved"}` | The record is readable but no shared display title is available. Display the source key |
+| `{"status":"inaccessible"}` | No target record can be shown under both scopes |
+| `{"status":"unavailable"}` | Resolution is temporarily unavailable. The source page remains usable |
+
+Resolution covers one hop. The server batches the page's distinct keys by target and reads the previewed User's target Profile View with the same `narrow`, including for self references. The operator's own target Profile View also limits display (section 13 of `docs/business-entity-access.md`). No target row locator is returned. Target reads are logged as `resolve` on the Console surface with the operator, preview subject, request id and the scope of that read.
 
 Preview shares `entity_page_limit_max` with HTTP Entity Data offset/keyset queries and Entity MCP `query_rows` (`docs/business-system-parameters.md` §5): seed 200, configurable 50–10000. Omitted `limit` stays 50; an explicit integer from 1 through the effective maximum is accepted, including 1–49. The effective maximum is read once at pagination validation for each preview; changes apply to subsequent requests without a restart or another Entity bootstrap, and do not cancel in-flight requests. Excess is rejected, not clamped: `422 REQUEST_INVALID` with `detail` `limit must be <= {effective_max}`. This validation also applies when `include_rows` is false or no effective rows are available. Preview offset bounds and access semantics are unchanged. Larger pages increase database work, memory use, and response size; the configurable range is not a capacity guarantee.
 

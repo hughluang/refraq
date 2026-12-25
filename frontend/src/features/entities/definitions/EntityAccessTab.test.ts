@@ -375,10 +375,11 @@ describe("EntityAccessTab", () => {
     expect(labels()).toContain("Lee (ec002)");
     expect(screen.getByLabelText("recordPicker.remove Lee (ec002)")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("entities.access.workbench.pinUser"));
-    expect(labels()).toContain("Lee (Lee1)");
+    expect(screen.getByText("Lee1").closest("button")?.textContent).toContain("Lee");
     fireEvent.click(screen.getByText("Lee1"));
     fireEvent.click(await screen.findByRole("option", { name: /ec002/ }));
-    await waitFor(() => expect(labels().filter(label => label === "Lee (ec002)")).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText("ec002").closest("button")?.textContent).toContain("Lee"));
+    expect(labels()).toContain("Lee (ec002)");
     expect(port.commands.at(-1)).toMatchObject({ op: "preview", payload: { subject: { type: "user", id: "usr_B" } } });
     fireEvent.click(screen.getByText("entities.access.workbench.saveGuardrail"));
     expect(port.commands.at(-1)).toMatchObject({ op: "patchRestriction" });
@@ -444,9 +445,62 @@ describe("EntityAccessTab", () => {
     });
     renderTab({ port, canPreviewRows: true });
     fireEvent.click(await screen.findByLabelText("entities.access.workbench.pinUser"));
+    await screen.findByText("owner");
+    expect(requested).toEqual([]);
+    fireEvent.click(screen.getByText("entities.access.lens.rows"));
     expect(await screen.findByText("Lee (ec002)")).toBeTruthy();
     expect(screen.getByText("usr_M")).toBeTruthy();
     expect(requested).toEqual([["usr_B"]]);
+  });
+
+  it("shows field access first, then paged reference titles with per-cell grant evidence", async () => {
+    const reference = { attribute_id: "dept", attribute_name: "dept", attribute_display_name: "Department",
+      type: "reference", levels: [{ key: "clear", mode: "clear" as const }] };
+    const port = memoryAccessPort({ ...populatedSummary, ladders: [reference, ...populatedSummary.ladders] }, {
+      policy_revision: 1, effective_grants: ["grt_1"],
+      schema: { withheld_field: "__withheld", attributes: [
+        { name: "dept", display_name: "Department", type: "reference",
+          presentation: { levels: reference.levels, row_varying: false, may_be_withheld: false } },
+      ] },
+      rows: { total: 26, items: Array.from({ length: 26 }, (_, i) => ({
+        dept: 1032, __sources: { dept: ["grt_1"] },
+        __references: { dept: { status: "resolved" as const, label: "Research " + i } },
+      })) },
+    });
+    renderTab({ port, canPreviewRows: true });
+    fireEvent.click(await screen.findByLabelText("entities.access.workbench.pinUser"));
+    expect(await screen.findByText("Department")).toBeTruthy();
+    expect(port.commands[0]?.payload).toMatchObject({ include_rows: false });
+    fireEvent.click(screen.getByText("entities.access.lens.hidden", { selector: "button" }));
+    expect(screen.queryByText("Department")).toBeNull();
+    fireEvent.click(screen.getByText("entities.access.lens.rows"));
+    expect((await screen.findByText("Research 0")).closest("button")?.title).toContain("1032");
+    expect(screen.queryByText("Research 25")).toBeNull();
+    expect(port.commands.at(-1)?.payload).toMatchObject({ include_rows: true, resolve_references: true, limit: 25, offset: 0 });
+    fireEvent.click(screen.getByLabelText("common.next"));
+    fireEvent.click(await screen.findByText("Research 25"));
+    expect(port.commands.at(-1)?.payload).toMatchObject({ offset: 25 });
+    expect(await screen.findByText("entities.access.lens.sources")).toBeTruthy();
+    expect(screen.getAllByText("1032").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Analyst .*entities.access.action.read/)).toBeTruthy();
+    expect(port.commands).toHaveLength(3);
+  });
+
+  it("compares schemes by field and updates just the selected scheme", async () => {
+    const second = { ...populatedSummary.profiles[0]!, id: "other", name: "Other", key: "other" };
+    const port = memoryAccessPort({ ...populatedSummary, profiles: [...populatedSummary.profiles, second] });
+    renderTab({ port });
+    fireEvent.click(await screen.findByText("entities.access.workbench.lensMatrixTitle"));
+    fireEvent.click(screen.getByLabelText("entities.access.lens.differences"));
+    expect(screen.getByText("common.noMatch")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("entities.access.lens.differences"));
+    fireEvent.click(screen.getByLabelText("Other email"));
+    fireEvent.click(await screen.findByText("entities.access.mask.clear"));
+    await waitFor(() => expect(port.commands[0]).toMatchObject({
+      op: "patchProfile", payload: { profileId: "other", body: { columns: [{ attribute_id: "att_email", level: "clear" }] } },
+    }));
+    fireEvent.click(screen.getByLabelText("entities.access.lens.differences"));
+    expect(screen.getByLabelText("Other email").textContent).toContain("entities.access.mask.clear");
   });
 
   it("discards a pinned account when the viewer loses directory access", async () => {
@@ -458,7 +512,7 @@ describe("EntityAccessTab", () => {
     });
     renderTab({ port });
     fireEvent.click(await screen.findByLabelText("entities.access.workbench.pinUser"));
-    expect(screen.getAllByText("Ada (ec001)").length).toBeGreaterThan(1);
+    expect(screen.getByText("ec001").closest("button")?.textContent).toContain("Ada");
     port.setSummary(populatedSummary);
     act(() => useSessionStore.setState({ user: { ...viewer, permissions: ["entity:access_manage"] } }));
     await waitFor(() => expect(screen.queryAllByText(/ec001/)).toHaveLength(0));

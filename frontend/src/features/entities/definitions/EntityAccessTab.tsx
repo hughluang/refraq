@@ -33,6 +33,7 @@ export function EntityAccessTab(props: AccessWorkbenchOptions) {
 function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWorkbenchOptions) {
   const t = useTranslate();
   const { open } = useNotification();
+  const frame = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<AccessWorkbenchSession | null>(null);
   const lastNotifyIdRef = useRef<number>(0);
 
@@ -44,7 +45,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
     freshness: "current",
     busyId: null,
     selection: null,
-    pin: { kind: "profiles" },
+    pin: { kind: "idle" },
     hover: null,
     preview: null,
     previewBusy: false,
@@ -101,7 +102,12 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
   const dispatch: AccessWorkbenchSession["dispatch"] = (intent) => {
     const current = sessionRef.current;
     if (!current) return Promise.resolve(false);
-    return current.dispatch(intent);
+    const result = current.dispatch(intent);
+    if (intent.kind === "pin_user") {
+      requestAnimationFrame(() => frame.current?.querySelector<HTMLElement>("." + classes.lensFrame)
+        ?.scrollIntoView({ block: "nearest" }));
+    }
+    return result;
   };
 
   if (snapshot.phase === "loading" && !snapshot.summary) {
@@ -143,7 +149,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
       : 100;
 
   return (
-    <div className={classes.workbench}>
+    <div ref={frame} className={classes.workbench}>
       {/* Telemetry & Quick Actions */}
       <div className={classes.telemetryBar}>
         <Group gap="sm" wrap="wrap">
@@ -251,6 +257,11 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
       <SpecimenLens
         summary={summary}
         pin={snapshot.pin}
+        onInspect={(selection) => {
+          void dispatch({ kind: "select", selection });
+          requestAnimationFrame(() => frame.current?.querySelector<HTMLElement>("." + classes.inspectorFrame)
+            ?.scrollIntoView({ block: "start" }));
+        }}
         selection={snapshot.selection}
         preview={snapshot.preview}
         previewBusy={snapshot.previewBusy}

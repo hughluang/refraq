@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { getAccessSummary, getDataRow, loadDataSchema, queryDataRows, searchAccessSubjects } from "./accessApi";
+import { getAccessSummary, getDataRow, loadDataSchema, previewAccess, queryDataRows, searchAccessSubjects } from "./accessApi";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -38,4 +38,12 @@ it("encodes a scoped subject query and forwards cancellation", async () => {
   });
   controller.abort();
   expect(init.signal?.aborted).toBe(true);
+});
+
+it("preserves BIGINT keys when reading preview rows", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response('{"rows":{"items":[{"dept":9223372036854775807}]}}')));
+  const preview = await previewAccess("e", {
+    subject: { type: "user", id: "u" }, include_rows: true, resolve_references: true,
+  });
+  expect(preview.rows?.items[0]?.dept).toBe(BigInt("9223372036854775807"));
 });

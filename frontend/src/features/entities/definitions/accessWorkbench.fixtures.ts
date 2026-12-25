@@ -278,7 +278,13 @@ export function memoryAccessPort(
     async preview(_entityId, body) {
       checkFail("preview");
       commands.push({ op: "preview", payload: body });
-      return structuredClone(currentPreview);
+      const result = structuredClone(currentPreview);
+      if (!body.include_rows) result.rows = null;
+      if (result.rows) {
+        const { offset = 0, limit = 50 } = body;
+        result.rows = { ...result.rows, offset, limit, items: result.rows.items.slice(offset, offset + limit) };
+      }
+      return result;
     },
   };
 }

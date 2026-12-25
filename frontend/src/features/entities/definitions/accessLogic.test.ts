@@ -21,7 +21,6 @@ import {
   matrixColumn,
   narrowBody,
   parseStoredRule,
-  presentCell,
   profileGrantCount,
   profileIsAllClear,
   ruleLeafPhrase,
@@ -183,45 +182,11 @@ describe("narrowing", () => {
   });
 });
 
-describe("presentCell", () => {
-  it("shows withheld as inaccessible and null as empty", () => {
-    expect(
-      presentCell({
-        name: "note",
-        value: null,
-        withheld: ["note"],
-        referenceHidden: false,
-      }).kind,
-    ).toBe("withheld");
-    expect(
-      presentCell({
-        name: "note",
-        value: null,
-        withheld: [],
-        referenceHidden: false,
-      }).kind,
-    ).toBe("empty");
-  });
-
-  it("hides an invisible reference target and reads mask presentation", () => {
-    const masked = presentCell({
-      name: "phone",
-      value: "138****",
-      withheld: [],
-      referenceHidden: false,
-    });
-    expect(masked.kind).toBe("value");
+describe("cell presentation helpers", () => {
+  it("reads mask presentation", () => {
     expect(isMaskedPresentation([{ mode: "clear" }, { mode: { type: "partial" } }])).toBe(
       true,
     );
-    expect(
-      presentCell({
-        name: "supplier",
-        value: "sup_1",
-        withheld: null,
-        referenceHidden: true,
-      }).kind,
-    ).toBe("inaccessible_record");
   });
 
   it("splits an in-list and treats is_null as a boolean", () => {

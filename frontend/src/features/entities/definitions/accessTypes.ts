@@ -85,13 +85,18 @@ export type PreviewIdentity = {
   display_name: string;
 };
 
+export type PreviewRow = Record<string, unknown> & {
+  __references?: Record<string, { status: "resolved" | "inaccessible" | "unavailable"; label?: string }>;
+  __sources?: Record<string, string[]>;
+};
+
 export type PreviewAccessResponse = {
   policy_revision: number;
   identities?: PreviewIdentity[];
   effective_grants: string[];
-  schema: DataSchema;
+  schema: Pick<DataSchema, "attributes" | "withheld_field" | "access"> & Partial<DataSchema>;
   rows: {
-    items: Record<string, unknown>[];
+    items: PreviewRow[];
     total: number;
     limit?: number;
     offset?: number;

@@ -164,6 +164,7 @@ class PreviewIn(BaseModel):
     subject: SubjectIn
     narrow: NarrowIn | None = None
     include_rows: bool = False
+    resolve_references: bool = Field(default=False, strict=True)
     filters: dict[str, Any] | None = None
     limit: int = Field(default=PAGE_LIMIT_DEFAULT, ge=1)
     offset: int = Field(default=0, ge=0, le=OFFSET_MAX)

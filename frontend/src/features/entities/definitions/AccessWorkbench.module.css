@@ -170,56 +170,201 @@
   background: var(--mantine-color-body);
 }
 
+/* Keep wide entities inside the lens, including in a narrow record panel. */
 .lensFrame {
+  --lens-height: clamp(20rem, 50dvh, 35rem);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-md);
   background: var(--mantine-color-body);
   overflow: hidden;
+  font-size: var(--mantine-font-size-sm);
 }
 
-.lensToolbar {
+.lensFrame[data-expanded] {
+  position: fixed;
+  inset: 1rem;
+  z-index: 150;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 45%);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.lensToolbar, .views, .filterRow {
   display: flex;
   flex-wrap: wrap;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
   gap: var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  padding: 0.625rem var(--mantine-spacing-md);
   border-bottom: 1px solid var(--mantine-color-default-border);
 }
 
-.colHeaderBtn {
-  width: 100%;
-  text-align: left;
-  padding: 4px 6px;
-  border-radius: var(--mantine-radius-xs);
-}
-
-.colHeaderBtn:hover {
+.pickers { flex: 1 1 30rem; min-width: 0; }
+.picker { flex: 1 1 13rem; min-width: 0; max-width: 23rem; }
+.identity { flex: 1 1 10rem; min-width: 0; max-width: 17rem; }
+.modeSwitch {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--mantine-radius-sm);
   background: var(--mantine-color-default-hover);
 }
 
-.swatchCell {
+.modeSwitch button, .views button, .filter {
+  background: none;
+  border: 0;
+  color: var(--mantine-color-dimmed);
+  border-radius: var(--mantine-radius-sm);
+  padding: 0.35rem 0.75rem;
+  font: inherit;
+  font-weight: 500;
   cursor: pointer;
-  border-radius: var(--mantine-radius-xs);
-  padding: 4px 8px;
-  border: 1px solid transparent;
 }
 
-.swatchCell:hover {
+.modeSwitch button[aria-pressed="true"] {
+  color: var(--mantine-color-text);
+  background: var(--mantine-color-body);
+  box-shadow: var(--mantine-shadow-xs);
+}
+
+.views {
+  column-gap: 1rem;
+  row-gap: 0;
+  padding-block: 0;
+}
+
+.views button {
+  border-radius: 0;
+  padding: 0.75rem 0.125rem;
+  border-bottom: 2px solid transparent;
+}
+
+.views button span, .filter b {
+  margin-inline-start: 0.375rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.views button[aria-pressed="true"] {
   border-color: var(--mantine-primary-color-filled);
-  background: var(--mantine-color-default-hover);
+  color: var(--mantine-primary-color-light-color);
+  font-weight: 600;
 }
 
-.withheldCell {
-  background: repeating-linear-gradient(
-    -45deg,
-    transparent,
-    transparent 5px,
-    var(--mantine-color-default-border) 5px,
-    var(--mantine-color-default-border) 6px
-  );
+.views button:disabled { opacity: 0.55; cursor: default; }
+.views > p { margin-inline-start: auto; padding-block: 0.4rem; }
+.filterRow > :global(.mantine-TextInput-root) { flex: 1 1 11rem; max-width: 18rem; }
+.filterRow > :global(.mantine-MultiSelect-root) { flex: 1 1 14rem; max-width: 28rem; }
+.filter { font-size: var(--mantine-font-size-xs); padding-inline: 0.55rem; }
+
+.filter:hover, .modeSwitch button:hover, .grant:hover, .detailRow:hover,
+.fieldName:hover, .swatchCell:hover, .dataCell:hover {
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-text);
+}
+
+.filter[aria-pressed="true"], .fieldName[data-selected], .detailRow[aria-pressed="true"], .selectedCell {
+  color: var(--mantine-primary-color-light-color);
+  background: var(--mantine-primary-color-light);
+}
+
+.loading {
+  min-height: var(--lens-height);
+  display: grid;
+  place-items: center;
+}
+
+.lensMessage {
+  padding: 2rem 1rem;
+  text-align: center;
   color: var(--mantine-color-dimmed);
 }
+
+.lensScroll {
+  overflow: auto;
+  max-height: var(--lens-height);
+}
+
+.rowGrid {
+  display: flex;
+  flex-direction: column;
+  block-size: var(--lens-height);
+  padding-bottom: var(--mantine-spacing-sm);
+}
+
+.rowGrid > :global(.mantine-Stack-root) { gap: 0; }
+.rowGrid > :global(.mantine-Stack-root) > :last-child { margin-inline: var(--mantine-spacing-sm); }
+.lensFrame[data-expanded] :is(.lensScroll, .rowGrid) {
+  flex: 1;
+  min-height: 14rem;
+  max-height: none;
+}
+
+.lensTable, .rowGrid table {
+  table-layout: fixed;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.lensTable :is(th, td) { padding: 0.3rem 0.75rem; height: 2.75rem; overflow-wrap: anywhere; }
+.lensTable thead, .rowGrid thead { z-index: 3; }
+.lensTable th, .rowGrid th { background: var(--mantine-color-default-hover); }
+.lensTable tr > :first-child, .rowGrid tr > :first-child:not([colspan]) {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  box-shadow: 1px 0 var(--mantine-color-default-border);
+}
+
+.lensTable td:first-child, .rowGrid td:first-child { background: var(--mantine-color-body); }
+.lensTable tr:hover td:first-child, .rowGrid tr:hover td:first-child { background: var(--mantine-color-default-hover); }
+.rowGrid[data-key] tr > :nth-child(2) {
+  position: sticky;
+  inset-inline-start: 5rem;
+  z-index: 1;
+  box-shadow: 1px 0 var(--mantine-color-default-border);
+}
+.rowGrid[data-key] td:nth-child(2) { background: var(--mantine-color-body); }
+.rowGrid[data-key] tr:hover td:nth-child(2) { background: var(--mantine-color-default-hover); }
+.rowGrid th, .rowGrid td { padding-block: 0.35rem; }
+.rowGrid td:first-child { color: var(--mantine-color-dimmed); font-variant-numeric: tabular-nums; }
+
+.fieldName, .swatchCell, .dataCell {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border-radius: var(--mantine-radius-xs);
+}
+
+.fieldName:hover { color: var(--mantine-color-anchor); }
+.dataCell, .swatchCell { padding: 0.25rem; min-height: 2rem; }
+.swatchCell:hover { box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled); }
+.status { display: inline-flex; gap: 4px; align-items: center; }
+.lensFrame [data-state="masked"] { color: var(--mantine-color-blue-light-color); }
+.lensFrame [data-state="varying"] { color: var(--mantine-color-orange-light-color); }
+.lensFrame [data-state="hidden"] { color: var(--mantine-color-dimmed); }
+.lensFrame .filter[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled); }
+.lensTable tbody tr > td:first-child, .rowGrid tbody tr > td:first-child:not([colspan]) {
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.grant, .detailRow {
+  display: grid;
+  align-items: center;
+  width: 100%;
+  padding: 0.7rem 1rem;
+  text-align: start;
+  gap: var(--mantine-spacing-sm);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  overflow-wrap: anywhere;
+}
+
+.grant { grid-template-columns: minmax(0, 1fr) auto; }
+.detailRow { grid-template-columns: 38% minmax(0, 1fr); padding-inline: 0.5rem; }
+.selectedCell { padding: var(--mantine-spacing-sm); border-radius: var(--mantine-radius-sm); overflow-wrap: anywhere; }
+.detailValue { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .ruleGroupBox {
   border-left: 2px solid var(--mantine-primary-color-filled);

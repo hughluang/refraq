@@ -260,7 +260,6 @@ describe("openAccessWorkbench session", () => {
     await session.dispatch({
       kind: "pin_user",
       user: { type: "user", id: "usr_ada", display_name: "Ada" },
-      includeRows: true,
     });
     expect(session.snapshot().pin.kind).toBe("user");
     expect(session.snapshot().preview?.identities).toHaveLength(3);
@@ -333,4 +332,27 @@ it("reconciles a pinned user's label and account on summary reload", async () =>
   const pin = session.snapshot().pin;
   expect(pin.kind === "user" && pin.user).toEqual(fresh);
   session.dispose();
+});
+
+it("resets audited pages on identity changes and never requests rows without permission", async () => {
+  for (const allowed of [true, false]) {
+    const port = memoryAccessPort(makeSummary());
+    const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: allowed, port, schedule: manualLiveSchedule() });
+    await session.dispatch({ kind: "reload" });
+    await session.dispatch({ kind: "pin_user", user: { type: "user", id: "user_1" } });
+    await session.dispatch({ kind: "set_include_rows", includeRows: true });
+    await session.dispatch({ kind: "preview_page", page: 1, pageSize: 50 });
+    await session.dispatch({ kind: "preview_page", page: 3 });
+    if (allowed) {
+      expect(port.commands.at(-1)?.payload).toMatchObject({ limit: 50, offset: 100, resolve_references: true });
+    } else {
+      for (const command of port.commands) expect(command.payload).toMatchObject({ include_rows: false });
+    }
+    await session.dispatch({ kind: "set_narrow", narrow: { kind: "role", id: "manager" } });
+    expect(port.commands.at(-1)?.payload).toEqual({
+      subject: { type: "user", id: "user_1" }, narrow: { type: "role", id: "manager" }, include_rows: false,
+    });
+    expect(session.snapshot().pin).toMatchObject({ page: 1, includeRows: false });
+    session.dispose();
+  }
 });

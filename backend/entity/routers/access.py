@@ -353,6 +353,7 @@ def http_preview(
         subject=body.subject.model_dump(),
         narrow=body.narrow.model_dump() if body.narrow is not None else None,
         include_rows=body.include_rows,
+        resolve_references=body.resolve_references,
         filters=body.filters,
         limit=body.limit,
         offset=body.offset,

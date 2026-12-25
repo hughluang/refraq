@@ -218,6 +218,7 @@ export function previewAccess(
     subject: { type: "user"; id: string };
     narrow?: { type: "user" | "role" | "group"; id?: string } | null;
     include_rows: boolean;
+    resolve_references?: boolean;
     filters?: Record<string, unknown> | null;
     limit?: number;
     offset?: number;
@@ -226,7 +227,8 @@ export function previewAccess(
   return apiClient<PreviewAccessResponse>(`/entities/${entityId}/access/preview`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: stringifyEntityDataJson(body),
+    parseJson: parseEntityDataJson,
   });
 }
 

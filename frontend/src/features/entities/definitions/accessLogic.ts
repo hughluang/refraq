@@ -48,11 +48,6 @@ export type AccessProblem =
   | "combination_limit"
   | "other";
 
-export type PresentedCell = {
-  kind: "value" | "withheld" | "empty" | "inaccessible_record";
-  text: string;
-};
-
 export function validateLadder(levels: LadderLevel[]): string | null {
   if (levels.length === 0) return "empty";
   const first = levels[0];
@@ -129,25 +124,6 @@ export function narrowBody(
   if (kind === "none") return {};
   if (kind === "user") return { narrow: { type: "user" } };
   return { narrow: { type: kind, id } };
-}
-
-export function presentCell(input: {
-  name: string;
-  value: unknown;
-  withheld: readonly string[] | null;
-  referenceHidden: boolean;
-}): PresentedCell {
-  const withheld = input.withheld ?? [];
-  if (withheld.includes(input.name)) {
-    return { kind: "withheld", text: "" };
-  }
-  if (input.value == null || input.value === "") {
-    return { kind: "empty", text: "" };
-  }
-  if (input.referenceHidden) {
-    return { kind: "inaccessible_record", text: "" };
-  }
-  return { kind: "value", text: String(input.value) };
 }
 
 export function isMaskedPresentation(levels: { mode: unknown }[] | undefined): boolean {
