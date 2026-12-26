@@ -1,9 +1,8 @@
 """Assemble restricted Mirror adapters and explicit diagnostic dependencies."""
 
 from contextlib import contextmanager
-from tempfile import TemporaryDirectory
 
-from backend.metadata.capture.material import target_policy
+from backend.metadata.mirrors.standard_target import standard_policy
 from backend.metadata.capture.setup_store import site_setup
 from dataclasses import dataclass
 from functools import partial
@@ -67,34 +66,41 @@ class MirrorAdapters:
     history_target: SqlHistoryTarget
     gateway: _ServingEngine
     applier: _ServingEngine
-    material: TemporaryDirectory | None = None
 
     def close(self):
         self.gateway.close()
         self.applier.close()
-        if self.material:
-            self.material.cleanup()
 
 
 def reload_site_target(settings, revision):
     current, data = site_setup(preview=True)
     if current == revision:
         return current, None
-    target = data.get("target")
-    return current, compose_mirrors(settings, target=target) if target else None
+    if not data.get("enabled"):
+        return current, None
+    adapters = compose_mirrors(settings)
+    if not adapters:
+        _unavailable()
+    return current, adapters
 
 
-def compose_mirrors(settings: Settings, *, target) -> MirrorAdapters | None:
-    if settings.store_backend != "persistent" or not target:
+def compose_mirrors(settings: Settings) -> MirrorAdapters | None:
+    policy = standard_policy(settings)
+    if policy is None:
         return None
-    material = TemporaryDirectory()
+    adapters = compose_policy(settings, policy)
     try:
-        adapters = compose_policy(settings, target_policy(material.name, target))
-        adapters.material = material
-        return adapters
+        with adapters.applier.begin() as connection:
+            available = connection.exec_driver_sql(
+                "SELECT has_function_privilege(current_user, "
+                "'source_mirror_state.publish_standard(text,jsonb,text,bigint)', 'EXECUTE')"
+            ).scalar_one()
+            if not available:
+                _unavailable()
     except Exception:
-        material.cleanup()
-        raise MirrorError("MIRROR_READ_UNAVAILABLE", 503) from None
+        adapters.close()
+        _unavailable()
+    return adapters
 
 
 def compose_policy(settings, policy):

@@ -20,31 +20,27 @@ FIELDS = {
 }
 
 
-def test_transport_patch_retain_and_clear(client):
+def test_site_transport_is_not_stored_on_the_source(client):
     source = _make_source(client)
     path = "/sources/" + source["id"]
-    response = client.patch(path, json={"capture_transport": {**FIELDS, "connect_origin": FIELDS["connect_origin"] + "/"}})
-    assert response.status_code == 200, response.text
-    assert response.json()["source"]["capture_transport"] == FIELDS
-    assert client.get(path).json()["source"]["capture_transport"] == FIELDS
-    assert client.patch(path, json={"name": "Renamed"}).json()["source"]["capture_transport"] == FIELDS
-    assert get_source_store().get_source(source["id"]).capture_revision == 0
+    assert "capture_transport" not in client.get(path).json()["source"]
+    patched = client.patch(path, json={"capture_transport": FIELDS})
+    assert patched.status_code == 200
+    assert "capture_transport" not in patched.json()["source"]
+    assert "capture_transport" not in client.get(path).json()["source"]
+    assert client.patch("/mirror-setup/site", json={"revision": 0, "bootstrap_servers": FIELDS["bootstrap_servers"],
+                                                    "connect_origin": FIELDS["connect_origin"]}).status_code == 200
     assert FIELDS["connect_origin"] not in client.get("/sources").text
-    assert client.patch(path, json={"capture_transport": None}).json()["source"]["capture_transport"] is None
 
 
 def test_invalid_input_never_contacts_services_or_overwrites_settings(client, monkeypatch):
-    path = "/sources/" + _make_source(client)["id"]
     monkeypatch.setattr(checks, "AdminClient", lambda *args: pytest.fail("unexpected request"))
     monkeypatch.setattr(checks.httpx, "Client", lambda **kwargs: pytest.fail("unexpected request"))
     for extra in ({"bootstrap_servers": "a:65536"}, {"connect_origin": "https://user:private@host"},
-                  {"connect_origin": "https://host/path"}, {"connector_name": "bad/name"},
-                  {"topic_prefix": "bad prefix"}, {"password": "private"}):
-        for url, data in ((path, {"capture_transport": {**FIELDS, **extra}}), (path + "/transport-check", {**FIELDS, **extra})):
-            response = client.patch(url, json=data) if url == path else client.post(url, json=data)
-            assert response.status_code == 422
-            assert "private" not in response.text
-    assert client.get(path).json()["source"]["capture_transport"] is None
+                  {"connect_origin": "https://host/path"}):
+        response = client.patch("/mirror-setup/site", json={"revision": 0, **FIELDS, **extra})
+        assert response.status_code == 422
+        assert "private" not in response.text
 
 
 def _adapters(monkeypatch, *, topics=(), status=200, tasks=(), cluster="cluster", plugin_version=None, root_status=200):
@@ -82,28 +78,13 @@ def _adapters(monkeypatch, *, topics=(), status=200, tasks=(), cluster="cluster"
     return calls
 
 
-def test_transport_check_reads_metadata_and_all_tasks_without_saving(client, monkeypatch):
-    path = "/sources/" + _make_source(client)["id"]
-    audit = Mock()
-    monkeypatch.setattr("backend.metadata.routers.sources.persist_audit_event", audit)
+def test_transport_check_reads_metadata_and_all_tasks_without_saving(monkeypatch):
     calls = _adapters(monkeypatch, topics=["west.public.orders"], tasks=["RUNNING", "FAILED"], cluster="different")
-    response = client.post(path + "/transport-check", json=FIELDS)
-    assert response.status_code == 200, response.text
-    result = response.json()
-    evidence = result.pop("evidence")
-    assert evidence["kafka"]["matches"] == evidence["kafka"]["brokers"] == 1
-    assert evidence["connect"]["tasks"] == {"RUNNING": 1, "FAILED": 1}
-    assert evidence["connect"]["versions"] == [checks.CONNECTOR_VERSION]
-    assert evidence["connect"]["cluster_id_present"] and evidence["kafka"]["cluster_id_present"]
-    assert all(value not in response.text for value in ("private", "west.public.orders", "different"))
-    assert result.pop("checked_at").endswith("Z")
-    assert audit.call_args.kwargs["detail"] == result
-    for key in ("kafka", "connect"):
-        assert evidence[key]["verify_certificate"] and evidence[key]["verify_hostname"]
-    assert result == dict(kafka_tls="verified", connect_tls="verified", cluster="mismatch", kafka="reachable", connect="reachable", cluster_mismatch=True,
-                          connector="failed", topic="prefixSeen", plugin="installed")
+    result = checks.check_transport("postgresql", CaptureTransport(**FIELDS))
+    evidence = result.evidence
+    assert evidence.kafka.matches == evidence.kafka.brokers == 1
+    assert result.cluster == "mismatch" and result.connector == "failed"
     assert calls == [("GET", "/"), ("GET", "/connector-plugins"), ("GET", "/connectors/orders-cdc/status")]
-    assert client.get(path).json()["source"]["capture_transport"] is None
 
 
 def test_transport_check_before_first_deployment(monkeypatch):
@@ -138,19 +119,9 @@ def test_transport_check_keeps_connect_result_when_kafka_fails(monkeypatch):
     assert result.connector == "running" and "private" not in result.model_dump_json()
 
 
-def test_sql_store_transport_round_trip(client):
+def test_sql_store_no_longer_persists_source_transport(client):
     record = get_source_store().get_source(_make_source(client)["id"])
-    session = Mock()
-    store = SqlSourceStore()
-    created = store.create_source_on(session, replace(record, capture_transport=FIELDS))
-    row = session.add.call_args.args[0]
-    assert created.capture_transport == row.capture_transport == FIELDS
-    session.get.return_value = row
-    changed = {**FIELDS, "topic_prefix": "east"}
-    saved = store.save_source_on(session, replace(created, capture_transport=changed))
-    assert saved.capture_transport == row.capture_transport == changed
-    cleared = store.save_source_on(session, replace(saved, capture_transport=None))
-    assert cleared.capture_transport is row.capture_transport is None
+    assert not hasattr(record, "capture_transport")
 
 
 @pytest.mark.parametrize(("code", "status"), [
@@ -170,50 +141,23 @@ def test_service_errors_are_redacted_and_not_reported_as_missing(monkeypatch, co
     assert not result.connected and "private" not in result.model_dump_json()
 
 
-def test_check_uses_only_the_selected_identity(client, monkeypatch):
-    _adapters(monkeypatch)
-    path = "/sources/" + _make_source(client)["id"]
-    setup = {"revision": 0, "transport": FIELDS, "identities": {
-        role: {"username": role, "password": "example-" + role, "mechanism": "SCRAM-SHA-512"}
-        for role in ("api_kafka", "kafka")}}
-    from backend.tests.test_mirror_setup import identity, register_ca
+def test_site_check_uses_saved_kafka_identity(client, monkeypatch):
+    from backend.tests.test_mirror_setup import identity
 
-    setup["identities"]["kafka"]["ca_id"] = register_ca(client, identity()["ca"])
-    saved = client.patch(path + "/mirror-setup", json=setup)
+    _adapters(monkeypatch)
+    cert = identity()
+    saved = client.patch("/mirror-setup/site", json={"revision": 0, "bootstrap_servers": FIELDS["bootstrap_servers"],
+                                                     "connect_origin": FIELDS["connect_origin"],
+                                                     "identities": {"kafka": {"ca": cert["ca"], "cert": cert["cert"],
+                                                                              "key": cert["key"], "mechanism": "SCRAM-SHA-512",
+                                                                              "username": "kafka", "password": "example-kafka"}}})
     assert saved.status_code == 200, saved.text
-    assert "example-" not in saved.text
-    config = Mock()
-    monkeypatch.setattr(checks, "AdminClient", config)
-    result = client.post(path + "/transport-check", json={"revision": 1})
-    assert result.status_code == 200
-    assert config.call_args.args[0]["sasl.username"] == "api_kafka"
-    config.reset_mock()
-    mismatch = {"revision": 1, "transport": dict(FIELDS, bootstrap_servers="other:9093")}
-    assert client.post(path + "/transport-check", json=mismatch).status_code == 422
-    config.assert_not_called()
-
-
-def test_draft_check_resolves_runtime_ca_without_saving_or_reusing_on_new_host(client, monkeypatch):
-    from backend.tests.test_mirror_setup import identity, register_ca
-
-    path = "/sources/" + _make_source(client)["id"]
-    url = path + "/transport-check?identity=runtime"
-    _adapters(monkeypatch)
-    ca = identity()["ca"]
-    patch = {"revision": 0, "transport": FIELDS, "identities": {"kafka": {"ca_id": register_ca(client, ca)}}}
-    settings = Mock(wraps=checks.kafka_settings)
-    monkeypatch.setattr(checks, "kafka_settings", settings)
-    response = client.post(url, json=patch)
-    assert response.status_code == 200, response.text
-    assert settings.call_args.args[2]["ca"].strip() == ca.strip()
-    assert client.get(path + "/mirror-setup").json()["revision"] == 0
-    assert client.patch(path + "/mirror-setup", json=patch).status_code == 200
-    settings.reset_mock()
-    changed = dict(FIELDS, bootstrap_servers="other:9093")
-    assert client.post(url, json={"revision": 1, "transport": changed}).status_code == 422
-    settings.assert_not_called()
-    assert client.post(url, json={"revision": 1}).status_code == 200
-    assert settings.call_args.args[2]["ca"].strip() == ca.strip()
+    assert "example-kafka" not in saved.text
+    report = client.post("/mirror-setup/site/check", json={"revision": 1})
+    assert report.status_code == 200, report.text
+    assert "example-kafka" not in report.text
+    assert report.json()["storage"] is False
+    assert "storage_error" not in report.json()
 
 
 @pytest.mark.parametrize("failure", ["timeout", "invalid", "tls"])

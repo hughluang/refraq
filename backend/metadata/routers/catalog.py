@@ -10,7 +10,8 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from fastapi.responses import JSONResponse
 
-from backend.metadata.mirrors.service import catalog_mirror, delete_mirror_for_object, enable_for_object, list_catalog_mirror_tables, set_enabled_for_object
+from backend.metadata.capture.setup_store import enabled as cdc_enabled
+from backend.metadata.mirrors.service import list_settings, catalog_mirror, delete_mirror_for_object, enable_for_object, list_catalog_mirror_tables, set_enabled_for_object
 from backend.metadata.mirrors.schemas import PatchMirrorRequest, PatchMirrorResponse, RecoveryResponse
 from backend.metadata import source_access
 from backend.admin.deps import get_actor_token_id, require_permission, get_current_principal
@@ -141,6 +142,22 @@ def _object_out(view: catalog_views.ObjectView) -> CatalogObjectOut:
     return CatalogObjectOut.model_validate(present_object(view, profile=ObjectPresentProfile.HTTP_SUMMARY))
 
 
+def _object_list(views,user,principal):
+    objects=[_object_out(o) for o in views]
+    if not cdc_enabled():
+        return objects
+    writable=source_access.source_ids_for(user.id,"sources:write")
+    ids=None if writable.all_sources else writable.source_ids
+    if not permissions_include(principal.effective_permissions,"sources:write"):
+        ids=set()
+    settings=list_settings(objects,writable_ids=ids)
+    from backend.metadata.schemas.catalog import CatalogMirrorOut
+    for obj in objects:
+        if settings.get(obj.id):
+            obj.mirror=CatalogMirrorOut.model_validate(settings[obj.id])
+    return objects
+
+
 def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, principal: Principal) -> CatalogObjectOut:
     payload = present_object(view, profile=ObjectPresentProfile.HTTP_DETAIL)
     src = get_source_store().get_source(view.source_id)
@@ -155,7 +172,7 @@ def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, princip
         can_read_catalog = allows(user.id, view.source_id, "metadata:read")
     except AuthForbidden:
         can_read_catalog = False
-    if can_read_catalog:
+    if can_read_catalog and cdc_enabled():
         permissions = principal.effective_permissions
         payload["mirror"] = catalog_mirror(
             view.id, source_id=view.source_id,
@@ -224,6 +241,7 @@ def list_objects(
     business_semantics_ready: bool | None = Query(default=None),
     page: PageParams = Depends(page_params(CATALOG_OBJECT_LIST)),
     user: UserRecord = Depends(require_permission("metadata:read")),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogObjectListResponse:
     _require_listed_source(user.id, source_id, "metadata:read")
     items, total = catalog_reads.list_objects_for_source(
@@ -236,7 +254,7 @@ def list_objects(
         offset=page.offset,
     )
     return CatalogObjectListResponse(
-        items=[_object_out(o) for o in items],
+        items=_object_list(items,user,principal),
         total=total,
         limit=page.limit,
         offset=page.offset,
@@ -249,6 +267,7 @@ async def search_objects(
     object_type: str | None = None,
     page: PageParams = Depends(page_params(CATALOG_SEARCH)),
     user: UserRecord = Depends(require_permission("metadata:read")),
+    principal: Principal = Depends(get_current_principal),
 ) -> CatalogObjectSearchResponse:
     def _run() -> object:
         return catalog_reads.search_objects(
@@ -266,7 +285,7 @@ async def search_objects(
         else await anyio.to_thread.run_sync(_run)
     )
     return CatalogObjectSearchResponse(
-        items=[_object_out(o) for o in found.items],
+        items=_object_list(found.items,user,principal),
         limit=page.limit,
         offset=page.offset,
         rank_mode=found.rank_mode,

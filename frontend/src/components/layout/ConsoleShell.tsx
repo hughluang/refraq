@@ -67,6 +67,7 @@ import {
   type CurrentUser,
 } from "@/providers/session-store";
 
+import { MirrorServiceProvider } from "@/features/metadata/mirrors/ServiceStatus";
 import "./ConsoleShell.css";
 
 type ConsoleShellProps = { children: ReactNode };
@@ -350,7 +351,7 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
         {workspace && activeModule ? (
           <WorkspaceNav workspace={workspace} moduleId={activeModule} />
         ) : null}
-        {mainContent}
+        <MirrorServiceProvider key={user?.id} reloadNavigation={loadNavigation}>{mainContent}</MirrorServiceProvider>
       </AppShell.Main>
       <Modal
         opened={aboutOpened}

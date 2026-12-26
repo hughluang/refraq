@@ -116,6 +116,7 @@ def _catalog_setting(binding, mirror, *, can_read, can_write):
     enabled = bool(mirror and mirror["enabled"])
     return dict(
         enabled=enabled,
+        status=mirror["status"] if mirror else None,
         can_enable=can_write and not enabled and not (mirror or {}).get("deletion_operation_id") and not (mirror or {}).get("deletion_reservation") and _eligible_binding(binding, mirror),
         can_disable=can_write and enabled,
         mirror_id=mirror["id"] if mirror and can_read else None,
@@ -195,11 +196,11 @@ def _new(binding):
             dict(
                 key="capture_admission",
                 result="unknown",
-                expected="verified profile and current evidence",
+                expected="Source configuration and runtime checks",
                 observed=None,
                 observed_at=None,
                 owner="deployer",
-                action="Qualify capture before admission",
+                action="Check source synchronization settings",
             )
         ],
         fault=None,
@@ -277,6 +278,7 @@ def _eligible_binding(binding, mirror):
 def _set_object_intent(session, binding, mirror, enabled, actor_user_id, actor_token_id):
     if enabled:
         _require_enable_binding(binding, mirror)
+        _require_site(session)
     if mirror is not None:
         return mirror, _apply_enabled(session, mirror, enabled, actor_user_id, actor_token_id)
     if binding is None:
@@ -415,7 +417,15 @@ def set_enabled(mirror_id, *, enabled, actor_user_id, actor_token_id=None):
         return dict(mirror=presentation.present(store, session, mirror, context), operation_id=operation_id)
 
 
+def _require_site(session):
+    from backend.metadata.capture.setup_store import read
+    if not read(storage().database(session),"site",lock=True).status.get("enabled"):
+        reject("MIRROR_ENDPOINT_REQUIRED",422)
+
+
 def _apply_enabled(session, mirror, enabled, actor_user_id, actor_token_id):
+    if enabled:
+        _require_site(session)
     if mirror.get("deletion_operation_id") or mirror.get("deletion_reservation"):
         reject("MIRROR_CONTROL_CONFLICT")
     store = storage()
@@ -564,3 +574,22 @@ def resume_pending_deletions():
 def clear_stop_control(control):
     control.update(credential_revision=None, owner_epoch=None, runtime_instance_id=None,
                    applied_revision=None, observed_at=None, stop_ack=None)
+
+
+def list_settings(objects, *, writable_ids):
+    """Fetch mirror badges for a catalog page without one transaction per table."""
+    from backend.metadata.capture.setup_store import enabled
+    from backend.metadata.sources.store import get_source_store
+    if not objects or not enabled():
+        return {}
+    ids={o.id for o in objects}
+    sources={s.id:s for s in get_source_store().list_sources(visible_ids=frozenset(o.source_id for o in objects))[0]}
+    store=storage()
+    with store.transaction() as session:
+        if store.database(session) is None:
+            existing={m["object_id"]:m for m in store.mirrors.values() if m["object_id"] in ids}
+        else:
+            existing={m["object_id"]:dict(m,status=status) for m,status in session.execute(
+                select(MirrorRow.state,MirrorRow.effective_status).where(MirrorRow.table_identity.in_(ids)))}
+        return {o.id:_catalog_setting(catalog_binding(o,sources.get(o.source_id)),existing.get(o.id),
+            can_read=True,can_write=writable_ids is None or o.source_id in writable_ids) for o in objects}

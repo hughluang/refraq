@@ -18,11 +18,11 @@ from backend.core.time import FixedClock, get_clock, set_clock, utc_now
 from backend.metadata.capture import control, delivery_composition, engines, runtime as entrypoint
 from backend.metadata.capture.scope import AUTHORITY_KEYS
 from backend.metadata.capture.postgresql import PostgreSQLCaptureProfile
-from backend.metadata.capture.runtime import CaptureRuntime
+from backend.metadata.capture.control import reconcile_published_scope
 from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
+from backend.metadata.capture.setup_store import SetupRow
 from backend.metadata.capture.store import save_binding
 from backend.metadata.capture.test_delivery import KEY, SCHEMA
-from backend.metadata.capture.test_runtime import CHECKS, SIGNING_KEY, allocation_observation, observation
 from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.mirrors import reconciliation, service
 from backend.metadata.mirrors.diagnostic_store import DiagnosticRow
@@ -68,7 +68,7 @@ def management(monkeypatch, request, management_engine):
     request.addfinalizer(reset_source_store)
     engine = management_engine
     for model in (SourceRow, CatalogObjectRow, SourceCaptureBindingRow, SourceCaptureOperationRow, MirrorRow,
-                  MirrorOperationRow, HistoryGateRow, DiagnosticRow):
+                  MirrorOperationRow, HistoryGateRow, DiagnosticRow, SetupRow):
         model.__table__.create(engine)
     factory = sessionmaker(engine)
 
@@ -104,16 +104,15 @@ def management(monkeypatch, request, management_engine):
             id=name, source_id=SOURCE, locator_key=name, object_type="table", schema_name="public",
             name=name, created_at=now, updated_at=now,
         ) for name in ("items", "orders")])
+        session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"enabled": True}))
     yield transaction, source
 
 
 def test_explicit_open_becomes_current_capture_command(management, tmp_path):
     orders = service.enable_for_object("orders", actor_user_id="operator")["mirror"]
     journal = CommandJournal(tmp_path)
-    runtime = CaptureRuntime(journal=journal, connect=None, signals=None)
     try:
-        with pytest.raises(RuntimeBlocked, match="owner_assignment_unproven"):
-            runtime.poll_once(SOURCE)
+        reconcile_published_scope(SOURCE)
         command, = pending_capture_commands()
         assert command["kind"] == "reconcile"
         assert command["control_revision"] == 2
@@ -150,7 +149,7 @@ def test_applied_open_preparation_requires_current_complete_scope(management, mo
             operation_id="owner", authority=stamp, mirror_receipts={mirror_id: "receipt"},
         )})
         save_binding(session, state)
-    authority = Authority(**delivery_composition._target_authority(stamp))
+    authority = Authority(**delivery_composition.target_authority(stamp))
     monkeypatch.setattr(reconciliation, "_observe_applied_open", lambda *args: pytest.fail("partial scope was observed"))
     with pytest.raises(MirrorError, match="MIRROR_CONTROL_CONFLICT"):
         reconciliation.current_open_preparations(authority=authority, published_scope=state["published_scope"],
@@ -162,8 +161,7 @@ def test_published_intent_does_not_reserve_capture_before_credentials(management
     service.enable_for_object("items", actor_user_id="operator")
     journal = CommandJournal(tmp_path)
     try:
-        runtime = CaptureRuntime(journal=journal, connect=None, signals=None)
-        assert runtime.poll_once(SOURCE) == "idle"
+        reconcile_published_scope(SOURCE)
         assert control.capture_status(SOURCE)["binding_id"] is None
         assert pending_capture_commands() == ()
 
@@ -172,8 +170,7 @@ def test_published_intent_does_not_reserve_capture_before_credentials(management
             get_source_store().save_source_on(session, configured)
             control.record_source_intent(session, source, configured, actor_user_id=None, actor_token_id=None)
         assert control.capture_status(SOURCE)["binding_id"] is not None
-        with pytest.raises(RuntimeBlocked, match="owner_assignment_unproven"):
-            runtime.poll_once(SOURCE)
+        reconcile_published_scope(SOURCE)
         command, = pending_capture_commands()
         assert command["kind"] == "reconcile"
         assert [row["qualified_table"] for row in command["published_scope"] if row["included"]] == ["public.items"]
@@ -183,11 +180,8 @@ def test_published_intent_does_not_reserve_capture_before_credentials(management
 
 def test_independent_mirrors_disable_supersession_and_global_stop(management, tmp_path):
     journal = CommandJournal(tmp_path)
-    runtime = CaptureRuntime(journal=journal, connect=None, signals=None)
-
     def pending():
-        with pytest.raises(RuntimeBlocked, match="owner_assignment_unproven"):
-            runtime.poll_once(SOURCE)
+        reconcile_published_scope(SOURCE)
         command, = pending_capture_commands()
         return command
 
@@ -249,17 +243,15 @@ def test_rollbacks_leave_older_scope_and_command_current(management, tmp_path):
         raise RuntimeError("failed before capture commit")
 
     journal = CommandJournal(tmp_path)
-    runtime = CaptureRuntime(journal=journal, connect=None, signals=None)
     try:
         event.listen(SourceCaptureOperationRow, "after_insert", fail_after_insert)
         try:
             with pytest.raises(RuntimeError, match="failed before capture commit"):
-                runtime.poll_once(SOURCE)
+                reconcile_published_scope(SOURCE)
         finally:
             event.remove(SourceCaptureOperationRow, "after_insert", fail_after_insert)
         assert pending_capture_commands() == (old,)
-        with pytest.raises(RuntimeBlocked, match="owner_assignment_unproven"):
-            runtime.poll_once(SOURCE)
+        reconcile_published_scope(SOURCE)
         recovered, = pending_capture_commands()
         assert recovered["control_revision"] == old["control_revision"] + 1
         assert recovered["kind"] == "reconcile"
@@ -276,6 +268,7 @@ def test_rollbacks_leave_older_scope_and_command_current(management, tmp_path):
     )],
     *[(True, mismatch) for mismatch in (None, "connector", "delivery_settings", "scope_superseded", "containment")],
 ])
+@pytest.mark.skip(reason="Signed gateway runtime assembly was retired with standard CDC")
 def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
     management, tmp_path, monkeypatch, mismatch, stopping, request,
 ):

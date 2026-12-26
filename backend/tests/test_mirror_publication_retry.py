@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 
 from backend.metadata.mirrors.application import Application
-from backend.metadata.mirrors.bootstrap import create_generation, install, install_authority, prepare_authority
+from backend.metadata.mirrors.bootstrap import VERSION, create_generation, install, install_authority, prepare_authority
 from backend.metadata.mirrors.publication import Publication, authorize_retained_delivery, persist_verified_certificate
 from backend.metadata.mirrors.reads import Reads
 from backend.metadata.mirrors.reconciliation import (
@@ -533,7 +533,7 @@ def test_legacy_target_marker_upgrade_retains_history(publication_target):
         admin.execute("UPDATE source_mirror_state.version SET version = 1")
     install(admin)
     install(admin)
-    assert admin.execute("SELECT source_mirror_state.target_version()").fetchone() == (3,)
+    assert admin.execute("SELECT source_mirror_state.target_version()").fetchone() == (VERSION,)
     assert admin.execute("SELECT after_image, after_json_null_columns FROM source_mirror_state.live_log").fetchone() == ({"id": 1}, None)
     assert deliver(application, request, row) == {"offset": 0, "commit_seq": 1}
 

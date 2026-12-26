@@ -58,7 +58,7 @@ export function MirrorEvent({ mirror }: { mirror: Mirror }) {
 
 export function SetupStepLink({ sourceId, readinessKey }: { sourceId: string; readinessKey: string }) {
   const t = useTranslate();
-  const { data } = useCan({ resource: "mirrors", action: "list" });
+  const { data } = useCan({ resource: "sources", action: "edit" });
   const step = setupStepForReadiness(readinessKey);
   if (!data?.can || !step) return null;
   return <ConsoleLink href={setupHref(sourceId, step)}>{t("mirrorSetup.openStep")}</ConsoleLink>;

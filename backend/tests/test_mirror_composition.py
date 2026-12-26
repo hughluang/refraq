@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from backend.admin.console import CONSOLE_MODULE_CATALOG, build_navigation
 from backend.core.config import MirrorTargetSettings, Settings
-from backend.metadata.mirrors import composition
+from backend.metadata.mirrors import bootstrap, composition
 from backend.metadata.mirrors.errors import MirrorError
 
 
@@ -33,8 +33,8 @@ def settings(*, backend="persistent"):
 def test_absent_config_and_memory_never_construct_engine(monkeypatch):
     monkeypatch.setattr(composition, "site_setup", lambda **_: (0, {}))
     monkeypatch.setattr(composition, "create_engine", lambda *a, **k: pytest.fail("Unexpected target connection"))
-    assert composition.compose_mirrors(settings(), target=None) is None
-    assert composition.compose_mirrors(settings(backend="memory"), target=None) is None
+    assert composition.compose_mirrors(settings()) is None
+    assert composition.compose_mirrors(settings(backend="memory")) is None
 
 
 def test_diagnostics_uses_bound_registry_stores_and_their_locks(monkeypatch):
@@ -174,7 +174,7 @@ def test_bootstrap_and_history_version_checks_are_actually_executed(monkeypatch)
                 return Cursor((self.role,))
             if "FROM pg_roles" in sql:
                 return Cursor((False,) * 5)
-            return Cursor((4 if "target_version()" in sql else 1,))
+            return Cursor((bootstrap.VERSION if "target_version()" in sql else 1,))
 
     class ValidEngine(Engine):
         def __init__(self, role):

@@ -5,63 +5,6 @@ export type Engine = "postgresql" | "mssql" | "oracle" | "mysql";
 
 export type SourceAccess = Record<string, unknown>;
 
-export type CaptureTransport = {
-  bootstrap_servers: string;
-  connect_origin: string;
-  connector_name: string;
-  topic_prefix: string;
-};
-
-type TransportService = "reachable" | "unavailable" | "denied" | "timeout" | "invalid" | "profileError";
-
-type RequestEvidence = {
-  status: number | null;
-  issue: "timeout" | "tls" | "unavailable" | "profileError" | "encoding" | "tooLarge"
-    | "invalidJson" | "invalid" | "skipped" | "deadline" | null;
-};
-
-type VerificationSettings = {
-  verify_certificate: boolean | null;
-  verify_hostname: boolean | null;
-};
-
-export type TransportEvidence = CaptureTransport & {
-  expected_class: string;
-  expected_version: string;
-  kafka: VerificationSettings & {
-    brokers: number | null;
-    matches: number | null;
-    cluster_id_present: boolean;
-    issue: "timeout" | "tls" | "unavailable" | "authentication" | "authorization" | "empty" | null;
-  };
-  connect: VerificationSettings & {
-    valid_version: boolean | null;
-    valid_cluster_field: boolean | null;
-    root: RequestEvidence;
-    plugins: RequestEvidence;
-    status: RequestEvidence;
-    version: string | null;
-    cluster_id_present: boolean;
-    versions: string[];
-    matched_plugins: number | null;
-    connector_state: string | null;
-    tasks: Record<string, number> | null;
-  };
-};
-
-export type TransportCheck = {
-  evidence?: TransportEvidence | null;
-  kafka_tls?: "verified" | "unknown";
-  connect_tls?: "verified" | "unknown";
-  cluster?: "match" | "mismatch" | "unknown";
-  checked_at: string;
-  kafka: TransportService;
-  connect: TransportService;
-  plugin: "installed" | "missingPlugin" | "wrongVersion" | "unknown";
-  connector: "running" | "failed" | "paused" | "stopped" | "noTasks" | "notRunning" | "notCreated" | "notApplicable" | "unknown";
-  topic: "prefixSeen" | "prefixMissing" | "notApplicable" | "unknown";
-};
-
 export type CaptureCredential = { username: string; password: string };
 export type SnapshotWindow = { start: string; end: string };
 
@@ -207,7 +150,7 @@ export type CatalogSourceSummary = {
 export type CatalogObject = {
   mirror?: {
     enabled: boolean; can_enable: boolean; can_disable: boolean; mirror_id: string | null;
-    delete_token?: string | null; deletion_pending?: boolean;
+    delete_token?: string | null; deletion_pending?: boolean; status?: string;
   } | null;
   source?: CatalogSourceSummary | null;
   id: string;

@@ -1,22 +1,14 @@
-export type SetupStep = "source" | "transport" | "target" | "gateway" | "runtime" | "verify";
+const sourceIssues = new Set([
+  "capture_admission", "capture_credential_missing", "table_unqualified", "mirror_permission_blocked", "mirror_schema_blocked",
+]);
 
-const READINESS_STEP: Record<string, SetupStep> = {
-  capture_admission: "runtime",
-  table_unqualified: "runtime",
-  mirror_permission_blocked: "source",
-  mirror_schema_blocked: "source",
-  mirror_continuity_blocked: "gateway",
-  incremental_snapshot_blocked: "gateway",
-};
-
-export function setupStepForReadiness(key: string): SetupStep | null {
-  return READINESS_STEP[key] ?? null;
+export function setupStepForReadiness(key: string) {
+  return sourceIssues.has(key) ? "source" : null;
 }
 
-export function setupHref(sourceId?: string | null, step?: string | null) {
+export function setupHref(sourceId?: string | null, step?: "source" | "site") {
   const query = new URLSearchParams();
   if (sourceId) query.set("source_id", sourceId);
   if (step) query.set("step", step);
-  const text = query.toString();
-  return `/console/mirrors/setup${text ? `?${text}` : ""}`;
+  return "/console/mirrors/setup" + (query.size ? "?" + query : "");
 }

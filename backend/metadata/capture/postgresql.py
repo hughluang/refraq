@@ -33,7 +33,7 @@ _PUBLISHED_TABLES_SQL = """
         WHERE attrelid = relation.oid AND attnum > 0 AND NOT attisdropped
     ) AS attributes
     WHERE published.pubname = %s
-    LIMIT %s
+      AND (published.schemaname || '.' || published.tablename) = ANY(%s)
 """
 _SLOT_SQL = "SELECT plugin, database, active FROM pg_replication_slots WHERE slot_name = %s"
 _SELECT_SQL = "SELECT has_table_privilege(current_user, %s, 'SELECT')"
@@ -57,6 +57,8 @@ _SIGNAL_SQL = """
 
 
 class PostgreSQLCaptureProfile:
+    engine_code = "postgresql"
+    table_pattern = re.compile(r"[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}")
     connector_class = "io.debezium.connector.postgresql.PostgresConnector"
     scope_keys = frozenset({
         "source_id", "connector_name", "host", "port", "database", "tables",
@@ -92,7 +94,7 @@ class PostgreSQLCaptureProfile:
                 or len(set(scope["tables"])) != len(scope["tables"])
                 or any(not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", scope[k])
                        for k in ("publication", "slot"))
-                or any(not re.fullmatch(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*", t)
+                or any(not self.table_pattern.fullmatch(t)
                        for t in scope["tables"])):
             raise RuntimeBlocked("explicit_postgresql_profile_required")
         self.snapshot = scope.get("snapshot")
@@ -102,7 +104,7 @@ class PostgreSQLCaptureProfile:
             snapshot = self.snapshot
             if (not isinstance(snapshot, dict) or set(snapshot) != {
                     "signal_table", "signal_relation_identity", "notification_topic", "notification_partition",
-                } or scope["server_version_num"] != 180006
+                } or type(scope["server_version_num"]) is not int or scope["server_version_num"] < 150000
                     or not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}", snapshot["signal_table"])
                     or snapshot["signal_table"] in scope["tables"]
                     or not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", snapshot["signal_relation_identity"])
@@ -137,7 +139,7 @@ class PostgreSQLCaptureProfile:
                     pub_row = cursor.fetchone()
                     if not pub_row or not pg_publication_qualifies(*pub_row):
                         raise ValueError()
-                    cursor.execute(_PUBLISHED_TABLES_SQL, (p["publication"], len(tables) + 1))
+                    cursor.execute(_PUBLISHED_TABLES_SQL, (p["publication"], tables))
                     published_tables = cursor.fetchall()
                     if (len(published_tables) != len(tables)
                             or {row[0] for row in published_tables} != set(tables)):

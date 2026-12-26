@@ -59,8 +59,15 @@ services:
   # (roles, schemas, acl functions, move from public, RLS). Only this service
   # holds the administrative entity URL.
   ensure-entity-db:
-    image: ghcr.io/hughluang/refraq-api:__REFRAQ_RELEASE_TAG__
-    command: ["python", "-m", "backend.entity.bootstrap", "--create-database"]
+    image: &backend-image ghcr.io/hughluang/refraq-api:__REFRAQ_RELEASE_TAG__
+    command:
+      - sh
+      - -ec
+      - |
+        python -m backend.entity.bootstrap --create-database
+        python -m backend.metadata.mirrors.bootstrap --provision-target
+    volumes:
+      - refraq_mirror:/run/refraq-mirror
     environment:
       TZ: UTC
       ENTITY_ADMIN_DATABASE_URL: postgresql+psycopg://refraq:${POSTGRES_PASSWORD}@postgres:5432/refraq_entity
@@ -71,6 +78,47 @@ services:
       postgres:
         condition: service_healthy
     restart: "no"
+
+  # Management grants require completed API migrations. No site service
+  # depends on CDC, and neither this installer nor Runtime requires Kafka.
+  ensure-capture-runtime:
+    image: *backend-image
+    command: ["python", "-m", "backend.metadata.mirrors.bootstrap", "--provision-runtime"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://refraq:${POSTGRES_PASSWORD}@postgres:5432/refraq
+    volumes:
+      - refraq_capture_login:/run/refraq-capture
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: "no"
+
+  capture-runtime:
+    image: *backend-image
+    command:
+      - sh
+      - -ec
+      - |
+        DATABASE_URL="$$(cat /run/refraq-capture/management.url)"
+        export DATABASE_URL
+        umask 077
+        chmod 700 /var/lib/refraq/capture
+        exec python -m backend.metadata.capture.runtime
+    environment:
+      REFRAQ_ENV: prod
+      REFRAQ_PROCESS_ROLE: worker
+      REFRAQ_STORE_BACKEND: persistent
+      REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
+      REDIS_URL: redis://redis:6379/0
+      TZ: UTC
+    volumes:
+      - refraq_capture_login:/run/refraq-capture:ro
+      - refraq_mirror:/run/refraq-mirror:ro
+      - refraq_capture_state:/var/lib/refraq/capture
+    depends_on:
+      ensure-capture-runtime:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   # Transaction-mode pool for refraq_reader only. Owner, signer, and worker
   # stay on postgres because they use session-level advisory locks.
@@ -130,6 +178,7 @@ services:
       MIMALLOC_PURGE_DELAY: "0"
     volumes:
       - refraq_datasets:/var/lib/refraq/datasets
+      - refraq_mirror:/run/refraq-mirror:ro
     tmpfs:
       - /tmp/refraq-prometheus
     depends_on:
@@ -421,6 +470,9 @@ services:
       weight: 100
 
 volumes:
+  refraq_mirror:
+  refraq_capture_login:
+  refraq_capture_state:
   refraq_pg:
   refraq_redis:
   refraq_prometheus:

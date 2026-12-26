@@ -21,6 +21,7 @@ import { SEARCH_DEBOUNCE_MS } from "@/hooks/useSearchDebounce";
 import type { PageQuery } from "@/lib/pagination";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 import { MirrorCopySummary, MirrorWaitDependency, MirrorStatusFreshness } from "./MirrorCopySummary";
+import { PublishedPreview } from "./PublishedPreview";
 import { MirrorSwitch } from "./MirrorSwitch";
 import { MirrorDelete } from "./MirrorDelete";
 import { mirrorDetailHref, rememberMirrorPosition, restoreMirrorPosition } from "./mirrorNavigation";
@@ -254,6 +255,7 @@ function TableCopyState({ id, origin, initialHolder, initialPublicationWait }: {
   return <Stack gap="sm">
     {live.mirror ? <>
       <MirrorStatusFreshness stale={live.stale} lastSuccessAt={live.lastSuccessAt} refresh={live.refresh} />
+      <PublishedPreview mirror={live.mirror} />
       <MirrorCopySummary mirror={live.mirror} origin={origin} />
     </> : live.status === "unloaded" ?
       <UnstyledButton onClick={() => void live.refresh()}><StatusBadge tone="danger" labelKey="status.unloaded" /></UnstyledButton> :

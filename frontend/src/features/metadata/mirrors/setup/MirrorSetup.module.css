@@ -90,3 +90,10 @@
 @container (max-width: 580px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.fields {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}

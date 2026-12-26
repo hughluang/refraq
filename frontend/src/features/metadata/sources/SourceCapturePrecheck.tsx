@@ -2,7 +2,7 @@
 
 import { Accordion, Badge, Button, Code, Group, Pagination, Paper, SegmentedControl, Stack, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { toneMantineColor, type Tone } from "@/components/display/statusTone";
@@ -31,6 +31,7 @@ type Props = {
   draft?: { credential: CaptureCredential; validate: () => boolean };
   credentialActions?: ReactNode;
   disabled: boolean;
+  autoCheck?: boolean;
 };
 
 const TONE: Record<CaptureCheckItem["result"], Tone> = {
@@ -47,6 +48,7 @@ export function SourceCapturePrecheck({
   draft,
   credentialActions,
   disabled,
+  autoCheck,
 }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -58,6 +60,11 @@ export function SourceCapturePrecheck({
     setState("idle");
     return () => { generation.current += 1; };
   }, [sourceId, draft?.credential.username, draft?.credential.password]);
+
+  const runInitial = useEffectEvent(() => { if (!disabled && !draft) void check(); });
+  useEffect(() => {
+    if (autoCheck) runInitial();
+  }, [autoCheck, sourceId]);
 
   async function check() {
     if (draft && !draft.validate()) return;

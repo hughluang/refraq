@@ -53,7 +53,7 @@ export function useCaOptions(source: string, active: boolean) {
         if (!page.items.length || results.length >= page.total) break;
       }
       if (!signal.aborted) {
-        setItems([...new Map(results.map(ca => [ca.id, ca])).values()]);
+        setItems([...new Map(results.map(ca => [ca.id, ca])).values()].filter(ca => ca.enabled && !ca.expired));
         setState("ready");
       }
     }
@@ -132,7 +132,7 @@ function References({ id }: { id: string }) {
   </Stack>;
 }
 
-export function CaLibrary({ editable }: { editable: boolean }) {
+export function CaLibrary({ editable, onChange }: { editable: boolean; onChange?: () => void }) {
   const t = useTranslate();
   const { open } = useNotification();
   const [dialog, setDialog] = useState<Authority | "new">();
@@ -150,6 +150,7 @@ export function CaLibrary({ editable }: { editable: boolean }) {
         body: JSON.stringify({ name: ca.name, revision: ca.revision, enabled: !ca.enabled }),
       });
       setReload(n => n + 1);
+      onChange?.();
       open?.({ type: "success", message: t("mirrorCa.saved") });
     } catch (e) { presentProblemNotification(t, e); }
     finally { setSaving(""); }
@@ -188,7 +189,7 @@ export function CaLibrary({ editable }: { editable: boolean }) {
         </details>)}
       {data && data.total > 10 && <ListPager page={page} pageSize={10} total={data.total} onChange={setPage} />}
       {editable && dialog && <CaDialog current={dialog === "new" ? undefined : dialog} close={() => setDialog(undefined)}
-        saved={() => { setDialog(undefined); setQuery(""); setPage(1); setReload(n => n + 1); }} />}
+        saved={() => { setDialog(undefined); setQuery(""); setPage(1); setReload(n => n + 1); onChange?.(); }} />}
     </Stack>
   </Paper>;
 }

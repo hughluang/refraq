@@ -1,27 +1,20 @@
 """Serialized setup edits and capacity reservations. No network calls within a transaction."""
 
 import json
-from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import replace
-from typing import Literal
-from uuid import uuid4
 
 from backend.admin.audit import persist_audit_event
 from backend.core.config import get_settings
 from backend.core.db import Base, session_scope
 from backend.core.secrets import decrypt_secret, encrypt_secret
-from backend.core.time import format_instant, utc_now
+from backend.core.time import utc_now
 from backend.metadata.capture import ca_library
 from backend.metadata.capture.control import (
-    _advance_intent,
-    replacement_blocks_lifecycle,
     source_control_transaction,
 )
 from backend.metadata.capture.engines import CONNECTOR_VERSION
 from backend.metadata.capture.setup_config import merge_setup, project
-from backend.metadata.capture.store import load_binding
 from backend.metadata.mirrors.errors import reject
 from backend.metadata.mirrors.service import read_published_scope
 from backend.metadata.sources.access import decrypt_access_blob
@@ -78,13 +71,13 @@ def save(session, row):
         session.flush()
 
 
-def unseal(row, source=None):
+def unseal(row):
     if row.ciphertext:
         try:
             return json.loads(decrypt_secret(row.ciphertext))
         except Exception:
             reject("MIRROR_CREDENTIAL_UNAVAILABLE", 503)
-    return {"transport": source.capture_transport} if source and source.capture_transport else {}
+    return {}
 
 
 def audit(session, actor, scope, action, detail):
@@ -100,223 +93,163 @@ def audit(session, actor, scope, action, detail):
     )
 
 
-def snapshot(
-    source_id, *, patch=None, actor=None, check=False, preview: Literal["api", "runtime"] | None = None, status_only=False
-):
+def snapshot(source_id, *, patch=None, actor=None):
     with source_control_transaction(source_id) as (session, source):
         row = read(session, source_id, lock=True)
-        site = read(session, "site")
-        binding = load_binding(session, source_id) or {}
-        status = dict(row.status)
-        owner = binding.get("runtime_instance_id")
-        locked = bool(status.get("locked") or owner or binding.get("pending_allocation"))
-        data = {} if status_only else unseal(row, source)
-        selected = {} if status_only else ca_library.selections(session, source_id)
-        for role, ca in selected.items():
-            data["identities"][role]["ca_id"] = ca.id
+        data = unseal(row)
         if patch is not None:
             if patch.revision != row.revision:
                 reject("MIRROR_CONTROL_CONFLICT")
-            if source.engine == "postgresql" and (patch.identities.get("history") or "history" in patch.ca_updates):
-                reject("MIRROR_HISTORY_UNSUPPORTED", 422)
-            ca_library.validate(session, patch)
-            previous = data
-            # A runtime identity preview must enforce the same endpoint bindings as a save.
-            data = merge_setup(data, patch, locked=locked, preview=preview == "api")
-            profile = binding.get("allocation", {}).get("scope", {}).get("profile", {})
-            if profile and any(
-                profile.get(k) != data.get("transport", {}).get(k) for k in ("connector_name", "topic_prefix")
-            ):
-                reject("SOURCE_CAPTURE_SCOPE_LOCKED")
-            if preview == "runtime":
-                ca_library.resolve_draft(session, data["identities"])
-            if preview:
-                return data
-            instance = owner or status.get("instance")
-            if locked and instance and instance not in (data.get("instances") or []):
-                reject("SOURCE_CAPTURE_SCOPE_LOCKED")
-            if not locked and instance not in (data.get("instances") or []):
-                status.pop("instance", None)
-            changed = any(
-                previous.get("identities", {}).get(role) != data["identities"].get(role)
-                for role in ("history", "source")
-            )
-            if changed or "provider_revision" not in status:
-                status["provider_revision"] = row.revision + 1
-            if owner and binding.get("desired") == "configured" and changed:
-                if binding.get("pending_allocation") or replacement_blocks_lifecycle(session, binding):
-                    reject("MIRROR_CONTROL_CONFLICT")
-                _advance_intent(session, binding, source, binding["published_scope"])
-            status["allowed"] = data.get("instances") or []
-            pins = {role: spec.pop("ca_id") for role, spec in data["identities"].items() if "ca_id" in spec}
+            data = merge_setup(data, patch)
             row.ciphertext = encrypt_secret(json.dumps(data))
-            if pins != {role: ca.id for role, ca in selected.items()}:
-                ca_library.bind(session, source_id, pins)
-                selected = ca_library.selections(session, source_id)
             row.revision += 1
-            updated = replace(source, capture_transport=data.get("transport") or None, updated_at=utc_now())
-            store = get_source_store()
-            if session is None:
-                store.save_source(updated)
-            else:
-                store.save_source_on(session, updated)
-            audit(
-                session,
-                actor,
-                source_id,
-                "save",
-                {"revision": row.revision, "fields": sorted(patch.model_fields_set)},
-            )
-        stamp = [row.revision, site.revision, source.capture_revision]
-        if stamp != status.get("stamp"):
-            status.pop("request", None)
-            status.pop("observed_at", None)
-        if stamp != status.get("stamp") or check:
-            status.update(stamp=stamp, state="pending" if row.revision else "unconfigured", report=None)
-        if check:
-            if not row.revision or not data.get("instances"):
-                reject("MIRROR_INSTANCE_REQUIRED", 422)
-            status["request"] = uuid4().hex
-            audit(session, actor, source_id, "runtime_check", {"revision": row.revision})
-        if owner:
-            status.update(instance=owner, locked=True)
-        if check or patch is not None:
-            row.status = dict(status)
             save(session, row)
-        if status.get("instance") and status["instance"] not in online(site):
-            status["state"] = "offline"
-        status = {
-            key: status[key]
-            for key in ("state", "instance", "stamp", "observed_at", "report", "applied", "locked")
-            if key in status
-        }
-        status["online_instances"] = sorted(online(site))
-        if status_only:
-            return status
+            audit(session, actor, source_id, "save", {"revision":row.revision})
         access = decrypt_access_blob(source.access_ciphertext)
-        count = sum(1 for table in read_published_scope(session, source_id) if table["included"])
-        return dict(
-            revision=row.revision,
-            **project(data, {role: ca_library.describe(ca) for role, ca in selected.items()}),
-            locked=locked,
-            status=status,
-            access={
-                k: access[k]
-                for k in ("host", "port", "database", "schema", "service_name", "owner")
-                if k in access
-            },
+        return dict(revision=row.revision, **project(data),
+            access={k:access[k] for k in ("host","port","database","schema","service_name","owner") if k in access},
             capture_credential_updated_at=source.capture_credential_updated_at,
-            enabled_count=count,
-            connector_version=CONNECTOR_VERSION,
-            online_instances=status["online_instances"],
-            capture_revision=source.capture_revision,
-            engine=source.engine,
-            capture_credential_set=bool(source.capture_credential_ciphertext),
-            snapshot_window=source.snapshot_window,
-            name=source.name,
-        )
+            enabled_count=sum(t["included"] for t in read_published_scope(session, source_id)),
+            connector_version=CONNECTOR_VERSION, capture_revision=source.capture_revision,
+            engine=source.engine, capture_credential_set=bool(source.capture_credential_ciphertext),
+            snapshot_window=source.snapshot_window, name=source.name)
 
 
-def site_setup(patch=None, *, actor=None, preview=False):
+def enabled():
+    with transaction() as session:
+        return read(session,"site").status.get("enabled",False)
+
+
+def heartbeat_runtime(*, valid_seconds=45):
+    if type(valid_seconds) is not int or not 0 < valid_seconds <= 86400:
+        raise ValueError("explicit_heartbeat_bounds_required")
+    with transaction() as session:
+        row = read(session, "site", lock=True)
+        row.status = dict(row.status, runtime_until=utc_now().timestamp() + valid_seconds)
+        save(session, row)
+
+
+def runtime_sources():
+    store = get_source_store()
+    records, _ = store.list_sources()
+    ids = []
+    if get_settings().store_backend == "memory":
+        from backend.metadata.capture.store import load_binding
+        for source in records:
+            if load_binding(None, source.id) is not None:
+                ids.append(source.id)
+        return ids
+    from backend.core.db import session_scope
+    from backend.metadata.capture.store import load_binding
+    with session_scope() as session:
+        for source in records:
+            if load_binding(session, source.id) is not None:
+                ids.append(source.id)
+    return ids
+
+
+def health(row):
+    now = utc_now().timestamp()
+    status = row.status
+    return dict(agent=dict(paired=bool(status.get("device")),online=status.get("agent_until",0)>now),
+                runtime_online=status.get("runtime_until",0)>now)
+
+
+def resolve_site(session, data):
+    for spec in data.get("identities",{}).values():
+        if spec.get("ca_id"):
+            spec["ca"] = decrypt_secret(ca_library.get(session,spec["ca_id"]).ciphertext)
+    return data
+
+
+def site_setup(patch=None, *, actor=None, preview=False, verified_cluster=None):
     with transaction() as session:
         row = read(session, "site", lock=patch is not None)
         data = unseal(row)
         if patch is not None:
             if patch.revision != row.revision:
                 reject("MIRROR_CONTROL_CONFLICT")
-            data = merge_setup(data, patch)
+            data = merge_setup(data,patch)
+            for role, spec in data["identities"].items():
+                if spec.get("ca"):
+                    key, info, _, _ = ca_library._parse(spec["ca"])
+                    if not preview:
+                        if (session.get(ca_library.Authority,key) if session is not None else
+                                get_source_store().mirror_cas.get(key)) is None:
+                            ca_library.create(session,ca_library.ImportCa(name=info[0]["subject"][:128] or role,pem=spec["ca"]))
+                        spec.pop("ca")
+                        spec["ca_id"] = key
+                if role in patch.identities and spec.get("ca_id"):
+                    ca=ca_library.get(session,spec["ca_id"],lock=True)
+                    if not ca.enabled or ca.expires_at<=utc_now():
+                        reject("MIRROR_CA_UNAVAILABLE",422)
             if not preview:
+                if data.get("enabled"):
+                    if not verified_cluster or data.get("cluster_id",verified_cluster)!=verified_cluster:
+                        reject("MIRROR_CONTROL_CONFLICT")
+                    if not health(row)["agent"]["online"] or not health(row)["runtime_online"]:
+                        reject("MIRROR_INSTANCE_REQUIRED",422)
+                    data.update(cluster_id=verified_cluster,bound=True)
+                elif row.status.get("enabled"):
+                    assert_inactive(session)
                 row.ciphertext = encrypt_secret(json.dumps(data))
                 row.revision += 1
-                audit(
-                    session,
-                    actor,
-                    "site",
-                    "save",
-                    {"revision": row.revision, "fields": sorted(patch.model_fields_set)},
-                )
-                save(session, row)
-        return (row.revision, data) if preview else dict(revision=row.revision, **project(data))
+                row.status=dict(row.status,enabled=bool(data.get("enabled")))
+                audit(session, actor,"site","save",{"revision":row.revision,"fields":sorted(patch.model_fields_set)})
+                save(session,row)
+        if preview:
+            return row.revision,resolve_site(session,data)
+        selected={role:ca_library.describe(ca_library.get(session,spec["ca_id"]))
+                  for role,spec in data.get("identities",{}).items() if spec.get("ca_id")}
+        return dict(revision=row.revision,enabled=data.get("enabled",False),**health(row),**project(data,selected))
 
 
-def online(site):
-    now = utc_now().timestamp()
-    return {key: value for key, value in site.status.get("nodes", {}).items() if value["until"] > now}
+def assert_inactive(session):
+    from backend.metadata.mirrors.models import MirrorRow
+    from backend.metadata.mirrors.service import storage
+    if session is None:
+        active=any(m["enabled"] or m["status"]=="disable_pending" for m in storage().mirrors.values())
+    else:
+        active=session.scalar(select(MirrorRow.id).where(
+            MirrorRow.enabled | (MirrorRow.effective_status=="disable_pending")).limit(1))
+    if active:
+        reject("MIRROR_CONTROL_CONFLICT")
 
 
-def reserve(instance, capacity, validity):
-    """Elect once under the site lock. Heartbeat expiry never proves producer exclusion."""
+def transport_for(site, source_id):
+    from hashlib import sha256
+    prefix="refraq_" + sha256(source_id.encode()).hexdigest()[:24]
+    return dict(bootstrap_servers=site["bootstrap_servers"],connect_origin=site["connect_origin"],
+                connector_name=prefix,topic_prefix=prefix)
+
+
+def probe_site(patch):
+    from contextlib import closing
+    from backend.metadata.capture.transport_check import check_transport
+    from backend.metadata.capture.transport_config import CaptureTransport
+    from backend.metadata.capture.engines import CAPTURE_ENGINE_CODES
+    from backend.metadata.mirrors.composition import compose_mirrors
+    _, draft=site_setup(patch,preview=True)
     with transaction() as session:
-        site = read(session, "site", lock=True)
-        nodes = online(site)
-        nodes[instance] = {"until": utc_now().timestamp() + validity, "capacity": capacity}
-        site.status = {"nodes": nodes}
-        save(session, site)
-        if session is None:
-            rows = [read(None, k) for k in get_source_store().mirror_setup if k != "site"]
+        current=health(read(session,"site"))
+    report=dict(agent=current["agent"]["online"],runtime=current["runtime_online"],storage=False,
+                kafka=False,connect=False,cluster=False,plugins={engine:False for engine in CAPTURE_ENGINE_CODES})
+    try:
+        target = compose_mirrors(get_settings())
+        if target is None:
+            report["storage"] = False
         else:
-            rows = list(
-                session.scalars(
-                    select(SetupRow)
-                    .where(SetupRow.source_id.is_not(None))
-                    .order_by(SetupRow.scope)
-                    .with_for_update()
-                )
-            )
-        for row in rows:
-            if row.status.get("instance") not in nodes and not row.status.get("locked"):
-                row.status = {k: v for k, v in row.status.items() if k != "instance"}
-        load = Counter(row.status.get("instance") for row in rows)
-        assigned = []
-        for row in rows:
-            if not row.status.get("instance"):
-                allowed = row.status.get("allowed", [])
-                choices = [
-                    (load[k] - nodes[k]["capacity"], k)
-                    for k in set(allowed) & nodes.keys()
-                    if load[k] < nodes[k]["capacity"]
-                ]
-                if choices:
-                    selected = min(choices)[1]
-                    load[selected] += 1
-                    row.status = dict(row.status, instance=selected, state="pending")
-                else:
-                    row.status = dict(row.status, state="waiting_capacity")
-                save(session, row)
-            if row.status.get("instance") == instance:
-                assigned.append(row.scope)
-        return assigned
-
-
-def observe(sid, instance, stamp, request, state, *, report=None, lock=False, cluster_id=None):
-    with source_control_transaction(sid) as (session, source):
-        row = read(session, sid, lock=True)
-        if (
-            row.status.get("instance") != instance
-            or row.status.get("request") != request
-            or stamp != [row.revision, read(session, "site").revision, source.capture_revision]
-        ):
-            return False
-        if state is None:
-            return True
-        if lock and (not cluster_id or row.status.get("cluster_id", cluster_id) != cluster_id):
-            return False
-        if (
-            state == "idle"
-            and row.status.get("stamp") == stamp
-            and row.status.get("state") in ("verified", "stopped", "idle", "blocked")
-        ):
-            return True
-        if stamp != row.status.get("stamp"):
-            row.status = dict(row.status, report=None, observed_at=None)
-        row.status = dict(row.status, stamp=stamp, state=state, locked=lock or row.status.get("locked", False))
-        if lock:
-            row.status["cluster_id"] = cluster_id
-        if report is not None or not row.status.get("observed_at"):
-            row.status["observed_at"] = format_instant(utc_now())
-        if report is not None:
-            row.status["report"] = report
-        if state == "applied":
-            row.status["applied"] = stamp
-        save(session, row)
-        return True
+            with closing(target):
+                report["storage"] = True
+    except Exception as exc:
+        report["storage"]=False
+        report["storage_error"]=type(exc).__name__
+    ids={}
+    if draft.get("bootstrap_servers") and draft.get("connect_origin"):
+        result=check_transport("postgresql",CaptureTransport(**transport_for(draft,"probe")),
+            identities=draft.get("identities",{}),runtime=True,cluster_ids=ids,plugins=report["plugins"])
+        report.update(kafka=result.kafka=="reachable",connect=result.connect=="reachable" and
+            bool(draft.get("identities",{}).get("connect",{}).get("cert")),
+            cluster=result.cluster=="match" and draft.get("cluster_id",ids.get("kafka"))==ids.get("kafka"))
+    report["ready"]=all(report.values()) and any(report["plugins"].values())
+    return report, ids.get("kafka")

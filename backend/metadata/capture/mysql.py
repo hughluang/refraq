@@ -1,12 +1,7 @@
-"""Pinned MySQL binlog capture profile; no automatic grants, signal tables or binlog changes.
-
-The profile observes the capture identity's own view of the server. Independent
-safety proofs (alarm drill, owner exclusion, target fence, publication barrier)
-arrive through the signed gateway observations that every engine shares, not
-through this profile. This profile is not qualification of any MySQL version or topology.
-"""
+"""MySQL binlog observations, table checks and Debezium configuration."""
 
 import re
+import ssl
 
 from sqlalchemy import URL, create_engine, text
 from sqlalchemy.pool import NullPool
@@ -29,7 +24,7 @@ def _connect(*, host, port, database, username, password, tls, timeout):
         URL.create("mysql+pymysql", username=username, password=password, host=host, port=port, database=database),
         connect_args={"charset": "utf8mb4", "connect_timeout": timeout, "read_timeout": timeout,
                       "write_timeout": timeout, "local_infile": False,
-                      "ssl": {"ca": tls["ca_file"], "check_hostname": True}},
+                      "ssl": ssl.create_default_context(cafile=tls["ca_file"])},
         poolclass=NullPool, hide_parameters=True,
     )
     return disposed(engine)
@@ -51,8 +46,10 @@ class MySQLCaptureProfile(CaptureProfileBase):
 
     def _validate_engine_scope(self):
         p = self.scope
-        numbers = (p["source_server_id"], p["connector_server_id"], p["minimum_retention_seconds"],
-                   p["maximum_binlog_bytes"], p["maximum_binlog_files"])
+        numbers = (p["source_server_id"], p["connector_server_id"], p["minimum_retention_seconds"])
+        limits = (p["maximum_binlog_bytes"], p["maximum_binlog_files"])
+        if limits != (None, None):
+            numbers += limits
         if (any(type(v) is not int or v <= 0 for v in numbers)
                 or not 0 < p["connector_server_id"] < 2**32
                 or p["source_server_id"] == p["connector_server_id"]
@@ -100,8 +97,10 @@ class MySQLCaptureProfile(CaptureProfileBase):
     def _capacity(self, connection):
         p = self.scope
         try:
-            rows = connection.execute(text("SHOW BINARY LOGS")).mappings().fetchmany(
-                p["maximum_binlog_files"] + 1)
+            logs = connection.execute(text("SHOW BINARY LOGS")).mappings()
+            if p["maximum_binlog_files"] is None:
+                return logs.first() is not None
+            rows = logs.fetchmany(p["maximum_binlog_files"] + 1)
         except Exception:
             return False
         if not rows or len(rows) > p["maximum_binlog_files"]:
@@ -160,10 +159,10 @@ class MySQLCaptureProfile(CaptureProfileBase):
             "database.include.list": re.escape(p["database"]),
             "table.include.list": ",".join(re.escape(t) for t in tables),
             "database.ssl.mode": "verify_identity",
-            "database.ssl.truststore": tls["truststore"],
-            "database.ssl.truststore.password": tls["truststore_password"],
             "snapshot.locking.mode": "none",
             "bigint.unsigned.handling.mode": "precise",
             "time.precision.mode": "adaptive_time_microseconds", "binary.handling.mode": "bytes",
         }
+        config["database.ssl.truststore"] = tls["truststore"]
+        config["database.ssl.truststore.password"] = tls["truststore_password"]
         return config

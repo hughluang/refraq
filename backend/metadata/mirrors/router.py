@@ -222,3 +222,35 @@ def recovery_request(
         actor_user_id=user.id,
         actor_token_id=get_actor_token_id(request),
     )
+
+
+@router.get("/mirrors/{mirror_id}/preview")
+def preview_mirror(mirror_id:str, response:Response, sid:str=Depends(_reader),
+                   user=Depends(require_permission("sources:data_read"))):
+    """Acquire and release the pin in one transaction, including on failure."""
+    from contextlib import closing
+    from uuid import uuid4
+    from sqlalchemy import text
+    from backend.core.config import get_settings
+    from backend.metadata.capture.setup_store import enabled
+    from backend.metadata.mirrors.authorization import authorize_source_data
+    from backend.metadata.mirrors.composition import compose_mirrors
+    response.headers["Cache-Control"]="private, no-store"
+    authorize_source_data(execution_user_id=user.id,source_id=sid)
+    mirror=service.get_mirror(mirror_id)
+    if not enabled() or not mirror["published_generation_id"]:
+        reject("MIRROR_READ_UNAVAILABLE",409)
+    adapters=compose_mirrors(get_settings())
+    if not adapters:
+        reject("MIRROR_READ_UNAVAILABLE",503)
+    params=dict(mid=mirror_id,run="preview_"+uuid4().hex)
+    with closing(adapters),adapters.gateway.begin() as conn:
+        pin=conn.execute(text("SELECT source_mirror_state.acquire_pin(:run,:mid)"),params).scalar_one()
+        if pin["source_id"]!=sid or pin["generation_id"]!=mirror["published_generation_id"]:
+            reject("MIRROR_READ_UNAVAILABLE",409)
+        result=conn.execute(text("SELECT source_mirror_state.read_page(:run,:mid,NULL,50)"),params).scalar_one()
+        conn.execute(text("SELECT source_mirror_state.release_run_pins(:run)"),params)
+    rows=result["rows"]
+    return dict(columns=list(rows[0]) if rows else [],rows=rows,
+                observed_at=mirror["control"]["observed_at"],
+                stale=mirror["status"]!="ready" or result["freshness"]=="stale")

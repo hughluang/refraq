@@ -112,11 +112,13 @@ class MSSQLCaptureProfile(CaptureProfileBase):
 
     def _connector(self, tables):
         p, tls = self.scope, self.tls
-        return {
+        config = {
             "connector.class": self.connector_class,
             "database.names": p["database"],
             "table.include.list": ",".join(re.escape(t) for t in tables),
             "driver.encrypt": "true", "driver.trustServerCertificate": "false",
-            "driver.trustStore": tls["truststore"], "driver.trustStorePassword": tls["truststore_password"],
             "time.precision.mode": "adaptive", "binary.handling.mode": "bytes",
         }
+        config["driver.trustStore"] = tls["truststore"]
+        config["driver.trustStorePassword"] = tls["truststore_password"]
+        return config

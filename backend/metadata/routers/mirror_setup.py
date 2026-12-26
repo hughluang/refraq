@@ -1,5 +1,18 @@
-"""Source maintainers own their connection. Only Settings owns site trust and target."""
-
+"""Optional site CDC service and source-scoped preparation."""
+from pathlib import Path
+from fastapi import Response
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPBearer
+from pydantic import Field
+from sqlalchemy import select
+from backend.metadata.capture.setup_config import Strict
+from backend.metadata.capture.setup_store import read, unseal, enabled, probe_site
+from backend.metadata.capture import pairing
+from backend.metadata.capture.source_preparation import PreparationRequest, prepare_source
+from backend.metadata.models import CatalogObjectRow
+from backend.metadata.catalog.store import get_catalog_store
+from backend.metadata.mirrors.errors import MirrorError
+from backend.metadata.mirrors.service import set_enabled_for_object, read_published_scope
 from fastapi import APIRouter, Depends, Query, Request
 
 from backend.admin.deps import (
@@ -45,14 +58,9 @@ def save_setup(source_id: str, payload: SourcePatch, request: Request, user=Depe
     return snapshot(source_id, patch=payload, actor=(user.id, get_actor_token_id(request)))
 
 
-@router.post("/sources/{source_id}/mirror-runtime-check", status_code=202)
-def start_check(source_id: str, request: Request, user=Depends(_maintainer)):
-    return snapshot(source_id, check=True, actor=(user.id, get_actor_token_id(request)))["status"]
-
-
-@router.get("/sources/{source_id}/mirror-runtime-check")
-def read_check(source_id: str, user=Depends(_maintainer)):
-    return snapshot(source_id, status_only=True)
+@router.get("/mirror-setup/status")
+def cdc_status(_user=Depends(require_permission("console:access"))):
+    return {"enabled":enabled()}
 
 
 @router.get("/mirror-setup/site")
@@ -61,37 +69,99 @@ def read_site(user=Depends(require_any_permission("settings:read", "settings:wri
 
 
 @router.patch("/mirror-setup/site")
-def save_site(payload: SitePatch, request: Request, user=Depends(require_permission("settings:write"))):
-    return site_setup(payload, actor=(user.id, get_actor_token_id(request)))
+async def save_site(payload: SitePatch, request: Request, user=Depends(require_permission("settings:write"))):
+    def run():
+        cluster=None
+        if payload.enabled is True or (payload.enabled is None and enabled()):
+            report,cluster=probe_site(payload)
+            if not report["ready"]:
+                reject("MIRROR_CONTROL_CONFLICT")
+        return site_setup(payload, actor=(user.id,get_actor_token_id(request)),verified_cluster=cluster)
+    return await await_admitted(user.id,run)
 
 
 @router.post("/mirror-setup/site/check")
-async def check_site(payload: SitePatch, request: Request, user=Depends(require_permission("settings:write"))):
+async def check_site(payload: SitePatch, user=Depends(require_permission("settings:write"))):
+    return await await_admitted(user.id,lambda:probe_site(payload)[0])
+
+
+@router.post("/mirror-setup/site/agents")
+def pair_agent(request: Request,response:Response,user=Depends(require_permission("settings:write"))):
+    response.headers["Cache-Control"]="no-store"
+    return pairing.issue((user.id,get_actor_token_id(request)))
+
+
+@router.delete("/mirror-setup/site/agents",status_code=204)
+def revoke_agent(request: Request,user=Depends(require_permission("settings:write"))):
+    pairing.issue((user.id,get_actor_token_id(request)),revoke=True)
+    return Response(status_code=204)
+
+
+@router.get("/mirror-setup/site/agents/script")
+def script(user=Depends(require_permission("settings:write"))):
+    return FileResponse(Path(pairing.__file__).with_name("cdc_agent.py"),filename="cdc_agent.py",media_type="text/plain")
+
+
+class Poll(Strict):
+    installed:list[str]=Field(max_length=10000)
+
+
+@router.post("/mirror-setup/agent/pair")
+def pair_device(response:Response,token=Depends(HTTPBearer())):
+    response.headers["Cache-Control"]="no-store"
+    return pairing.exchange(token.credentials)
+
+
+@router.post("/mirror-setup/agent/poll")
+def poll(payload: Poll,response:Response,token=Depends(HTTPBearer())):
+    response.headers["Cache-Control"]="no-store"
+    return pairing.poll(token.credentials,set(payload.installed))
+
+
+class Batch(Strict):
+    object_ids:list[str]=Field(min_length=1,max_length=100)
+    enabled:bool
+
+
+@router.post("/sources/{source_id}/mirror-batch")
+def batch(source_id:str,payload:Batch,request:Request,user=Depends(_maintainer),
+          _reader=Depends(require_permission("metadata:read"))):
+    require_source_permission(user.id,source_id,"metadata:read")
+    items=[]
+    for object_id in dict.fromkeys(payload.object_ids):
+        try:
+            result=set_enabled_for_object(object_id,source_id=source_id,enabled=payload.enabled,
+                actor_user_id=user.id,actor_token_id=get_actor_token_id(request))
+            items.append(dict(object_id=object_id,ok=True,operation_id=result["operation_id"]))
+        except MirrorError as error:
+            items.append(dict(object_id=object_id,ok=False,code=error.code))
+    return {"items":items}
+
+
+@router.post("/sources/{source_id}/capture-prepare")
+async def prepare(source_id:str,payload:PreparationRequest,request:Request,user=Depends(_maintainer),
+                  _reader=Depends(require_permission("metadata:read"))):
     def run():
-        _, config = site_setup(payload, preview=True)
-        if not config.get("target"):
-            reject("MIRROR_ENDPOINT_REQUIRED", 422)
-        adapters = compose_mirrors(get_settings(), target=config["target"])
-        if not adapters:
-            reject("MIRROR_READ_UNAVAILABLE", 503)
-        adapters.close()
+        source=require_source_permission(user.id,source_id,"metadata:read")
+        if not enabled() or source.status!="active":
+            reject("MIRROR_CONTROL_CONFLICT")
         with transaction() as session:
-            audit(
-                session, (user.id, get_actor_token_id(request)), "site", "check", {"revision": payload.revision}
-            )
-        return {"target": "verified", "trust_configured": len(config.get("trust", {})) == 3}
-
-    return await await_admitted(user.id, run)
-
-
-@router.get("/mirror-setup")
-def source_options(q: str = "", source_id: str | None = None, user=Depends(require_permission("sources:write"))):
-    scope = source_ids_for(user.id, "sources:write")
-    ids = None if scope.all_sources else scope.source_ids
-    if source_id:
-        ids = {source_id} if ids is None or source_id in ids else set()
-    records, _ = get_source_store().list_sources(visible_ids=ids, query_text=q, limit=20)
-    return [{"id": r.id, "name": r.name, "key": r.key} for r in records if r.engine]
+            data=unseal(read(session,source_id))
+            if session is None:
+                objects=get_catalog_store().list_objects(source_id,object_type="table",include_absent=False)[0]
+                known={f"{obj.schema_name}.{obj.name}" for obj in objects}
+            else:
+                name=CatalogObjectRow.schema_name+"."+CatalogObjectRow.name
+                known=set(session.scalars(select(name).where(CatalogObjectRow.source_id==source_id,
+                    CatalogObjectRow.is_present,CatalogObjectRow.object_type=="table",name.in_(payload.tables))))
+            if not set(payload.tables)<=known:
+                reject("MIRROR_NOT_FOUND",404)
+            tables=set(payload.tables)|{t["qualified_table"] for t in read_published_scope(session,source_id) if t["included"]}
+            actor=(user.id,get_actor_token_id(request))
+            if payload.confirm:
+                audit(session,actor,source_id,"prepare_requested",{"count":len(tables)})
+        return prepare_source(source,data,payload.model_copy(update={"tables":sorted(tables)}),actor=actor)
+    return await await_admitted(user.id,run)
 
 
 def _ca_page(

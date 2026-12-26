@@ -5,10 +5,8 @@ import ssl
 import tempfile
 from pathlib import Path
 
-from backend.core.config import MirrorTargetSettings
 from backend.metadata.capture.runtime_store import RuntimeBlocked, protected_read
 from cryptography.hazmat.primitives import serialization
-from sqlalchemy import URL
 
 
 def install(directory, name, content):
@@ -71,25 +69,3 @@ def kafka_settings(directory, servers, identity):
             }
         )
     return config
-
-
-def target_policy(directory, target):
-    ca = install(directory, "target.ca", target["ca"])
-
-    def url(role):
-        return URL.create(
-            "postgresql+psycopg",
-            username="refraq_mirror_" + role,
-            password=target[role + "_password"],
-            host=target["host"],
-            port=target["port"],
-            database=target["database"],
-            query={"sslmode": "verify-full", "sslrootcert": ca},
-        ).render_as_string(hide_password=False)
-
-    return MirrorTargetSettings(
-        gateway_url=url("gateway"),
-        applier_url=url("applier"),
-        timeout_ms=target["timeout_ms"],
-        connect_timeout_seconds=target["connect_timeout_seconds"],
-    )

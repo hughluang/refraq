@@ -3,15 +3,16 @@ import { createElement, forwardRef, type ComponentProps, type ReactNode } from "
 import { MantineProvider } from "@mantine/core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import { ApiError } from "@/lib/api";
 import en from "@/locales/en-US/common.json";
-import { observed } from "../diagnostics.testFixtures";
 import { MirrorSetup } from "./MirrorSetup";
 
 
-const location = vi.hoisted(() => ({ pathname: "/console/mirrors/setup", search: "source_id=source-1&step=target" }));
+const location = vi.hoisted(() => ({ pathname: "/console/mirrors/setup", search: "source_id=source-1&step=site" }));
 const state = vi.hoisted(() => ({
   guide: vi.fn(),
+  changed: vi.fn(),
+  enabled: true,
+  pair: vi.fn(),
   probe: vi.fn(),
   source: vi.fn(),
   inventory: vi.fn(),
@@ -29,6 +30,7 @@ const state = vi.hoisted(() => ({
   copyText: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock("../ServiceStatus", () => ({ useMirrorService: () => ({ enabled: state.enabled, changed: state.changed }) }));
 vi.mock("@refinedev/core", () => ({
   useTranslate: () => (key: string, params: Record<string, unknown> = {}) => {
     let text = (en as Record<string, string>)[key] ?? key;
@@ -57,8 +59,8 @@ vi.mock("@/hooks/useFormatInstant", () => ({ useFormatInstant: () => (value: str
 vi.mock("@/components/feedback/presentProblemNotification", () => ({ presentProblemNotification: vi.fn() }));
 vi.mock("../api", () => ({ getSourceDiagnostics: state.diagnostics, listMirrorInventory: state.inventory, listFleetSources: vi.fn() }));
 vi.mock("@/features/metadata/sources/api/sources", () => ({
-  getSource: state.source,
-  listSources: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  getSource: vi.fn().mockResolvedValue({ source: { id: "source-1", key: "sales", name: "Sales", engine: "postgresql" } }),
+  listSources: vi.fn().mockResolvedValue({ items: [{ id: "source-1", key: "sales", name: "Sales", engine: "postgresql" }], total: 1 }),
   checkCapture: state.checkCapture,
   patchSource: state.patchSource,
 }));
@@ -67,8 +69,9 @@ vi.mock("@/lib/api", async original => ({
   ...await original<typeof import("@/lib/api")>(),
   apiClient: (url: string, options: RequestInit) => {
     if (url.includes("/mirror-setup/cas")) return state.cas(url, options) ?? Promise.resolve({ items: [], total: 0 });
-    if (url.startsWith("/mirror-setup?")) return Promise.resolve([{ id: "source-1", key: "sales", name: "Sales" }]);
-    if (url === "/sources/source-1/transport-check?identity=runtime" && options?.method === "POST")
+    if (url.startsWith("/sources?")) return Promise.resolve({ items: [{ id: "source-1", key: "sales", name: "Sales", engine: "postgresql" }], total: 1 });
+    if (url === "/mirror-setup/site/agents") return state.pair(options.method);
+    if (url === "/mirror-setup/site/check" && options?.method === "POST")
       return state.probe(JSON.parse(String(options.body)));
     if (options?.method === "PATCH") return state.guide(JSON.parse(String(options.body)));
     return state.source();
@@ -82,8 +85,9 @@ beforeAll(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
-  location.search = "source_id=source-1&step=target";
+  location.search = "source_id=source-1&step=site";
   state.canWrite = true;
+  state.enabled = true;
   state.siteRead = false;
   state.siteWrite = false;
   state.cas.mockReset();
@@ -97,41 +101,11 @@ function renderSetup(sourceOverrides: Record<string, unknown> = {}) {
   state.source.mockResolvedValue({
     revision: 0, name: "Sales", engine: "postgresql", capture_credential_set: false,
     access: { host: "db.example", port: 5432, database: "app" },
-    online_instances: [], enabled_count: 0, identities: {}, status: {state:"unconfigured"},
-    connector_version: "3.7.1.Final",
+    identities: {}, agent: { paired: false, online: false }, enabled: false, runtime_online: false,
     ...sourceOverrides,
   });
   return render(createElement(MirrorSetup), { wrapper: ({ children }: { children: ReactNode }) => createElement(MantineProvider, null, children) });
 }
-
-it("offers one credential editor per transport service and saves only capture credentials", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ identities: { connect: { client: true, ca: true } } });
-  const kafka = await screen.findByRole("group", { name: "Kafka" });
-  const connect = screen.getByRole("group", { name: "Connect" });
-  expect(screen.queryByRole("group", { name: /API check/ })).toBeNull();
-  fireEvent.click(within(kafka).getByRole("button", { name: en["mirrorConfig.add"] }));
-  expect(within(kafka).getByText(en["mirrorConfig.sasl"])).toBeTruthy();
-  fireEvent.click(within(kafka).getByRole("button", { name: en["mirrorConfig.undo"] }));
-  fireEvent.click(within(connect).getByRole("button", { name: en["mirrorConfig.clear"] }));
-  state.guide.mockResolvedValue(await state.source.mock.results[0].value);
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(state.guide).toHaveBeenCalledWith(expect.objectContaining({ identities: { connect: null } })));
-});
-
-it("sends no saved secret back and preserves source isolation", async () => {
-  location.search = "source_id=source-1&step=transport";
-  const source = { revision: 1, identities: {connect:{client:true, ca:true, fingerprint:"abcd"}},
-    transport:{bootstrap_servers:"kafka.example:9093", connect_origin:"https://example",
-      connector_name:"orders", topic_prefix:"orders"} };
-  renderSetup(source);
-  const field = await screen.findByLabelText(/Topic prefix/);
-  fireEvent.change(field, {target:{value:"orders-v2"}});
-  state.guide.mockResolvedValue(await state.source.mock.results[0].value);
-  fireEvent.click(screen.getByRole("button", {name:"Save"}));
-  await waitFor(() => expect(state.guide).toHaveBeenCalledWith(expect.objectContaining({revision:1,identities:{}})));
-  expect(screen.queryByText(/runtime.json/)).toBeNull();
-});
 
 const precheckPass = {
   ok: true,
@@ -236,6 +210,7 @@ it("discards the report when Source write permission is lost", async () => {
   expect(screen.queryByLabelText(en["sources.precheck.title"])).toBeNull();
 
   state.canWrite = true;
+  state.enabled = true;
   state.siteRead = false;
   state.siteWrite = false;
   state.cas.mockReset();
@@ -313,11 +288,11 @@ it("shows a permission hint instead of precheck actions when the Source is not w
   expect(screen.queryByRole("button", { name: "Set capture credential" })).toBeNull();
 });
 
-it("lets a site reader inspect trust without requesting a Source or offering secret uploads", async () => {
+it("lets a site reader inspect the shared connection without requesting a Source or offering secret uploads", async () => {
   state.canWrite = false;
   state.siteRead = true;
-  renderSetup({ target: { host: "target", database: "mirror" }, trust: {} });
-  expect(await screen.findByText(en["mirrorConfig.target"])).toBeTruthy();
+  renderSetup({ enabled: true });
+  expect(await screen.findByText(en["mirrorConfig.tab.transport"])).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   expect(document.querySelector('input[type="file"]')).toBeNull();
   expect(state.cas.mock.calls[0]?.[0]).toMatch(/^\/mirror-setup\/cas/);
@@ -327,79 +302,6 @@ it("lets a site reader inspect trust without requesting a Source or offering sec
 
 const ca = { id: "bundle", name: "Cluster CA", enabled: true, revision: 1, expires_at: "2035-10-01T00:00:00Z",
   certificates: [{fingerprint: "0123456789abcdef", subject: "Test", issuer: "Issuer"}] };
-const transport = { bootstrap_servers: "broker:9093", connect_origin: "https://connect.example",
-  connector_name: "sales", topic_prefix: "sales" };
-
-it("guides a self-hosted deployment without copying connection values", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ engine: "mssql", transport });
-  const panel = await screen.findByRole("group", { name: en["mirrorConfig.history"] });
-  expect(panel.textContent).toContain("sales.schema");
-  expect(await screen.findByText(en["mirrorCa.ask"])).toBeTruthy();
-  expect(screen.queryByRole("button", { name: en["mirrorCa.import"] })).toBeNull();
-  fireEvent.click(screen.getByText(en["mirrorGuide.title"]));
-  fireEvent.click(screen.getByText(en["mirrorGuide.copy"]));
-  const text = state.copyText.mock.calls[0][0];
-  expect(text).toContain("3.7.1.Final");
-  expect(text).toContain("FileConfigProvider");
-  expect(text).not.toContain("broker:9093");
-  expect(state.cas.mock.calls[0][0]).toMatch(/^\/sources\/source-1\/mirror-setup\/cas/);
-});
-
-it("selects the saved Kafka CA for schema history without copying client credentials", async () => {
-  location.search = "source_id=source-1&step=transport";
-  state.cas.mockResolvedValue({items:[ca], total:1});
-  renderSetup({ engine:"mysql", transport, identities:{kafka:{client:true, ca:true, authority:ca}} });
-  const panel = await screen.findByRole("group", {name:en["mirrorConfig.history"]});
-  fireEvent.click(within(panel).getByText(en["mirrorConfig.add"]));
-  expect(panel.querySelector('input[type=file]')).toBeNull();
-  fireEvent.click(await within(panel).findByText(en["mirrorCa.useKafka"]));
-  state.guide.mockResolvedValue(await state.source.mock.results[0].value);
-  fireEvent.click(screen.getByRole("button", {name:"Save"}));
-  await waitFor(() => expect(state.guide).toHaveBeenCalledWith(expect.objectContaining({
-    identities: {history:{ca_id:ca.id}},
-  })));
-});
-
-it("rotates only the Connect trust anchor without asking for saved secrets", async () => {
-  location.search = "source_id=source-1&step=transport";
-  state.cas.mockResolvedValue({items:[ca], total:1});
-  renderSetup({transport, identities:{kafka:{ca:true, authority:ca}, connect:{client:true,ca:true,
-    authority:{...ca, id:"old", expired:true, enabled:false}}}});
-  expect(await screen.findByText(en["mirrorGuide.role.connect"], {exact:false})).toBeTruthy();
-  expect(screen.queryByRole("group", {name:en["mirrorConfig.history"]})).toBeNull();
-  const panel = screen.getByRole("group", {name:"Connect"});
-  expect(panel.textContent).toContain(en["mirrorCa.expired"]);
-  fireEvent.click(within(panel).getByText(en["mirrorCa.rotate"]));
-  fireEvent.click(await within(panel).findByText(en["mirrorCa.useKafka"]));
-  expect(panel.querySelector("input[type=file]")).toBeNull();
-  state.guide.mockResolvedValue(await state.source.mock.results[0].value);
-  fireEvent.click(screen.getByRole("button", {name:"Save"}));
-  await waitFor(() => expect(state.guide).toHaveBeenCalledWith(expect.objectContaining({
-    identities: {}, ca_updates: { connect:ca.id },
-  })));
-});
-
-it("imports into the site library without resetting the connection draft", async () => {
-  location.search = "source_id=source-1&step=transport";
-  state.siteWrite = true;
-  state.cas.mockImplementation((_url, opts) => Promise.resolve(opts?.method === "POST" ? ca : {items:[],total:0}));
-  renderSetup({transport});
-  const prefix = await screen.findByLabelText(/Topic prefix/);
-  fireEvent.change(prefix, {target:{value:"newprefix"}});
-  fireEvent.click(screen.getByRole("button", {name:en["mirrorCa.import"]}));
-  const dialog = await screen.findByRole("dialog");
-  fireEvent.change(within(dialog).getByLabelText(/CA name/), {target:{value:ca.name}});
-  const pem = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----";
-  fireEvent.change(dialog.querySelector("input[type=file]")!, {target:{files:[new File([pem],"ca.pem")]}});
-  const submit = within(dialog).getByRole("button", {name:en["mirrorCa.import"]});
-  await waitFor(() => expect(submit.hasAttribute("disabled")).toBe(false));
-  fireEvent.click(submit);
-  await waitFor(() => expect(state.cas).toHaveBeenCalledWith("/mirror-setup/cas",expect.objectContaining({method:"POST"})));
-  expect((prefix as HTMLInputElement).value).toBe("newprefix");
-  expect(state.guide).not.toHaveBeenCalled();
-});
-
 it("lets a settings writer inspect visible usage and retire an immutable CA", async () => {
   state.siteWrite = true;
   state.canWrite = false;
@@ -408,8 +310,9 @@ it("lets a settings writer inspect visible usage and retire an immutable CA", as
       : options?.method === "PATCH" ? { ...ca, enabled: false, revision: 2 }
       : { items: [ca], total: 1 },
   ));
-  renderSetup({ target: { host: "target", database: "mirror" }, trust: {} });
+  renderSetup({ enabled: true });
   const library = await screen.findByRole("region", { name: en["mirrorCa.title"] });
+  fireEvent.click(library.parentElement!.querySelector("summary")!);
   const summary = await within(library).findByText(/Cluster CA/, { selector: "summary" });
   fireEvent.click(summary);
   expect(await within(library).findByText(/Orders/)).toBeTruthy();
@@ -420,112 +323,69 @@ it("lets a settings writer inspect visible usage and retire an immutable CA", as
   expect(state.guide).not.toHaveBeenCalled();
 });
 
-it("blocks incomplete Oracle history mTLS and drops pending uploads on undo", async () => {
-  location.search = "source_id=source-1&step=transport";
-  state.cas.mockResolvedValue({items:[ca], total:1});
-  renderSetup({ engine:"oracle", transport, identities:{kafka:{ca:true, authority:ca}} });
-  const panel = await screen.findByRole("group", {name:en["mirrorConfig.history"]});
-  fireEvent.click(within(panel).getByText(en["mirrorConfig.add"]));
-  fireEvent.click(await within(panel).findByText(en["mirrorCa.useKafka"]));
-  const save = screen.getByRole("button", {name:"Save"});
-  expect(save.hasAttribute("disabled")).toBe(false);
-  fireEvent.click(within(panel).getByRole("checkbox"));
-  expect(save.hasAttribute("disabled")).toBe(true);
-  let finish!: (text: string) => void;
-  const pending = new Promise<string>(resolve => { finish = resolve; });
-  const file = new File(["fake"], "pending.pem");
-  Object.defineProperty(file, "text", {value: () => pending});
-  fireEvent.change(panel.querySelector("input[type=file]")!, {target:{files:[file]}});
-  fireEvent.click(within(panel).getByText(en["mirrorConfig.undo"]));
-  await act(async () => { finish("-----BEGIN CERTIFICATE-----"); });
-  expect(panel.querySelector("input[type=file]")).toBeNull();
-  expect(within(panel).queryByRole("checkbox")).toBeNull();
-  expect(state.guide).not.toHaveBeenCalled();
+
+const transport = { bootstrap_servers: "broker:9093", connect_origin: "https://connect.example" };
+const ready = { ready: true, agent: true, runtime: true, storage: true, kafka: true, connect: true, cluster: true,
+  plugins: { postgresql: true, oracle: false } };
+
+it("keeps disabled CDC settings for writers and saves a partial site draft without activation", async () => {
+  state.enabled = false;
+  state.siteWrite = true;
+  renderSetup();
+  const input = await screen.findByLabelText(/Kafka bootstrap servers/);
+  expect(screen.queryByText(en["mirrorSetup.source"])).toBeNull();
+  expect(screen.queryByRole("navigation")).toBeNull();
+  fireEvent.change(input, { target: { value: transport.bootstrap_servers } });
+  state.guide.mockResolvedValue({ revision: 1, bootstrap_servers: transport.bootstrap_servers, identities: {},
+    agent: { paired: false, online: false }, enabled: false });
+  fireEvent.click(screen.getByRole("button", { name: en["cdc.saveDraft"] }));
+  await waitFor(() => expect(state.guide).toHaveBeenCalledWith({ revision: 0, bootstrap_servers: transport.bootstrap_servers, identities: {} }));
+  expect(state.probe).not.toHaveBeenCalled();
+  expect(state.changed).toHaveBeenCalledWith(false);
 });
 
-it("tests unsaved transport settings without an instance and discards stale results", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ transport });
-  const check = await screen.findByRole("button", { name: en["mirrorSetup.check.run"] });
-  const broker = screen.getByDisplayValue(transport.bootstrap_servers);
-  fireEvent.change(broker, { target: { value: "other:9093" } });
-  const report = { checked_at: "2026-01-01T00:00:00Z", kafka: "reachable", connect: "denied" };
-  state.probe.mockResolvedValueOnce(report);
-  fireEvent.click(check);
-  expect(await screen.findByText(en["mirrorSetup.check.denied"])).toBeTruthy();
-  expect(screen.getByText(en["mirrorSetup.check.reachable"])).toBeTruthy();
-  fireEvent.click(screen.getByText(en["mirrorSetup.check.denied"]));
-  expect(screen.getByText(en["mirrorEvidence.legacy"])).toBeTruthy();
-  expect(state.probe).toHaveBeenCalledWith({
-    revision: 0, transport: { ...transport, bootstrap_servers: "other:9093" }, identities: {}, ca_updates: {},
-  });
-  fireEvent.change(broker, { target: { value: "" } });
-  expect(screen.queryByText(en["mirrorSetup.check.reachable"])).toBeNull();
-  let finish!: () => void;
-  state.probe.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(report); }));
-  fireEvent.click(check);
-  expect(state.probe.mock.lastCall?.[0].transport.bootstrap_servers).toBe("");
-  fireEvent.change(broker, { target: { value: "new:9093" } });
-  await act(async () => finish());
-  expect(screen.queryByText(en["mirrorSetup.check.reachable"])).toBeNull();
-  expect(state.guide).not.toHaveBeenCalled();
+it("requires checks on the current draft and activates using only supplied changes", async () => {
+  state.enabled = false;
+  state.siteWrite = true;
+  renderSetup({ ...transport, revision: 2, identities: { kafka: { client: true, ca: true }, connect: { client: true, ca: true } } });
+  const activate = await screen.findByRole("button", { name: en["cdc.enable"] });
+  const test = screen.getByRole("button", { name: en["mirrorSetup.check.run"] });
+  expect(activate.hasAttribute("disabled")).toBe(true);
+  state.probe.mockResolvedValue(ready);
+  fireEvent.click(test);
+  await screen.findByText(en["cdc.ready"]);
+  expect(state.probe).toHaveBeenCalledWith({ ...transport, revision: 2, identities: {} });
+  expect(activate.hasAttribute("disabled")).toBe(false);
+  const input = screen.getByLabelText(/Kafka bootstrap servers/);
+  fireEvent.change(input, { target: { value: "other:9093" } });
+  expect(screen.queryByText(en["cdc.ready"])).toBeNull();
+  expect(activate.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("alert").textContent).toBe(en["problems.MIRROR_REPLACE_IDENTITY"]);
+  fireEvent.change(input, { target: { value: transport.bootstrap_servers } });
+  fireEvent.click(test);
+  await screen.findByText(en["cdc.ready"]);
+  state.guide.mockResolvedValue({ ...transport, revision: 3, enabled: true, identities: {}, agent: { paired: true, online: true } });
+  fireEvent.click(activate);
+  await waitFor(() => expect(state.guide).toHaveBeenCalledWith({ ...transport, enabled: true, revision: 2, identities: {} }));
+  expect(state.changed).toHaveBeenCalledWith(true);
 });
 
-it("shows a rejected draft inline on the transport tab", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ transport });
-  state.probe.mockRejectedValueOnce(new ApiError(422, "MIRROR_REPLACE_IDENTITY", ""));
-  fireEvent.click(await screen.findByRole("button", { name: en["mirrorSetup.check.run"] }));
-  expect((await screen.findByRole("alert")).textContent).toBe(en["problems.MIRROR_REPLACE_IDENTITY"]);
+it("offers the agent script and keeps the short-lived code out of browser storage", async () => {
+  state.enabled = false;
+  state.siteWrite = true;
+  state.pair.mockResolvedValue({ code: "one-time-example", expires_at: new Date(Date.now() + 60000).toISOString() });
+  renderSetup();
+  expect((await screen.findByRole("link", { name: en["cdc.download"] })).getAttribute("href")).toBe("/api/mirror-setup/site/agents/script");
+  fireEvent.click(screen.getByRole("button", { name: en["cdc.pair"] }));
+  expect(await screen.findByText("one-time-example")).toBeTruthy();
+  expect(state.pair).toHaveBeenCalledWith("POST");
+  expect(JSON.stringify(localStorage) + JSON.stringify(sessionStorage)).not.toContain("one-time-example");
 });
 
-it("shows the selected observation from the probe snapshot and clears it on edit", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ transport });
-  state.probe.mockResolvedValueOnce({
-    checked_at: "2026-01-01T00:00:00Z", kafka: "denied", connect: "denied", plugin: "wrongVersion",
-    connector: "failed", cluster: "unknown", topic: "unknown", kafka_tls: "unknown", connect_tls: "verified",
-    evidence: {
-      ...transport, topic_prefix: "snapshot", expected_class: "org.example.Connector", expected_version: "3.7.1.Final",
-      kafka: { issue: "authorization", matches: null, brokers: null, cluster_id_present: false },
-      connect: { root: { status: 403 }, plugins: { status: 200 }, status: { status: 200 },
-        versions: ["2.4.0"], matched_plugins: 1, tasks: { RUNNING: 2, FAILED: 1 },
-        connector_state: "RUNNING", cluster_id_present: false },
-    },
-  });
-  fireEvent.click(await screen.findByRole("button", { name: en["mirrorSetup.check.run"] }));
-  const plugin = await screen.findByText(en["mirrorSetup.check.wrongVersion"]);
-  fireEvent.click(plugin);
-  expect(screen.getByText("2.4.0")).toBeTruthy();
-  expect(screen.getByText(/org.example.Connector.*3.7.1.Final/)).toBeTruthy();
-  fireEvent.click(screen.getByText(en["mirrorSetup.check.connector"]));
-  expect(screen.queryByText("2.4.0")).toBeNull();
-  expect(screen.getByText("FAILED × 1")).toBeTruthy();
-  fireEvent.click(screen.getByText(en["mirrorSetup.check.topic"]));
-  expect(screen.getByText(/snapshot\./)).toBeTruthy();
-  expect(screen.getByText(en["mirrorEvidence.noMetadata"])).toBeTruthy();
-  for (const key of ["kafka_tls", "kafka", "connect", "connect_tls", "cluster"] as const) {
-    fireEvent.click(screen.getByText(en[`mirrorSetup.check.${key}`]));
-    expect(screen.getByText(en[`mirrorEvidence.rule.${key}`])).toBeTruthy();
-  }
-  fireEvent.click(plugin);
-  fireEvent.click(plugin);
-  expect(screen.queryByText("2.4.0")).toBeNull();
-  fireEvent.click(plugin);
-  fireEvent.change(screen.getByDisplayValue(transport.bootstrap_servers), { target: { value: "next:9093" } });
-  expect(screen.queryByText("2.4.0")).toBeNull();
-});
-
-it("keeps missing connector and topic results not applicable until those objects exist", async () => {
-  location.search = "source_id=source-1&step=transport";
-  renderSetup({ transport });
-  state.probe.mockResolvedValueOnce({
-    checked_at: "2026-01-01T00:00:00Z", kafka: "reachable", connect: "reachable", plugin: "installed",
-    connector: "notApplicable", cluster: "match", topic: "notApplicable", kafka_tls: "verified", connect_tls: "verified",
-  });
-  fireEvent.click(await screen.findByRole("button", { name: en["mirrorSetup.check.run"] }));
-  expect(await screen.findAllByText(en["mirrorSetup.check.notApplicable"])).toHaveLength(2);
-  expect(screen.getByText(en["mirrorSetup.check.initial"])).toBeTruthy();
-  expect(screen.queryByText(en["mirrorSetup.check.notCreated"])).toBeNull();
-  expect(screen.queryByText(en["mirrorSetup.check.prefixMissing"])).toBeNull();
+it("keeps setup invisible to a source maintainer while CDC is disabled", () => {
+  state.enabled = false;
+  renderSetup();
+  expect(state.source).not.toHaveBeenCalled();
+  expect(state.cas).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: en["mirrorSetup.check.run"] })).toBeNull();
 });

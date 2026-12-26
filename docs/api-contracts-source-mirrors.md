@@ -23,7 +23,7 @@ All paths are API-relative, authenticated by Session or User PAT. Failures use P
 | `GET /mirrors/{id}` | `metadata:read` | `{mirror: Mirror}` including redacted evidence, and a top-level `can_enable` flag reflecting current table eligibility |
 | `PATCH /mirrors/{id}` | `metadata:read` and `sources:write` | `{enabled: boolean}` durable intent. Returns `{mirror: Mirror, operation_id}` |
 | `GET /mirror-diagnostics` | `metadata:read` | Operational observations for optional `source_id`/`runtime_id`; nonnegative `source_offset`, `runtime_offset`, `assignment_offset` default 0. Preview sizes 8/3/8; assignments describe the visible part of the runtime, including Sources outside the selected scope. |
-| `GET /mirror-setup` | `sources:write` | Writable Source options, see §2.4 |
+| `GET /sources` | `sources:read` | Console Source picker for Deploy and connect, see `docs/api-contracts-sources.md` |
 | `GET /mirrors/{id}/measurements` | `metadata:read` | Current scoped interval sample, catalog estimate, current-publication row sample, and runtime/check context. |
 | `GET /mirrors/{id}/journal` | `metadata:read` | Newest first. Pass `before` from `next_cursor` and an optional `limit` (1 to 100, default 20). Returns `{items, next_cursor}`. |
 | `DELETE /mirrors/{id}` | `metadata:read` and `sources:write` | Delete a disabled Mirror. An optional `expected_control_revision` guards an earlier confirmation. Returns 204 after cleanup or 202 with the pending operation. |
@@ -88,13 +88,13 @@ Rates compare measured eligible incremental payload bytes per measured second, d
 
 Durable bounded history retains at least 24 hours of completed measurement intervals, including their Source/runtime and generation lineage. A later authority or publication change does not erase valid historical observations. Sum measured per-Mirror rates with their actual intervals and explicit coverage. Missing series values remain null; a measured idle interval is zero. The Console labels both series accurately and inspects chart samples in UTC.
 
-### 2.4 Console Connections And Signed Installation
+### 2.4 Console Connections And Site CDC
 
-`GET /mirror-setup` accepts optional `q` and `source_id` and lists up to 20 writable Source options. `GET /sources/{id}/mirror-setup` returns revision, engine, Source location, capture-login presence, snapshot window, transport, endpoints, signal table, allowed and online instances, enabled count, lock state, credential summaries and runtime status. These endpoints and their Source writes require `sources:write` on the Source.
+The Console Source picker uses `GET /sources`. `GET /sources/{id}/mirror-setup` returns revision, engine, Source location, capture-login presence, snapshot window, enabled count, Source database CA summary and runtime status. These endpoints and their Source writes require `sources:write` on the Source.
 
-`PATCH /sources/{id}/mirror-setup` requires the current integer `revision` (initially zero). Omission retains values. Optional fields are `transport` (the four fields in the Sources contract), `instances`, `signal_table`, `endpoints` (HTTPS origins keyed by gateway, receipt or notification) and `identities`. An identity replaces a complete role or clears it with null. Roles are `api_kafka`, `api_connect`, `kafka`, `connect`, `history`, `source`, `gateway`, `receipt` and `notification`. A replacement for `kafka`, `connect` or `history` must supply a selectable site `ca_id` and rejects inline `ca`. Connect requires a matching PEM `cert` and `key` pair. Kafka and history optionally accept that pair. Encrypted keys require `key_password`. PostgreSQL has no history identity. Other roles use inline PEM `ca` and optional client material. The source role accepts CA only. Only `kafka` and `api_kafka` accept SASL `mechanism` (PLAIN, SCRAM-SHA-256 or SCRAM-SHA-512), `username` and `password` over TLS.
+`PATCH /sources/{id}/mirror-setup` requires the current integer `revision` (initially zero). Omission retains values. The only optional field is `identities.source`, which accepts a CA PEM or clears it with null. Stale revisions return 409. Responses omit secrets. Audit records field names and revisions.
 
-Optional `ca_updates` maps an existing transport role to a selectable CA ID. It preserves all other fields of that identity. A role cannot appear in both maps. Changed endpoints require full replacement or clearing of affected identities, including history when brokers change. Stale revisions return 409. Responses omit secrets and expose presence, mechanism, client certificate fingerprint and expiration, plus the bound CA summary as `authority`. Audit records field names and revisions.
+Site Kafka and Connect settings live on `GET/PATCH /mirror-setup/site`. Pairing uses `POST/DELETE /mirror-setup/site/agents`. The Connect agent pairs and polls at `/mirror-setup/agent/pair` and `/mirror-setup/agent/poll`.
 
 | Method And Path | Permission | Contract |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ All three GETs return an Offset Page with default `limit` 50, maximum 100. CA li
 
 `POST /sources/{id}/mirror-runtime-check` queues the saved revision and returns 202. Poll GET on the same path for `state`, `instance`, `stamp` (Source setup, site and capture revisions), optional `observed_at`, `report` and `applied` stamp. The optional `report.transport` uses the Sources transport-check response including its redacted evidence, collected on the instance for the saved revision. A verified check alone does not establish application.
 
-`GET /mirror-setup/site` accepts settings read or write. PATCH and `POST /mirror-setup/site/check` require settings write and accept `revision`, optional `target` and `trust`. Target replacement supplies `host`, `port`, `database`, `ca`, `gateway_password`, `applier_password`, `timeout_ms` and `connect_timeout_seconds`. Trust entries keyed by gateway, receipt and notification each supply `issuer`, `audience`, `kid` and PEM `public_key`. A null entry removes that pin. A check tests both restricted roles without saving.
+`GET /mirror-setup/site` accepts settings read or write. PATCH and `POST /mirror-setup/site/check` require settings write and accept `revision`, optional `enabled`, `bootstrap_servers`, `connect_origin` and `identities` for `kafka`, `connect` and `history`. A check reports Kafka, Connect, cluster, plugin, agent, runtime and storage results without saving. A storage probe failure includes `storage_error`.
 
 Independent services accept mTLS POST requests under `/v1/capture/` and return `{signature}` as an EdDSA JWT with exact authority, scope, operation ID and purpose, pinned issuer, audience and key ID, jti, iat, nbf and exp (at most one hour). Each request supplies `authority`, `scope` and `operation_id`.
 

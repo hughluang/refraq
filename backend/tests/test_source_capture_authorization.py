@@ -52,20 +52,15 @@ def test_transport_check_requires_source_maintenance(client, monkeypatch):
     def unexpected_check(*args):
         raise AssertionError("No service request should be made")
 
-    monkeypatch.setattr("backend.metadata.routers.sources.check_transport", unexpected_check)
+    monkeypatch.setattr("backend.metadata.capture.transport_check.check_transport", unexpected_check)
     _login(client, "admin")
     source_id = _create(client, "private-transport")["id"]
     path = f"/sources/{source_id}"
     _login(client, "writer")
-    assert client.post(path + "/transport-check", json=FIELDS).status_code == 404
-    assert client.patch(path, json={"capture_transport": FIELDS}).status_code == 404
+    assert client.get(path + "/mirror-setup").status_code == 404
     create_membership(subject_type="user", subject_id=_user_id("writer"), target=source_id, level="viewer")
-    assert client.post(path + "/transport-check", json=FIELDS).status_code == 403
-    assert client.patch(path, json={"capture_transport": FIELDS}).status_code == 403
-    assert client.get("/mirror-setup").json() == []
     assert client.get(path + "/mirror-setup").status_code == 403
     assert client.patch(path + "/mirror-setup", json={"revision": 0}).status_code == 403
-    assert client.post(path + "/mirror-runtime-check").status_code == 403
     assert client.get("/mirror-setup/site").status_code == 403
     assert client.get(path + "/mirror-setup/cas").status_code == 403
     assert client.get("/mirror-setup/cas").status_code == 403

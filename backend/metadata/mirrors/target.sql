@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS source_mirror_state.version (singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), version integer NOT NULL);
-INSERT INTO source_mirror_state.version VALUES (true, 4) ON CONFLICT (singleton) DO UPDATE SET version = EXCLUDED.version;
+INSERT INTO source_mirror_state.version VALUES (true, 5) ON CONFLICT (singleton) DO UPDATE SET version = EXCLUDED.version;
 CREATE TABLE IF NOT EXISTS source_mirror_state.mirrors (
  id text PRIMARY KEY, source_id text NOT NULL, table_identity text NOT NULL,
  authority jsonb NOT NULL, published_generation_id text,
@@ -29,6 +29,8 @@ ALTER TABLE source_mirror_state.generations
  ADD COLUMN IF NOT EXISTS anchored_coverage jsonb,
  ADD COLUMN IF NOT EXISTS anchored_publication jsonb;
 ALTER TABLE source_mirror_state.generations
+ ADD COLUMN IF NOT EXISTS standard_epoch text,
+ ADD COLUMN IF NOT EXISTS staged_commit_seq bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS processed_events bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS processed_batches bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS processed_bytes bigint NOT NULL DEFAULT 0,
@@ -71,7 +73,7 @@ CREATE OR REPLACE FUNCTION source_mirror_state.delivery_metadata(gid text)
 RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, source_mirror_state AS $$
  SELECT jsonb_build_object(
   'generation_id', g.id, 'authority', m.authority, 'table_identity', m.table_identity,
-  'mirror_id', m.id, 'operation_id', g.operation_id, 'history_epoch', m.history_epoch,
+  'mirror_id', m.id, 'operation_id', g.operation_id, 'history_epoch', coalesce(g.standard_epoch, m.history_epoch),
   'fence_receipt', coalesce((
    SELECT r.receipt_ref FROM source_mirror_state.fence_receipts r
    WHERE r.mirror_id = m.id AND r.request->'authority' = m.authority
@@ -87,11 +89,12 @@ RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, source
    WHERE pk.conrelid = target.oid AND pk.contype = 'p') THEN g.key_columns END,
   'column_names', g.column_names,
   'partition_identity', g.partition_identity, 'cleanup_pending', g.cleanup_pending,
+  'applied_offset', g.applied_offset, 'write_closed', g.write_closed,
   'status', g.status, 'native_types', (
    SELECT jsonb_object_agg(a.attname, format_type(a.atttypid, a.atttypmod))
    FROM pg_attribute a WHERE a.attrelid = target.oid AND a.attnum > 0 AND NOT a.attisdropped))
  || CASE WHEN g.anchored_profile IS NOT NULL THEN jsonb_build_object(
-  'anchored_profile', g.anchored_profile, 'applied_offset', g.applied_offset, 'anchored_coverage', g.anchored_coverage,
+  'anchored_profile', g.anchored_profile, 'anchored_coverage', g.anchored_coverage,
   'anchored_coverage_authorized', EXISTS (
    SELECT 1 FROM source_mirror_state.retained_deliveries d
    WHERE d.generation_id = g.id AND d.history_epoch = m.history_epoch
@@ -241,7 +244,13 @@ BEGIN
    RETURN jsonb_build_object('offset', g.applied_offset, 'commit_seq', m.commit_seq);
   END IF;
  END IF;
- seq := m.commit_seq + 1;
+ -- Pending copies have their own epoch. Live changes received during the
+ -- initial copy remain invisible to readers of the previous generation.
+ IF g.standard_epoch IS NOT NULL AND g.status <> 'published' THEN
+  seq := g.staged_commit_seq + 1;
+ ELSE
+  seq := m.commit_seq + 1;
+ END IF;
  SELECT string_agg(format('t.%1$I IS NOT DISTINCT FROM k.%1$I', c), ' AND ') INTO predicate FROM unnest(g.key_columns) c;
  SELECT string_agg(format('%I', c), ', '), string_agg(format('%1$I = EXCLUDED.%1$I', c), ', ')
  INTO columns_sql, updates_sql FROM unnest(g.column_names) c;
@@ -345,7 +354,7 @@ BEGIN
    IF changed AND r->>'origin' = 'live' THEN
     entries := entries + 1;
     INSERT INTO source_mirror_state.live_log VALUES
-     (m.id, m.history_epoch, seq, entries, gid, g.capture_generation, 'live', r->>'operation', typed_key, old_row, new_row, old_json_nulls, json_nulls);
+     (m.id, coalesce(g.standard_epoch, m.history_epoch), seq, entries, gid, g.capture_generation, 'live', r->>'operation', typed_key, old_row, new_row, old_json_nulls, json_nulls);
    END IF;
   END IF;
   g.applied_offset := n;
@@ -364,9 +373,12 @@ BEGIN
   last_target_commit_at = CASE WHEN g.applied_offset > (SELECT applied_offset FROM source_mirror_state.generations WHERE id = gid)
                               THEN clock_timestamp() ELSE last_target_commit_at END
  WHERE id = gid;
- IF entries > 0 THEN
+ IF entries = 0 THEN
+  seq := seq - 1;
+ ELSIF g.standard_epoch IS NOT NULL AND g.status <> 'published' THEN
+  UPDATE source_mirror_state.generations SET staged_commit_seq = seq WHERE id = gid;
+ ELSE
   UPDATE source_mirror_state.mirrors SET commit_seq = seq WHERE id = m.id;
- ELSE seq := m.commit_seq;
  END IF;
  RETURN jsonb_build_object('offset', g.applied_offset, 'commit_seq', seq);
 END $$;

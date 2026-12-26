@@ -6,18 +6,28 @@ import json
 import os
 from pathlib import Path
 import re
+from secrets import token_urlsafe
+from tempfile import NamedTemporaryFile
 
 import psycopg
 from psycopg import sql
+from sqlalchemy import make_url
+
+from backend.metadata.capture.runtime_store import protected_read
+from backend.metadata.mirrors.standard_target import RUNTIME_DIRECTORY, RUNTIME_ROLE, TARGET_DIRECTORY
 
 from backend.metadata.mirrors.types import AnchoredProfile, Authority, PartitionIdentity
 from dataclasses import asdict
 
 
-VERSION = 4
+VERSION = 5
 ROLES = ("refraq_mirror_owner", "refraq_mirror_applier", "refraq_mirror_gateway")
 TYPES = {"bigint", "integer", "smallint", "boolean", "text", "uuid", "date", "bytea", "jsonb", "timestamp", "timestamptz"}
 FUNCTIONS = {
+    "prepare_standard(jsonb)": "refraq_mirror_applier",
+    "allocate_standard(jsonb)": "refraq_mirror_applier",
+    "publish_standard(text,jsonb,text,bigint)": "refraq_mirror_applier",
+    "observe_standard(text)": "refraq_mirror_applier",
     "diagnostic_progress(text)": "refraq_mirror_applier",
     "diagnostic_row_count(text)": "refraq_mirror_applier",
     "apply_batch(jsonb,text,jsonb,jsonb)": "refraq_mirror_applier",
@@ -68,12 +78,13 @@ def install(connection):
             connection.execute(sql.SQL("REVOKE ALL ON SCHEMA {} FROM PUBLIC, refraq_mirror_applier, refraq_mirror_gateway").format(sql.Identifier(schema)))
         connection.execute("SET LOCAL ROLE refraq_mirror_owner")
         marker = connection.execute("SELECT to_regclass('source_mirror_state.version')").fetchone()[0]
-        if marker and connection.execute("SELECT version FROM source_mirror_state.version").fetchone() not in {(1,), (2,), (3,), (VERSION,)}:
+        if marker and connection.execute("SELECT version FROM source_mirror_state.version").fetchone() not in {(1,), (2,), (3,), (4,), (VERSION,)}:
             raise ValueError("Mirror target version mismatch")
         connection.execute(Path(__file__).with_name("target.sql").read_text())
         connection.execute(Path(__file__).with_name("history.sql").read_text())
         connection.execute(Path(__file__).with_name("deletion.sql").read_text())
         connection.execute(Path(__file__).with_name("diagnostics.sql").read_text())
+        connection.execute(Path(__file__).with_name("standard_target.sql").read_text())
         connection.execute("REVOKE ALL ON ALL TABLES IN SCHEMA source_mirror, source_mirror_state FROM PUBLIC, refraq_mirror_applier, refraq_mirror_gateway")
         connection.execute("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA source_mirror_state FROM PUBLIC, refraq_mirror_applier, refraq_mirror_gateway")
         connection.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA source_mirror_state REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC")
@@ -295,14 +306,105 @@ def validate_target(connection, *, expected_role):
         raise ValueError("Mirror target version mismatch")
 
 
+def _provision_login(connection, directory, role, admin_url, filename):
+    """Store each generated URL only in the private volume shared with its consumer."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    path = directory / filename
+    current = connection.execute(
+        "SELECT rolpassword IS NOT NULL FROM pg_authid WHERE rolname=%s", (role,)
+    ).fetchone()
+    if current is None:
+        raise ValueError("Missing managed login")
+    if path.exists():
+        cached = make_url(protected_read(path).decode())
+        if cached.username != role or not cached.password:
+            raise ValueError("Invalid managed login")
+        password = cached.password
+    elif current[0]:
+        raise ValueError("Refusing to take over an existing login without its provisioned volume")
+    else:
+        password = token_urlsafe(36)
+    url = admin_url.set(drivername="postgresql+psycopg", username=role, password=password)
+    if set(url.query) - {"sslmode", "sslrootcert"}:
+        raise ValueError("Unsupported database connection options")
+    with NamedTemporaryFile(dir=directory, delete=False) as temp:
+        temp.write(url.render_as_string(hide_password=False).encode())
+        temp.flush()
+        os.fsync(temp.fileno())
+    os.replace(temp.name, path)
+    if not current[0]:
+        verifier = connection.pgconn.encrypt_password(password.encode(),role.encode(),b"scram-sha-256").decode()
+        connection.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(role),sql.Literal(verifier)))
+    connection.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+        sql.Identifier(admin_url.database),sql.Identifier(role)))
+
+
+def provision_target(admin, *, directory=TARGET_DIRECTORY):
+    """Called by the Entity database installer after it has revoked public access."""
+    url = make_url(admin)
+    if url.database != "refraq_entity":
+        raise ValueError("Built-in target requires the Entity database")
+    with psycopg.connect(url.set(drivername="postgresql").render_as_string(hide_password=False), connect_timeout=5) as db:
+        with db.transaction():
+            db.execute("SET LOCAL lock_timeout='5s'")
+            db.execute("SET LOCAL statement_timeout='30s'")
+            install(db)
+            db.execute("RESET ROLE")
+            for role in ROLES[1:]:
+                _provision_login(db, directory, role, url, f"{role}.url")
+
+
+def provision_runtime(admin, *, directory=RUNTIME_DIRECTORY):
+    """Install Management grants only after Foundation Upgrade has created the tables."""
+    url = make_url(admin)
+    if url.database == "refraq_entity":
+        raise ValueError("Management and Entity databases must be distinct")
+    with psycopg.connect(url.set(drivername="postgresql").render_as_string(hide_password=False), connect_timeout=5) as db:
+        db.execute("SET LOCAL lock_timeout='5s'")
+        db.execute("SET LOCAL statement_timeout='30s'")
+        role = db.execute(
+            "SELECT rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication,rolinherit,rolcanlogin, "
+            "EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid) FROM pg_roles r WHERE rolname=%s",
+            (RUNTIME_ROLE,)
+        ).fetchone()
+        if role is None:
+            db.execute("CREATE ROLE refraq_capture_runtime LOGIN NOINHERIT")
+        elif role != (False, False, False, False, False, False, True, False):
+            raise ValueError("Invalid runtime role")
+        _provision_login(db, directory, RUNTIME_ROLE, url, "management.url")
+        db.execute("GRANT USAGE ON SCHEMA public TO refraq_capture_runtime")
+        db.execute("GRANT SELECT, UPDATE(id) ON public.sources TO refraq_capture_runtime")
+        db.execute("GRANT SELECT ON public.mirror_ca, public.catalog_objects, public.catalog_columns "
+                   "TO refraq_capture_runtime")
+        db.execute("GRANT SELECT, INSERT, UPDATE ON public.mirror_setup, public.source_capture_bindings, "
+                   "public.source_capture_operations, public.source_mirrors, public.source_mirror_operations, "
+                   "public.source_mirror_history_gates, public.source_mirror_history_invalidations, "
+                   "public.source_mirror_diagnostics, public.source_mirror_throughput, public.source_mirror_recoveries "
+                   "TO refraq_capture_runtime")
+        db.execute("GRANT DELETE ON public.source_mirror_throughput TO refraq_capture_runtime")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Install Metadata-owned mirror target using administrative credentials")
-    parser.add_argument("--admin-url-env", required=True, help="Name of a protected environment variable; never a credential value")
+    commands = parser.add_mutually_exclusive_group(required=True)
+    commands.add_argument("--admin-url-env", help="Name of a protected environment variable; never a credential value")
+    commands.add_argument("--provision-target", action="store_true")
+    commands.add_argument("--provision-runtime", action="store_true")
     return parser
 
 
 def main():
     args = build_parser().parse_args()
+    if args.provision_target or args.provision_runtime:
+        try:
+            if args.provision_target:
+                provision_target(os.environ["ENTITY_ADMIN_DATABASE_URL"])
+            else:
+                provision_runtime(os.environ["DATABASE_URL"])
+        except Exception as exc:
+            raise SystemExit(f"CDC provisioning unavailable: {type(exc).__name__}: {exc}") from None
+        return
     with psycopg.connect(os.environ[args.admin_url_env]) as connection:
         install(connection)
 

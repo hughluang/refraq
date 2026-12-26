@@ -1,5 +1,7 @@
 "use client";
 
+import { useMirrorService } from "@/features/metadata/mirrors/ServiceStatus";
+
 import { Box, Button, Divider, Group, Modal, Paper, SimpleGrid, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { useCan, useNotification, usePermissions, useTranslate } from "@refinedev/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -880,6 +882,7 @@ function CaptureSettings({ form, source, editable }: {
   editable: boolean;
 }) {
   const t = useTranslate();
+  const { enabled: cdcEnabled } = useMirrorService();
   const { data: mirrorAccess } = useCan({ resource: ModuleId.sources, action: ModuleAction.edit });
   const [expanded, setExpanded] = useState(Boolean(source?.capture_credential_set || source?.snapshot_window));
   useEffect(() => {
@@ -887,6 +890,7 @@ function CaptureSettings({ form, source, editable }: {
       setExpanded(true);
     }
   }, [form.errors]);
+  if (!cdcEnabled) return null;
   const configured = Boolean(source?.capture_credential_set);
   const credential = t(configured ? "sources.capture.set" : "sources.capture.unset");
   const windowSummary = form.values.anyTime

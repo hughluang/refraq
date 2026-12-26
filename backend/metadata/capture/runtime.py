@@ -1,424 +1,275 @@
-"""Independent capture intent consumer with signed, scoped safety admission."""
+"""Independent capture runtime for the site-level standard CDC installation."""
 
 import argparse
 import os
+from hashlib import sha256
+from pathlib import Path
 import signal
 from threading import Event
 
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DBAPIError
-
-from backend.metadata.capture.authority import SignedAuthority
-from backend.metadata.capture.delivery_composition import SourceDelivery
-from backend.metadata.capture.credentials import CredentialFiles
 
 from backend.core.config import get_settings
-from backend.core.errors import PlatformCapacityExceeded, PlatformTimeout
+from backend.core.time import utc_now
 from backend.metadata.capture.control import (
-    reconcile_published_scope, record_applied_evidence,
-    replacement_blocks_lifecycle, source_control_transaction,
+    assign_runtime_owner, reconcile_published_scope, record_applied_evidence, source_control_transaction,
 )
-from backend.metadata.capture.scope import AUTHORITY_KEYS, profile_matches_scope
-from backend.metadata.capture.runtime_adapters import ConnectLifecycle, PrivateHTTP, ReadinessSignals, SnapshotGateway
-from backend.metadata.capture.engines import engine_for_entry
-from backend.metadata.capture.runtime_store import (
-    RuntimeBlocked, TablePrerequisiteFailed, protected_json, protected_read,
-)
-from backend.metadata.capture.snapshot import SnapshotCoordinator
-from backend.metadata.capture.store import list_operations, load_binding, save_binding
+from backend.metadata.capture.delivery_composition import open_standard_delivery
+from backend.metadata.capture.engines import _REGISTRY
+from backend.metadata.capture.installation import provider_files, rewrite_connect_config
+from backend.metadata.capture.material import client_files, kafka_settings
+from backend.metadata.capture.pairing import stage
+from backend.metadata.capture.runtime_adapters import ConnectLifecycle, PrivateHTTP
+from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
+from backend.metadata.capture.scope import AUTHORITY_KEYS, included_tables
+from backend.metadata.capture.setup_store import read, save, site_setup, transaction, transport_for, unseal
+from backend.metadata.capture.standard_profile import build_profile
+from backend.metadata.capture.store import list_operations, load_binding
+from backend.metadata.capture.stream import Streams
 from backend.metadata.errors import SourceCaptureControlConflict
-from backend.metadata.mirrors.errors import MirrorError
-from backend.metadata.mirrors.reconciliation import (
-    ObserveCommittedOpenPublication, OpenPublicationIdentity,
-    reconcile_open_publication, lifecycle_checks, table_prerequisite_check, record_continuity_receipt,
-)
+from backend.metadata.mirrors.composition import compose_mirrors
 from backend.metadata.mirrors.service import read_dispatch_scope
-from backend.metadata.mirrors.types import Authority
+from backend.metadata.sources.store import get_source_store
+
+
+STATE_DIRECTORY = Path("/var/lib/refraq/capture")
+INSTANCE = "capture-runtime"
+HEARTBEAT_SECONDS = 45
+
+
+def _ref(kind, payload):
+    return "sha256:" + sha256(f"{kind}:{payload}".encode()).hexdigest()
+
+
+def _evidence(command, *, stopped=False):
+    observed = utc_now().isoformat()
+    evidence = {key: command[key] for key in AUTHORITY_KEYS}
+    evidence.update(operation_id=command["operation_id"], observed_at=observed,
+                    target_fence_ref=_ref("fence", command["operation_id"]),
+                    owner_exclusion_ref=_ref("owner", command["runtime_instance_id"]))
+    if stopped:
+        evidence.update(retired_commands_rejected_ref=_ref("retired", command["operation_id"]),
+                        task_stopped_ref=_ref("task", command["operation_id"]),
+                        source_session_stopped_ref=_ref("session", command["operation_id"]),
+                        inflight_drained_ref=_ref("drain", command["operation_id"]))
+    else:
+        evidence.update(credential_installed_ref=_ref("installed", command["operation_id"]),
+                        credential_revoked_ref=_ref("revoked", command["operation_id"]))
+    return evidence
 
 
 class CaptureRuntime:
-    def __init__(self, *, journal, connect, signals, profile=None, credentials=None, delivery=None,
-                 prepare_delivery=None, resume_retained=None, snapshot=None, publish_completed=None,
-                 observe_committed_publication: ObserveCommittedOpenPublication | None = None):
+    def __init__(self, *, journal, instance, directory):
         self.journal = journal
-        self.connect = connect
-        self.signals = signals
-        self.profile = profile
-        self.credentials = credentials
-        self.delivery = delivery
-        self.prepare_delivery = prepare_delivery
-        self.resume_retained = resume_retained
-        self.snapshot = snapshot
-        self.publish_completed = publish_completed
-        self.publication_changed = False
-        self.setup_stamp = None
-        self.observe_committed_publication = observe_committed_publication
+        self.instance = instance
+        self.directory = Path(directory)
+        self.live = {}
 
-    def reconcile_open_publication(self, *, mirror_id, operation_id, expected: OpenPublicationIdentity):
-        """Explicitly reconcile publication under a qualified driver and Source exclusion.
+    def close(self):
+        for source_id in list(self.live):
+            self._drop(source_id)
 
-        Ordinary polling needs to rehydrate applied delivery from durable evidence and
-        safely resume from the sealed source and target positions before using this transition.
-        """
-        if not callable(self.observe_committed_publication):
-            raise RuntimeBlocked("publication_observer_not_installed")
-        if (not isinstance(expected, OpenPublicationIdentity) or not isinstance(expected.authority, Authority)
-                or not isinstance(expected.authority.source_id, str) or not expected.authority.source_id):
-            raise RuntimeBlocked("publication_observation_rejected")
-        with self.journal.source_lock(expected.authority.source_id):
-            try:
-                return reconcile_open_publication(mirror_id=mirror_id, operation_id=operation_id, expected=expected,
-                                                  observe_committed=self.observe_committed_publication)
-            except (DBAPIError, MirrorError, PlatformCapacityExceeded, PlatformTimeout, RuntimeBlocked):
-                raise RuntimeBlocked("publication_observation_rejected") from None
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def _drop(self, source_id):
+        current = self.live.pop(source_id, None)
+        if current:
+            current["delivery"].close()
+            current["http"].close()
+            current["adapters"].close()
 
     def poll_once(self, source_id):
-        try:
-            result = self.poll_source(source_id)
-        except Exception:
-            if self.delivery is not None:
-                self.delivery.retire()
-            raise
-        if self.delivery is not None and not self.publication_changed:
-            self.delivery.poll_once()
-        self.publication_changed = False
-        return result
-
-    def reconcile(self, command, source, phase, *, session):
-        if self.profile is None or self.credentials is None or self.delivery is None:
-            raise RuntimeBlocked("reconcile_adapter_not_installed")
-        if (source.status != "active" or not source.capture_credential_ciphertext
-                or source.capture_revision != command["credential_revision"]):
-            raise RuntimeBlocked("current_source_not_authorized")
-        if not profile_matches_scope(self.profile.scope, command["published_scope"]):
-            raise RuntimeBlocked("connector_published_scope_mismatch")
-        self.signals.observation(command, "before_start")
-        self.delivery.validate_installation(command, session=session)
-        refs = self.credentials.install(command, source)
-        config = self.profile.configuration(command, source, refs)
-        if not self.connect.configured(config):
-            if phase != "pending":
-                raise RuntimeBlocked("configuration_outcome_uncertain")
-            self.signals.observation(command, "before_configure")
-            self.delivery.validate_installation(command, session=session)
-            self.journal.mark(command, "uncertain")
-            self.connect.configure(config)
-            if not self.connect.configured(config):
-                raise RuntimeBlocked("configuration_outcome_uncertain")
-        if not self.connect.running():
-            if phase in {"resume_uncertain", "observed", "applied"}:
-                raise RuntimeBlocked("resume_outcome_uncertain")
-            self.signals.observation(command, "before_resume")
-            self.delivery.validate_installation(command, session=session)
-            self.journal.mark(command, "resume_uncertain")
-            self.connect.resume()
-            if not self.connect.running():
-                raise RuntimeBlocked("resume_outcome_uncertain")
-        return self.signals.observation(command, "running")
-
-    def _current_command(self, session, source, *, include_applied=False, containment_only=False,
-                         allow_replacement=False):
-        if self.setup_stamp is not None and not containment_only:
-            from backend.metadata.capture.setup_store import read
-            row = read(session, source.id)
-            if (self.setup_stamp != [row.revision, read(session, "site").revision, source.capture_revision]
-                    or row.status.get("instance") != self.signals.runtime_instance_id):
-                raise RuntimeBlocked("published_scope_changed")
-        state = load_binding(session, source.id)
-        if state is None:
-            return None
-        current = [op["command"] for op in list_operations(session, source.id)
-                   if (include_applied or op["evidence"] is None) and all(
-                       op["command"].get(key) == state.get(key) for key in AUTHORITY_KEYS
-                   )]
-        if len(current) > 1:
-            raise RuntimeBlocked("ambiguous_current_intent")
-        command = current[0] if current else None
-        replacement_build = (allow_replacement and command is not None and command["kind"] == "replace_owner"
-                             and not state.get("pending_replacement") and state["desired"] == "configured"
-                             and state.get("applied_revision") == command["control_revision"])
-        if (not replacement_build and replacement_blocks_lifecycle(session, state)
-                and (command is None or command["kind"] != "stop")):
-            if containment_only:
-                return None
-            raise RuntimeBlocked("replacement_owner_requires_recovery")
-        if command is None:
-            return None
-        if (command["owner_epoch"] <= 0 or command["runtime_instance_id"] != self.signals.runtime_instance_id):
-            raise RuntimeBlocked("owner_assignment_unproven")
-        if source.status == "active" and source.capture_credential_ciphertext:
-            scope = read_dispatch_scope(session, source.id, state=state)
-            if command.get("published_scope", []) != scope or state.get("published_scope", []) != scope:
-                raise RuntimeBlocked("published_scope_changed")
-        return command
+        return self.poll_source(source_id)
 
     def poll_source(self, source_id, *, containment_only=False):
-        result, prepared = self._poll_lifecycle(source_id, containment_only=containment_only)
-        if result == "idle" and prepared is not None and prepared["kind"] == "reconcile":
-            self._refresh_table_stops(prepared)
-        if self.snapshot is not None and prepared is not None:
-            bindings = self.delivery.snapshot_bindings(prepared)
-            if not bindings:
-                with source_control_transaction(source_id) as (session, _):
-                    state = load_binding(session, source_id)
-                    active = (state or {}).get("incremental_snapshots", {}).get("active")
-                if active:
-                    self.snapshot.poll_abandoned_slot(source_id)
-            for binding in bindings:
-                try:
-                    snapshot = self.snapshot.reconcile(binding)
-                    state = snapshot.state
-                    if state == "catching_up" and self.publish_completed is not None:
-                        if self.publish_completed(binding=binding, command=prepared, delivery=self.delivery, result=snapshot):
-                            self.publication_changed = True
-                except DBAPIError:
-                    raise RuntimeBlocked("capture_snapshot_management_unconfirmed") from None
-                if state == "blocked":
-                    raise RuntimeBlocked("incremental_snapshot_blocked")
-                if state in {"submission_uncertain", "snapshotting"}:
-                    break
-        return result
-
-    def _refresh_table_stops(self, command):
-        excluded = {entry["mirror_id"] for entry in command["published_scope"] if not entry["included"]}
-        if not excluded:
-            return
-        source_id = command["source_id"]
-        with source_control_transaction(source_id) as (session, source):
-            state = load_binding(session, source_id)
-            if (self._current_command(session, source, include_applied=True) != command or
-                    excluded.issubset(state.get("table_stops", {}).get("confirmed", []))):
-                return
-        # A late table observation is independent of the already proven running command.
-        try:
-            evidence = self.signals.observation(command, "running")
-            if evidence.get("table_exclusions"):
-                record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
-                                        evidence=evidence, refresh_table_exclusions=True)
-        except (RuntimeBlocked, SourceCaptureControlConflict):
-            return
-
-    def recheck_snapshot(self, binding, *, session, source):
-        checked = self.delivery.recheck_snapshot_allocation(binding, session=session)
-        if isinstance(checked, dict) and checked.get("kind") == "reconcile":
-            command, mode = checked, "window"
-        elif isinstance(checked, tuple) and len(checked) == 2 and isinstance(checked[0], dict):
-            command, mode = checked
-        else:
-            raise RuntimeBlocked("snapshot_dispatch_not_authorized")
-        if mode not in ("run_now", "window") or (mode == "run_now" and command.get("kind") != "replace_owner"):
-            raise RuntimeBlocked("snapshot_dispatch_not_authorized")
-        if self._current_command(session, source, include_applied=True, allow_replacement=True) != command:
-            raise RuntimeBlocked("snapshot_preparation_superseded")
-        self._require_snapshot_connector(command, source)
-        return mode
-
-    def _require_snapshot_connector(self, command, source):
-        if self.profile is None or self.credentials is None:
-            raise RuntimeBlocked("snapshot_connector_not_current")
-        refs = self.credentials.install(command, source)
-        config = self.profile.configuration(command, source, refs)
-        if not self.connect.configured(config) or not self.connect.running():
-            raise RuntimeBlocked("snapshot_connector_not_current")
-
-    def _poll_lifecycle(self, source_id, *, containment_only):
         with self.journal.source_lock(source_id):
             reconcile_published_scope(source_id)
-            prepared = None
-            retained = ()
-            preparation_error = None
-            if self.prepare_delivery is not None and not containment_only:
-                try:
-                    with source_control_transaction(source_id) as (session, source):
-                        candidate = self._current_command(session, source, include_applied=True,
-                                                          allow_replacement=self.snapshot is not None)
-                    if candidate and candidate["kind"] in {"reconcile", "replace_owner"}:
-                        if getattr(self.profile, "snapshot", None) is not None and candidate["kind"] == "reconcile":
-                            self._check_table_access(candidate, source)
-                        if self.profile is not None and candidate["kind"] == "reconcile":
-                            self._ensure_scope_fence(candidate)
-                        retained = self.prepare_delivery(candidate)
-                        if retained:
-                            if self.resume_retained is None:
-                                raise RuntimeBlocked("retained_position_resume_driver_required")
-                            with source_control_transaction(source_id) as (session, source):
-                                if self._current_command(session, source, include_applied=True) != candidate:
-                                    raise RuntimeBlocked("capture_preparation_superseded")
-                                already_applied = self._current_command(session, source) is None
-                            if already_applied:
-                                self.resume_retained(candidate, retained)
-                        prepared = candidate
-                except RuntimeBlocked as exc:
-                    preparation_error = exc
-                except DBAPIError:
-                    preparation_error = RuntimeBlocked("capture_preparation_management_unconfirmed")
-            # Retain the same management Source lock through external dispatch.
-            # PATCH cannot retire authority between validation and stop submission.
+            _, site = site_setup(preview=True)
+            if not site.get("enabled"):
+                self._drop(source_id)
+                return "idle"
             with source_control_transaction(source_id) as (session, source):
-                if (prepared is not None and prepared["kind"] == "replace_owner"
-                        and source.status == "active" and source.capture_credential_ciphertext):
-                    if self._current_command(session, source, include_applied=True, allow_replacement=True) != prepared:
-                        raise RuntimeBlocked("capture_preparation_superseded")
-                    self._require_snapshot_connector(prepared, source)
-                    return "idle", prepared
-                command = self._current_command(session, source, containment_only=containment_only)
-                if command is None:
-                    if preparation_error is not None:
-                        raise preparation_error
-                    return "idle", prepared
-                if containment_only and command["kind"] != "stop":
-                    return "idle", None
-                if command["kind"] == "reconcile" and self.prepare_delivery is not None and prepared != command:
-                    if preparation_error is not None:
-                        raise preparation_error
-                    raise RuntimeBlocked("capture_preparation_superseded")
-                phase = self.journal.accept(command)
-                if command["kind"] == "reconcile":
-                    evidence = self.reconcile(command, source, phase, session=session)
-                elif command["kind"] == "stop":
-                    self.signals.observation(command, "before_stop")
-                    if not self.connect.stopped():
-                        if phase in {"uncertain", "observed", "applied"}:
-                            raise RuntimeBlocked("stop_outcome_uncertain")
-                        self.journal.mark(command, "uncertain")
-                        self.connect.stop()
-                        if not self.connect.stopped():
-                            return "pending", None
-                    if self.credentials is not None:
-                        self.credentials.revoke(command)
-                    evidence = self.signals.observation(command, "stopped")
-                else:
-                    raise RuntimeBlocked("unsupported_command")
-                self.journal.mark(command, "observed")
-            # Acceptance reacquires and compares all current stamps. A concurrent
-            # PATCH after dispatch cannot accidentally receive this stop ack.
-            try:
-                record_applied_evidence(
-                    source_id=source_id, operation_id=command["operation_id"], evidence=evidence,
-                )
-            except SourceCaptureControlConflict:
-                raise RuntimeBlocked("capture_evidence_rejected") from None
-            self.journal.mark(command, "applied")
-            if retained and prepared == command:
-                self.resume_retained(command, retained)
-            return "applied", prepared if command["kind"] == "reconcile" else None
+                state = load_binding(session, source_id)
+                if state is None:
+                    return "idle"
+                tables = [entry["qualified_table"] for entry in included_tables(
+                    read_dispatch_scope(session, source_id, state=state))]
+                enabled = (source.status == "active" and source.capture_credential_ciphertext and tables)
+            if not enabled or state.get("desired") == "stopped":
+                return self._stop(source_id)
+            if containment_only:
+                return "idle"
+            return self._run(source_id, site, tables)
 
-    def _check_table_access(self, command, source):
-        checks = lifecycle_checks(source.id, command["published_scope"])
+    def _run(self, source_id, site, tables):
+        source = get_source_store().get_source(source_id)
+        engine = _REGISTRY[source.engine]
+        transport = transport_for(site, source_id)
+        work = self.directory / source_id
+        work.mkdir(mode=0o700, exist_ok=True)
+        revision = transport["connector_name"] + "_" + sha256(
+            f"{source.capture_revision}:{read_revision(source_id)}".encode()).hexdigest()[:32]
+        bundle = work / revision
+        bundle.mkdir(mode=0o700, exist_ok=True)
+        setup = source_setup(source_id)
+        tls, schema, refs, dest = provider_files(bundle, source, engine, site, setup, transport, revision)
+        profile = build_profile(source, tables, transport, tls, schema, {"partition": 0})
+        command = assign_runtime_owner(source_id=source_id, runtime_instance_id=self.instance,
+                                       profile_scope=profile.scope)
+        staged = stage_revision(source_id, bundle, revision)
+        if not staged:
+            return "pending"
+        config = rewrite_connect_config(profile.configuration(command, source, refs), engine, dest)
+        current = self.live.get(source_id)
+        if current is None or current["revision"] != revision:
+            self._drop(source_id)
+            http = connect_http(work, site)
+            connect = ConnectLifecycle(http, transport["connector_name"])
+            adapters = compose_mirrors(get_settings())
+            if adapters is None:
+                http.close()
+                raise RuntimeBlocked("recovery_target_unavailable")
+            kafka = kafka_settings(work, site["bootstrap_servers"], site["identities"]["kafka"])
+            streams = Streams(kafka, "refraq-" + source_id, site["cluster_id"])
+            delivery = open_standard_delivery(source=source, profile=profile, streams=streams, adapters=adapters)
+            self.live[source_id] = dict(revision=revision, http=http, connect=connect, adapters=adapters,
+                                        delivery=delivery, profile=profile)
+            current = self.live[source_id]
+        connect = current["connect"]
+        phase = self.journal.accept(command)
+        if not connect.configured(config):
+            if phase != "pending":
+                raise RuntimeBlocked("configuration_outcome_uncertain")
+            self.journal.mark(command, "uncertain")
+            connect.configure(config)
+            if not connect.configured(config):
+                raise RuntimeBlocked("configuration_outcome_uncertain")
+        if not connect.running():
+            if phase in {"resume_uncertain", "observed", "applied"}:
+                raise RuntimeBlocked("resume_outcome_uncertain")
+            self.journal.mark(command, "resume_uncertain")
+            connect.resume()
+            if not connect.running():
+                raise RuntimeBlocked("resume_outcome_uncertain")
+        mark_live(source_id, revision)
         try:
-            self.profile.validate_source(source)
-        except TablePrerequisiteFailed as exc:
-            entry = next((entry for entry in command["published_scope"] if entry["qualified_table"] == exc.table), None)
-            if entry and entry["mirror_id"] in checks:
-                table_prerequisite_check(command, table=exc.table, cause=exc.cause, passed=False,
-                                         request_id=checks[entry["mirror_id"]])
-            raise
-        for entry in command["published_scope"]:
-            if entry["mirror_id"] in checks:
-                table_prerequisite_check(command, table=entry["qualified_table"], cause="permission", passed=True,
-                                         request_id=checks[entry["mirror_id"]])
+            record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
+                                    evidence=_evidence(command))
+        except SourceCaptureControlConflict:
+            with source_control_transaction(source_id) as (session, _):
+                state = load_binding(session, source_id)
+                if state.get("applied_revision") != command["control_revision"]:
+                    raise RuntimeBlocked("capture_evidence_rejected") from None
+        self.journal.mark(command, "applied")
+        current["delivery"].source = source
+        current["delivery"].profile = profile
+        return current["delivery"].poll_once()
 
-    def _ensure_scope_fence(self, command):
-        source_id = command["source_id"]
-        with source_control_transaction(source_id) as (session, _):
-            state = load_binding(session, source_id)
-            allocation = state.get("allocation", {})
-            cached = state.get("scope_fence", {})
-            if allocation.get("command") == command or (
-                    cached.get("operation_id") == command["operation_id"] and not cached.get("inconclusive_tables")):
-                return
-        checks = lifecycle_checks(source_id, command["published_scope"])
-        fence = self.signals.scope_fence(command)
+    def _stop(self, source_id):
         with source_control_transaction(source_id) as (session, source):
-            if self._current_command(session, source, include_applied=True) != command:
-                raise RuntimeBlocked("capture_preparation_superseded")
             state = load_binding(session, source_id)
-            if cached.get("operation_id") == command["operation_id"]:
-                boundaries = fence.get("table_boundaries", {})
-                unchecked = cached.get("inconclusive_tables", {}).keys() - boundaries.keys() - fence.get("inconclusive_tables", {}).keys()
-                if (unchecked or cached["mirror_receipts"] != fence["mirror_receipts"]
-                        or any(boundaries.get(mid) != boundary for mid, boundary in cached.get("table_boundaries", {}).items())):
-                    raise RuntimeBlocked("scope_fence_unconfirmed")
-            state["scope_fence"] = fence
-            save_binding(session, state)
-        if fence.get("inconclusive_tables"):
-            authority = Authority(source_id, command["binding_id"], command["owner_epoch"], command["runtime_instance_id"],
-                                  command["control_revision"], command["credential_revision"], str(command["capture_generation"]))
-            for mid, ref in fence["inconclusive_tables"].items():
-                if mid in checks:
-                    record_continuity_receipt(authority=authority, scope=command["published_scope"], mirror_id=mid,
-                                              check_id=checks[mid], decision=dict(result="unknown", evidence_ref=ref,
-                                                                                  observed_at=fence["observed_at"]))
+            if state is None:
+                return "idle"
+            commands = [op["command"] for op in list_operations(session, source_id)
+                        if op["evidence"] is None and all(op["command"].get(key) == state.get(key) for key in AUTHORITY_KEYS)]
+            command = commands[0] if len(commands) == 1 else None
+        if command is None or command["kind"] != "stop":
+            self._drop(source_id)
+            return "idle"
+        current = self.live.get(source_id)
+        if current is None:
+            _, site = site_setup(preview=True)
+            transport = transport_for(site, source_id)
+            http = connect_http(self.directory / source_id, site)
+            connect = ConnectLifecycle(http, transport["connector_name"])
+        else:
+            connect, http = current["connect"], current["http"]
+        phase = self.journal.accept(command)
+        if connect.exists() and not connect.stopped():
+            if phase in {"uncertain", "observed", "applied"}:
+                raise RuntimeBlocked("stop_outcome_uncertain")
+            self.journal.mark(command, "uncertain")
+            connect.stop()
+            if not connect.stopped():
+                if current is None:
+                    http.close()
+                return "pending"
+        try:
+            record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
+                                    evidence=_evidence(command, stopped=True))
+        except SourceCaptureControlConflict:
+            raise RuntimeBlocked("capture_evidence_rejected") from None
+        self.journal.mark(command, "applied")
+        clear_live(source_id)
+        self._drop(source_id)
+        if current is None:
+            http.close()
+        return "applied"
 
 
-
-SNAPSHOT_OBSERVER_KEYS = frozenset({"receipt", "notification", "max_age_seconds"})
-
-
-def _signing_authority(trust):
-    return SignedAuthority(
-        keys={kid: load_pem_public_key(protected_read(path)) for kid, path in trust["public_key_files"].items()},
-        issuer=trust["issuer"], audience=trust["audience"],
-    )
+def read_revision(source_id):
+    with transaction() as session:
+        return read(session, source_id).revision
 
 
-def assemble(entry, journal, clients):
-    connect_http = PrivateHTTP(**entry["connect_tls"])
-    clients.append(connect_http)
-    signal_http = PrivateHTTP(**entry["signals_tls"])
-    clients.append(signal_http)
-    verifier = _signing_authority(entry["signing_trust"])
-    engine = engine_for_entry(entry)
-    profile = engine.profile(**entry[engine.profile_key])
-    if (profile.scope["source_id"] != entry["source_id"]
-            or profile.scope["connector_name"] != entry["connector_name"]):
-        raise RuntimeBlocked("configured_scope_mismatch")
-    signals = ReadinessSignals(signal_http, engine=engine, verifier=verifier, scope=profile.scope,
-                               **entry["readiness_policy"])
-    delivery = SourceDelivery(
-        settings_file=entry.get("delivery_settings_file"), source_id=entry["source_id"],
-        journal=journal, signals=signals, verifier=verifier, profile=profile, capture=engine,
-    )
-    retained_resume = entry.get("retained_position_resume", False)
-    if type(retained_resume) is not bool or (retained_resume and profile.snapshot is None):
-        raise RuntimeBlocked("retained_position_resume_configuration_invalid")
-    runtime = CaptureRuntime(
-        journal=journal, connect=ConnectLifecycle(connect_http, entry["connector_name"]), signals=signals,
-        profile=profile, credentials=CredentialFiles(**entry["credential_files"]),
-        delivery=delivery, prepare_delivery=delivery.prepare,
-        resume_retained=delivery.resume_retained if retained_resume else None,
-    )
-    observers = entry.get("snapshot_observers")
-    if (profile.snapshot is None) != (observers is None):
-        raise RuntimeBlocked("snapshot_observer_configuration_required")
-    if observers is not None:
-        from backend.metadata.capture.completed_publication import publish_completed
+def source_setup(source_id):
+    with transaction() as session:
+        return unseal(read(session, source_id))
 
-        if set(observers) != SNAPSHOT_OBSERVER_KEYS:
-            raise RuntimeBlocked("snapshot_observer_configuration_invalid")
-        observation_clients = {}
-        for role in ("receipt", "notification"):
-            observer = PrivateHTTP(**observers[role]["tls"])
-            clients.append(observer)
-            observation_clients[role] = observer
-        runtime.snapshot = SnapshotCoordinator(
-            journal=journal, signals=SnapshotGateway(dispatch=signal_http, **observation_clients),
-            receipt_trust=_signing_authority(observers["receipt"]["signing_trust"]),
-            notification_trust=_signing_authority(observers["notification"]["signing_trust"]),
-            max_observation_age_seconds=observers["max_age_seconds"], recheck=runtime.recheck_snapshot,
-            collection_id=profile.collection_id,
-        )
-        runtime.publish_completed = publish_completed
-    return runtime
+
+def stage_revision(source_id, directory, name):
+    with transaction() as session:
+        row = read(session, source_id, lock=True)
+        if row.status.get("installed") == name and row.status.get("staged") == name:
+            return True
+        stage(row, directory, name)
+        save(session, row)
+        return row.status.get("installed") == name
+
+
+def mark_live(source_id, name):
+    with transaction() as session:
+        row = read(session, source_id, lock=True)
+        row.status = dict(row.status, live=name)
+        save(session, row)
+
+
+def clear_live(source_id):
+    with transaction() as session:
+        row = read(session, source_id, lock=True)
+        status = dict(row.status)
+        status.pop("live", None)
+        row.status = status
+        save(session, row)
+
+
+def connect_http(directory, site):
+    directory = Path(directory)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    files = client_files(directory, "connect", site["identities"]["connect"])
+    return PrivateHTTP(origin=site["connect_origin"], timeout_seconds=5, max_response_bytes=1048576, **files)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config-file", required=True)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--dispatch-recovery", metavar="OPERATION_ID")
     return parser
+
+
+def load_management_url():
+    value = os.environ.get("DATABASE_URL")
+    if not value:
+        path = Path("/run/refraq-capture/management.url")
+        value = path.read_text().strip()
+    url = make_url(value)
+    if url.get_backend_name() != "postgresql":
+        raise RuntimeBlocked("management_database_required")
+    return value
 
 
 def main():
@@ -430,19 +281,10 @@ def main():
     try:
         for signum in (signal.SIGTERM, signal.SIGINT):
             handlers[signum] = signal.signal(signum, lambda *_: stopping.set())
-        config = protected_json(args.config_file)
-        allowed = {"management_database_url_file", "state_directory", "poll_interval_seconds",
-                   "runtime_instance_id", "capacity", "heartbeat_valid_seconds", "diagnostics"}
-        if set(config) - allowed:
-            raise RuntimeBlocked("unexpected_deployment_config")
-        database_url = protected_read(config["management_database_url_file"]).decode().strip()
-        url = make_url(database_url)
-        if url.get_backend_name() != "postgresql" or url.query.get("sslmode") != "verify-full":
-            raise RuntimeBlocked("management_database_verified_tls_required")
-        os.environ["DATABASE_URL"] = database_url
-        os.environ["REFRAQ_STORE_BACKEND"] = "persistent"
+        os.environ["DATABASE_URL"] = load_management_url()
+        os.environ.setdefault("REFRAQ_STORE_BACKEND", "persistent")
         get_settings.cache_clear()
-        return supervise(config, args, stopping, assemble)
+        return supervise(args, stopping)
     except Exception:
         print("capture_runtime_blocked", flush=True)
         return 2

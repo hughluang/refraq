@@ -21,6 +21,7 @@ import { catalogSourceAdapter } from "@/components/form/recordPickerAdapters";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { listCatalogObjects, listCatalogSources } from "@/features/metadata/catalog/api/catalog";
+import { useCatalogSync } from "@/features/metadata/mirrors/CatalogSync";
 import { MirrorTableDrawer } from "@/features/metadata/mirrors/MirrorTableDrawer";
 import { listSourceSchedules, runSchedule } from "@/features/operations/schedules/api";
 import { ApiError } from "@/lib/api";
@@ -173,6 +174,7 @@ export function CatalogBrowse() {
     onPageChange: query.setPage,
   });
   const { items, reload } = list;
+  const sync = useCatalogSync(sourceId, items, reload);
 
   const load = useCallback(() => {
     const generation = ++probeGeneration.current;
@@ -226,7 +228,8 @@ export function CatalogBrowse() {
       title={t("catalog.title")}
       description={t("catalog.description")}
       actions={<Group gap="sm">
-        <MirrorTableDrawer sourceId={sourceId ?? undefined} />
+        {sync.action}
+        {sync.enabled && <MirrorTableDrawer sourceId={sourceId ?? undefined} />}
         {refreshAction}
       </Group>}
       status={phase === "unloaded" ? "unloaded" : undefined}
@@ -286,6 +289,7 @@ export function CatalogBrowse() {
         ) : undefined
       }
     >
+      {sync.dialogs}
       {phase === "loading" ? (
         <PageBodySkeleton />
       ) : phase === "empty" ? (
@@ -296,7 +300,7 @@ export function CatalogBrowse() {
         <>
           <ListTable
             list={list}
-            columnCount={COLUMN_COUNT}
+            columnCount={COLUMN_COUNT + Number(sync.enabled)}
             emptyMessage={t("catalog.empty")}
             noMatchMessage={t("catalog.list.noMatch")}
             emptyAction={sourceId && <CollectStructure key={sourceId} sourceId={sourceId} />}
@@ -304,6 +308,7 @@ export function CatalogBrowse() {
             head={
               <Table.Tr>
                 <Table.Th>{t("catalog.fields.name")}</Table.Th>
+                {sync.header}
                 <Table.Th>{t("catalog.fields.comment")}</Table.Th>
                 <Table.Th>{t("catalog.semantics.businessDescription")}</Table.Th>
                 <Table.Th>{t("catalog.fields.type")}</Table.Th>
@@ -326,6 +331,7 @@ export function CatalogBrowse() {
                   <Table.Td>
                     <ObjectName object={obj} />
                   </Table.Td>
+                  {sync.cell(obj)}
                   <Table.Td maw={280}>
                     <ClippedText value={obj.comment} />
                   </Table.Td>

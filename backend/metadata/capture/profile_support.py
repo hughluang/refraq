@@ -37,7 +37,7 @@ def is_secret_ref(value):
 
 
 class CaptureProfileBase:
-    """Template for an engine capture profile; ``scope`` is signed and sent to the gateway verbatim."""
+    """Common checks and connector configuration for an observed Source scope."""
 
     engine_code: str
     extra_scope: frozenset = frozenset()

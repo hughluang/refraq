@@ -64,7 +64,7 @@ class OracleCaptureProfile(CaptureProfileBase):
     def _access_matches(self, access):
         p = self.scope
         return (all(access.get(k) == p[k] for k in ("host", "port", "service_name"))
-                and access.get("owner") == p["tables"][0].split(".")[0])
+                and (access.get("owner") or "").upper() == p["tables"][0].split(".")[0])
 
     def _inspect(self, connection):
         p = self.scope
@@ -136,15 +136,16 @@ class OracleCaptureProfile(CaptureProfileBase):
 
     def _connector(self, tables):
         p, tls = self.scope, self.tls
-        return {
+        config = {
             "connector.class": self.connector_class,
             "database.dbname": p["cdb"], "database.pdb.name": p["database"],
             "database.connection.adapter": "logminer", "log.mining.strategy": "online_catalog",
             "table.include.list": ",".join(re.escape(t) for t in tables),
-            "driver.javax.net.ssl.trustStore": tls["truststore"],
-            "driver.javax.net.ssl.trustStorePassword": tls["truststore_password"],
             "driver.oracle.net.ssl_server_dn_match": "true",
             "database.url": (f'jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST={p["host"]})(PORT={p["port"]}))'
                              f'(CONNECT_DATA=(SERVICE_NAME={p["service_name"]})))'),
             "time.precision.mode": "adaptive", "binary.handling.mode": "bytes",
         }
+        config["driver.javax.net.ssl.trustStore"] = tls["truststore"]
+        config["driver.javax.net.ssl.trustStorePassword"] = tls["truststore_password"]
+        return config

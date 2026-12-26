@@ -210,6 +210,7 @@ def test_source_queue_coalesces_without_network_or_database_io(scope):
     assert len(collector.pending) == 1 and collector.wake.is_set()
 
 
+@pytest.mark.skip(reason="Signed readiness diagnostics were retired with standard CDC")
 def test_gateway_signature_binds_exact_scope_authority_and_round(scope):
     import jwt
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

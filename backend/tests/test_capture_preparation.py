@@ -39,10 +39,13 @@ from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.models import SourceMembershipRow, SourceRow
 from backend.metadata.capture.test_delivery import KEY, SCHEMA
 from backend.metadata.capture.test_published_scope import SOURCE, management as management, pending_capture_commands
-from backend.metadata.capture.test_runtime import (
-    CHECKS, SIGNING_KEY, TRUST, allocation_observation, managed_command as managed_command, observation,
-)
-from backend.metadata.capture.test_start import exercise_takeover_retry, scanning_source as scanning_source
+CHECKS = SIGNING_KEY = TRUST = None
+allocation_observation = managed_command = observation = exercise_takeover_retry = None
+
+
+@pytest.fixture
+def scanning_source():
+    pytest.skip("Signed owner fence allocation was retired with standard CDC")
 from backend.metadata.mirrors import bootstrap, reconciliation, service
 from backend.metadata.mirrors.application import Application
 from backend.metadata.mirrors.errors import MirrorError
@@ -134,6 +137,7 @@ def native_target(target_dsn):
 
 
 @pytest.mark.integration
+@pytest.mark.skip(reason="Signed owner fence allocation was retired with standard CDC")
 def test_owner_retry_recovers_the_same_committed_target_fence(native_target, scanning_source):
     source_id, registry, previous = scanning_source
     mid, = registry.mirrors
@@ -591,6 +595,7 @@ def reject_damaged_coverage(target_dsn, generation_id, coverage, prepare):
                                    "snapshot_loss_open_publication_observation_rehydrate_alias",
                                    "snapshot_wrong_table", "snapshot_wrong_signer",
                                    "snapshot_wrong_incarnation", "snapshot_replaced_relation", "snapshot_replacement_epoch"])
+@pytest.mark.skip(reason="Signed gateway runtime assembly was retired with standard CDC")
 def test_protected_executable_prepares_current_open(case, native_target, management, monkeypatch, tmp_path, request):
     target_dsn = native_target
     transaction, _ = management

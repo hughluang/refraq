@@ -1,88 +1,151 @@
 "use client";
 
-import { Button, Group, Paper, SimpleGrid, Stack, Text } from "@mantine/core";
+import { Badge, Button, Group, Paper, Stack, Text } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
-import { useEffect, useState } from "react";
-import { TextField } from "@/components/form/TextField";
-import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
+import { useEffect, useRef, useState } from "react";
+import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { apiClient } from "@/lib/api";
-import { PemInput } from "./ConnectionFields";
-import { observers, type Fields, type Site } from "./setupModel";
+import { problemMessage } from "@/lib/problem";
+import { useMirrorService } from "../ServiceStatus";
+import { AgentPairing } from "./AgentPairing";
+import { CaLibrary, useCaOptions } from "./CaLibrary";
+import { TransportPanel } from "./TransportPanel";
+import { Results } from "./TransportResults";
+import { draftError, transportPatch, type Draft, type Site, type SiteCheck } from "./setupModel";
+import classes from "./MirrorSetup.module.css";
 
 const url = "/mirror-setup/site";
-const numeric = ["port", "connect_timeout_seconds", "timeout_ms"];
-const fields = ["host", "database", ...numeric, "gateway_password", "applier_password"];
 
 export function SiteSettings({ editable }: { editable: boolean }) {
   const [site, setSite] = useState<Site>();
+  const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
   const t = useTranslate();
   useEffect(() => {
     const controller = new AbortController();
-    apiClient<Site>(url, { signal: controller.signal }).then(setSite).catch(() => {
-      if (!controller.signal.aborted) setFailed(true);
-    });
+    setFailed(false);
+    apiClient<Site>(url, { signal: controller.signal }).then(next => {
+      if (!controller.signal.aborted) setSite(next);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, []);
-  if (!site) return <Text>{t(failed ? "mirrorConfig.loadFailed" : "common.loading")}</Text>;
-  return <SiteForm key={site.revision + String(editable)} site={site} editable={editable} onSaved={setSite} />;
+  }, [attempt]);
+  if (!site) return failed ? <Group>
+    <Text role="alert">{t("mirrorConfig.loadFailed")}</Text>
+    <Button onClick={() => setAttempt(a => a + 1)}>{t("common.retry")}</Button>
+  </Group> : <Text>{t("common.loading")}</Text>;
+  return <SiteForm key={String(editable)} initial={site} editable={editable} />;
 }
 
-function SiteForm({ site, editable, onSaved }: {site: Site; editable: boolean; onSaved: (value: Site) => void}) {
+function SiteForm({ initial, editable }: {initial: Site; editable: boolean}) {
   const t = useTranslate();
   const { open } = useNotification();
-  const [draft, setDraft] = useState<Record<string, Fields>>({});
-  const [busy, setBusy] = useState(false);
-  function change(scope: string, key: string, value: string) {
-    setDraft(prev => ({ ...prev, [scope]: { ...prev[scope], [key]: value } }));
+  const { changed } = useMirrorService();
+  const [site, setSite] = useState(initial);
+  const [addresses, setAddresses] = useState({
+    bootstrap_servers: site.bootstrap_servers ?? "", connect_origin: site.connect_origin ?? "",
+  });
+  const [draft, setDraft] = useState<Draft>({});
+  const [reuse, setReuse] = useState(false);
+  const [report, setReport] = useState<SiteCheck>();
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [disable, setDisable] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  const options = useCaOptions("", editable);
+  const identities = transportPatch(draft, reuse);
+  const problem = draftError(site, addresses, identities);
+  const dirty = addresses.bootstrap_servers !== (site.bootstrap_servers ?? "") ||
+    addresses.connect_origin !== (site.connect_origin ?? "") || Object.values(draft).some(v => v !== undefined);
+  const complete = Boolean(addresses.bootstrap_servers && addresses.connect_origin && !problem);
+  useEffect(() => () => pending.current?.abort(), []);
+  function invalidate() {
+    setReport(undefined);
+    setError("");
+    pending.current?.abort();
+    setBusy("");
   }
-  const target = { ...site.target, ...draft.target };
-  const trust = Object.fromEntries(observers.filter(role => draft[role]).map(role =>
-    [role, { ...site.trust?.[role], ...draft[role] }]));
-  const valid = !Object.values(draft).some(v => v.ca === "pending" || v.public_key === "pending") && (!draft.target || [...fields, "ca"].every(k => Boolean(target[k]))) &&
-    Object.values(trust).every(v => v.public_key && v.kid && v.issuer && v.audience);
-  async function run(test: boolean) {
-    setBusy(true);
+  async function run(action: "check" | "save" | "enable" | "disable") {
+    if (busy || !editable || ((action === "enable" || (site.enabled && action === "save")) && !report?.ready)) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(action);
+    setError("");
+    const payload = action === "disable" ? { revision: site.revision, enabled: false } : {
+      revision: site.revision,
+      ...(addresses.bootstrap_servers && { bootstrap_servers: addresses.bootstrap_servers }),
+      ...(addresses.connect_origin && { connect_origin: addresses.connect_origin }),
+      identities, ...(action === "enable" && { enabled: true }),
+    };
+    const init = { signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) };
     try {
-      const payload = { revision: site.revision, trust, ...(draft.target && {
-        target: Object.fromEntries(Object.entries(target).map(([k, v]) => [k, numeric.includes(k) ? Number(v) : v])),
-      }) };
-      if (test) await apiClient(url + "/check", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-      });
-      else onSaved(await apiClient<Site>(url, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-      }));
-      open?.({ type: "success", message: t(test ? "mirrorConfig.targetVerified" : "mirrorConfig.saved") });
-    } catch (e) { presentProblemNotification(t, e); }
-    finally { setBusy(false); }
+      if (action === "check") {
+        setReport(undefined);
+        const result = await apiClient<SiteCheck>(url + "/check", { ...init, method: "POST" });
+        if (!controller.signal.aborted) setReport(result);
+      } else {
+        const saved = await apiClient<Site>(url, { ...init, method: "PATCH" });
+        if (controller.signal.aborted) return;
+        setSite(saved);
+        setAddresses({ bootstrap_servers: saved.bootstrap_servers ?? "", connect_origin: saved.connect_origin ?? "" });
+        setDraft({});
+        setReuse(false);
+        setReport(undefined);
+        options.refresh();
+        changed(saved.enabled);
+        open?.({ type: "success", message: t("mirrorConfig.saved") });
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setReport(undefined);
+        setError(problemMessage(t, e, t("problems.unknown")));
+      }
+    } finally {
+      if (!controller.signal.aborted) { setBusy(""); setDisable(false); }
+    }
   }
   return <Stack gap="md">
-    <Text size="sm">{t("mirrorConfig.global")}</Text>
-    <Paper withBorder p="md"><Stack gap="sm">
-      <Text fw={600}>{t("mirrorConfig.target")}</Text>
-      <SimpleGrid cols={{ base: 1, sm: 2 }}>
-        {fields.map(k => <TextField key={k} editable={editable && !(site.target && ["host", "port", "database"].includes(k))}
-          type={k.endsWith("password") ? "password" : numeric.includes(k) ? "number" : "text"}
-          autoComplete="off" label={t("mirrorConfig." + k)} value={String(target[k] ?? "")}
-          onChange={e => change("target", k, e.currentTarget.value)} />)}
-        {editable && <PemInput label={t("mirrorConfig.ca")} onValue={v => change("target", "ca", v)} />}
-      </SimpleGrid>
-      {editable && <Group><Button size="sm" variant="default" disabled={!valid || busy || !target.host}
-        onClick={() => run(true)}>{t("mirrorSetup.check.run")}</Button></Group>}
-    </Stack></Paper>
-    <Text fw={600}>{t("mirrorConfig.trust")}</Text>
-    {observers.map(role => <Paper p="md" withBorder key={role}><Stack gap="xs">
-      <Text size="sm" fw={600}>{t("mirrorConfig." + role)} · {t(site.trust?.[role] ? "mirrorConfig.set" : "mirrorConfig.unset")}</Text>
-      <SimpleGrid cols={{ base: 1, sm: 2 }}>
-        {["issuer", "audience", "kid"].map(k => <TextField key={k} editable={editable} label={t("mirrorConfig." + k)}
-          value={draft[role]?.[k] ?? site.trust?.[role]?.[k] ?? ""} onChange={e => change(role, k, e.currentTarget.value)} />)}
-        {editable && <PemInput label={t("mirrorConfig.publicKey")} onValue={v => change(role, "public_key", v)} />}
-      </SimpleGrid>
-    </Stack></Paper>)}
-    {editable && <Group justify="flex-end">
-      {!valid && <Text c="red" size="sm">{t("mirrorConfig.complete")}</Text>}
-      <Button size="sm" loading={busy} disabled={!valid || !Object.keys(draft).length} onClick={() => run(false)}>{t("common.save")}</Button>
-    </Group>}
+    <Group justify="space-between">
+      <Text size="sm">{t("cdc.siteHelp")}</Text>
+      <Badge color={site.enabled ? "teal" : "gray"}>{t(site.enabled ? "cdc.enabled" : "cdc.disabled")}</Badge>
+    </Group>
+    <fieldset className={classes.fields} disabled={Boolean(busy)}>
+      <Stack gap="md">
+        <Paper withBorder p="md"><Stack gap="sm">
+          <Text fw={600}>{t("mirrorConfig.tab.transport")}</Text>
+          <TransportPanel key={site.revision} saved={site} editable={editable} values={addresses}
+            setValues={v => { invalidate(); setAddresses(v); }} options={options} draft={draft}
+            update={(role, change) => {
+              invalidate();
+              if (role === "kafka") setReuse(false);
+              setDraft(prev => ({ ...prev, [role]: change(prev[role]) }));
+            }}
+            reuse={reuse} setReuse={next => { invalidate(); setReuse(next); }} />
+          {problem && <Text size="sm" c="red" role="alert">{t(problem)}</Text>}
+        </Stack></Paper>
+        <details className={classes.caDetails}>
+          <summary>{t("mirrorCa.title")}</summary>
+          <CaLibrary editable={editable} onChange={() => { invalidate(); options.refresh(); }} />
+        </details>
+        <AgentPairing site={site} editable={editable} onChange={invalidate} />
+      </Stack>
+    </fieldset>
+    {editable && <Paper withBorder p="md"><Stack gap="sm">
+      <Text size="sm">{t(site.enabled ? "cdc.activeHelp" : "cdc.draftHelp")}</Text>
+      <Group>
+        <Button variant="default" size="sm" disabled={!complete || Boolean(busy)}
+          loading={busy === "check"} onClick={() => void run("check")}>{t("mirrorSetup.check.run")}</Button>
+        {!site.enabled && <Button variant="light" size="sm" disabled={!dirty || Boolean(problem || busy)}
+          loading={busy === "save"} onClick={() => void run("save")}>{t("cdc.saveDraft")}</Button>}
+        <Button size="sm" disabled={!report?.ready || Boolean(busy) || (site.enabled && !dirty)}
+          loading={busy === "enable" || (site.enabled && busy === "save")}
+          onClick={() => void run(site.enabled ? "save" : "enable")}>{t(site.enabled ? "common.save" : "cdc.enable")}</Button>
+        {site.enabled && <Button variant="subtle" color="red" size="sm" disabled={Boolean(busy || dirty)}
+          onClick={() => setDisable(true)}>{t("cdc.disable")}</Button>}
+      </Group>
+      {error && <Text role="alert" c="red">{error}</Text>}
+      {report && <Results report={report} />}
+    </Stack></Paper>}
+    <ConfirmActionModal opened={disable} title={t("cdc.disable")} body={t("cdc.disableHelp")} loading={busy === "disable"}
+      onClose={() => setDisable(false)} onConfirm={() => void run("disable")} confirmColor="red" />
   </Stack>;
 }

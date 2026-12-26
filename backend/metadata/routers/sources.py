@@ -21,10 +21,6 @@ from backend.admin.role_store import RoleStore, get_role_store
 from backend.admin.user_permissions import user_effective_permissions
 from backend.admin.user_store import UserRecord
 from backend.metadata.capture.control import capture_status
-from backend.metadata.capture.transport_check import TransportCheck, check_transport
-from backend.metadata.capture.transport_config import CaptureTransport
-from backend.metadata.capture.setup_config import SourcePatch
-from backend.metadata.capture.setup_store import snapshot
 from backend.metadata.capture.precheck import resolve_capture_login, run_capture_precheck
 from backend.metadata.connectors.specs import get_connector_spec
 from backend.metadata.errors import (
@@ -79,7 +75,6 @@ def require_source_list_access(
 def _source_out(record: SourceRecord, user: UserRecord) -> SourceOut:
     return SourceOut(
         **source_service.public_view(record),
-        capture_transport=record.capture_transport,
         can_write="sources:write" in effective_permissions(user.id, record.id),
     )
 
@@ -383,7 +378,6 @@ def patch_source(
         access=payload.access if "access" in fields else ...,
         capture_credential=payload.capture_credential if "capture_credential" in fields else ...,
         snapshot_window=payload.snapshot_window if "snapshot_window" in fields else ...,
-        capture_transport=payload.capture_transport if "capture_transport" in fields else ...,
         actor_user_id=user.id,
         actor_token_id=get_actor_token_id(request),
         patch_fields=fields,
@@ -462,37 +456,6 @@ async def test_source_stored(
         },
     )
     return SourceTestResponse(ok=result.ok, code=result.code, message=result.message)
-
-
-@router.post("/sources/{source_id}/transport-check", response_model=TransportCheck)
-async def test_capture_transport(
-    source_id: str,
-    payload: SourcePatch | CaptureTransport,
-    request: Request,
-    identity: Literal["api", "runtime"] = "api",
-    user: UserRecord = Depends(require_permission("sources:write")),
-) -> TransportCheck:
-    def probe():
-        record = source_service.require_source_permission(user.id, source_id, "sources:write")
-        if not record.engine:
-            raise SourceAccessRequired("Source has no engine for this check")
-        patch = payload if isinstance(payload, SourcePatch) else SourcePatch(revision=0, transport=payload)
-        data = snapshot(source_id, patch=patch, preview=identity)
-        if not data.get("transport"):
-            raise SourceAccessRequired("Transport settings required")
-        settings = CaptureTransport.model_validate(data["transport"])
-        result = check_transport(
-            record.engine, settings, identities=data.get("identities", {}), runtime=identity == "runtime"
-        )
-        persist_audit_event(
-            actor_user_id=user.id, actor_token_id=get_actor_token_id(request),
-            resource_type="source", resource_id=record.id, action="source.transport_check",
-            result="success" if result.connected else "failure",
-            detail=result.model_dump(include={"kafka", "kafka_tls", "connect", "connect_tls", "plugin",
-                                              "connector", "topic", "cluster", "cluster_mismatch"}),
-        )
-        return result
-    return await await_admitted(user.id, probe)
 
 
 @router.post(

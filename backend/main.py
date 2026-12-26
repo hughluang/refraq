@@ -249,6 +249,12 @@ async def _serve_mirrors(stop: asyncio.Event):
                         if adapters:
                             adapters.close()
                         adapters = candidate
+                    elif adapters:
+                        adapters.close()
+                        adapters = None
+                        bind_history(None)
+                        bind_recovery(None)
+                        bind_management()
                     revision = current
                 if adapters:
                     await asyncio.to_thread(resume_pending_deletions)

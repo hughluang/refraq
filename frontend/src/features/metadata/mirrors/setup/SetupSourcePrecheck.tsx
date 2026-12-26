@@ -20,6 +20,8 @@ type Props = {
   credentialSet: boolean;
   credentialUpdatedAt: string | null;
   onSaved: () => void;
+  onEditing: (editing: boolean) => void;
+  autoCheck?: boolean;
 };
 
 type CredentialErrors = {
@@ -34,6 +36,8 @@ export function SetupSourcePrecheck({
   credentialSet,
   credentialUpdatedAt,
   onSaved,
+  onEditing,
+  autoCheck,
 }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -47,6 +51,7 @@ export function SetupSourcePrecheck({
 
   function resetDraft() {
     setIntent("retain");
+    onEditing(false);
     setUsername("");
     setPassword("");
     setErrors({});
@@ -143,7 +148,7 @@ export function SetupSourcePrecheck({
                   size="xs"
                   variant="default"
                   disabled={saving}
-                  onClick={() => setIntent("replace")}
+                  onClick={() => { setIntent("replace"); onEditing(true); }}
                 >
                   {t(credentialSet ? "sources.capture.replace" : "sources.workflow.setCredential")}
                 </Button>
@@ -195,6 +200,7 @@ export function SetupSourcePrecheck({
           )}
           <SourceCapturePrecheck
             key={checkResetKey}
+            autoCheck={autoCheck}
             sourceId={sourceId}
             sourceName={sourceName}
             endpointAccess={access}

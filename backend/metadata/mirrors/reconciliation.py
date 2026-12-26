@@ -917,6 +917,44 @@ def reconcile_open_publication(
         return "applied"
 
 
+def project_standard_publication(*, mirror_id, operation_id, generation_id, observe):
+    """Project a committed standard generation onto the Management registry."""
+    store = storage()
+    if not isinstance(store, SqlMirrorStore) or not callable(observe):
+        reject("MIRROR_CONTROL_CONFLICT")
+    with store.transaction() as session:
+        mirror = lock_mirror_source(session, mirror_id)
+        operation = next((op for op in store.ops(session, mirror_id) if op["id"] == operation_id), None)
+        if operation is None or operation["kind"] != "open":
+            reject("MIRROR_CONTROL_CONFLICT")
+        if operation.get("publication_receipt", {}).get("generation_id") == generation_id and operation["state"] == "applied":
+            return "already_applied"
+        if operation["state"] != "pending" or operation["control_revision"] != mirror["control"]["control_revision"]:
+            reject("MIRROR_CONTROL_CONFLICT")
+        observed = observe(generation_id)
+        if (not isinstance(observed, dict) or observed.get("published_generation_id") != generation_id
+                or not isinstance(observed.get("history_bound"), dict)
+                or observed["history_bound"].get("mirror_id") != mirror_id):
+            reject("MIRROR_PUBLICATION_BLOCKED")
+        bound = observed["history_bound"]
+        epoch = bound["history_epoch"]
+        certificate = observed.get("certificate") or {}
+        evidence = certificate.get("evidence") or {}
+        receipt = dict(generation_id=generation_id, history_epoch=epoch,
+                       certificate_ref="sha256:" + sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest())
+        mirror_row = session.get(MirrorRow, mirror_id, with_for_update=True)
+        gate = session.get(HistoryGateRow, mirror_id, with_for_update=True, populate_existing=True)
+        if gate is not None and gate.history_epoch != epoch and gate.status == "available" and mirror.get("published_generation_id"):
+            reject("MIRROR_CONTROL_CONFLICT")
+        lower, upper = admit_observed_history(session, mirror=mirror_row, gate=gate if gate and gate.history_epoch == epoch else None,
+                                              history_epoch=epoch, bound=bound)
+        store.save(session, dict(mirror, status="ready", published_generation_id=generation_id,
+                                 capture_generation=str(evidence.get("capture_generation") or mirror.get("capture_generation")),
+                                 history_epoch=epoch, retained_lower_bound=lower, committed_upper_bound=upper))
+        _record_publication(session, operation, receipt)
+        return "applied"
+
+
 def record_mirror_stop_evidence(session, command, evidence, *, exclusions=None):
     """Project a full Source stop or individually proven exclusions onto their Mirror revisions."""
     store = storage()

@@ -20,6 +20,7 @@ const grants = vi.hoisted(() => ({ readMirror: true }));
 const schedules = vi.hoisted(() => ({ listSourceSchedules: vi.fn(), runSchedule: vi.fn() }));
 const mirrors = vi.hoisted(() => ({ getMirror: vi.fn() }));
 const location = vi.hoisted(() => ({ search: "" as string | null }));
+vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ enabled: true }) }));
 vi.mock("@/features/operations/schedules/api", () => schedules);
 vi.mock("@/features/metadata/mirrors/api", () => mirrors);
 configure({ asyncUtilTimeout: 7000 });

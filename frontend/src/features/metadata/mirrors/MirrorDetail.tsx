@@ -12,6 +12,7 @@ import { readinessAction, readinessLabel, SetupStepLink } from "./MirrorEvidence
 import { MirrorCopySummary, MirrorStatusFreshness } from "./MirrorCopySummary";
 import { useMirrorStatus } from "./useMirrorStatus";
 import { mirrorReturnHref, restoreMirrorPosition } from "./mirrorNavigation";
+import { PublishedPreview } from "./PublishedPreview";
 import { MirrorSwitch } from "./MirrorSwitch";
 import { getMirrorStopEvidence } from "./stopEvidence";
 import { FormSection } from "@/components/form/FormSection";
@@ -165,6 +166,7 @@ function MirrorRecord({ id }: { id: string }) {
           table={mirror.qualified_table} onChange={enabled => void toggle(enabled)} />
         {!deletePending && !enabled && canWrite && <Text size="sm">{t("mirrors.resumePlan")}</Text>}
       </FormSection>
+      <PublishedPreview mirror={mirror} />
       <MirrorCopySummary mirror={mirror} origin={current} />
       <MirrorMeasurements id={id} origin={current} />
       {pending && mirror.latest_request?.operation_id !== pending.operation_id &&

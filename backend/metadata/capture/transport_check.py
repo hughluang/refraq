@@ -195,7 +195,7 @@ def _connector_state(value, name, evidence):
     return "running" if states == {"RUNNING"} else "notRunning"
 
 
-def _connect(settings, profile, expected, evidence):
+def _connect(settings, profile, expected, evidence, installed=None):
     deadline = monotonic() + CHECK_TIMEOUT
     try:
         context = tls_context(profile["connect_tls"])
@@ -236,6 +236,9 @@ def _connect(settings, profile, expected, evidence):
         if isinstance(plugins, list) and all(
             isinstance(item, dict) and isinstance(item.get("class"), str) for item in plugins
         ):
+            if installed is not None:
+                for code, engine in _REGISTRY.items():
+                    installed[code] = any(p["class"] == engine.profile.connector_class and p.get("version") == CONNECTOR_VERSION for p in plugins)
             versions = [item.get("version") for item in plugins if item["class"] == expected]
             evidence.matched_plugins = len(versions)
             evidence.versions = sorted({v for v in versions if _version(v)},
@@ -257,7 +260,7 @@ def _connect(settings, profile, expected, evidence):
 
 
 def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
-                    runtime=False, cluster_ids=None) -> TransportCheck:
+                    runtime=False, cluster_ids=None, plugins=None) -> TransportCheck:
     expected = _REGISTRY[engine].profile.connector_class
     evidence = TransportEvidence(bootstrap_servers=settings.bootstrap_servers, connect_origin=settings.connect_origin,
                                  topic_prefix=settings.topic_prefix, connector_name=settings.connector_name,
@@ -272,7 +275,7 @@ def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {
                 pool.submit(_kafka, settings, profile, evidence.kafka): "kafka",
-                pool.submit(_connect, settings, profile, expected, evidence.connect): "connect",
+                pool.submit(_connect, settings, profile, expected, evidence.connect, plugins): "connect",
             }
             completed, _ = wait(futures, timeout=CHECK_TIMEOUT)
             result = {}

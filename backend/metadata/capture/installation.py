@@ -1,87 +1,16 @@
-"""Build an installation from locally bound connections and signed, per-table evidence."""
-
+"""Generate local TLS material and immutable file-provider bundles for external Connect."""
 import json
-from contextlib import ExitStack
-from hashlib import sha256
+from pathlib import Path
 from secrets import token_hex
-from uuid import uuid4
-
-from backend.metadata.capture.authority import SignedAuthority
-from backend.metadata.capture.control import (
-    _replacement_context,
-    allocate_owner,
-    replace_owner,
-    source_control_transaction,
-)
-from backend.metadata.capture.engines import _REGISTRY
-from backend.metadata.capture.material import (
-    client_files,
-    install,
-    kafka_settings,
-    target_policy,
-)
-from backend.metadata.capture.runtime_adapters import (
-    MANDATORY_READINESS_CHECKS,
-    PrivateHTTP,
-)
-from backend.metadata.capture.runtime_store import RuntimeBlocked, protected_read
-from backend.metadata.capture.scope import AUTHORITY_KEYS
-from backend.metadata.capture.store import load_binding, load_operation
-from backend.metadata.mirrors.service import read_published_scope
+import ssl
+from backend.core.secrets import decrypt_secret
+from backend.metadata.capture.credentials import property_value
+from backend.metadata.capture.material import install
+from backend.metadata.capture.runtime_store import protected_read
 from backend.metadata.sources.access import decrypt_access_blob
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
-
-
-def trust(spec):
-    return SignedAuthority(
-        keys={spec["kid"]: serialization.load_pem_public_key(spec["public_key"].encode())},
-        issuer=spec["issuer"],
-        audience=spec["audience"],
-    )
-
-
-def signed_call(client, verifier, path, purpose, authority, scope):
-    request = dict(authority=authority, scope=scope, operation_id=uuid4().hex)
-    response = client.request("POST", "/v1/capture/" + path, request)
-    return verifier.verify(response["signature"], purpose=purpose, **request)
-
-
-def private_service(directory, role, origin, identity):
-    if not all(identity.get(field) for field in ("ca", "cert", "key")):
-        raise RuntimeBlocked("credential_unavailable")
-    return dict(
-        origin=origin, **client_files(directory, role, identity), timeout_seconds=5, max_response_bytes=1048576
-    )
-
-
-def verify_services(directory, data, site, request, authority, report):
-    services = {}
-    with ExitStack() as stack:
-        for role in ("gateway", "receipt", "notification"):
-            try:
-                services[role] = private_service(
-                    directory, role, data["endpoints"][role], data["identities"][role]
-                )
-                client = PrivateHTTP(**services[role])
-                stack.callback(client.close)
-                claims = signed_call(
-                    client,
-                    trust(site["trust"][role]),
-                    "checks",
-                    "observation:check",
-                    authority,
-                    dict(request, role=role),
-                )
-                if claims.get("verified") is not True:
-                    raise RuntimeBlocked("capture_evidence_rejected")
-                report[role] = "verified"
-            except Exception:
-                report[role] = "blocked"
-    if any(report[k] != "verified" for k in ("gateway", "receipt", "notification")):
-        raise RuntimeBlocked("capture_evidence_rejected")
-    return services
 
 
 def _java_store(directory, role, identity):
@@ -139,146 +68,52 @@ def engine_material(engine, directory, data):
     )
 
 
-def installation(source, state, data, site, request, services, directory, provider):
-    """No gateway-supplied credentials, file names, broker addresses or connector properties."""
-    engine = _REGISTRY[source.engine]
-    transport = data["transport"]
-    tls, history = engine_material(engine, provider, data)
-    authority = {key: state[key] for key in AUTHORITY_KEYS}
-    client = PrivateHTTP(**services["gateway"])
-    try:
-        verified = signed_call(
-            client,
-            trust(site["trust"]["gateway"]),
-            "installations",
-            "observation:installation",
-            authority,
-            dict(request, **history),
-        )
-    finally:
-        client.close()
-    profile = verified["profile"]
-    tables = verified["tables"]
-    qualified = {r["qualified_table"] for r in request["tables"] if r["included"]}
-    if (
-        profile["source_id"] != source.id
-        or profile["connector_name"] != transport["connector_name"]
-        or profile["topic_prefix"] != transport["topic_prefix"]
-        or set(profile["tables"]) != qualified
-        or profile.get("history") != history.get("history")
-        or profile["snapshot"]["signal_table"] != data["signal_table"]
-        or not request["cluster_id"]
-        or verified["cluster_id"] != request["cluster_id"]
-        or not tables
-        or any(t["partition_identity"]["runtime_cluster_id"] != request["cluster_id"] for t in tables)
-    ):
-        raise RuntimeBlocked("configured_scope_mismatch")
-    candidate = engine.profile(scope=profile, tls=tls)
-    if not candidate._access_matches(decrypt_access_blob(source.access_ciphertext)):
-        raise RuntimeBlocked("configured_scope_mismatch")
-    target = target_policy(directory, site["target"])
-    target_url = install(directory, "applier.url", target.applier_url.get_secret_value())
-    kafka = kafka_settings(directory, transport["bootstrap_servers"], data["identities"]["kafka"])
-    delivery = dict(
-        tables=tables,
-        limits=verified["limits"],
-        max_age_seconds=verified["max_age_seconds"],
-        target=dict(url_file=target_url, timeout_seconds=(target.timeout_ms + 999) // 1000),
-        group_id="refraq-" + source.id,
-        kafka=kafka,
-    )
-    delivery_path = install(directory, "delivery.json", json.dumps(delivery, sort_keys=True))
-    connect = private_service(directory, "connect", transport["connect_origin"], data["identities"]["connect"])
 
-    def pins(role):
-        spec = site["trust"][role]
-        path = install(directory, role + ".pub", spec["public_key"])
-        return dict(public_key_files={spec["kid"]: path}, issuer=spec["issuer"], audience=spec["audience"])
-
-    observers = {role: dict(tls=services[role], signing_trust=pins(role)) for role in ("receipt", "notification")}
-    return dict(
-        source_id=source.id,
-        connector_name=transport["connector_name"],
-        connect_tls=connect,
-        signals_tls=services["gateway"],
-        signing_trust=pins("gateway"),
-        credential_files=dict(directory=str(provider.parent), provider_directory=str(provider.parent)),
-        readiness_policy=dict(
-            runtime_instance_id=request["instance"],
-            required_checks=sorted(MANDATORY_READINESS_CHECKS),
-            max_age_seconds=verified["max_age_seconds"],
-        ),
-        snapshot_observers=dict(**observers, max_age_seconds=verified["max_age_seconds"]),
-        delivery_settings_file=delivery_path,
-        retained_position_resume=True,
-        **{engine.profile_key: dict(scope=profile, tls=tls)},
-    )
+def system_ca():
+    return Path(ssl.get_default_verify_paths().cafile).read_text()
 
 
-def ensure_owner(sid, runtime):
-    signals = runtime.signals
-    with source_control_transaction(sid) as (session, source):
-        state = load_binding(session, sid)
-        pending = state.get("pending_allocation")
-        if (
-            not pending
-            and state["runtime_instance_id"] == signals.runtime_instance_id
-            and state.get("allocation", {}).get("scope", {}).get("profile") == signals.scope
-        ):
-            return
-        previous = {key: state[key] for key in AUTHORITY_KEYS}
-        scope = (
-            pending["scope"]
-            if pending
-            else dict(profile=signals.scope, published_scope=read_published_scope(session, sid))
-        )
-    authority = dict(
-        previous,
-        owner_epoch=previous["owner_epoch"] + 1,
-        control_revision=previous["control_revision"] + 1,
-        runtime_instance_id=signals.runtime_instance_id,
-    )
-    payload = dict(previous_authority=previous, authority=authority, scope=scope)
-    operation = "assign_" + sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:48]
-    response = signals.http.request(
-        "POST", "/v1/capture/assignment-authorizations", dict(payload, operation_id=operation)
-    )
-    allocate_owner(source_id=sid, operation_id=operation, signed_proof=response["signature"], signals=signals)
+def provider_files(directory,source,engine,site,data,transport,name):
+    login=json.loads(decrypt_secret(source.capture_credential_ciphertext))
+    contents="".join(k+"="+property_value(login[k])+"\n" for k in ("username","password"))
+    install(directory,"login.properties",contents)
+    dest="/etc/connect/secrets/refraq/"+name
+    refs={k:"${file:"+dest+"/login.properties:"+k+"}" for k in ("username","password")}
+    source_ca=data.get("identities",{}).get("source",{}).get("ca")
+    if not source_ca and source.engine=="postgresql":
+        source_ca=decrypt_access_blob(source.access_ciphertext).get("ssl_root_cert")
+    identities=site["identities"]
+    history=identities.get("history",identities.get("kafka",{}))
+    if engine.code!="postgresql" and history.get("mechanism"):
+        from backend.metadata.capture.runtime_store import RuntimeBlocked
+        raise RuntimeBlocked("history_tls_identity_required")
+    tls,schema=engine_material(engine,directory,dict(transport=transport,identities={
+        "source":{"ca":source_ca or system_ca()},"history":{**history,"ca":history.get("ca") or system_ca()}}))
+    return tls,schema,refs,dest
 
 
-def recover_owner(sid, runtime, operation):
-    """Replay the exact signed authorization until the reserved replacement is observed."""
-    signals = runtime.signals
-    with source_control_transaction(sid) as (session, source):
-        state = load_binding(session, sid)
-        existing = load_operation(session, operation)
-        if existing:
-            command = existing["command"]
-            if command["kind"] != "replace_owner" or command["source_id"] != sid:
-                raise RuntimeBlocked("replacement_owner_blocked")
-            if existing["evidence"] is not None:
-                return
-            previous = command["replacement"]["previous_authority"]
-            scope = command["replacement"]["scope"]
-        else:
-            previous, scope = _replacement_context(session, source, state, operation, signals.scope)
-    authority = dict(
-        previous,
-        owner_epoch=previous["owner_epoch"] + 1,
-        capture_generation=previous["capture_generation"] + 1,
-        control_revision=previous["control_revision"] + 1,
-        runtime_instance_id=signals.runtime_instance_id,
-    )
-    response = signals.http.request(
-        "POST",
-        "/v1/capture/replacement-authorizations",
-        dict(previous_authority=previous, authority=authority, scope=scope, operation_id=operation),
-    )
-    with runtime.journal.source_lock(sid):
-        replace_owner(
-            source_id=sid,
-            operation_id=operation,
-            signed_proof=response["signature"],
-            signals=signals,
-            before_observation=runtime.delivery.retire,
-        )
+def rewrite_connect_config(config, engine, dest):
+    rewritten = dict(config)
+    if engine.code == "postgresql":
+        rewritten["database.sslrootcert"] = dest + "/source.ca"
+        return rewritten
+    password = "${file:" + dest + "/source.properties:password}"
+    if engine.code == "mysql":
+        rewritten["database.ssl.truststore"] = dest + "/source.p12"
+        rewritten["database.ssl.truststore.password"] = password
+    elif engine.code == "mssql":
+        rewritten["driver.trustStore"] = dest + "/source.p12"
+        rewritten["driver.trustStorePassword"] = password
+    else:
+        rewritten["driver.javax.net.ssl.trustStore"] = dest + "/source.p12"
+        rewritten["driver.javax.net.ssl.trustStorePassword"] = password
+    history_password = "${file:" + dest + "/history.properties:password}"
+    for role in ("producer", "consumer"):
+        prefix = f"schema.history.internal.{role}."
+        rewritten[prefix + "ssl.truststore.location"] = dest + "/history.p12"
+        rewritten[prefix + "ssl.truststore.password"] = history_password
+        if prefix + "ssl.keystore.location" in rewritten:
+            rewritten[prefix + "ssl.keystore.location"] = dest + "/identity.p12"
+            rewritten[prefix + "ssl.keystore.password"] = history_password
+            rewritten[prefix + "ssl.key.password"] = history_password
+    return rewritten

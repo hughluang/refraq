@@ -366,6 +366,6 @@ it("links a blocked capture admission to the runtime deployment step", async () 
   } });
   render(createElement(MirrorDetail, { id: "m1" }));
   const links = await screen.findAllByRole("link", { name: "mirrorSetup.openStep" });
-  expect(links.every(link => link.getAttribute("href") === "/console/mirrors/setup?source_id=source-1&step=runtime")).toBe(true);
+  expect(links.every(link => link.getAttribute("href") === "/console/mirrors/setup?source_id=source-1&step=source")).toBe(true);
   expect(screen.getAllByText("mirrors.confirmCapture").length).toBeGreaterThan(0);
 });
