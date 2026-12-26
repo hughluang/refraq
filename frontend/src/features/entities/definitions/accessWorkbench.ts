@@ -10,6 +10,7 @@ import {
   getAccessSummary,
   patchGrant,
   patchProfile,
+  patchProfiles,
   patchRestriction,
   previewAccess,
   putLadder,
@@ -29,6 +30,7 @@ import type {
   AccessGrant,
   AccessLadder,
   AccessProfile,
+  ProfileCellChange,
   AccessRestriction,
   AccessSubject,
   AccessSummary,
@@ -99,6 +101,7 @@ export type AccessPort = {
     entityId: string,
     body: { key: string; name: string; description?: string | null; columns: { attribute_id: string; level: string }[] },
   ): Promise<{ profile: AccessProfile; policy_revision: number }>;
+  patchProfiles(entityId: string, changes: ProfileCellChange[]): Promise<{ policy_revision: number }>;
   patchProfile(
     entityId: string,
     profileId: string,
@@ -180,6 +183,7 @@ export type AccessWorkbenchSnapshot = {
   summary: AccessSummary | null;
   freshness: "current" | "stale";
   busyId: string | null;
+  matrixChanges: ProfileCellChange[];
   selection: WorkbenchSelection;
   pin: SpecimenPin;
   hover: HoverTarget;
@@ -201,6 +205,8 @@ export type WorkbenchIntent =
   | { kind: "preview_page"; page: number; pageSize?: 25 | 50 }
   | { kind: "refresh_preview" }
   | { kind: "mutate"; busyId: string; savedKey: string; work: (port: AccessPort) => Promise<void> }
+  | { kind: "save_matrix" }
+  | { kind: "discard_matrix" }
   | { kind: "set_profile_cell"; profileId: string; attributeId: string; level: string }
   | { kind: "toggle_grant_status"; grant: AccessGrant }
   | { kind: "copy_profile"; sourceEntityId: string; sourceProfileId: string; key: string; name: string };
@@ -210,6 +216,7 @@ export const httpAccessPort: AccessPort = {
   putLadder,
   createProfile,
   patchProfile,
+  patchProfiles,
   copyProfile,
   deleteProfile,
   createGrant,
@@ -249,6 +256,30 @@ export type AccessWorkbenchOptions = {
   schedule: LiveSchedulePort;
 };
 
+export function profileMatrix(profiles: AccessProfile[], changes: ProfileCellChange[]) {
+  const edits = new Map<string, Map<string, string | null>>();
+  for (const { profile_id, attribute_id, level } of changes) {
+    const cells = edits.get(profile_id) ?? new Map<string, string | null>();
+    cells.set(attribute_id, level);
+    edits.set(profile_id, cells);
+  }
+  return profiles.map((profile) => {
+    const columns = new Map(profile.columns.map((c) => [c.attribute_id, c]));
+    const dirty = edits.get(profile.id);
+    for (const [attribute_id, level] of dirty ?? []) {
+      if (level === null) columns.delete(attribute_id);
+      else columns.set(attribute_id, { ...columns.get(attribute_id), attribute_id, level });
+    }
+    return { profile, columns, dirty };
+  });
+}
+
+export function applyProfileChanges(profiles: AccessProfile[], changes: ProfileCellChange[]): AccessProfile[] {
+  return profileMatrix(profiles, changes).map(({ profile, columns, dirty }) =>
+    dirty ? { ...profile, columns: [...columns.values()] } : profile,
+  );
+}
+
 export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkbenchSession {
   const { port, schedule } = deps;
   const listeners = new Set<() => void>();
@@ -266,6 +297,7 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
     summary: null,
     freshness: "current",
     busyId: null,
+    matrixChanges: [],
     selection: null,
     pin: { kind: "idle" },
     hover: null,
@@ -550,16 +582,45 @@ export function openAccessWorkbench(deps: AccessWorkbenchOptions): AccessWorkben
         case "mutate":
           return runMutation(intent.busyId, intent.savedKey, () => intent.work(port));
         case "set_profile_cell": {
-          const profile = state.summary?.profiles.find((p) => p.id === intent.profileId);
+          if (state.busyId === "matrix-save") return false;
+          const { profileId, attributeId } = intent;
+          const profile = state.summary?.profiles.find((p) => p.id === profileId);
           if (!profile) return false;
-          const nextCols = profile.columns
-            .filter((c) => c.attribute_id !== intent.attributeId)
-            .map((c) => ({ attribute_id: c.attribute_id, level: c.level }));
-          if (intent.level) {
-            nextCols.push({ attribute_id: intent.attributeId, level: intent.level });
-          }
-          return runMutation(`profile-cell:${intent.profileId}`, "entities.access.saved.profiles", async () => {
-            await port.patchProfile(deps.entityId, intent.profileId, { columns: nextCols });
+          const original = profile.columns.find((c) => c.attribute_id === attributeId)?.level ?? null;
+          const level = intent.level || null;
+          const matrixChanges = state.matrixChanges.filter(
+            (c) => c.profile_id !== profileId || c.attribute_id !== attributeId,
+          );
+          if (level !== original) matrixChanges.push({ profile_id: profileId, attribute_id: attributeId, level });
+          state = { ...state, matrixChanges };
+          emit();
+          return true;
+        }
+        case "discard_matrix":
+          if (state.busyId === "matrix-save") return false;
+          state = { ...state, matrixChanges: [] };
+          emit();
+          return true;
+        case "save_matrix": {
+          const changes = state.matrixChanges;
+          if (!changes.length) return false;
+          return runMutation("matrix-save", "entities.access.saved.profiles", async () => {
+            const result = await port.patchProfiles(deps.entityId, changes);
+            if (disposed) return;
+            // Keep the acknowledged cells even if the following summary read fails.
+            const summary = state.summary!;
+            state = {
+              ...state,
+              matrixChanges: [],
+              summary: result.policy_revision < summary.policy_revision ? summary : {
+                ...summary,
+                policy_revision: result.policy_revision,
+                views: summary.head_version_id && result.policy_revision > summary.policy_revision
+                  ? { ...summary.views, state: "pending" }
+                  : summary.views,
+                profiles: applyProfileChanges(summary.profiles, changes),
+              },
+            };
           });
         }
         case "toggle_grant_status": {

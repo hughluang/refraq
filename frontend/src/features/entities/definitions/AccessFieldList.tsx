@@ -2,13 +2,14 @@
 
 import { Button, Checkbox, Group, Menu, MultiSelect, Table, Text, TextInput, UnstyledButton } from "@mantine/core";
 import { useTranslate } from "@refinedev/core";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CheckIcon, EyeOffIcon, KeyIcon, SearchIcon } from "@/components/icons";
-import type { AccessLadder, AccessSummary, DataAttribute, PreviewAccessResponse } from "./accessTypes";
+import type { AccessLadder, AccessSummary, DataAttribute, PreviewAccessResponse, ProfileCellChange } from "./accessTypes";
 import { levelModeKind, levelOptionLabel } from "./accessLogic";
 import {
   effectiveCeilingForColumn,
   formatMaskSample,
+  profileMatrix,
   type AccessWorkbenchSession,
   type WorkbenchSelection,
 } from "./accessWorkbench";
@@ -224,25 +225,28 @@ export function AccessMatrix({
   inspect,
   selection,
   dispatch,
+  changes,
   busy,
 }: Props & {
   selection: WorkbenchSelection;
   dispatch: AccessWorkbenchSession["dispatch"];
+  changes: ProfileCellChange[];
   busy: boolean;
 }) {
   const t = useTranslate();
   const [search, setSearch] = useState("");
   const [profileIds, setProfileIds] = useState<string[]>([]);
   const [different, setDifferent] = useState(false);
-  const profiles = summary.profiles
-    .filter((p) => !profileIds.length || profileIds.includes(p.id))
-    .map((p) => ({ ...p, values: new Map(p.columns.map((c) => [c.attribute_id, c.level])) }));
+  const profiles = profileMatrix(
+    summary.profiles.filter((p) => !profileIds.length || profileIds.includes(p.id)),
+    changes,
+  );
   const ladders = summary.ladders.filter(
     (ladder) =>
       matches(ladder, search) &&
       (!different ||
         profiles.length < 2 ||
-        new Set(profiles.map((p) => p.values.get(ladder.attribute_id))).size > 1),
+        new Set(profiles.map((p) => p.columns.get(ladder.attribute_id)?.level)).size > 1),
   );
 
   return (
@@ -285,7 +289,7 @@ export function AccessMatrix({
                 <Table.Th w={220}>
                   {t("entities.data.grid.columns")} · {ladders.length}
                 </Table.Th>
-                {profiles.map((profile) => (
+                {profiles.map(({ profile }) => (
                   <Table.Th key={profile.id}>
                     <UnstyledButton
                       type="button"
@@ -322,62 +326,18 @@ export function AccessMatrix({
                         </Text>
                       )}
                     </Table.Td>
-                    {profiles.map((profile) => {
-                      const key = profile.values.get(attributeId);
-                      const active = ladder.levels.find((level) => level.key === key);
-                      const set = (level: string) => {
-                        if (level !== (key ?? ""))
-                          void dispatch({ kind: "set_profile_cell", profileId: profile.id, attributeId, level });
-                      };
-                      const label = (level: typeof active) =>
-                        level
-                          ? levelOptionLabel(t("entities.access.mask." + levelModeKind(level.mode)), level.key)
-                          : t("entities.access.profiles.notInProfile");
-                      return (
-                        <Table.Td key={profile.id}>
-                          <Menu position="bottom-start" withinPortal>
-                            <Menu.Target>
-                              <UnstyledButton
-                                type="button"
-                                className={classes.swatchCell}
-                                disabled={busy}
-                                data-state={!active ? "hidden" : active.mode === "clear" ? "clear" : "masked"}
-                                aria-label={profile.name + " " + ladder.attribute_name}
-                                title={label(active)}
-                              >
-                                <Text size="sm" truncate>
-                                  {label(active)}
-                                </Text>
-                                {active && active.mode !== "clear" && (
-                                  <Text size="xs" c="dimmed" truncate>
-                                    {formatMaskSample(ladder, active.mode)}
-                                  </Text>
-                                )}
-                              </UnstyledButton>
-                            </Menu.Target>
-                            <Menu.Dropdown>
-                              <Menu.Item leftSection={!key && <CheckIcon size={14} />} onClick={() => set("")}>
-                                {label(undefined)}
-                              </Menu.Item>
-                              {ladder.levels.map((level) => (
-                                <Menu.Item
-                                  key={level.key}
-                                  leftSection={key === level.key && <CheckIcon size={14} />}
-                                  rightSection={
-                                    <Text size="xs" c="dimmed">
-                                      {formatMaskSample(ladder, level.mode)}
-                                    </Text>
-                                  }
-                                  onClick={() => set(level.key)}
-                                >
-                                  {label(level)}
-                                </Menu.Item>
-                              ))}
-                            </Menu.Dropdown>
-                          </Menu>
-                        </Table.Td>
-                      );
-                    })}
+                    {profiles.map(({ profile, columns, dirty }) => (
+                      <MatrixCell
+                        key={profile.id}
+                        profileId={profile.id}
+                        profileName={profile.name}
+                        ladder={ladder}
+                        value={columns.get(attributeId)?.level}
+                        dirty={dirty?.has(attributeId) ?? false}
+                        busy={busy}
+                        dispatch={dispatch}
+                      />
+                    ))}
                   </Table.Tr>
                 );
               })}
@@ -388,3 +348,71 @@ export function AccessMatrix({
     </>
   );
 }
+
+const MatrixCell = memo(function MatrixCell({
+  profileId, profileName, ladder, value, dirty, busy, dispatch,
+}: {
+  profileId: string;
+  profileName: string;
+  ladder: AccessLadder;
+  value: string | undefined;
+  dirty: boolean;
+  busy: boolean;
+  dispatch: AccessWorkbenchSession["dispatch"];
+}) {
+  const t = useTranslate();
+  const active = ladder.levels.find((level) => level.key === value);
+  const set = (level: string) => {
+    if (level !== (value ?? ""))
+      void dispatch({ kind: "set_profile_cell", profileId, attributeId: ladder.attribute_id, level });
+  };
+  const label = (level: typeof active) =>
+    level
+      ? levelOptionLabel(t("entities.access.mask." + levelModeKind(level.mode)), level.key)
+      : t("entities.access.profiles.notInProfile");
+  return (
+    <Table.Td>
+      <Menu position="bottom-start" withinPortal>
+        <Menu.Target>
+          <UnstyledButton
+            type="button"
+            className={classes.swatchCell}
+            disabled={busy}
+            data-dirty={dirty || undefined}
+            data-state={!active ? "hidden" : active.mode === "clear" ? "clear" : "masked"}
+            aria-label={profileName + " " + ladder.attribute_name}
+            title={label(active)}
+          >
+            <Text size="sm" truncate>
+              {label(active)}
+            </Text>
+            {active && active.mode !== "clear" && (
+              <Text size="xs" c="dimmed" truncate>
+                {formatMaskSample(ladder, active.mode)}
+              </Text>
+            )}
+          </UnstyledButton>
+        </Menu.Target>
+        <Menu.Dropdown>
+          <Menu.Item leftSection={!value && <CheckIcon size={14} />} onClick={() => set("")}>
+            {label(undefined)}
+          </Menu.Item>
+          {ladder.levels.map((level) => (
+            <Menu.Item
+              key={level.key}
+              leftSection={value === level.key && <CheckIcon size={14} />}
+              rightSection={
+                <Text size="xs" c="dimmed">
+                  {formatMaskSample(ladder, level.mode)}
+                </Text>
+              }
+              onClick={() => set(level.key)}
+            >
+              {label(level)}
+            </Menu.Item>
+          ))}
+        </Menu.Dropdown>
+      </Menu>
+    </Table.Td>
+  );
+});

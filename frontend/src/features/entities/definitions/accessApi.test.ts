@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { getAccessSummary, getDataRow, loadDataSchema, previewAccess, queryDataRows, searchAccessSubjects } from "./accessApi";
+import { getAccessSummary, getDataRow, loadDataSchema, patchProfiles, previewAccess, queryDataRows, searchAccessSubjects } from "./accessApi";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -46,4 +46,18 @@ it("preserves BIGINT keys when reading preview rows", async () => {
     subject: { type: "user", id: "u" }, include_rows: true, resolve_references: true,
   });
   expect(preview.rows?.items[0]?.dept).toBe(BigInt("9223372036854775807"));
+});
+
+it("sends matrix additions and removals in a single PATCH", async () => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ policy_revision: 4 }));
+  vi.stubGlobal("fetch", fetch);
+  const changes = [
+    { profile_id: "p1", attribute_id: "email", level: null },
+    { profile_id: "p2", attribute_id: "name", level: "clear" },
+  ];
+  expect(await patchProfiles("ent_1", changes)).toEqual({ policy_revision: 4 });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith("/api/entities/ent_1/access/profiles", expect.objectContaining({
+    method: "PATCH", body: JSON.stringify({ changes }),
+  }));
 });

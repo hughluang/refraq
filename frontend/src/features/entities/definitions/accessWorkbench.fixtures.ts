@@ -6,7 +6,7 @@ import type {
   AccessSummary,
   PreviewAccessResponse,
 } from "./accessTypes";
-import type { AccessPort, LiveSchedulePort } from "./accessWorkbench";
+import { applyProfileChanges, type AccessPort, type LiveSchedulePort } from "./accessWorkbench";
 import { ApiError } from "@/lib/api";
 
 /** In-memory AccessPort adapter for fast, deterministic tests without vi.mock. */
@@ -115,6 +115,13 @@ export function memoryAccessPort(
       currentSummary = { ...currentSummary, profiles: [...currentSummary.profiles, created] };
       bumpRevision();
       return { profile: structuredClone(created), policy_revision: currentSummary.policy_revision };
+    },
+    async patchProfiles(_entityId, changes) {
+      checkFail("patchProfiles");
+      commands.push({ op: "patchProfiles", payload: { changes } });
+      currentSummary.profiles = applyProfileChanges(currentSummary.profiles, changes);
+      bumpRevision();
+      return { policy_revision: currentSummary.policy_revision };
     },
     async patchProfile(_entityId, profileId, body) {
       checkFail("patchProfile");

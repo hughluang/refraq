@@ -594,3 +594,50 @@ def test_policy_subject_search_and_grant_audit(
     preview = {"subject": {"type": "user", "id": actor.id}}
     assert client.post(base + "/preview", json=preview).status_code == 200
     assert client.post(base + "/preview", json={**preview, "include_rows": True}).status_code == 403
+
+
+def test_profile_matrix_atomic_save(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from backend.admin.audit_store import get_audit_store
+    from backend.entity.access import service
+
+    monkeypatch.setattr("backend.entity.access.jobs.dispatch_entity_job", lambda job: job.id)
+    _login(client, "manager")
+    entity_id = _entity()
+    url = f"/entities/{entity_id}/access/profiles"
+    store = get_access_store()
+    column = {"attribute_id": "att_name", "level": "clear"}
+    ids = []
+    for key, columns in [("sales", [column]), ("support", [])]:
+        response = client.post(url, json={"key": key, "name": key, "columns": columns})
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["profile"]["id"])
+    revision = store.revision(entity_id)
+    request_job = Mock(wraps=service.request_view_job)
+    monkeypatch.setattr(service, "request_view_job", request_job)
+    remove = {**column, "profile_id": ids[0], "level": None}
+    add = {**column, "profile_id": ids[1]}
+    for changes, status in [
+        ([], 422),
+        ([remove, remove], 422),
+        ([remove, {**add, "level": "bad"}], 422),
+        ([remove, {**add, "attribute_id": "missing", "level": None}], 422),
+        ([remove, {**add, "profile_id": "unknown"}], 404),
+    ]:
+        assert client.patch(url, json={"changes": changes}).status_code == status
+        assert store.profile(ids[0]).columns == [column]
+        assert store.revision(entity_id) == revision
+    request_job.assert_not_called()
+    body = {"changes": [remove, add]}
+    for _ in range(2):
+        response = client.patch(url, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"policy_revision": revision + 1}
+    assert store.profile(ids[0]).columns == []
+    assert store.profile(ids[1]).columns == [column]
+    request_job.assert_called_once()
+    events, _ = get_audit_store().list_events(resource_type="entity_access_matrix")
+    assert [e.detail["profile_ids"] for e in events if e.resource_id == entity_id] == [ids]
+    _login(client, "op")
+    assert client.patch(url, json=body).status_code == 403

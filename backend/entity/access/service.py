@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -120,6 +121,7 @@ __all__ = [
     "summary",
     "update_grant",
     "update_profile",
+    "update_profile_matrix",
     "update_restriction",
 ]
 
@@ -214,7 +216,7 @@ def create_profile(
 ) -> dict[str, Any]:
     head = _require_head(entity_id)
     _check_key(key)
-    _check_columns(head, columns)
+    _validate_columns(_column_levels(head), columns)
     if get_access_store().profile_by_key(entity_id, key) is not None:
         raise EntityAccessKeyDup()
     now = utc_now()
@@ -304,6 +306,63 @@ def get_profile(entity_id: str, profile_id: str) -> dict[str, Any]:
     return {"profile": _profile_out(head, compiled, _owned_profile(entity_id, profile_id))}
 
 
+def update_profile_matrix(
+    entity_id: str,
+    *,
+    changes: list[tuple[str, str, str | None]],
+    actor_user_id: str | None,
+    actor_token_id: str | None,
+) -> dict[str, int]:
+    edits: dict[str, dict[str, str | None]] = {}
+    for profile_id, attribute_id, level in changes:
+        cells = edits.setdefault(profile_id, {})
+        if attribute_id in cells:
+            raise EntityAccessInvalid(f"duplicate cell '{profile_id}/{attribute_id}'")
+        cells[attribute_id] = level
+
+    head = _require_head(entity_id)
+    changed_ids: list[str] = []
+
+    def mutate() -> bool:
+        # Merge only edited cells into the latest profiles under the Entity lock.
+        allowed = _column_levels(head)
+        updates = []
+        now = utc_now()
+        for profile_id, cells in edits.items():
+            profile = _owned_profile(entity_id, profile_id)
+            original = {c["attribute_id"]: c["level"] for c in profile.columns}
+            levels = original.copy()
+            for attribute_id, level in cells.items():
+                if attribute_id not in allowed:
+                    raise EntityAccessInvalid(f"unknown attribute '{attribute_id}'")
+                if level is None:
+                    levels.pop(attribute_id, None)
+                else:
+                    levels[attribute_id] = level
+            columns = [{"attribute_id": key, "level": value} for key, value in levels.items()]
+            _validate_columns(allowed, columns)
+            if levels == original:
+                continue
+            updates.append(replace(profile, columns=columns, updated_at=now))
+        store = get_access_store()
+        for profile in updates:
+            store.update_profile(profile)
+            changed_ids.append(profile.id)
+        return bool(updates)
+
+    revision = _commit(
+        entity_id,
+        mutate,
+        actor_user_id=actor_user_id,
+        actor_token_id=actor_token_id,
+        action="update",
+        resource_type="entity_access_matrix",
+        resource_id=entity_id,
+        audit_detail={"profile_ids": changed_ids},
+    )
+    return {"policy_revision": revision}
+
+
 def update_profile(
     entity_id: str,
     profile_id: str,
@@ -318,7 +377,7 @@ def update_profile(
     head = _require_head(entity_id)
     current = _owned_profile(entity_id, profile_id)
     if "columns" in fields and columns is not None:
-        _check_columns(head, columns)
+        _validate_columns(_column_levels(head), columns)
         current.columns = columns
     if "name" in fields and name is not None:
         current.name = name
@@ -834,7 +893,7 @@ def _grant_audit_detail(grant: GrantRecord, actor_id: str) -> dict[str, Any]:
 
 def _commit(
     entity_id: str,
-    mutate,
+    mutate: Callable[[], bool | None],
     *,
     actor_user_id: str | None,
     actor_token_id: str | None,
@@ -847,7 +906,9 @@ def _commit(
     head = _require_head(entity_id)
     job = None
     with view_transaction(entity_id) as session:
-        mutate()
+        # A matrix retry may already match every stored cell.
+        if mutate() is False:
+            return store.revision(entity_id)
         revision = store.revision(entity_id) + 1
         store.set_revision(entity_id, revision)
         if head.physical is not None:
@@ -1324,22 +1385,24 @@ def _check_key(key: str) -> None:
         raise EntityAccessInvalid("key must match [a-z][a-z0-9_]{0,62}")
 
 
-def _check_columns(head: _Head, columns: list[dict[str, str]]) -> None:
-    seen: set[str] = set()
-    facts = {item.attribute_id: item for item in head.facts}
+def _column_levels(head: _Head) -> dict[str, set[str]]:
     ladders = {
         item.attribute_id: {level["key"] for level in item.levels}
         for item in get_access_store().ladders(head.entity_id)
     }
+    return {fact.attribute_id: ladders.get(fact.attribute_id, {CLEAR}) for fact in head.facts}
+
+
+def _validate_columns(levels: dict[str, set[str]], columns: list[dict[str, str]]) -> None:
+    seen: set[str] = set()
     for column in columns:
         attribute_id = column["attribute_id"]
         if attribute_id in seen:
             raise EntityAccessInvalid(f"duplicate attribute '{attribute_id}'")
         seen.add(attribute_id)
-        fact = facts.get(attribute_id)
-        if fact is None:
+        allowed = levels.get(attribute_id)
+        if allowed is None:
             raise EntityAccessInvalid(f"unknown attribute '{attribute_id}'")
-        allowed = ladders.get(attribute_id, {CLEAR})
         if column["level"] not in allowed:
             raise EntityAccessInvalid(
                 f"level '{column['level']}' is not on the ladder for '{attribute_id}'"

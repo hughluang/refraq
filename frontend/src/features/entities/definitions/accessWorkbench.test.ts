@@ -172,7 +172,51 @@ describe("openAccessWorkbench session", () => {
     session.dispose();
   });
 
-  it("mutates profile cells and toggles grant status via AccessPort", async () => {
+  it("saves 20 edits across three profiles together and keeps drafts during polling", async () => {
+    const base = makeSummary();
+    base.views.state = "pending";
+    base.profiles = ["a", "b", "c"].map((id) => ({ ...base.profiles[0], id }));
+    base.ladders.push(...Array.from({ length: 7 }, (_, i) => ({
+      ...base.ladders[0], attribute_id: "field_" + i, attribute_name: "field_" + i,
+    })));
+    const port = memoryAccessPort(base);
+    const schedule = manualLiveSchedule();
+    const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: false, port, schedule });
+    const { dispatch, snapshot } = session;
+    await dispatch({ kind: "reload" });
+    for (let i = 0; i < 20; i++) {
+      await dispatch({
+        kind: "set_profile_cell", profileId: base.profiles[i % 3].id,
+        attributeId: "field_" + Math.floor(i / 3), level: "clear",
+      });
+    }
+    await schedule.tick();
+    expect(snapshot().matrixChanges).toHaveLength(20);
+    expect(port.commands).toHaveLength(0);
+    const save = dispatch({ kind: "save_matrix" });
+    expect(await dispatch({ kind: "save_matrix" })).toBe(false);
+    expect(await save).toBe(true);
+    expect(port.commands).toHaveLength(1);
+    expect(snapshot().summary?.policy_revision).toBe(2);
+    expect(snapshot().matrixChanges).toHaveLength(0);
+    expect(snapshot().summary?.profiles.map((p) => p.columns.length)).toEqual([9, 9, 8]);
+    const edit = { kind: "set_profile_cell", profileId: "a", attributeId: "att_email" } as const;
+    await dispatch({ ...edit, level: "clear" });
+    await dispatch({ ...edit, level: "hidden" });
+    expect(snapshot().matrixChanges).toHaveLength(1);
+    await dispatch({ ...edit, level: "masked" });
+    expect(await dispatch({ kind: "save_matrix" })).toBe(false);
+    await dispatch({ ...edit, level: "" });
+    port.completeViews();
+    await schedule.tick();
+    expect(snapshot().matrixChanges[0].level).toBeNull();
+    await dispatch({ kind: "discard_matrix" });
+    expect(snapshot().matrixChanges).toHaveLength(0);
+    expect(port.commands).toHaveLength(1);
+    session.dispose();
+  });
+
+  it("retains the draft on a failed save and only retries the read after a failed refresh", async () => {
     const port = memoryAccessPort(makeSummary());
     const schedule = manualLiveSchedule();
     const session = openAccessWorkbench({ entityId: "ent_1", canPreviewRows: true, port, schedule });
@@ -186,6 +230,18 @@ describe("openAccessWorkbench session", () => {
       attributeId: "att_email",
       level: "clear",
     });
+    port.failNext("patchProfiles", new Error("Write rejected"));
+    expect(await session.dispatch({ kind: "save_matrix" })).toBe(false);
+    expect(session.snapshot().matrixChanges).toHaveLength(1);
+    expect(session.snapshot().summary?.profiles[0].columns[0].level).toBe("masked");
+    port.failNext("loadSummary", new Error("Read failed"));
+    expect(await session.dispatch({ kind: "save_matrix" })).toBe(true);
+    expect(session.snapshot()).toMatchObject({
+      matrixChanges: [], freshness: "stale", lastNotification: { retry: "load" },
+    });
+    expect(session.snapshot().summary?.profiles[0].columns[0].level).toBe("clear");
+    await session.dispatch({ kind: "reload" });
+    expect(port.commands).toHaveLength(1);
     expect(session.snapshot().summary?.profiles[0].columns[0].level).toBe("clear");
 
     const grant = session.snapshot().summary!.grants[0];

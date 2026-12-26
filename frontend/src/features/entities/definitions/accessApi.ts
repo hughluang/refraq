@@ -3,6 +3,7 @@ import type {
   AccessGrant,
   AccessLadder,
   AccessProfile,
+  ProfileCellChange,
   AccessRestriction,
   AccessSubject,
   AccessSummary,
@@ -74,6 +75,14 @@ export function createProfile(
       body: JSON.stringify(body),
     },
   );
+}
+
+export function patchProfiles(entityId: string, changes: ProfileCellChange[]) {
+  return apiClient<{ policy_revision: number }>(`/entities/${entityId}/access/profiles`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ changes }),
+  });
 }
 
 export function patchProfile(

@@ -6,7 +6,7 @@ import { useRef, useState } from "react";
 import { FitViewIcon, RepeatIcon } from "@/components/icons";
 import { RecordPicker } from "@/components/form/RecordPicker";
 import { pickedSubject, subjectOption, useAccessSubjectAdapter } from "./useAccessSubjectAdapter";
-import type { AccessSummary, PreviewAccessResponse } from "./accessTypes";
+import type { AccessSummary, PreviewAccessResponse, ProfileCellChange } from "./accessTypes";
 import type { AccessWorkbenchSession, NarrowSelection, SpecimenPin, WorkbenchSelection } from "./accessWorkbench";
 import { AccessFieldList, AccessMatrix } from "./AccessFieldList";
 import { GrantList, PreviewRows } from "./AccessPreviewRows";
@@ -20,6 +20,7 @@ type Props = {
   previewBusy: boolean;
   canPreviewRows: boolean;
   busyId: string | null;
+  matrixChanges: ProfileCellChange[];
   dispatch: AccessWorkbenchSession["dispatch"];
   onInspect: (selection: NonNullable<WorkbenchSelection>) => void;
 };
@@ -36,6 +37,8 @@ export function SpecimenLens(props: Props) {
   const [reservedHeight, reserve] = useState<number>();
   const expanded = reservedHeight !== undefined;
   const matrix = pin.kind === "profiles";
+  const count = props.matrixChanges.length;
+  const saving = props.busyId === "matrix-save";
   const user = pin.kind === "user" ? pin.user : null;
   const identities = preview?.identities ?? [];
   const inspect: Props["onInspect"] = (selection) => {
@@ -78,12 +81,31 @@ export function SpecimenLens(props: Props) {
                 onClick={() => !matrix && void dispatch({ kind: "pin_profiles" })}
               >
                 {t("entities.access.workbench.lensMatrixTitle")}
+                {count > 0 && (
+                  <Text component="span" size="xs" fw={600} c="orange" ml="xs" aria-live="polite">
+                    {t("entities.access.lens.unsaved", { count })}
+                  </Text>
+                )}
               </button>
             </div>
             {matrix ? (
-              <Button type="button" size="xs" variant="default" onClick={() => inspect({ kind: "profile_copy" })}>
-                {t("entities.access.profiles.copy")}
-              </Button>
+              <Group gap="xs">
+                <Button type="button" size="xs" variant="default" onClick={() => inspect({ kind: "profile_copy" })}>
+                  {t("entities.access.profiles.copy")}
+                </Button>
+                <Button
+                  type="button" size="xs" variant="subtle" color="gray"
+                  disabled={!count || saving} onClick={() => void dispatch({ kind: "discard_matrix" })}
+                >
+                  {t("entities.access.lens.discard")}
+                </Button>
+                <Button
+                  type="button" size="xs" loading={saving} disabled={!count || !!props.busyId}
+                  onClick={() => void dispatch({ kind: "save_matrix" })}
+                >
+                  {t("entities.access.lens.save")}
+                </Button>
+              </Group>
             ) : (
               <Group gap="xs" className={classes.pickers}>
                 <div className={classes.picker}>
@@ -159,7 +181,8 @@ export function SpecimenLens(props: Props) {
               selection={props.selection}
               inspect={inspect}
               dispatch={dispatch}
-              busy={!!props.busyId}
+              changes={props.matrixChanges}
+              busy={saving}
             />
           ) : pin.kind === "user" ? (
             <UserPreview {...props} pin={pin} onInspect={inspect} key={JSON.stringify([pin.user.id, pin.narrow])} />

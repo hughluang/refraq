@@ -21,6 +21,7 @@ from backend.entity.schemas.access import (
     PreviewIn,
     ProfileCopy,
     ProfileCreate,
+    ProfileMatrixPatch,
     ProfilePatch,
     RestrictionCreate,
     RestrictionPatch,
@@ -108,6 +109,20 @@ def http_create_profile(
         name=body.name,
         description=body.description,
         columns=[item.model_dump() for item in body.columns],
+        actor_user_id=viewer.user_id,
+        actor_token_id=viewer.actor_token_id,
+    )
+
+
+@router.patch("/entities/{entity_id}/access/profiles")
+def http_update_profile_matrix(
+    entity_id: str,
+    body: ProfileMatrixPatch,
+    viewer: Principal = Depends(_access_viewer),
+) -> dict:
+    return service.update_profile_matrix(
+        entity_id,
+        changes=[(c.profile_id, c.attribute_id, c.level) for c in body.changes],
         actor_user_id=viewer.user_id,
         actor_token_id=viewer.actor_token_id,
     )

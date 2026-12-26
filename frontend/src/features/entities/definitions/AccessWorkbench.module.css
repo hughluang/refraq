@@ -340,6 +340,10 @@
 
 .fieldName:hover { color: var(--mantine-color-anchor); }
 .dataCell, .swatchCell { padding: 0.25rem; min-height: 2rem; }
+.swatchCell[data-dirty] {
+  background: var(--mantine-color-orange-light);
+  border-inline-start: 3px solid var(--mantine-color-orange-filled);
+}
 .swatchCell:hover { box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled); }
 .status { display: inline-flex; gap: 4px; align-items: center; }
 .lensFrame [data-state="masked"] { color: var(--mantine-color-blue-light-color); }

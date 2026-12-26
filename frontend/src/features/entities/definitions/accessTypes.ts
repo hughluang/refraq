@@ -32,6 +32,12 @@ export type AccessLadder = {
   levels: AccessLevel[];
 };
 
+export type ProfileCellChange = {
+  profile_id: string;
+  attribute_id: string;
+  level: string | null;
+};
+
 export type AccessProfile = {
   id: string;
   entity_id: string;

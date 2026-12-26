@@ -193,6 +193,7 @@ A rule that fails type checking, names an unknown attribute or Subject Attribute
 | `PUT` | `/entities/{id}/access/ladders/{attribute_id}` | Replace one ladder |
 | `GET` | `/entities/{id}/access/profiles` | List profiles (`key ASC`, `id ASC`) |
 | `POST` | `/entities/{id}/access/profiles` | Create a profile |
+| `PATCH` | `/entities/{id}/access/profiles` | Apply profile matrix cell changes atomically |
 | `POST` | `/entities/{id}/access/profiles/copy` | Copy a profile from another Entity |
 | `GET` | `/entities/{id}/access/profiles/{profile_id}` | Get one profile |
 | `PATCH` | `/entities/{id}/access/profiles/{profile_id}` | Update `name`, `description`, `columns` |
@@ -218,6 +219,21 @@ Wrapped single-resource responses use the resource name as key (`{ "ladder": …
 ### 4.2 Profiles
 
 `POST` body: `{ "key", "name", "description"?, "columns" }`. `key` already used on this Entity is `409 ENTITY_ACCESS_KEY_DUP`. `key` cannot change. Success `201`.
+
+`PATCH …/profiles` applies a non-empty list of cell changes to the latest stored profiles under the Entity lock. Other cells and profile properties keep their stored values.
+
+```json
+{
+  "changes": [
+    { "profile_id": "eap_sales", "attribute_id": "att_email", "level": "masked" },
+    { "profile_id": "eap_support", "attribute_id": "att_email", "level": null }
+  ]
+}
+```
+
+Each cell requires a level key or explicit `null` to remove the column. A repeated profile and attribute pair, unknown head attribute or invalid level returns `422 ENTITY_ACCESS_INVALID`. A missing profile or one from another Entity returns `404 ENTITY_ACCESS_PROFILE_NOT_FOUND`. Any error rejects the entire batch.
+
+Success returns `200` with `{ "policy_revision": N }`. A changed batch is one policy write under sections 2.4 and 2.5. Its `entity_access_matrix` audit event identifies the Entity and lists changed `profile_ids`. A batch matching stored values performs no write and returns the current revision without an audit event or regeneration request.
 
 `POST …/profiles/copy` body: `{ "source_entity_id", "source_profile_id", "key", "name" }`. Columns are matched by attribute name, compatible **Attribute Type**, and level key (`docs/business-entity-access.md` §5). Success `201` `{ "profile": …, "dropped_columns": [{ "attribute_name", "reason" }], "policy_revision": N }`. Unknown source Entity or profile is `404`.
 

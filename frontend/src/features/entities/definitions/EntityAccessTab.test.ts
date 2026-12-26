@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { isLeaveBlocked } from "@/components/navigation/leaveGuard";
 import { EntityAccessTab } from "@/features/entities/definitions/EntityAccessTab";
 import type { AccessSummary } from "@/features/entities/definitions/accessTypes";
 import {
@@ -496,11 +497,24 @@ describe("EntityAccessTab", () => {
     fireEvent.click(screen.getByLabelText("entities.access.lens.differences"));
     fireEvent.click(screen.getByLabelText("Other email"));
     fireEvent.click(await screen.findByText("entities.access.mask.clear"));
-    await waitFor(() => expect(port.commands[0]).toMatchObject({
-      op: "patchProfile", payload: { profileId: "other", body: { columns: [{ attribute_id: "att_email", level: "clear" }] } },
-    }));
+    expect(port.commands).toHaveLength(0);
     fireEvent.click(screen.getByLabelText("entities.access.lens.differences"));
     expect(screen.getByLabelText("Other email").textContent).toContain("entities.access.mask.clear");
+    expect(screen.getByLabelText("Other email").dataset.dirty).toBe("true");
+    expect(isLeaveBlocked()).toBe(true);
+    expect((screen.getByLabelText("Analyst email") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText("entities.access.workbench.pinUser"));
+    await waitFor(() => expect(port.commands).toHaveLength(1));
+    expect(port.commands[0].op).toBe("preview");
+    expect(screen.getByText("entities.access.lens.unsaved")).toBeTruthy();
+    fireEvent.click(screen.getByText("entities.access.workbench.lensMatrixTitle"));
+    expect(screen.getByLabelText("Other email").textContent).toContain("entities.access.mask.clear");
+    fireEvent.click(screen.getByText("entities.access.lens.save"));
+    await waitFor(() => expect(screen.queryByText("entities.access.lens.unsaved")).toBeNull());
+    expect(isLeaveBlocked()).toBe(false);
+    expect(port.commands.slice(1)).toEqual([{
+      op: "patchProfiles", payload: { changes: [{ profile_id: "other", attribute_id: "att_email", level: "clear" }] },
+    }]);
   });
 
   it("discards a pinned account when the viewer loses directory access", async () => {

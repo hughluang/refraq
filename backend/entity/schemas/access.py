@@ -58,6 +58,20 @@ class ProfileCreate(BaseModel):
     columns: list[ColumnIn]
 
 
+class ProfileCellChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str
+    attribute_id: str
+    level: str | None
+
+
+class ProfileMatrixPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    changes: list[ProfileCellChange] = Field(min_length=1)
+
+
 class ProfilePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

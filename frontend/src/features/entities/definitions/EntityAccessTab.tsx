@@ -2,8 +2,9 @@
 
 import { Badge, Button, Group, Progress, Skeleton, Stack, Text } from "@mantine/core";
 import { useNotification, useTranslate } from "@refinedev/core";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useLeaveGuardRegistration } from "@/components/navigation/leaveGuard";
 import { useViewerScope } from "@/features/identity/useViewerScope";
 import { StatusBadge } from "@/components/display/StatusBadge";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
@@ -44,6 +45,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
     summary: null,
     freshness: "current",
     busyId: null,
+    matrixChanges: [],
     selection: null,
     pin: { kind: "idle" },
     hover: null,
@@ -52,6 +54,8 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
     lastCopyDropped: [],
     lastNotification: null,
   }));
+
+  useLeaveGuardRegistration(snapshot.matrixChanges.length > 0);
 
   useEffect(() => {
     const session = openAccessWorkbench({
@@ -99,7 +103,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
     presentProblemNotification(t, note.error);
   }, [snapshot.lastNotification, open, t]);
 
-  const dispatch: AccessWorkbenchSession["dispatch"] = (intent) => {
+  const dispatch = useCallback<AccessWorkbenchSession["dispatch"]>((intent) => {
     const current = sessionRef.current;
     if (!current) return Promise.resolve(false);
     const result = current.dispatch(intent);
@@ -108,7 +112,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
         ?.scrollIntoView({ block: "nearest" }));
     }
     return result;
-  };
+  }, []);
 
   if (snapshot.phase === "loading" && !snapshot.summary) {
     return (
@@ -255,6 +259,7 @@ function AccessTabSession({ entityId, canPreviewRows, port, schedule }: AccessWo
 
       {/* Interactive Specimen Lens */}
       <SpecimenLens
+        matrixChanges={snapshot.matrixChanges}
         summary={summary}
         pin={snapshot.pin}
         onInspect={(selection) => {
