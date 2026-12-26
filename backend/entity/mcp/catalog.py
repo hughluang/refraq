@@ -77,6 +77,10 @@ MCP_TOOLS: tuple[McpToolSpec, ...] = (
         TOOL_DESCRIPTIONS["search_entities"],
         "read",
     ),
+    McpToolSpec("submit_large_query", "entity:data_read", TOOL_DESCRIPTIONS["submit_large_query"], "write"),
+    McpToolSpec("get_large_query", "entity:data_read", TOOL_DESCRIPTIONS["get_large_query"], "read"),
+    McpToolSpec("get_query_download_url", "entity:data_read", TOOL_DESCRIPTIONS["get_query_download_url"], "write"),
+    McpToolSpec("cancel_large_query", "entity:data_read", TOOL_DESCRIPTIONS["cancel_large_query"], "write"),
 )
 
 

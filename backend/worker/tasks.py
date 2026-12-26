@@ -35,6 +35,7 @@ from backend.entity.tasks import (
     analyze_unanalyzed_tables,
     purge_expired_access_logs,
     purge_expired_change_logs,
+    purge_large_query_results,
     retire_entity_versions,
     roll_entity_access_hourly,
 )
@@ -108,7 +109,8 @@ def _purge_call_usage() -> dict[str, int]:
 
 
 def _sweep_job_admission() -> dict[str, int]:
-    return {"dispatched": sweep_admitted_jobs()}
+    dispatched = sweep_admitted_jobs()
+    return {"dispatched": dispatched, "purged_results": purge_large_query_results()}
 
 
 register_duty_effect(REAPER_SCHEDULE_KEY, _reap_stuck_jobs)

@@ -146,6 +146,9 @@ def _tool_text(result: object) -> str:
     return text
 
 
+_STATEFUL = {"submit_large_query", "get_query_download_url", "cancel_large_query"}
+
+
 def test_catalog_names_match_registered_tools() -> None:
     with principal_context(_reader_principal()):
         registered = list(asyncio.run(mcp.list_tools()))
@@ -160,11 +163,15 @@ def test_catalog_names_match_registered_tools() -> None:
         "validate_sql",
         "run_sql",
         "search_entities",
+        "submit_large_query",
+        "get_large_query",
+        "get_query_download_url",
+        "cancel_large_query",
     ]
-    assert [spec.permission for spec in MCP_TOOLS] == ["entity:data_read"] * 9
+    assert [spec.permission for spec in MCP_TOOLS] == ["entity:data_read"] * 13
     for tool in registered:
         assert tool.annotations is not None
-        assert tool.annotations.read_only_hint is True
+        assert tool.annotations.read_only_hint == (tool.name not in _STATEFUL)
         assert tool.input_schema.get("additionalProperties") is False
         assert "narrow" not in (tool.input_schema.get("properties") or {})
         assert "authorization" not in (tool.input_schema.get("properties") or {})
@@ -177,12 +184,51 @@ def test_server_instructions_describe_the_read_workflow() -> None:
         "describe_entity",
         "validate_sql",
         "run_sql",
+        "truncated",
+        "submit_large_query",
+        "get_large_query",
+        "get_query_download_url",
+        "cancel_large_query",
+        "SHA-256",
         "__withheld",
     ):
         assert phrase in text
     lowered = text.lower()
     assert "masked" in lowered
     assert "reference" in lowered
+
+
+def test_query_guidance_connects_the_same_choices_in_both_catalogs(
+    client: TestClient,
+) -> None:
+    catalog = client.get("/mcp/entity/catalog")
+    assert catalog.status_code == 200
+    secret = _pat(client)
+    with StarletteTestClient(create_mcp_http_app()) as mcp_client:
+        listed = _jsonrpc_result(_tools_list(mcp_client, secret))
+
+    descriptions = {tool["name"]: tool["description"] for tool in listed["tools"]}
+    assert descriptions == {
+        tool["name"]: tool["description"] for tool in catalog.json()["tools"]
+    }
+    # Follow the choices a client can discover from individual tools alone.
+    for tool, cues in {
+        "query_rows": ("run_sql", "submit_large_query"),
+        "validate_sql": ("partial_columns", "run_sql", "submit_large_query"),
+        "run_sql": ("aggregate", "truncated", "submit_large_query"),
+        "submit_large_query": ("run_sql", "request_key", "query_id", "get_large_query"),
+        "get_large_query": (
+            "poll_after_seconds",
+            "result_status=ready",
+            "get_query_download_url",
+            "result_status=expired",
+            "submit_large_query",
+        ),
+        "get_query_download_url": ("HTTPS", "Authorization", "cookies", "SHA-256"),
+        "cancel_large_query": ("queued", "running"),
+    }.items():
+        for cue in cues:
+            assert cue in descriptions[tool], (tool, cue)
 
 
 def test_mcp_http_unauthenticated_is_401() -> None:
@@ -245,14 +291,18 @@ def test_tools_list_requires_entity_data_read(client: TestClient) -> None:
             "validate_sql",
             "run_sql",
             "search_entities",
+            "submit_large_query",
+            "get_large_query",
+            "get_query_download_url",
+            "cancel_large_query",
         ]
         assert payload.get("ttlMs") == TOOLS_LIST_TTL_MS
         assert payload.get("cacheScope") == "private"
         for tool in payload["tools"]:
-            assert tool["annotations"]["readOnlyHint"] is True
+            assert tool["annotations"]["readOnlyHint"] == (tool["name"] not in _STATEFUL)
             meta = tool.get("_meta")
             assert isinstance(meta, dict)
-            assert meta.get("io.refraq/execution") == "read"
+            assert meta.get("io.refraq/execution") == ("write" if tool["name"] in _STATEFUL else "read")
             assert tool.get("execution") not in ("read", "write")
             props = (tool.get("inputSchema") or {}).get("properties") or {}
             assert "authorization" not in props

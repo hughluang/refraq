@@ -241,7 +241,7 @@ class RefraqEntityMcp(MCPServer):
                     description=binding.spec.description,
                     input_schema=binding.input_schema,
                     output_schema=_WRAPPED_STRING,
-                    annotations=ToolAnnotations(read_only_hint=True),
+                    annotations=ToolAnnotations(read_only_hint=binding.spec.execution == "read"),
                 ),
                 binding.spec.execution,
             )
@@ -432,3 +432,4 @@ register_binding(
 import backend.entity.mcp.rows as _entity_row_tools  # noqa: E402,F401
 import backend.entity.mcp.sql as _entity_sql  # noqa: E402,F401
 import backend.entity.mcp.search as _entity_search_tools  # noqa: E402,F401
+import backend.entity.mcp.large as _large_tools  # noqa: E402,F401

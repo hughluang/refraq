@@ -23,7 +23,7 @@ from backend.entity.entity_db import (
     open_entity_pool_when_persistent,
     reset_entity_engine,
 )
-from backend.entity.kinds import KIND_EMBED
+from backend.entity.kinds import KIND_EMBED, KIND_LARGE_QUERY
 from backend.entity.maintenance import analyze_unanalyzed_tables
 from backend.entity.parameters import access_log_retention_days
 from backend.entity.retention import retire_entity_versions
@@ -46,6 +46,16 @@ VERSION_RETENTION_SCHEDULE_KEY = "entity_version_retention"
 VERSION_RETENTION_TASK_NAME = "backend.worker.tasks.retire_entity_versions"
 ANALYZE_BACKFILL_SCHEDULE_KEY = "entity_analyze_backfill"
 ANALYZE_BACKFILL_TASK_NAME = "backend.worker.tasks.analyze_entity_tables"
+
+
+def purge_large_query_results() -> int:
+    from backend.entity.large_queries.registry import purge_results
+
+    try:
+        return purge_results()
+    except Exception:
+        # Report duty failure without exposing private paths or SQL parameters.
+        raise RuntimeError("Entity query cleanup failed") from None
 
 
 def purge_expired_access_logs() -> int:
@@ -101,12 +111,18 @@ def run_job(job_id: str) -> dict[str, str]:
 
         return run_entity_embed_job(job_id)
     try:
+        if current and current.kind == KIND_LARGE_QUERY:
+            return supervise(job_id, "backend.entity.large_queries.runner:run_large_query")
         return supervise(job_id, "backend.entity.align:run_entity_table_job")
     except Exception as exc:  # noqa: BLE001
         current = get_job_store().get(job_id)
-        logger.exception("entity run_job aborted job_id=%s", job_id)
+        private = current is not None and current.kind == KIND_LARGE_QUERY
+        if private:
+            logger.error("Large query aborted job_id=%s", job_id)
+        else:
+            logger.exception("entity run_job aborted job_id=%s", job_id)
         if current is not None and current.status not in TERMINAL:
-            summary = str(exc)
+            summary = "Large Entity query failed" if private else str(exc)
             if len(summary) > _SUMMARY_MAX:
                 summary = summary[:_SUMMARY_MAX] + "…"
             append_job_log(

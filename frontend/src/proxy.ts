@@ -5,7 +5,7 @@ import i18nConfig from "../i18n.config";
 import { browserFacingHostFromEnv } from "./lib/browser-facing-host";
 import { browserFacingProtoFromEnv } from "./lib/browser-facing-proto";
 import { isConsoleBlockedApiPath } from "./lib/console-api-gate";
-import { isMcpPublicPath } from "./lib/mcp-paths";
+import { isEntityResultPath, isMcpPublicPath } from "./lib/mcp-paths";
 import { isProtectedPath } from "./lib/route-scope";
 
 const PUBLIC_PATHS = new Set(["/login", "/403"]);
@@ -56,6 +56,12 @@ export function proxy(request: NextRequest): NextResponse {
     request.nextUrl.pathname.startsWith("/.well-known/")
   ) {
     return apiRewriteWithTrustedProto(request);
+  }
+
+  if (request.nextUrl.pathname.startsWith("/mcp/entity/results/")) {
+    return isEntityResultPath(request.nextUrl.pathname)
+      ? NextResponse.next()
+      : new NextResponse(null, { status: 404, headers: { "cache-control": "no-store" } });
   }
 
   if (isMcpPublicPath(request.nextUrl.pathname)) {

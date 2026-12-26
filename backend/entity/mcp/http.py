@@ -27,6 +27,7 @@ from backend.core.request_id import RequestIdMiddleware
 from backend.core.runtime import get_runtime_capacity, set_process_role
 from backend.core.telemetry import ServiceTelemetryMiddleware, bind_call_observers
 from backend.entity.entity_db import open_entity_reader_pool_when_persistent
+from backend.entity.large_queries.download import DOWNLOAD_PATH, download
 from backend.entity.mcp.catalog import MCP_PUBLIC_PATH
 from backend.entity.mcp.server import mcp
 from backend.worker.parameters import assemble_system_parameters
@@ -93,6 +94,7 @@ def create_mcp_http_app() -> Starlette:
         routes=[
             Route("/readyz", endpoint=readyz, methods=["GET"]),
             Route("/metrics", endpoint=metrics, methods=["GET"]),
+            Route(DOWNLOAD_PATH, endpoint=download, methods=["GET", "HEAD"]),
             Mount("/", app=McpResourceGate(inner, surface=ResourceSurface.ENTITY_MCP)),
         ],
         lifespan=lifespan,
@@ -115,6 +117,7 @@ def main() -> None:
         host=settings.refraq_entity_mcp_host,
         port=settings.refraq_entity_mcp_port,
         factory=False,
+        access_log=False,  # Structured telemetry logs route templates only.
         timeout_keep_alive=cap.timeout_keep_alive,
     )
 

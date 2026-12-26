@@ -1,9 +1,8 @@
 """Entity SQL for the Entity MCP endpoint.
 
-``validate_entity_sql`` and ``run_entity_sql`` are the whole interface. Gate,
-binding, context signing, the reader-pool query, the Entity Access Log, and
-view-name rewriting stay behind those two operations. Importing this module
-registers ``validate_sql`` and ``run_sql``.
+Importing this module registers ``validate_sql`` and ``run_sql``. Interactive
+and asynchronous execution share statement preparation, context signing and
+result column descriptions. Only interactive execution applies the row cap.
 """
 
 from __future__ import annotations
@@ -374,15 +373,16 @@ def _query(
         sa_conn.exec_driver_sql(f"SET LOCAL statement_timeout = {timeout_ms}")
         raw = _driver(sa_conn)
         description, fetched = _execute_prepared_sql(raw, prepared, limit=limit)
-        type_names = _load_type_names(raw, description)
-        columns, rows, truncated = _present(
-            description, fetched, type_names, prepared, limit
-        )
+        columns, raw_types = describe_result(raw, description, prepared)
+        rows = [
+            [encode_sql_value(value, raw_types[i]) for i, value in enumerate(row)]
+            for row in fetched[:limit]
+        ]
         body: dict[str, Any] = {
             "columns": columns,
             "rows": rows,
             "row_count": len(rows),
-            "truncated": truncated,
+            "truncated": len(fetched) > limit,
             "max_rows": limit,
             "entities": list(prepared.entities),
         }
@@ -473,13 +473,11 @@ def _load_type_names(raw: Any, description: Any) -> dict[int, str]:
     return known
 
 
-def _present(
-    description: Any,
-    fetched: Any,
-    type_names: dict[int, str],
-    prepared: _PreparedSql,
-    limit: int,
-) -> tuple[list[dict[str, str]], list[list[Any]], bool]:
+def describe_result(
+    raw: Any, description: Any, prepared: _PreparedSql
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Return public column metadata and the original types for cell encoding."""
+    type_names = _load_type_names(raw, description)
     columns: list[dict[str, str]] = []
     raw_types: list[str] = []
     for column in description or []:
@@ -490,16 +488,7 @@ def _present(
         )
         columns.append({"name": _column_name(column), "type": shown})
         raw_types.append(raw_type)
-    truncated = len(fetched) > limit
-    rows: list[list[Any]] = []
-    for fetched_row in list(fetched)[:limit]:
-        rows.append(
-            [
-                encode_sql_value(value, raw_types[index])
-                for index, value in enumerate(fetched_row)
-            ]
-        )
-    return columns, rows, truncated
+    return columns, raw_types
 
 
 def _column_name(column: Any) -> str:

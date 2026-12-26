@@ -32,8 +32,11 @@ export function McpEntityDetail() {
             <Text>{t("mcp.entity.purpose")}</Text>
             <Text>{t("mcp.entity.profile")}</Text>
             <Text>{t("mcp.entity.visibility")}</Text>
-            <Text>{t("mcp.entity.journey")}</Text>
-            <Text>{t("mcp.entity.validate")}</Text>
+            <Text>{t("mcp.entity.discover")}</Text>
+            <Text>{t("mcp.entity.rows")}</Text>
+            <Text>{t("mcp.entity.sql")}</Text>
+            <Text>{t("mcp.entity.largeQuery")}</Text>
+            <Text>{t("mcp.entity.download")}</Text>
             <Text>{t("mcp.entity.masks")}</Text>
             <Text>{t("mcp.troubleshoot.health")}</Text>
             <Text>{t("mcp.troubleshoot.protocol")}</Text>

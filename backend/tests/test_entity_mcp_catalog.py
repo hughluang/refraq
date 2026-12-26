@@ -28,7 +28,7 @@ from backend.main import app  # noqa: E402
 _READER = ["console:access", "tokens:write", "entity:data_read"]
 _NO_DATA = ["console:access", "tokens:write"]
 
-# Name list is the classification. Every current Entity tool is a read.
+# Job creation, cancellation and credential rotation change state.
 _ENTITY_EXECUTION: dict[str, str] = {
     "list_domains": "read",
     "list_entities": "read",
@@ -39,6 +39,10 @@ _ENTITY_EXECUTION: dict[str, str] = {
     "validate_sql": "read",
     "run_sql": "read",
     "search_entities": "read",
+    "submit_large_query": "write",
+    "get_large_query": "read",
+    "get_query_download_url": "write",
+    "cancel_large_query": "write",
 }
 
 
@@ -116,7 +120,6 @@ def test_entity_catalog_publishes_execution_class(client: TestClient) -> None:
     assert [tool["name"] for tool in tools] == list(_ENTITY_EXECUTION)
     for tool in tools:
         assert tool["execution"] == _ENTITY_EXECUTION[tool["name"]]
-        assert tool["execution"] == "read"
         assert tool["permission"] == "entity:data_read"
 
 

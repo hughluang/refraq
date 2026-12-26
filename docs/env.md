@@ -118,7 +118,7 @@ Current `backend/.env.example` defines:
 - `TZ=UTC` (process timezone default; override via standard `TZ` only)
 - `DATABASE_URL=postgresql+psycopg://refraq:refraq@127.0.0.1:5432/refraq`
 - `ENTITY_DATABASE_URL=postgresql+psycopg://refraq_entity_owner:change-me@127.0.0.1:5432/refraq_entity` (entity owner connection; not a superuser)
-- `ENTITY_READER_DATABASE_URL=postgresql+psycopg://refraq_reader:change-me@127.0.0.1:5432/refraq_entity` (entity reader connection; persistent API and Entity MCP)
+- `ENTITY_READER_DATABASE_URL=postgresql+psycopg://refraq_reader:change-me@127.0.0.1:5432/refraq_entity` (entity reader connection; persistent API, Entity MCP and large query Jobs)
 - `ENTITY_SIGNER_DATABASE_URL=postgresql+psycopg://refraq_signer:change-me@127.0.0.1:5432/refraq_entity` (entity signer connection; Entity MCP and bootstrap; username `refraq_signer`)
 - `ENTITY_ADMIN_DATABASE_URL=postgresql+psycopg://refraq:refraq@127.0.0.1:5432/refraq_entity` (entity bootstrap and offline Change Log maintenance only)
 - `REDIS_URL=redis://127.0.0.1:6379/0`
@@ -169,7 +169,7 @@ The entity database is a separate database that the worker, persistent API, and 
 | Connection | Role | Used by | Purpose |
 | --- | --- | --- | --- |
 | `ENTITY_DATABASE_URL` | `refraq_entity_owner` (LOGIN, not superuser) | api, worker | Publish and drop DDL, Profile View regeneration, Entity Data API writes, Data Channel SQL when the node selects the entity database, and access-context signing for API and worker |
-| `ENTITY_READER_DATABASE_URL` | `refraq_reader` (LOGIN, `NOSUPERUSER NOBYPASSRLS NOINHERIT`, read-only by default) | api, entity_mcp | Entity Data API reads and Entity MCP reads, including Entity SQL, through Profile Views |
+| `ENTITY_READER_DATABASE_URL` | `refraq_reader` (LOGIN, `NOSUPERUSER NOBYPASSRLS NOINHERIT`, read-only by default) | api, entity_mcp, job_child | Entity Data API reads and Entity MCP reads, including Entity SQL, through Profile Views |
 | `ENTITY_SIGNER_DATABASE_URL` | `refraq_signer` (LOGIN, `NOSUPERUSER NOBYPASSRLS NOINHERIT`) | entity_mcp | Execute `acl.ensure_signing_key()` only. The function may insert a key. Direct reads of `acl.signing_keys` are denied. User SQL does not run as this role. Bootstrap reads the password from this URL; the username is `refraq_signer` |
 | `ENTITY_ADMIN_DATABASE_URL` | an administrative role able to create roles and extensions | Entity Bootstrap and offline Change Log maintenance (§12) | Create roles, schemas `entity_data` / `entity_access` / `acl` / `channel_dataset`, `pgcrypto`, `acl` functions and key table; move existing tables into `entity_data`; enable and force row-level security; maintain Change Log storage |
 
@@ -186,7 +186,7 @@ Rollback of the entity database, before any Profile View depends on the new layo
 | Variable | api default | mcp default | entity_mcp default | worker default |
 | --- | --- | --- | --- | --- |
 | `ENTITY_DATABASE_URL` | required (fail-fast when persistent); must not name the metadata database | n/a (no entity pool) | not opened; when set, the reader database must be that same database | required; must not name the metadata database |
-| `ENTITY_READER_DATABASE_URL` | required (fail-fast when persistent); same database as `ENTITY_DATABASE_URL` | n/a | required (fail-fast when persistent); must not name the metadata database; same database as `ENTITY_DATABASE_URL` when that variable is set; login must not be superuser or `BYPASSRLS` | n/a |
+| `ENTITY_READER_DATABASE_URL` | required (fail-fast when persistent); same database as `ENTITY_DATABASE_URL` | n/a | required (fail-fast when persistent); must not name the metadata database; same database as `ENTITY_DATABASE_URL` when that variable is set; login must not be superuser or `BYPASSRLS` | required for large query Jobs on the same Entity database |
 | `ENTITY_SIGNER_DATABASE_URL` | n/a | n/a | required (fail-fast when persistent); same database as `ENTITY_READER_DATABASE_URL`; login must not be superuser or `BYPASSRLS` | n/a |
 | `ENTITY_ADMIN_DATABASE_URL` | n/a | n/a | n/a | n/a |
 | `REFRAQ_ENTITY_DB_POOL_SIZE` | 4 | n/a | 4 (reader pool; signer pool is fixed at 1) | 5 |
@@ -467,3 +467,12 @@ python -m backend.entity.check_change_log "$ENTITY_ID" --repair "$PUBLISHED_VERS
 
 Repair reinstalls recording triggers on surviving tables, updates the effective version and verifies activation. After that transaction commits it clears stale materialization metadata for missing older tables, marks the policy applied and checks again. A retry after an interruption is safe. Existing entries stay intact. The command cannot reconstruct events from the recording gap. Reconcile affected downstream consumers against the source of truth before resuming incremental processing.
 
+## 14. Entity MCP result downloads
+
+Apply metadata migration `0141_entity_large_queries`. Configure the Console HTTPS origin using `REFRAQ_BROWSER_FACING_HOST` and `REFRAQ_BROWSER_FACING_PROTO=https`. Provision `ENTITY_DOWNLOAD_SIGNING_KEY` on Entity MCP from an independent random secret of at least 32 bytes. Rotation invalidates outstanding URLs. Entity MCP and worker share `REFRAQ_SECRETS_MASTER_KEY`, metadata, Redis and the Celery broker. Supply `ENTITY_READER_DATABASE_URL` to the worker as well. Budget one additional reader connection per executing query.
+
+Mount a dedicated private POSIX volume at `ENTITY_RESULTS_DIR` read-write for workers and read-only for Entity MCP with matching file ownership. Compose uses `/var/lib/refraq/entity-results`. The development default is `refraq-entity-results` under the temporary directory. All replicas must see the same files and support atomic rename. Provision space above the site limit and keep the admission sweep running. Set `ENTITY_LARGE_QUERY_SLOTS` consistently on producers and workers (default 2) and `ENTITY_LARGE_QUERY_USER_SLOTS` on Entity MCP (default 1).
+
+Terminate TLS before Web. Disable caching, response buffering and redirects for the result path. Omit query strings, internal download headers and tool response bodies from ingress, tracing and client logs. Treat URLs as credentials. See `docs/api-contracts-entity-mcp.md` §9.3.
+
+The focused writer check in `backend/tests/test_entity_large_queries.py::test_parquet_stream_size_and_content` defaults to 2 MiB. To measure synthetic input sizes separately, set `REFRAQ_PARQUET_TEST_MIB` to `100`, `1024` or `10240` on the test process. Allow temporary disk space for Parquet overhead. This check measures local writing and verifies content. Production capacity also depends on reader throughput, query plans, storage and the HTTPS path.

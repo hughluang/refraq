@@ -18,6 +18,7 @@ import backend.metadata.mirrors.models  # noqa: F401 — register mirror registr
 import backend.metadata.mirrors.diagnostic_store  # noqa: F401
 import backend.metadata.mirrors.history_models  # noqa: F401 — register history gates
 import backend.metadata.mirrors.recovery_store  # noqa: F401 — register recovery journal
+import backend.entity.large_queries.models  # noqa: F401
 import backend.entity.models  # noqa: F401 — register Business Entity tables
 import backend.entity.projection  # noqa: F401 — register Entity embedding table
 import backend.entity.embed_jobs.index_state  # noqa: F401 — register Entity index state

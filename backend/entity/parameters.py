@@ -6,6 +6,8 @@ dotted names are not registered.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from backend.admin.system_parameters import (
     IntConstraint,
     ParameterSpec,
@@ -29,10 +31,50 @@ __all__ = [
     "entity_vacuum_scale_percent",
     "entity_version_retention_count",
     "entity_version_retention_days",
+    "download_url_ttl",
+    "large_query_retention",
+    "large_query_storage_bytes",
+    "large_query_timeout_sec",
     "max_profile_combinations",
 ]
 
+_LARGE_QUERY_LIMITS = {
+    "entity_large_query_timeout_sec": (1800, 5, 86400),
+    "entity_large_query_file_gib": (10, 1, 10000),
+    "entity_large_query_total_gib": (100, 1, 100000),
+    "entity_large_query_retention_min": (60, 1, 1440),
+    "entity_download_url_ttl_sec": (900, 30, 900),
+}
+
+
+def large_query_timeout_sec() -> int:
+    return resolve_int("entity_large_query_timeout_sec").value
+
+
+def large_query_storage_bytes() -> tuple[int, int]:
+    """Site budget and per-file ceiling at reservation time."""
+    return (
+        resolve_int("entity_large_query_total_gib").value << 30,
+        resolve_int("entity_large_query_file_gib").value << 30,
+    )
+
+
+def large_query_retention() -> timedelta:
+    return timedelta(minutes=resolve_int("entity_large_query_retention_min").value)
+
+
+def download_url_ttl() -> timedelta:
+    return timedelta(seconds=resolve_int("entity_download_url_ttl_sec").value)
+
+
 ENTITY_PARAMETER_SPECS: tuple[ParameterSpec, ...] = (
+    *(ParameterSpec(
+        key=key, constraint=IntConstraint(minimum=low, maximum=high),
+        seed=seed, owner="entity", group="entity", operator_action_required=False,
+        apply_note_key=f"settings.parameter.{key}.apply",
+        label_key=f"settings.parameter.{key}.label",
+        help_key=f"settings.parameter.{key}.help",
+    ) for key, (seed, low, high) in _LARGE_QUERY_LIMITS.items()),
     ParameterSpec(
         key="max_profile_combinations",
         constraint=IntConstraint(minimum=1, maximum=1024),

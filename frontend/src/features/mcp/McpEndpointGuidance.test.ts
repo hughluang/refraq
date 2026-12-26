@@ -12,7 +12,7 @@ import { McpWorkspaceProvider } from "@/features/mcp/McpWorkspaceProvider";
 import en from "@/locales/en-US/common.json";
 import zh from "@/locales/zh-CN/common.json";
 
-const copy = en as Record<string, string>;
+let copy: Record<string, string> = en;
 
 const api = vi.hoisted(() => vi.fn());
 const clipboard = vi.hoisted(() => vi.fn());
@@ -94,19 +94,17 @@ describe("MCP endpoint connection guidance", () => {
 
   afterEach(() => {
     cleanup();
+    copy = en;
   });
 
   it("keeps MCP locale keys paired and renders translated endpoint crumbs", async () => {
     expect(Object.keys(en).filter((key) => key.startsWith("mcp.")).sort()).toEqual(Object.keys(zh).filter((key) => key.startsWith("mcp.")).sort());
-    const original = { ...copy };
-    Object.assign(copy, zh);
-    try {
-      const { McpEntityDetail } = await import("@/features/mcp/McpEntityDetail");
-      render(shell(createElement(McpEntityDetail)));
-      expect(document.querySelector('[aria-current="page"]')?.textContent).toBe(zh["mcp.entity.title"]);
-      expect(screen.getByRole("heading", { name: zh["mcp.connection.title"] })).toBeTruthy();
-      expect(screen.getByRole("button", { name: zh["mcp.copy.config"] })).toBeTruthy();
-    } finally { Object.assign(copy, original); }
+    copy = zh;
+    const { McpEntityDetail } = await import("@/features/mcp/McpEntityDetail");
+    render(shell(createElement(McpEntityDetail)));
+    expect(document.querySelector('[aria-current="page"]')?.textContent).toBe(zh["mcp.entity.title"]);
+    expect(screen.getByRole("heading", { name: zh["mcp.connection.title"] })).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh["mcp.copy.config"] })).toBeTruthy();
   });
 
   it("copies only the public URL and placeholder configuration with shared feedback", async () => {
@@ -215,6 +213,7 @@ describe("MCP endpoint connection guidance", () => {
     expect(
       screen.getByText("A visible tool is not access to every Source."),
     ).toBeTruthy();
+    expect(screen.queryByText(/submit_large_query/)).toBeNull();
   });
 
   it("explains Entity read-only access, grants, and Profile Views", async () => {
@@ -247,24 +246,29 @@ describe("MCP endpoint connection guidance", () => {
     ).toBeNull();
   });
 
-  it("explains the Entity list, describe, read, validate, and run journey", async () => {
+  it.each([
+    ["en-US", en],
+    ["zh-CN", zh],
+  ] as const)("explains Entity query choices in %s even with an empty catalog", async (_, messages) => {
+    copy = messages;
+    api.mockResolvedValue({ tools: [] });
     pathname.current = "/console/mcp/entity";
     const { McpEntityDetail } = await import("@/features/mcp/McpEntityDetail");
     render(shell(createElement(McpEntityDetail)));
 
-    expect(
-      screen.getByText(
-        "List Entities, describe one Entity, read rows, validate a statement, then run it. Use declared references and the caller's authorized schema.",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText("validate_sql checks a statement and does not promise execution."),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        copy["mcp.entity.masks"],
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(messages["mcp.catalog.empty"])).toBeTruthy();
+    const summary = screen.getByText(messages["mcp.guidance.title"]);
+    fireEvent.click(summary);
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(true);
+    const guide = within(details);
+    expect(guide.getByText(/list_entities.*describe_entity/)).toBeTruthy();
+    expect(guide.getByText(/get_row.*query_rows/)).toBeTruthy();
+    expect(guide.getByText(/validate_sql.*run_sql.*truncated/)).toBeTruthy();
+    expect(guide.getByText(/submit_large_query.*query_id.*get_large_query.*cancel_large_query/)).toBeTruthy();
+    expect(guide.getByText(/succeeded.*ready.*get_query_download_url/)).toBeTruthy();
+    expect(guide.getByText(/HTTPS.*Authorization.*SHA-256/)).toBeTruthy();
+    expect(guide.getByText(messages["mcp.entity.masks"])).toBeTruthy();
   });
 
   it("shows each endpoint's public URL and a secret-free client configuration", async () => {

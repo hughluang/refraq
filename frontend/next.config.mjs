@@ -10,6 +10,7 @@ const extraDevOrigins = (process.env.REFRAQ_DEV_ORIGINS ?? "")
 const nextConfig = {
   output: "standalone",
   reactStrictMode: true,
+  logging: { incomingRequests: { ignore: [/^\/mcp\/entity\/results\//] } },
   // Dev HMR is origin-locked; biztest/curl often use 127.0.0.1 while `next dev`
   // prints localhost — allow both so client hydration is not left half-broken.
   // REFRAQ_DEV_ORIGINS adds this machine's LAN address without changing the

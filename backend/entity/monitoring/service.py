@@ -642,13 +642,13 @@ def assess_entity_mcp(
     )
 
     sql_calls = 0
-    validate_calls = 0
+    sql_total = 0
     tools: list[McpToolMetric] = []
     for t in usage.by_target:
         if t.target == "run_sql":
             sql_calls += t.calls
-        elif t.target == "validate_sql":
-            validate_calls += t.calls
+        if t.target in ("run_sql", "validate_sql", "submit_large_query"):
+            sql_total += t.calls
         tools.append(
             McpToolMetric(
                 tool=t.target,
@@ -744,7 +744,6 @@ def assess_entity_mcp(
         if status != "unhealthy":
             status = "attention"
         reasons.append("ENTITY_MCP_PROBE_INCONSISTENT")
-    sql_total = sql_calls + validate_calls
     if sql_total > 0 and (sql_invalid_calls / sql_total) >= MCP_SQL_INVALID_RATIO_ATTENTION:
         if status != "unhealthy":
             status = "attention"

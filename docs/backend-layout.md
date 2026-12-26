@@ -61,6 +61,7 @@ backend/
     data/                 # Entity Data API core (not HTTP); routers/schemas stay sibling
     access/               # Entity Access Control: policy store, DSL, compiler, views, signed context, access log
     history/              # Historical change read: interactive history and incremental consumption
+    large_queries/        # Private query registry, supervised Parquet writer and download tickets
     mcp/                  # Entity MCP host: catalog, tools, HTTP process entry (not imported by metadata)
     schemas/ routers/     # definition + Entity Data API + Entity MCP catalog HTTP (published entity.routers.*)
   channel/                # product domain: Data Channel definition / versions / Channel Run / triggers / checkpoints

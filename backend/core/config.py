@@ -150,6 +150,15 @@ class Settings(BaseSettings):
         default="http://prometheus:9090",
         validation_alias="REFRAQ_PROMETHEUS_URL",
     )
+    entity_results_dir: Path = Field(
+        default_factory=lambda: Path(tempfile.gettempdir()) / "refraq-entity-results",
+        validation_alias="ENTITY_RESULTS_DIR",
+    )
+    entity_download_signing_key: str | None = Field(
+        default=None, validation_alias="ENTITY_DOWNLOAD_SIGNING_KEY", repr=False,
+    )
+    entity_large_query_slots: int = Field(default=2, ge=1, validation_alias="ENTITY_LARGE_QUERY_SLOTS")
+    entity_large_query_user_slots: int = Field(default=1, ge=1, validation_alias="ENTITY_LARGE_QUERY_USER_SLOTS")
     channel_dataset_storage_uri: str = Field(
         default_factory=lambda: (
             (Path(tempfile.gettempdir()) / "refraq-datasets").as_uri()

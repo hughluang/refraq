@@ -341,3 +341,26 @@ def mcp_authorization(
     )
     with principal_context(principal):
         yield principal
+
+
+def recheck_delegated_read(
+    *, user_id: str, token_id: str, client_id: str | None, surface: ResourceSurface,
+    permission: str,
+) -> UserRecord:
+    """Revalidate a previously authorized operation without replaying a Bearer secret."""
+    user = get_user_store().get_by_id(user_id)
+    if not user or user.status != "active" or _is_scim_deprovisioned(user_id, get_binding_store()):
+        raise AuthPatInvalid()
+    if client_id is not None:
+        oat = get_oauth_runtime_store().active_by_id(user_id, token_id)
+        if (not oat or oat.client_id != client_id or oat.surfaces != (surface.value,)
+                or permission not in oat.scopes):
+            raise AuthPatInvalid()
+    else:
+        pat = get_token_store().get_by_id(token_id)
+        if (not pat or pat.user_id != user_id or pat.revoked_at or pat.deleted_at
+                or (pat.expires_at and pat.expires_at <= utc_now())):
+            raise AuthPatInvalid()
+    if permission not in surface.ceiling or permission not in user_effective_permissions(user, get_role_store()):
+        raise AuthForbidden()
+    return user

@@ -57,6 +57,8 @@ class OAuthRuntimeStore(Protocol):
         ttl_sec: int,
     ) -> tuple[DelegatedTokenRecord, str]: ...
 
+    def active_by_id(self, user_id: str, token_id: str) -> DelegatedTokenRecord | None: ...
+
     def resolve_token(self, plaintext: str) -> DelegatedTokenRecord | None: ...
 
     def revoke_for_user(self, user_id: str) -> int: ...
@@ -154,6 +156,14 @@ class MemoryOAuthRuntimeStore:
             self._by_client.setdefault(client_id, set()).add(token_hash)
         return record, plaintext
 
+    def active_by_id(self, user_id: str, token_id: str) -> DelegatedTokenRecord | None:
+        with self._lock:
+            for key in self._by_user.get(user_id, ()):
+                record = self._tokens.get(key)
+                if record and record.token_id == token_id and record.expires_at > time.time():
+                    return record
+        return None
+
     def resolve_token(self, plaintext: str) -> DelegatedTokenRecord | None:
         if not plaintext.startswith(DELEGATED_TOKEN_PREFIX):
             return None
@@ -222,6 +232,19 @@ class MemoryOAuthRuntimeStore:
 
 
 class RedisOAuthRuntimeStore:
+    def active_by_id(self, user_id: str, token_id: str) -> DelegatedTokenRecord | None:
+        # Always read the authoritative token key. Revocation deletes it.
+        redis = get_redis()
+        digest = redis.get(f"refraq:oauth_id:{token_id}")
+        keys = [digest] if digest else redis.smembers(f"{_USER_TOKENS_PREFIX}{user_id}")
+        for key in keys:
+            raw = redis.get(f"{_TOKEN_KEY_PREFIX}{key}")
+            record = _decode_record(raw) if raw else None
+            if (record and record.token_id == token_id and record.user_id == user_id
+                    and record.expires_at > time.time()):
+                return record
+        return None
+
     def issue_token(
         self,
         *,
@@ -248,6 +271,7 @@ class RedisOAuthRuntimeStore:
         )
         r = get_redis()
         pipe = r.pipeline()
+        pipe.set(f"refraq:oauth_id:{token_id}", token_hash, ex=ttl)
         pipe.set(f"{_TOKEN_KEY_PREFIX}{token_hash}", _encode_record(record), ex=ttl)
         user_key = f"{_USER_TOKENS_PREFIX}{user_id}"
         client_key = f"{_CLIENT_TOKENS_PREFIX}{client_id}"

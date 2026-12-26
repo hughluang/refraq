@@ -167,10 +167,14 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/2
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
+      ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@postgres:5432/refraq_entity
+      ENTITY_LARGE_QUERY_SLOTS: ${ENTITY_LARGE_QUERY_SLOTS:-2}
+      ENTITY_RESULTS_DIR: /var/lib/refraq/entity-results
       CHANNEL_DATASET_STORAGE_URI: file:///var/lib/refraq/datasets
       MIMALLOC_PURGE_DELAY: "0"
     volumes:
       - refraq_datasets:/var/lib/refraq/datasets
+      - refraq_entity_results:/var/lib/refraq/entity-results
     depends_on:
       postgres:
         condition: service_healthy
@@ -248,6 +252,13 @@ services:
       ENTITY_READER_DATABASE_URL: postgresql+psycopg://refraq_reader:${ENTITY_READER_PASSWORD:?set ENTITY_READER_PASSWORD}@pgbouncer:5432/refraq_entity
       ENTITY_SIGNER_DATABASE_URL: postgresql+psycopg://refraq_signer:${ENTITY_SIGNER_PASSWORD:?set ENTITY_SIGNER_PASSWORD}@postgres:5432/refraq_entity
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
+      REFRAQ_BROWSER_FACING_HOST: ${REFRAQ_BROWSER_FACING_HOST:-}
+      ENTITY_DOWNLOAD_SIGNING_KEY: ${ENTITY_DOWNLOAD_SIGNING_KEY:-}
+      ENTITY_RESULTS_DIR: /var/lib/refraq/entity-results
+      ENTITY_LARGE_QUERY_SLOTS: ${ENTITY_LARGE_QUERY_SLOTS:-2}
+      ENTITY_LARGE_QUERY_USER_SLOTS: ${ENTITY_LARGE_QUERY_USER_SLOTS:-1}
+    volumes:
+      - refraq_entity_results:/var/lib/refraq/entity-results:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -414,3 +425,4 @@ volumes:
   refraq_redis:
   refraq_prometheus:
   refraq_datasets:
+  refraq_entity_results:

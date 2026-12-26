@@ -1130,3 +1130,39 @@ def test_run_sql_on_postgresql(
     _constant_select_writes_no_access_log(sql_world)
     _indexed_join_top_n_and_redteam_oracle(sql_world, monkeypatch)
     _parallel_open_sql_and_edge_shapes(sql_world)
+
+
+def test_large_query_parquet_on_authorized_reader(sql_world, tmp_path, monkeypatch):
+    """A single real reader transaction, including masked rows and zero-row schema."""
+    import pyarrow.parquet as pq
+    from backend.core.config import get_settings
+    from backend.entity.large_queries import registry, runner
+    from backend.jobs.store import get_job_store
+
+    monkeypatch.setattr(get_settings(), "entity_results_dir", tmp_path)
+    monkeypatch.setattr(get_settings(), "refraq_browser_facing_host", "refraq.example")
+    monkeypatch.setattr(get_settings(), "entity_download_signing_key", "testing-only" * 4)
+    monkeypatch.setattr(registry, "admit_job", lambda _: True)
+    token = sql_world["masked_secret"]
+    for suffix, expected in [("", ["E-HIGH", "E-LOW"]), (" WHERE false", [])]:
+        submitted = _call(
+            "submit_large_query", token,
+            sql=f"SELECT sku, note, 3.15::numeric(9,2) AS price FROM {sql_world['orders']}{suffix} ORDER BY sku",
+        )
+        assert submitted.get("status") == "queued", submitted
+        qid = submitted["query_id"]
+        row = registry.lookup(qid)
+        job = get_job_store().get(row.job_id)
+        assert job.input == {"query_id": qid}
+        assert runner.run_large_query(job.id) == {"status": "succeeded"}
+        status = _call("get_large_query", token, query_id=qid)
+        assert status["result"]["row_count"] == len(expected)
+        assert "download_url" not in status
+        table = pq.read_table(registry.result_path(row))
+        assert table.column_names == ["sku", "note", "price"]
+        assert table["sku"].to_pylist() == expected
+        if expected:
+            assert table["note"][0].as_py().endswith("1234")
+            assert sql_world["raw"]["E-HIGH"] not in str(table)
+            assert str(table["price"][0].as_py()) == "3.15"
+    assert sql_world["opened"]["count"] == 0

@@ -30,7 +30,7 @@ Startup, when the store is persistent, refuses a missing reader URL, a reader da
 
 The Console proxies `POST /mcp/entity` to `REFRAQ_ENTITY_MCP_UPSTREAM` (default `http://127.0.0.1:8002`) at path `/mcp/entity`. The proxy timeout is 305 seconds. Upstream failure is HTTP 502 `{ "error": "mcp_upstream_unavailable" }`. Compose service `entity-mcp` publishes no port. It has `DATABASE_URL`, `REDIS_URL`, `ENTITY_READER_DATABASE_URL`, and `ENTITY_SIGNER_DATABASE_URL`. It does not have the owner URL or the admin URL. Compose builds the signer URL for role `refraq_signer` by interpolating `ENTITY_SIGNER_PASSWORD`. Bootstrap reads that password from `ENTITY_SIGNER_DATABASE_URL`.
 
-Gate, same as the Metadata MCP endpoint:
+The MCP gate applies at exactly `/mcp/entity`. The separate download route uses the ticket in §9.3.
 
 - Missing, invalid, or cookie-only credentials → HTTP 401 `AUTH_UNAUTHENTICATED`, for every method, before discovery
 - After authentication, any method other than POST → HTTP 405 `HTTP_METHOD_NOT_ALLOWED` with `Allow: POST`
@@ -51,7 +51,12 @@ Refraq Entity MCP provides read-only access to Business Entities: curated busine
 Workflow:
 1. Discover: browse Business Domains with list_domains, find Entities by business concept with search_entities, or browse and match keywords with list_entities.
 2. Inspect: call describe_entity before reading data to obtain visible attributes, filter operators, business key, limits, and declared references. Use list_dictionary_codes to resolve business labels to stored codes or when codes_truncated is true.
-3. Read: use get_row for one record by key, query_rows for single-entity filtering and pagination, and validate_sql then run_sql for joins, aggregations, or complex PostgreSQL queries.
+3. Choose the smallest result that answers the question. Check complex SQL with validate_sql before execution.
+   - Use get_row for a known key or query_rows to filter and page through one Entity.
+   - Use run_sql for exploration, joins and summaries. Compute totals and groups in SQL. If truncated is true, disclose that the rows are incomplete and avoid drawing conclusions about the full set from them.
+   - If the task needs all rows of a large result, go directly to submit_large_query. Poll get_large_query at the suggested interval. Use cancel_large_query if the task is abandoned.
+
+For large downloads, call get_query_download_url only when result_status is ready and you can start the transfer. Never print or share the signed URL. Stream the Parquet file over HTTPS to a private local path without sending cookies or Authorization. Verify its size and SHA-256 before analysis.
 
 Data semantics:
 - Joins: join Entities on the declared references from describe_entity.
@@ -95,7 +100,7 @@ Deprecated, not-serving, pending, and combination-limit states use the Entity Da
 
 Every tool `inputSchema` is a JSON object with `additionalProperties` false. A key the tool does not declare is `REQUEST_INVALID` with message `Unknown argument(s): {names}` before admission. A boolean is not an integer. A string is not parsed again as JSON. Permission is checked before argument shape: a caller who lacks `entity:data_read` receives `AUTH_FORBIDDEN` even when an argument has the wrong JSON type. A wrong JSON type on an authorized call is the tool-error envelope `REQUEST_INVALID`, not `MCP_TOOL_ERROR`. Value ranges that the tool clamps, an empty SQL statement, an unknown `table_name`, and a filter tree still reach the tool body so their existing codes and Entity Access Log rows stay in place.
 
-All nine tools have `execution` `read`, including `run_sql`, `search_entities`, and `list_domains`. `read` does not mean the tool skips audit or maintenance effects. `tools/list` copies that class onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is advisory and is not this class; it does not replace the gate or the read-only transaction.
+The nine synchronous tools and `get_large_query` have `execution` `read`. Submission, link rotation and cancellation have `execution` `write` and `readOnlyHint=false` because they change Job or ticket state. Entity data remains read-only. `read` does not mean the tool skips audit or maintenance effects. `tools/list` copies that class onto the tool as `_meta["io.refraq/execution"]`. Absent `_meta`, an absent key, or any other value is not `read`. `readOnlyHint` is advisory and is not this class; it does not replace the gate or the read-only transaction.
 
 ## 4. Tool Catalog
 
@@ -112,6 +117,10 @@ Order, Permission `entity:data_read` on every row:
 | `validate_sql` | Gate, bind, and access-check one statement; no execution |
 | `run_sql` | Execute that statement on the reader |
 | `search_entities` | Cosine rank of serving Entities the caller can read |
+| `submit_large_query` | Queue a complete asynchronous SQL result |
+| `get_large_query` | Poll state and result metadata |
+| `get_query_download_url` | Issue a short-lived download capability |
+| `cancel_large_query` | Cancel a queued or running query |
 
 `get_row`, `query_rows`, and `run_sql` run inside platform admission (`await_admitted` on the User id). `ADMISSION_CAPACITY_EXCEEDED` and `ADMISSION_ACTOR_LIMIT_EXCEEDED` are the tool-error envelope. A reader-pool checkout timeout is `PLATFORM_CAPACITY_EXCEEDED`. Discovery tools, `validate_sql`, and `search_entities` do not enter admission and do not open an entity connection.
 
@@ -328,6 +337,23 @@ Any other database error is `ENTITY_SQL_FAILED`. The message is the driver's pri
 
 `PLATFORM_CAPACITY_EXCEEDED`, `ADMISSION_CAPACITY_EXCEEDED`, and `ADMISSION_ACTOR_LIMIT_EXCEEDED` write no `sql` log row. A gate rejection and an unknown or invisible name write no log row. No Management Audit Event is written for these reads.
 
+### 9.3 Complete asynchronous results
+
+Use Streamable HTTP for control. No local MCP process is required. The downloading environment needs HTTPS access to the Console origin.
+
+1. Call `submit_large_query` with `sql` and an optional nonblank `request_key` of up to 128 characters. At least one readable Entity is required. The §7 gate and admission apply. Retry identical SQL with the same key for the same User and credential boundary. Conflicting reuse returns `REQUEST_INVALID`. Keys remain reserved until cleanup removes the query record, normally one day after result expiry or unsuccessful termination.
+2. Pass the returned `query_id` to `get_large_query`. Observe `poll_after_seconds` while queued or running. Failure includes `error_code`. Use `cancel_large_query` with the same id to stop unfinished work. Terminal Jobs remain unchanged.
+3. On `status=succeeded`, check `result_status`. A ready `result` includes columns with PostgreSQL and Arrow types, Entities, applicable partial-column metadata, row count, compressed size in bytes, SHA-256 and expiry. An expired result requires a new submission. Polling never returns rows or a URL.
+4. Call `get_query_download_url` with the id just before download. The response includes `download_url`, `expires_at`, `format=parquet`, `size_bytes`, `sha256`, `supports_range=true` and `query_id`. Each issuance invalidates the previous link for new requests. Expiry is bounded by result retention. A request already streaming may finish after expiry.
+
+The worker executes under `refraq_reader` in one read-only transaction with a signed context. It fetches batches through a server cursor without the interactive row cap. Use distinct output aliases ignoring case. Native scalar types include timestamps, binary and bounded decimals through precision 38. Other decimals use text. Arrays and JSON use JSON text. Oversize or failed results never publish a partial file.
+
+Control requires the original PAT or the same User and OAuth client. The submitting credential must still be live at worker start and publication. A long Job can fail when that token expires. Each issuance and download request rechecks the issuing credential, current permissions, grants, policy context and Entity versions. A changed access fingerprint requires a new query.
+
+The URL itself is a bearer credential. Keep it out of transcripts, shell history, logs and SQL text. Send HTTPS GET or HEAD to `/mcp/entity/results/{query_id}?ticket=…&sig=…` without cookies or Authorization. The Web proxy passes only the validated capability and range headers to the internal endpoint. Invalid, revoked and expired tickets return 404. For resume send a single byte Range and If-Range with the original quoted SHA-256 ETag. Append only on 206 with the requested offset. Restart on 200. Verify file size and SHA-256 before opening the private local file with DuckDB or PyArrow.
+
+Additional tool errors include `ENTITY_DOWNLOAD_UNAVAILABLE` for missing configuration, `ENTITY_LARGE_QUERY_LIMIT_EXCEEDED` for concurrency or storage limits, and `ENTITY_LARGE_QUERY_NOT_FOUND` for unavailable queries or files. See `docs/env.md` §14 for deployment.
+
 ## 10. Problem Codes
 
 Tool failures use §2's envelope. HTTP status below is the `AppError` status; the Streamable HTTP call itself stays successful when the tool returns the envelope. The 401 and 405 gate answers are Problem Details on the HTTP response.
@@ -370,7 +396,7 @@ The Entity Access Log field `pat_id` holds the User PAT id or the Delegated Acce
 
 `get_row` and `query_rows` append one record with verb `get` or `query`. The record carries `pat_id` and the calling request id.
 
-`run_sql` appends one record per referenced Entity, all with the same `request_id` and `pat_id`, verb `sql`, that Entity's effective grant ids, Profile View name, and policy revision, the statement's returned `row_count` (null when the statement failed), the outcome code (`ok` or the Problem Code), the duration, `sql_sha256` (SHA-256 hex of the UTF-8 bytes of the submitted SQL), and `statement_summary` (the submitted SQL truncated to 200 characters). Non-SQL verbs store null in both SQL columns.
+`run_sql` and asynchronous SQL execution each append one record per referenced Entity, all with the same `request_id` and `pat_id`, verb `sql`, that Entity's effective grant ids, Profile View name, and policy revision, the statement's returned `row_count` (null when the statement failed), the outcome code (`ok` or the Problem Code), the duration, `sql_sha256` (SHA-256 hex of the UTF-8 bytes of the submitted SQL), and `statement_summary` (the submitted SQL truncated to 200 characters). Non-SQL verbs store null in both SQL columns.
 
 `validate_sql` writes nothing. A gate rejection, an unknown or invisible name, a statement that references no Entity, `PLATFORM_CAPACITY_EXCEEDED`, and an admission rejection write no `sql` record. `list_domains`, `list_entities`, and `search_entities` write no Entity Access Log record. Reads do not write a Management Audit Event.
 
