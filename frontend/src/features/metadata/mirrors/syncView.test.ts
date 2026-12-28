@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { hourBuckets } from "./syncView";
+import { attentionDurationText, hourBuckets } from "./syncView";
 
 it("fills 24 hourly buckets and keeps observed counts", () => {
   const series = hourBuckets(
@@ -19,4 +19,13 @@ it("places a sparse later hour into the matching bucket", () => {
   expect(series.find(hour => hour.at === "2026-12-28T05:00:00Z")?.changes).toBe(4);
   expect(series[23]).toEqual({ at: "2026-12-28T07:00:00Z", changes: 3 });
   expect(series.reduce((sum, hour) => sum + hour.changes, 0)).toBe(7);
+});
+
+it("shows attention duration only for causes with a known start", () => {
+  const now = Date.parse("2026-11-24T13:05:00Z");
+  expect(attentionDurationText("schema", "2026-11-24T12:00:00Z", now)).toBe("1h 5m");
+  expect(attentionDurationText("pending_stop", "2026-11-24T12:00:00Z", now)).toBe("1h 5m");
+  expect(attentionDurationText("capture_apply", "2026-11-24T12:00:00Z", now)).toBeNull();
+  expect(attentionDurationText("source_prerequisite", "2026-11-24T12:00:00Z", now)).toBeNull();
+  expect(attentionDurationText("schema", null, now)).toBeNull();
 });

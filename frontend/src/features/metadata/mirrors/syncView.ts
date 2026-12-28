@@ -1,4 +1,21 @@
+import { formatDurationMs } from "@/lib/datetime";
+import type { AttentionCause } from "./fleetTypes";
 import type { MirrorSync } from "./types";
+
+const TIMED_ATTENTION_CAUSES = new Set<AttentionCause>(["schema", "permission", "continuity", "pending_stop"]);
+
+export function attentionDurationMs(cause: AttentionCause | null, since: string | null, now: number) {
+  if (!cause || !TIMED_ATTENTION_CAUSES.has(cause) || !since) return null;
+  const start = Date.parse(since);
+  if (!Number.isFinite(start)) return null;
+  const ms = now - start;
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+export function attentionDurationText(cause: AttentionCause | null, since: string | null, now: number) {
+  const ms = attentionDurationMs(cause, since, now);
+  return ms == null ? null : formatDurationMs(ms);
+}
 
 export function syncProgressText(sync: MirrorSync | null | undefined, t: (key: string, params?: Record<string, unknown>) => string) {
   if (!sync) return t("sync.unobserved");

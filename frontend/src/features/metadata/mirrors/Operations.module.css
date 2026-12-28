@@ -3,7 +3,6 @@
 .navigation a[aria-current="page"] { color: var(--mantine-color-anchor); border-bottom-color: currentColor; font-weight: 600; }
 .navigation a:hover { color: var(--mantine-color-text); }
 .navigation a:focus-visible, .rankLink:focus-visible, .stateLink:focus-visible, .healthLink:focus-visible { outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 3px; }
-.scope { overflow-wrap: anywhere; }
 .totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--mantine-spacing-lg); padding-block: var(--mantine-spacing-sm) var(--mantine-spacing-lg); border-bottom: 1px solid var(--mantine-color-default-border); }
 .totals > div { min-width: 0; }
 .totalValue { display: block; font-size: var(--mantine-font-size-xl); font-weight: 600; font-variant-numeric: tabular-nums; margin-block: 4px; overflow-wrap: anywhere; }
@@ -37,6 +36,7 @@ circle.committed { fill: var(--mantine-color-text); }
 .inventory td { overflow-wrap: anywhere; }
 .inventory .stateBadge { color: var(--mantine-color-text); }
 .inventory [data-column="table"] { min-width: 11rem; }
+.inventory [data-column="source"] { min-width: 8rem; }
 .inventory [data-column="size"], .inventory [data-column="rows"] { font-variant-numeric: tabular-nums; }
 @media (max-width: 62em) {
   .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -57,9 +57,11 @@ circle.committed { fill: var(--mantine-color-text); }
   .inventory tbody > tr > td { display: block; padding: 0; border: 0; min-width: 0; }
   .inventory td[data-label]::before { content: attr(data-label); display: block; color: var(--mantine-color-dimmed); font-size: var(--mantine-font-size-xs); margin-bottom: 3px; }
   .inventory [data-column="table"] { grid-column: 1 / -1; min-width: 0; }
-  .inventory [data-column="phase"] { grid-column: 1; grid-row: 2; }
-  .inventory [data-column="publication"] { grid-column: 2; grid-row: 2; }
-  .inventory [data-column="reason"] { grid-column: 1 / -1; grid-row: 3; }
+  .inventory [data-column="source"] { grid-column: 1; grid-row: 2; min-width: 0; }
+  .inventory [data-column="phase"] { grid-column: 2; grid-row: 2; }
+  .inventory [data-column="progress"] { grid-column: 1; grid-row: 3; }
+  .inventory [data-column="dataThrough"] { grid-column: 2; grid-row: 3; }
+  .inventory [data-column="changes"] { grid-column: 1 / -1; grid-row: 4; }
   .inventory td[colspan] { grid-column: 1 / -1; }
 }
 

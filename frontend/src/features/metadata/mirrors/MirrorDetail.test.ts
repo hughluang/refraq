@@ -30,6 +30,7 @@ vi.mock("@mantine/core", () => ({
   Switch: ({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled: boolean; onChange: () => void }) => createElement("input", { type: "checkbox", role: "switch", "aria-label": label, checked, disabled, onChange }),
   Stack: ({ children }: { children: ReactNode }) => createElement("div", null, children),
   Text: ({ children }: { children: ReactNode }) => createElement("span", null, children),
+  Tooltip: ({ children }: { children: ReactNode }) => createElement("span", null, children),
   Button: ({ children, onClick, disabled }: { children: ReactNode; onClick: () => void; disabled: boolean }) => createElement("button", { onClick, disabled }, children),
 }));
 
@@ -129,7 +130,7 @@ it("draws 24 hourly bars when the stored series has only the current idle hour",
   render(createElement(MirrorDetail, { id: "m1" }));
   expect(await screen.findByText("sync.hoursEmpty")).toBeTruthy();
   expect(screen.getByText("sync.hours")).toBeTruthy();
-  expect(document.querySelectorAll("[title$=': 0']")).toHaveLength(24);
+  expect(document.querySelectorAll("[data-changes='0']")).toHaveLength(24);
 });
 
 it("removes private detail and an open recovery confirmation after access is revoked", async () => {

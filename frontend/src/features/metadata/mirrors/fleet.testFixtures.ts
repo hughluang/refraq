@@ -56,7 +56,7 @@ export function createFleetFixture(count = 1024) {
   const inventory = (query: InventoryQuery): InventoryPage => {
     const q = query.q?.toLowerCase() ?? "";
     const all = scopedMirrors(query).filter(row => (!query.grouped_state || row.grouped_state === query.grouped_state)
-      && (!query.published_only || row.published_generation_id != null) && (!q || `${row.qualified_table} ${row.id}`.toLowerCase().includes(q)));
+      && (!query.published_only || row.published_generation_id != null) && (!q || `${row.qualified_table} ${row.id} ${row.source_name} ${row.source_key}`.toLowerCase().includes(q)));
     const cause_counts: InventoryPage["cause_counts"] = {};
     all.forEach(row => { if (row.attention_cause) cause_counts[row.attention_cause] = (cause_counts[row.attention_cause] ?? 0) + 1; });
     const rows = all.filter(row => !query.cause || row.attention_cause === query.cause);
