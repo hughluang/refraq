@@ -351,7 +351,7 @@ export function ConsoleShell({ children }: ConsoleShellProps) {
         {workspace && activeModule ? (
           <WorkspaceNav workspace={workspace} moduleId={activeModule} />
         ) : null}
-        <MirrorServiceProvider key={user?.id} reloadNavigation={loadNavigation}>{mainContent}</MirrorServiceProvider>
+        <MirrorServiceProvider key={user?.id}>{mainContent}</MirrorServiceProvider>
       </AppShell.Main>
       <Modal
         opened={aboutOpened}

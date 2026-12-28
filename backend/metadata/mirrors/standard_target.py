@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
 
 from pydantic import SecretStr
@@ -17,6 +18,20 @@ RUNTIME_DIRECTORY = Path("/run/refraq-capture")
 RUNTIME_ROLE = "refraq_capture_runtime"
 
 
+def configured_directory(variable, default):
+    """Return a host directory from process env, or the site default."""
+    value = os.environ.get(variable, "").strip()
+    return Path(value) if value else Path(default)
+
+
+def target_directory():
+    return configured_directory("REFRAQ_MIRROR_DIR", TARGET_DIRECTORY)
+
+
+def runtime_directory():
+    return configured_directory("REFRAQ_CAPTURE_LOGIN_DIR", RUNTIME_DIRECTORY)
+
+
 @dataclass(frozen=True)
 class _ProvisionedTarget:
     gateway_url: SecretStr
@@ -27,13 +42,14 @@ class _ProvisionedTarget:
 
 def standard_policy(settings):
     """Use only installer-owned connections on the same cluster as Management."""
-    if settings.store_backend != "persistent" or not TARGET_DIRECTORY.exists():
+    directory = target_directory()
+    if settings.store_backend != "persistent" or not directory.exists():
         return None
     try:
         management = database_target(settings.database_url)
         urls = []
         for role in MIRROR_TARGET_ROLES:
-            value = protected_read(TARGET_DIRECTORY / f"{role}.url").decode()
+            value = protected_read(directory / f"{role}.url").decode()
             url = make_url(value)
             if (
                 url.drivername != "postgresql+psycopg" or url.username != role or not url.password
@@ -91,3 +107,10 @@ class StandardTarget:
 
     def observe(self, generation_id):
         return self._call("SELECT source_mirror_state.observe_standard(:generation)", generation=generation_id)
+
+    def row_count(self, mirror_id):
+        with self.engine.begin() as connection:
+            connection.execute(text("SET LOCAL statement_timeout = '3s'"))
+            return connection.execute(
+                text("SELECT source_mirror_state.diagnostic_row_count(:mirror)"), {"mirror": mirror_id},
+            ).scalar_one()

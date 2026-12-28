@@ -37,43 +37,19 @@ def test_absent_config_and_memory_never_construct_engine(monkeypatch):
     assert composition.compose_mirrors(settings(backend="memory")) is None
 
 
-def test_diagnostics_uses_bound_registry_stores_and_their_locks(monkeypatch):
+def test_diagnostics_binds_the_composed_store_for_fleet_reads(monkeypatch):
     from backend.metadata.mirrors.store import MemoryMirrorStore
 
-    locks = []
-
-    class TrackedLock:
-        def __init__(self, name):
-            self.name = name
-
-        def __enter__(self):
-            locks.append("acquire:" + self.name)
-
-        def __exit__(self, *args):
-            locks.append("release:" + self.name)
-
     mirror_store = MemoryMirrorStore()
-    mirror_store.lock = TrackedLock("mirror")
-    mirror_store.mirrors["retained"] = dict(id="retained", control={"control_revision": 1})
-    source_store = SimpleNamespace(capture_lock=TrackedLock("source"),
-                                   capture_bindings={"source": {"runtime_instance_id": "retained-runtime"}})
+    source_store = SimpleNamespace(capture_lock=None, capture_bindings={}, list_sources=lambda: ([], 0),
+                                   get_source=lambda *_: None, mirror_setup={})
     monkeypatch.setattr(composition, "storage", lambda: mirror_store)
     monkeypatch.setattr(composition, "get_source_store", lambda: source_store)
-    store, read_scope, _ = composition.compose_diagnostics(settings(backend="memory"), transaction=None)
-    monkeypatch.setattr(composition, "storage", lambda: pytest.fail("Mirror store must already be bound"))
-    monkeypatch.setattr(composition, "get_source_store", lambda: pytest.fail("Source store must already be bound"))
-    monkeypatch.setattr("backend.metadata.mirrors.store.get_source_store", lambda: pytest.fail("Scope must lock its supplied Source store"))
-
-    rows, bindings = read_scope()
-    assert rows[0]["id"] == "retained" and rows[0]["allocated_generation_id"] is None
-    assert bindings["source"]["runtime_instance_id"] == "retained-runtime"
-    assert locks == ["acquire:source", "acquire:mirror", "release:mirror", "release:source"]
-    rows[0]["id"] = "changed"
-    bindings["source"]["runtime_instance_id"] = "changed"
-    assert mirror_store.mirrors["retained"]["id"] == "retained"
-    assert source_store.capture_bindings["source"]["runtime_instance_id"] == "retained-runtime"
-    store.update("source", "source", lambda _: {"checks": {}})
-    assert store.read("source", "source") == {"checks": {}}
+    monkeypatch.setattr(composition, "get_catalog_store", lambda: SimpleNamespace(get_object=lambda *_: None))
+    store, fleet_reads = composition.compose_diagnostics(settings(backend="memory"), transaction=None)
+    store.update("progress", "retained", lambda _: {"observed_at": "2026-12-28T05:30:00Z"})
+    assert store.read("progress", "retained")["observed_at"] == "2026-12-28T05:30:00Z"
+    assert set(fleet_reads) == {"inventory", "overview", "sources"}
 
 
 @pytest.mark.parametrize("changes", [

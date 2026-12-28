@@ -15,6 +15,7 @@ from backend.core.config import get_settings
 from backend.core.errors import AppError
 from backend.core.time import utc_now
 from backend.metadata.mirrors import journal, lifecycle, presentation
+from backend.metadata.mirrors import progress as sync_progress
 from backend.metadata.mirrors.deletion import deletion_proof, retire_replacement
 from backend.metadata.mirrors.errors import MirrorError, reject
 from backend.metadata.mirrors.lifecycle import current_open
@@ -36,6 +37,7 @@ __all__ = [
     "read_published_scope",
     "read_dispatch_scope",
     "get_mirror",
+    "batch_progress",
     "get_mirror_detail",
     "set_enabled",
     "delete_mirror",
@@ -77,32 +79,16 @@ def list_catalog_mirror_tables(*, visible_ids, object_id, q, can_write, limit, o
             session, visible_ids=visible_ids, object_id=object_id, q=q,
             limit=limit, offset=offset,
         )
-        published = {mirror["id"] for _, _, mirror in rows
-                     if mirror and mirror["enabled"] and mirror.get("published_generation_id")}
-        pending_opens = store.pending_opens(session, published) if published else {}
-        contexts = {}
         items = []
         for obj, source, mirror in rows:
             qualified_table = f"{obj.schema_name}.{obj.name}"
             binding = catalog_binding(obj, source)
             setting = _catalog_setting(binding, mirror, can_read=True,
                                        can_write=can_write and (writable_ids is None or source.id in writable_ids))
-            holder = None
-            publication_wait = None
-            if (not mirror or not mirror.get("published_generation_id")
-                    or current_open(mirror, pending_opens.get(mirror["id"], ()))):
-                if source.id not in contexts:
-                    contexts[source.id] = presentation.source_lifecycle(store, session, source.id)
-                context = contexts[source.id]
-                slot = context.slot
-                if slot and (mirror is None or slot["mirror_id"] != mirror["id"]):
-                    holder = dict(mirror_id=slot["mirror_id"], qualified_table=slot["qualified_table"])
-                if mirror is None or (mirror["enabled"] and mirror["id"] not in context.included):
-                    publication_wait = context.publication_wait
             items.append(dict(object_id=obj.id, source_id=source.id, source_name=source.name,
                               source_key=source.key, qualified_table=qualified_table,
                               source_size_bytes=obj.source_size_bytes, estimated_rows=obj.estimated_rows,
-                              storage_destination="source_mirror", mirror=setting, snapshot_holder=holder, publication_wait=publication_wait))
+                              storage_destination="source_mirror", mirror=setting))
         return dict(items=items, total=total, limit=limit, offset=offset)
 
 
@@ -293,11 +279,43 @@ def _set_object_intent(session, binding, mirror, enabled, actor_user_id, actor_t
     return None, None
 
 
+def batch_progress(source_id, requests):
+    """Correlate only the requested Open operations, even when an old copy is retained."""
+    store = storage()
+    with store.transaction() as session:
+        store.isolate_read(session)
+        context = presentation.source_lifecycle(store, session, source_id)
+        rows = {op["id"]: (mirror, op) for mirror, op in store.requested_operations(
+            session, source_id, {item.operation_id for item in requests}
+        )}
+        items = []
+        for item in requests:
+            mirror, op = rows.get(item.operation_id, (None, None))
+            if (not mirror or mirror["id"] != item.mirror_id or mirror["object_id"] != item.object_id
+                    or op["kind"] not in ("open", "enable")):
+                reject("MIRROR_NOT_FOUND", 404)
+            current = mirror["enabled"] and op["control_revision"] == mirror["control"]["control_revision"]
+            state = op["state"] if current else "superseded"
+            evidence = lifecycle.open_evidence(mirror, [op], context.state, context.scope)
+            progress = presentation.snapshot_progress(evidence.snapshot, evidence.stage) if state == "pending" else None
+            published = state == "applied" and current_open(mirror, [op]) is not None
+            sync = sync_progress.read(item.mirror_id, store=sync_progress.diagnostic_store(),
+                                      engine=mirror.get("source_engine"))
+            items.append(dict(**item.model_dump(), state=state, published=published,
+                              status=evidence.status, scan_percent=progress and progress["scan_percent"],
+                              waiting_for=(sync or {}).get("waiting_for"),
+                              sync=sync))
+        return {"items": items}
+
+
 def get_mirror(mirror_id):
     store = storage()
     with store.transaction() as session:
         mirror = find_mirror(session, mirror_id)
-        return presentation.present(store, session, mirror, presentation.source_lifecycle(store, session, mirror["source_id"]))
+        presented = presentation.present(store, session, mirror, presentation.source_lifecycle(store, session, mirror["source_id"]))
+        presented["sync"] = sync_progress.read(mirror_id, store=sync_progress.diagnostic_store(),
+                                               engine=presented.get("source_engine"))
+        return presented
 
 
 def get_mirror_journal(mirror_id, *, before=None, limit=20):
@@ -336,7 +354,9 @@ def get_mirror_detail(mirror_id):
                       can_retry=bool(blocker and detail["history_epoch"] is not None and not any(
                           op["kind"] == "retry" and op["state"] == "pending" for op in operations)))
         detail.update(storage_destination="source_mirror", source_size_bytes=obj.source_size_bytes if obj else None,
-                      estimated_rows=obj.estimated_rows if obj else None)
+                      estimated_rows=obj.estimated_rows if obj else None,
+                      sync=sync_progress.read(mirror_id, store=sync_progress.diagnostic_store(),
+                                              engine=detail.get("source_engine")))
         return dict(mirror=detail, can_enable=not mirror["enabled"] and not mirror.get("deletion_operation_id") and not mirror.get("deletion_reservation") and _eligible_binding(binding, mirror))
 
 
@@ -419,7 +439,7 @@ def set_enabled(mirror_id, *, enabled, actor_user_id, actor_token_id=None):
 
 def _require_site(session):
     from backend.metadata.capture.setup_store import read
-    if not read(storage().database(session),"site",lock=True).status.get("enabled"):
+    if not read(storage().database(session),"site",lock=True).status.get("configured"):
         reject("MIRROR_ENDPOINT_REQUIRED",422)
 
 
@@ -578,9 +598,8 @@ def clear_stop_control(control):
 
 def list_settings(objects, *, writable_ids):
     """Fetch mirror badges for a catalog page without one transaction per table."""
-    from backend.metadata.capture.setup_store import enabled
     from backend.metadata.sources.store import get_source_store
-    if not objects or not enabled():
+    if not objects:
         return {}
     ids={o.id for o in objects}
     sources={s.id:s for s in get_source_store().list_sources(visible_ids=frozenset(o.source_id for o in objects))[0]}

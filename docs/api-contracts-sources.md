@@ -267,7 +267,7 @@ Rules:
 
 ### `POST /sources/{id}/transport-check`
 
-Send the revisioned Source setup patch in the Mirror API contract §2.4. The API merges it with stored check credentials in memory. The four-field object alone is supported only before the first managed save. The API uses the Source engine and the submitted values, with the same admission pool as Source reachability. The check does not save settings, deploy a connector, create topics or consume records. See `docs/env.md` §1.4 for API network and TLS settings.
+Send the revisioned Source setup patch in the Mirror API contract §2.3. The API merges it with stored check credentials in memory. The four-field object alone is supported only before the first managed save. The API uses the Source engine and the submitted values, with the same admission pool as Source reachability. The check does not save settings, deploy a connector, create topics or consume records. See `docs/env.md` §1.4 for API network and TLS settings.
 
 A completed request returns HTTP 200 with UTC `checked_at` and these observations.
 
@@ -283,11 +283,11 @@ A completed request returns HTTP 200 with UTC `checked_at` and these observation
 
 Optional `evidence` records the four submitted transport settings, `expected_class`, `expected_version` and two groups of observations from the same requests. Older reports may lack evidence. Do not reconstruct it from current settings.
 
-- `kafka` records the broker count, the count of visible error-free topics matching the prefix plus a dot, cluster ID availability and a bounded failure category. A null count means no measurement.
-- `connect` records individual `root`, `plugins` and `status` observations. Each includes the actual HTTP status when received and an optional issue code. A local timeout or skipped request has no synthetic HTTP status. Observations include root field validity, safe version tokens (up to eight distinct matching plugin versions), matched plugin count, connector state, task counts by state and cluster ID availability.
+- `kafka` records the broker count, the count of visible error-free topics matching the prefix plus a dot, cluster ID availability, capture-prefix topic access, consumer-group access and a bounded failure category. A null count means no measurement. Topic or group authorization failure makes `kafka` `denied`.
+- `connect` records individual `root`, `plugins`, `status`, `config` and `offsets` observations. Each includes the actual HTTP status when received and an optional issue code. A local timeout or skipped request has no synthetic HTTP status. Observations include root field validity, safe version tokens (up to eight distinct matching plugin versions), matched plugin count, connector state, task counts by state and cluster ID availability. HTTP 401 or 403 on connector `status`, `config` or `offsets` makes `connect` `denied`. HTTP 404 on those paths is allowed when the connector is absent.
 - Both groups report certificate and hostname verification settings when known. ID availability indicates a usable comparison input. Only the top-level cluster result describes equality.
 
-The API requests broker metadata and reads Connect `/`, `/connector-plugins` and `/connectors/{name}/status`. Missing evidence stays unknown. The `source.transport_check` audit detail contains only the status fields above. Responses and audit omit credentials, raw errors, topic inventory and cluster IDs.
+The API requests broker metadata, describes a capture-prefix topic and the capture consumer group, and reads Connect `/`, `/connector-plugins`, `/connectors/{name}/status`, `/connectors/{name}/config` and `/connectors/{name}/offsets`. A denied topic describe still describes the consumer group. Missing evidence stays unknown. The `source.transport_check` audit detail contains only the status fields above. Responses and audit omit credentials, raw errors, topic inventory and cluster IDs.
 
 ### Capture precheck
 

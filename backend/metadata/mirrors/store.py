@@ -1,7 +1,7 @@
 """SQL and rollback-capable memory persistence for mirror management."""
 
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from copy import deepcopy
 from threading import RLock
 
@@ -101,6 +101,13 @@ class MemoryMirrorStore:
             raise ValueError("Immutable mirror binding")
         self.mirrors[state["id"]] = deepcopy(state)
 
+    def requested_operations(self, session, source_id, operation_ids):
+        for key in operation_ids:
+            op = self.operations.get(key)
+            mirror = self.mirrors.get(op["mirror_id"]) if op else None
+            if mirror and mirror["source_id"] == source_id:
+                yield mirror, op
+
     def ops(self, session, mirror_id):
         return deepcopy([op for op in self.operations.values() if op["mirror_id"] == mirror_id])
 
@@ -132,17 +139,6 @@ class MemoryMirrorStore:
 
     def isolate_read(self, session):
         """Memory reads already run under the store lock."""
-
-    def registry_rows(self, source_store):
-        """Read every Mirror, Source capture binding and pending Open under the capture and registry locks."""
-        with ExitStack() as stack:
-            stack.enter_context(source_store.capture_lock)
-            stack.enter_context(self.lock)
-            rows = deepcopy(list(self.mirrors.values()))
-            bindings = deepcopy(source_store.capture_bindings)
-            pending = deepcopy([op for op in self.operations.values()
-                                if op["kind"] == "open" and op["state"] == "pending"])
-        return rows, bindings, pending
 
     def fleet(self, diagnostic_store, *, source_store, catalog_store, now, visible_ids=None):
         return MemoryFleetStore(self, diagnostic_store, source_store=source_store, catalog_store=catalog_store, now=now,
@@ -237,6 +233,13 @@ class SqlMirrorStore:
         session.flush()
         refresh_source_status(session, state["source_id"])
 
+    def requested_operations(self, session, source_id, operation_ids):
+        return session.execute(
+            select(MirrorRow.state, MirrorOperationRow.command)
+            .join(MirrorOperationRow, MirrorOperationRow.mirror_id == MirrorRow.id)
+            .where(MirrorRow.source_id == source_id, MirrorOperationRow.id.in_(operation_ids))
+        )
+
     def ops(self, session, mirror_id):
         return [deepcopy(row.command) for row in session.scalars(select(MirrorOperationRow).where(MirrorOperationRow.mirror_id == mirror_id))]
 
@@ -278,15 +281,6 @@ class SqlMirrorStore:
     def isolate_read(self, session):
         if session.get_bind().dialect.name == "postgresql":
             session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-
-    def registry_rows(self, source_store):
-        with self.transaction() as session:
-            rows = list(session.scalars(select(MirrorRow.state)))
-            bindings = {row.source_id: row.state for row in session.scalars(select(SourceCaptureBindingRow))}
-            pending = list(session.scalars(select(MirrorOperationRow.command).where(
-                MirrorOperationRow.command["kind"].as_string() == "open",
-                MirrorOperationRow.command["state"].as_string() == "pending")))
-        return rows, bindings, pending
 
     def fleet(self, diagnostic_store, *, source_store, catalog_store, now, visible_ids=None):
         return SqlFleetStore(self, now=now, visible_ids=visible_ids)

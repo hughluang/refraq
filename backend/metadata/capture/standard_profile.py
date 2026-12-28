@@ -13,6 +13,7 @@ from backend.core.secrets import decrypt_secret
 from backend.metadata.capture.engines import _REGISTRY
 from backend.metadata.capture.observations import MSSQL_VERSION_SQL, ORACLE_VERSION_SQL, mysql_variables
 from backend.metadata.capture.profile_support import disposed
+from backend.metadata.capture.faults import classify_driver
 from backend.metadata.capture.runtime_store import RuntimeBlocked
 from backend.metadata.capture.source_metadata import inspect_table
 from backend.metadata.sources.access import decrypt_access_blob
@@ -154,8 +155,8 @@ def build_profile(source, tables, transport, tls, history, notification_partitio
         return profile
     except RuntimeBlocked:
         raise
-    except Exception:
-        raise RuntimeBlocked("capture_profile_unavailable") from None
+    except Exception as exc:
+        raise RuntimeBlocked(classify_driver(exc)) from None
 
 
 def _check_endpoint(profile, source):

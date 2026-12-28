@@ -39,7 +39,6 @@ type MirrorOperation = {
   fault_code: string | null;
   requested_at: string;
 };
-export type MirrorReference = { mirror_id: string; qualified_table: string };
 export type JournalEvent = {
   id: string;
   category: "request" | "observation";
@@ -54,6 +53,28 @@ export type JournalEvent = {
   related_operation_id: string | null;
 };
 export type JournalPage = { items: JournalEvent[]; next_cursor: string | null };
+export type MirrorSync = {
+  observed_at: string | null;
+  stale: boolean;
+  phase: "waiting" | "copying" | "syncing" | null;
+  written: number | null;
+  received: number | null;
+  total: number | null;
+  total_source: "scan" | "catalog" | null;
+  pending: number | null;
+  data_through: string | null;
+  data_through_supported: boolean;
+  last_change_at: string | null;
+  last_commit_at: string | null;
+  changes_24h: number | null;
+  hours: { at: string; changes: number }[];
+  row_count: number | null;
+  row_count_at: string | null;
+  waiting_for: string | null;
+  source_stalled: boolean;
+  source_stall_reason: "agent_stopped" | "log_idle" | "clock_unavailable" | null;
+  remaining_seconds: number | null;
+};
 export type Mirror = {
   id: string;
   source_id: string;
@@ -71,8 +92,6 @@ export type Mirror = {
   retained_lower_bound: unknown;
   committed_upper_bound: unknown;
   control: MirrorControl;
-  snapshot_slot_holder?: MirrorReference | null;
-  publication_wait?: MirrorReference | null;
   progress: {
     stage: "scan" | "catching_up";
     generation_id: string;
@@ -89,6 +108,7 @@ export type Mirror = {
   fault: Record<string, unknown> | null;
   operations: MirrorOperation[];
   deletion_operation_id?: string | null;
+  sync?: MirrorSync | null;
 };
 export type MirrorDetail = Mirror & {
   storage_destination: string;

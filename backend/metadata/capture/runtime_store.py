@@ -13,19 +13,6 @@ import stat
 # Group and other permission bits are refused. The mode itself is not a fixed value.
 PROTECTED_FORBIDDEN_BITS = 0o077
 
-# Only these operator-actionable codes may cross the process diagnostics boundary.
-# Driver responses, evidence, and unrecognized exception text stay private.
-REPORTED_FAULTS = frozenset({
-    "replacement_owner_blocked",
-    "owner_assignment_unproven", "replacement_owner_requires_recovery", "published_scope_changed",
-    "source_executor_busy", "capture_evidence_rejected", "capture_delivery_blocked",
-    "open_generation_preparation_blocked", "capture_preparation_management_unconfirmed",
-    "capture_snapshot_management_unconfirmed", "incremental_snapshot_blocked",
-    "configuration_outcome_uncertain", "resume_outcome_uncertain", "stop_outcome_uncertain",
-    "readiness_unknown_or_failed", "retained_position_resume_driver_required",
-})
-
-
 class RuntimeBlocked(Exception):
     """A safe runtime fault code, never an external response or credential."""
 
@@ -94,6 +81,11 @@ class CommandJournal:
             "(operation_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, "
             "command TEXT NOT NULL, state TEXT NOT NULL)"
         )
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(commands)")}
+        if "retry_at" not in columns:
+            self.db.execute("ALTER TABLE commands ADD COLUMN retry_at REAL")
+        if "fault_code" not in columns:
+            self.db.execute("ALTER TABLE commands ADD COLUMN fault_code TEXT")
         self.db.commit()
 
     def close(self):
@@ -138,16 +130,39 @@ class CommandJournal:
             return row[1]
         with self.db:
             self.db.execute(
-                "INSERT INTO commands VALUES (?, ?, ?, 'pending')",
+                "INSERT INTO commands (operation_id, source_id, command, state) VALUES (?, ?, ?, 'pending')",
                 (command["operation_id"], command["source_id"], encoded),
             )
         return "pending"
 
     def mark(self, command, state):
-        if state not in {"uncertain", "resume_uncertain", "observed", "applied"}:
+        if state not in {"stopping", "uncertain", "resume_uncertain", "observed", "applied"}:
             raise RuntimeBlocked("invalid_journal_transition")
         with self.db:
             self.db.execute(
                 "UPDATE commands SET state = ? WHERE operation_id = ?",
                 (state, command["operation_id"]),
+            )
+
+    def hold(self, command, code, retry_at):
+        with self.db:
+            self.db.execute(
+                "UPDATE commands SET retry_at = ?, fault_code = ? WHERE operation_id = ?",
+                (retry_at, code, command["operation_id"]),
+            )
+
+    def held(self, command):
+        row = self.db.execute(
+            "SELECT retry_at, fault_code FROM commands WHERE operation_id = ?",
+            (command["operation_id"],),
+        ).fetchone()
+        if not row:
+            return None, None
+        return row[0], row[1]
+
+    def release(self, command):
+        with self.db:
+            self.db.execute(
+                "UPDATE commands SET retry_at = NULL, fault_code = NULL WHERE operation_id = ?",
+                (command["operation_id"],),
             )

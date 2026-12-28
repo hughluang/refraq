@@ -175,6 +175,8 @@ class MssqlConnector:
                         name=row["name"],
                         object_type=row["object_type"],
                         comment=row["comment"],
+                        source_size_bytes=row["source_size_bytes"],
+                        estimated_rows=row["estimated_rows"],
                     )
                     for row in stream_mappings(conn, _OBJECT_SQL, params)
                     if row["object_type"] in _OBJECT_TYPES
@@ -318,6 +320,8 @@ _OBJECT_SQL = text(
         ELSE RTRIM(o.type)
       END AS object_type,
       o.object_id AS object_id,
+      CASE WHEN o.type = 'U' THEN stats.source_size_bytes END AS source_size_bytes,
+      CASE WHEN o.type = 'U' THEN stats.estimated_rows END AS estimated_rows,
       CAST(ep.value AS nvarchar(max)) AS comment
     FROM sys.objects o
     JOIN sys.schemas s ON s.schema_id = o.schema_id
@@ -326,6 +330,16 @@ _OBJECT_SQL = text(
      AND ep.minor_id = 0
      AND ep.name = 'MS_Description'
      AND ep.class = 1
+    LEFT JOIN (
+      SELECT p.object_id,
+             CAST(SUM(CASE WHEN p.index_id IN (0, 1) THEN p.rows ELSE 0 END) AS bigint) AS estimated_rows,
+             CAST(SUM(a.total_pages) * 8192 AS bigint) AS source_size_bytes
+      FROM sys.partitions p
+      JOIN sys.allocation_units a
+        ON a.container_id = CASE WHEN a.type IN (1, 3) THEN p.hobt_id ELSE p.partition_id END
+      WHERE p.index_id IN (0, 1)
+      GROUP BY p.object_id
+    ) stats ON stats.object_id = o.object_id
     WHERE o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF')
       AND s.name NOT IN ('sys', 'INFORMATION_SCHEMA')
       AND s.name = :schema_filter

@@ -3,11 +3,22 @@
 import pytest
 
 from backend.core.time import utc_now
-from backend.metadata.capture.control import record_applied_evidence
+from backend.metadata.capture.control import (
+    capture_status, load_binding, record_applied_evidence, source_control_transaction,
+)
+from backend.metadata.capture.setup_store import read
 from backend.metadata.errors import SourceCaptureControlConflict
 from backend.tests.test_sources_jobs import client, _access
-from backend.metadata.capture.control import capture_status
 from backend.metadata.sources.store import get_source_store
+
+
+def _setup_stamp(source_id):
+    with source_control_transaction(source_id) as (session, source):
+        state = load_binding(session, source_id)
+        return [
+            source.capture_revision, read(session, source_id, lock=True).revision,
+            read(session, "site", lock=True).revision, state["control_revision"],
+        ]
 
 
 def test_binding_survives_clear_and_blocks_delete_and_retarget(client, monkeypatch):
@@ -132,7 +143,7 @@ def test_stop_requires_exact_current_evidence_and_duplicate_identity(client):
         "inflight_drained_ref",
     ):
         evidence[key] = "proof-id"
-    kwargs = {"source_id": source_id, "operation_id": command["operation_id"]}
+    kwargs = {"source_id": source_id, "operation_id": command["operation_id"], "setup_stamp": _setup_stamp(source_id)}
     with pytest.raises(SourceCaptureControlConflict):
         record_applied_evidence(**kwargs, evidence={**evidence, "control_revision": 1})
     assert capture_status(source_id)["control"]["stop_ack"] is None
@@ -142,7 +153,7 @@ def test_stop_requires_exact_current_evidence_and_duplicate_identity(client):
     client.patch(f"/sources/{source_id}", json={"capture_credential": None})
     assert capture_status(source_id)["control"]["stop_ack"] is None
     with pytest.raises(SourceCaptureControlConflict):
-        record_applied_evidence(**kwargs, evidence=evidence)
+        record_applied_evidence(**{**kwargs, "setup_stamp": _setup_stamp(source_id)}, evidence=evidence)
 
 
 def test_ordinary_disabled_unbound_delete_is_preserved(client):

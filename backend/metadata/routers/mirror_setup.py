@@ -1,18 +1,13 @@
 """Optional site CDC service and source-scoped preparation."""
-from pathlib import Path
-from fastapi import Response
-from fastapi.responses import FileResponse
-from fastapi.security import HTTPBearer
 from pydantic import Field
 from sqlalchemy import select
 from backend.metadata.capture.setup_config import Strict
-from backend.metadata.capture.setup_store import read, unseal, enabled, probe_site
-from backend.metadata.capture import pairing
+from backend.metadata.capture.setup_store import read, unseal, configured, probe_site, progress, check_source_services
 from backend.metadata.capture.source_preparation import PreparationRequest, prepare_source
 from backend.metadata.models import CatalogObjectRow
 from backend.metadata.catalog.store import get_catalog_store
 from backend.metadata.mirrors.errors import MirrorError
-from backend.metadata.mirrors.service import set_enabled_for_object, read_published_scope
+from backend.metadata.mirrors.service import set_enabled_for_object, read_published_scope, batch_progress
 from fastapi import APIRouter, Depends, Query, Request
 
 from backend.admin.deps import (
@@ -23,7 +18,6 @@ from backend.admin.deps import (
 )
 from backend.admin.user_store import UserRecord
 from backend.core.admission import await_admitted
-from backend.core.config import get_settings
 from backend.metadata.capture import ca_library
 from backend.metadata.capture.setup_config import SitePatch, SourcePatch
 from backend.metadata.capture.setup_store import (
@@ -32,11 +26,9 @@ from backend.metadata.capture.setup_store import (
     snapshot,
     transaction,
 )
-from backend.metadata.mirrors.composition import compose_mirrors
 from backend.metadata.mirrors.errors import reject
 from backend.metadata.source_access import source_ids_for
 from backend.metadata.sources.service import require_source_permission
-from backend.metadata.sources.store import get_source_store
 
 router = APIRouter(tags=["mirrors"])
 
@@ -53,14 +45,21 @@ def read_setup(source_id: str, user=Depends(_maintainer)):
     return snapshot(source_id)
 
 
+@router.post("/sources/{source_id}/mirror-setup/check")
+async def source_services(source_id: str, user=Depends(_maintainer)):
+    source = require_source_permission(user.id, source_id, "sources:write")
+    return await await_admitted(user.id, lambda: check_source_services(source))
+
+
 @router.patch("/sources/{source_id}/mirror-setup")
 def save_setup(source_id: str, payload: SourcePatch, request: Request, user=Depends(_maintainer)):
     return snapshot(source_id, patch=payload, actor=(user.id, get_actor_token_id(request)))
 
 
 @router.get("/mirror-setup/status")
-def cdc_status(_user=Depends(require_permission("console:access"))):
-    return {"enabled":enabled()}
+def cdc_status(principal=Depends(get_current_principal)):
+    principal.require("console:access")
+    return progress(principal)
 
 
 @router.get("/mirror-setup/site")
@@ -72,7 +71,7 @@ def read_site(user=Depends(require_any_permission("settings:read", "settings:wri
 async def save_site(payload: SitePatch, request: Request, user=Depends(require_permission("settings:write"))):
     def run():
         cluster=None
-        if payload.enabled is True or (payload.enabled is None and enabled()):
+        if payload.configured is True or (payload.configured is None and configured()):
             report,cluster=probe_site(payload)
             if not report["ready"]:
                 reject("MIRROR_CONTROL_CONFLICT")
@@ -83,39 +82,6 @@ async def save_site(payload: SitePatch, request: Request, user=Depends(require_p
 @router.post("/mirror-setup/site/check")
 async def check_site(payload: SitePatch, user=Depends(require_permission("settings:write"))):
     return await await_admitted(user.id,lambda:probe_site(payload)[0])
-
-
-@router.post("/mirror-setup/site/agents")
-def pair_agent(request: Request,response:Response,user=Depends(require_permission("settings:write"))):
-    response.headers["Cache-Control"]="no-store"
-    return pairing.issue((user.id,get_actor_token_id(request)))
-
-
-@router.delete("/mirror-setup/site/agents",status_code=204)
-def revoke_agent(request: Request,user=Depends(require_permission("settings:write"))):
-    pairing.issue((user.id,get_actor_token_id(request)),revoke=True)
-    return Response(status_code=204)
-
-
-@router.get("/mirror-setup/site/agents/script")
-def script(user=Depends(require_permission("settings:write"))):
-    return FileResponse(Path(pairing.__file__).with_name("cdc_agent.py"),filename="cdc_agent.py",media_type="text/plain")
-
-
-class Poll(Strict):
-    installed:list[str]=Field(max_length=10000)
-
-
-@router.post("/mirror-setup/agent/pair")
-def pair_device(response:Response,token=Depends(HTTPBearer())):
-    response.headers["Cache-Control"]="no-store"
-    return pairing.exchange(token.credentials)
-
-
-@router.post("/mirror-setup/agent/poll")
-def poll(payload: Poll,response:Response,token=Depends(HTTPBearer())):
-    response.headers["Cache-Control"]="no-store"
-    return pairing.poll(token.credentials,set(payload.installed))
 
 
 class Batch(Strict):
@@ -132,10 +98,27 @@ def batch(source_id:str,payload:Batch,request:Request,user=Depends(_maintainer),
         try:
             result=set_enabled_for_object(object_id,source_id=source_id,enabled=payload.enabled,
                 actor_user_id=user.id,actor_token_id=get_actor_token_id(request))
-            items.append(dict(object_id=object_id,ok=True,operation_id=result["operation_id"]))
+            items.append(dict(object_id=object_id,ok=True,operation_id=result["operation_id"],
+                              mirror_id=result["mirror"]["mirror_id"]))
         except MirrorError as error:
             items.append(dict(object_id=object_id,ok=False,code=error.code))
     return {"items":items}
+
+
+class BatchReference(Strict):
+    object_id: str = Field(min_length=1, max_length=128)
+    mirror_id: str = Field(min_length=1, max_length=128)
+    operation_id: str = Field(min_length=1, max_length=128)
+
+
+class BatchProgress(Strict):
+    items: list[BatchReference] = Field(min_length=1, max_length=100)
+
+
+@router.post("/sources/{source_id}/mirror-batch/progress")
+def read_batch_progress(source_id: str, payload: BatchProgress, user=Depends(require_permission("metadata:read"))):
+    require_source_permission(user.id, source_id, "metadata:read")
+    return batch_progress(source_id, payload.items)
 
 
 @router.post("/sources/{source_id}/capture-prepare")
@@ -143,7 +126,7 @@ async def prepare(source_id:str,payload:PreparationRequest,request:Request,user=
                   _reader=Depends(require_permission("metadata:read"))):
     def run():
         source=require_source_permission(user.id,source_id,"metadata:read")
-        if not enabled() or source.status!="active":
+        if not configured() or source.status!="active":
             reject("MIRROR_CONTROL_CONFLICT")
         with transaction() as session:
             data=unseal(read(session,source_id))

@@ -7,6 +7,7 @@ import pytest
 from backend.core.time import utc_now
 from backend.metadata.capture import control
 from backend.metadata.capture.scope import AUTHORITY_KEYS
+from backend.metadata.capture.setup_store import read
 from backend.metadata.capture.test_published_scope import (
     SOURCE,
     management as management,
@@ -29,6 +30,15 @@ def _next_command():
     return command
 
 
+def _setup_stamp():
+    with control.source_control_transaction(SOURCE) as (session, source):
+        state = control.load_binding(session, SOURCE)
+        return [
+            source.capture_revision, read(session, SOURCE, lock=True).revision,
+            read(session, "site", lock=True).revision, state["control_revision"],
+        ]
+
+
 def _accept(command, **changes):
     # record_applied_evidence is called after the protected runtime verifies signed observations.
     refs = {"target_fence", "owner_exclusion"}
@@ -43,7 +53,9 @@ def _accept(command, **changes):
         "observed_at": utc_now().isoformat(),
         **changes,
     }
-    return control.record_applied_evidence(source_id=SOURCE, operation_id=command["operation_id"], evidence=evidence)
+    return control.record_applied_evidence(
+        source_id=SOURCE, operation_id=command["operation_id"], evidence=evidence, setup_stamp=_setup_stamp(),
+    )
 
 
 def _assign_runtime(transaction):
@@ -82,7 +94,7 @@ def test_confirmed_stop_tracks_the_current_disable_and_preserves_publication(man
     assert page["total"] == 1 and page["items"][0]["id"] == mirror_id
     assert service.set_enabled(mirror_id, enabled=False, actor_user_id="operator")["operation_id"] == pending["operation_id"]
     assert control.record_applied_evidence(
-        source_id=SOURCE, operation_id=stop["operation_id"], evidence=observed,
+        source_id=SOURCE, operation_id=stop["operation_id"], evidence=observed, setup_stamp=_setup_stamp(),
     ) == observed
 
     with control.source_control_transaction(SOURCE) as (session, source):
@@ -119,7 +131,10 @@ def test_reconcile_of_other_mirrors_does_not_confirm_per_table_stop(management):
     with transaction() as session:
         original = control.load_operation(session, command["operation_id"])["evidence"]
     observed = dict(original, observed_at=utc_now().isoformat(), table_exclusions=[proof])
-    args = dict(source_id=SOURCE, operation_id=command["operation_id"], refresh_table_exclusions=True)
+    args = dict(
+        source_id=SOURCE, operation_id=command["operation_id"], refresh_table_exclusions=True,
+        setup_stamp=_setup_stamp(),
+    )
     for malformed in (dict(proof, scope_entry=dict(excluded, mirror_revision=1)),
                       dict(proof, scope_entry=next(entry for entry in command["published_scope"] if entry["included"])),
                       dict(proof, target_fence_ref="not-a-receipt")):

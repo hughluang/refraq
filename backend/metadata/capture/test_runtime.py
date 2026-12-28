@@ -1,15 +1,17 @@
 """Offline runtime boundary tests; no external services are started."""
 
+import os
+
 import pytest
 
 from backend.core.config import get_settings
 from backend.core.time import utc_now
-from backend.metadata.capture.pairing import poll, stage
+from backend.metadata.capture.credential_store import CredentialStore
 from backend.metadata.capture.runtime import CaptureRuntime, build_parser
 from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
-from backend.metadata.capture.setup_store import heartbeat_runtime, read, save, transaction
+from backend.metadata.capture.setup_store import heartbeat_runtime, read, transaction
 from backend.metadata.capture.snapshot import advance, signal_for
-from backend.metadata.sources.store import get_source_store, reset_source_store
+from backend.metadata.sources.store import reset_source_store
 
 
 def command(revision=2):
@@ -71,24 +73,50 @@ def test_heartbeat_writes_runtime_until(monkeypatch):
     get_settings.cache_clear()
 
 
-def test_pairing_stage_is_returned_by_agent_poll(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFRAQ_STORE_BACKEND", "memory")
-    monkeypatch.setenv("REFRAQ_SECRETS_MASTER_KEY", "offline-test-only")
-    get_settings.cache_clear()
-    reset_source_store()
-    (tmp_path / "login.properties").write_text("username=capture\npassword=secret\n")
-    name = "refraq_" + "a" * 24 + "_" + "b" * 32
-    with transaction() as session:
-        site = read(session, "site", lock=True)
-        site.status = {"device": __import__("hashlib").sha256(b"device-token").hexdigest()}
-        save(session, site)
-        row = read(session, "source-one", lock=True)
-        row.source_id = "source-one"
-        stage(row, tmp_path, name)
-        save(session, row)
-    response = poll("device-token", [])
-    assert name in response["keep"] and "login.properties" in response["updates"][name]
-    get_settings.cache_clear()
+def test_publish_is_atomic_idempotent_and_scoped(tmp_path, monkeypatch):
+    shared = tmp_path / "volume"
+    store = CredentialStore(shared, os.getgid() or 19042)
+    assert store.probe() == "fail"
+    shared.mkdir()
+    shared.chmod(0o755)
+    assert store.probe() == "pass"
+    connector = "refraq_" + "a" * 24
+    private = tmp_path / "private"
+    private.mkdir()
+    from backend.metadata.capture.material import install
+    def bundle(prefix, version):
+        path = private / (prefix + "_" + version * 32)
+        path.mkdir()
+        install(path, "login.properties", "fixture")
+        install(path, "source.ca", "ca")
+        install(path, "connect.key", "never export")
+        return path
+    first = bundle(connector, "1")
+    second = bundle(connector, "2")
+    other = bundle("refraq_" + "b" * 24, "1")
+    for path in (first, first, other):
+        store.publish(path)
+        dest = store.root / path.name
+        assert {f.name for f in dest.iterdir()} == {"login.properties", "source.ca"}
+        assert dest.stat().st_mode & 0o7777 == 0o2750
+        assert (dest / "login.properties").stat().st_mode & 0o777 == 0o640
+    with monkeypatch.context() as patch:
+        patch.setattr(type(second), "rename", lambda *_: (_ for _ in ()).throw(OSError()))
+        with pytest.raises(RuntimeBlocked, match="credential_store"):
+            store.publish(second)
+    assert not (store.root / second.name).exists()
+    assert (store.root / first.name).exists()
+    store.publish(second)
+    store.retire(private, connector, keep=second.name)
+    assert not first.exists() and not (store.root / first.name).exists()
+    assert second.exists() and other.exists()
+    store.retire(private, connector)
+    assert list(store.root.iterdir()) == [store.root / other.name]
+    (store.root / other.name / "login.properties").write_text("changed")
+    with pytest.raises(RuntimeBlocked, match="credential_store"):
+        store.publish(other)
+    store.root.chmod(0o777)
+    assert store.probe() == "fail"
 
 
 def test_snapshot_notifications_advance_to_catching_up():
@@ -120,3 +148,25 @@ def test_standard_target_is_the_runtime_delivery_adapter():
     assert "target" in SourceDelivery.__init__.__code__.co_varnames
     assert hasattr(StandardTarget, "prepare") and hasattr(StandardTarget, "publish")
     assert CaptureRuntime.poll_once
+
+
+def test_only_not_found_confirms_connector_absence():
+    import httpx
+    from backend.metadata.capture.runtime_adapters import PrivateHTTP
+
+    http = PrivateHTTP.__new__(PrivateHTTP)
+    http.limit = 1024
+    replies = iter([httpx.Response(200, content=b"null"), httpx.Response(204), httpx.Response(404)])
+    with httpx.Client(base_url="https://connect.invalid",
+                      transport=httpx.MockTransport(lambda _: next(replies))) as client:
+        http.client = client
+        for _ in range(2):
+            with pytest.raises(RuntimeBlocked, match="private_http_unconfirmed"):
+                http.request("GET", "/status", missing=True)
+        assert http.request("GET", "/status", missing=True) is None
+    replies = iter([httpx.Response(400, content=b'{"error_code":400,"message":"Failed to validate the server name"}')])
+    with httpx.Client(base_url="https://connect.invalid",
+                      transport=httpx.MockTransport(lambda _: next(replies))) as client:
+        http.client = client
+        with pytest.raises(RuntimeBlocked, match="source_tls_hostname"):
+            http.request("PUT", "/config", {})

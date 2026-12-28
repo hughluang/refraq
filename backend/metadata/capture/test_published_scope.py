@@ -104,7 +104,7 @@ def management(monkeypatch, request, management_engine):
             id=name, source_id=SOURCE, locator_key=name, object_type="table", schema_name="public",
             name=name, created_at=now, updated_at=now,
         ) for name in ("items", "orders")])
-        session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"enabled": True}))
+        session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"configured": True}))
     yield transaction, source
 
 
@@ -602,3 +602,267 @@ def test_protected_runtime_entry_requires_all_bindings_before_connect_mutation(
         assert installed[mutations[0]]["table.include.list"] == r"public\.items"
         assert control.capture_status(SOURCE)["control"]["applied_revision"] == 3
         assert service.get_mirror(opened["id"])["published_generation_id"] is None
+
+
+def test_batch_progress_uses_requested_sql_operations(management):
+    from backend.metadata.routers.mirror_setup import BatchReference
+
+    refs = []
+    for table in ("orders", "items"):
+        result = service.set_enabled_for_object(table, source_id=SOURCE, enabled=True, actor_user_id="operator")
+        refs.append(BatchReference(object_id=table, mirror_id=result["mirror"]["mirror_id"],
+                                   operation_id=result["operation_id"]))
+    rows = service.batch_progress(SOURCE, refs)["items"]
+    assert [r["object_id"] for r in rows] == ["orders", "items"]
+    assert all(not row["published"] and row["state"] == "pending" for row in rows)
+
+
+def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(management, tmp_path, monkeypatch):
+    import os
+    from backend.metadata.capture import setup_store
+    from backend.metadata.capture.credential_store import CredentialStore
+
+    transaction, _ = management
+    monkeypatch.setattr(setup_store, "session_scope", transaction)
+    service.enable_for_object("orders", actor_user_id="operator")
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    volume.chmod(0o755)
+    credentials = CredentialStore(volume, os.getgid() or 19042)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    settings = dict(configured=True, bootstrap_servers="broker:9093", connect_origin="https://connect.test",
+                    cluster_id="cluster", identities={"connect": {}})
+    with transaction() as session:
+        session.get(SetupRow, "site").ciphertext = encrypt_secret(json.dumps(settings))
+    setup_store.heartbeat_runtime(credential_store=credentials.probe())
+
+    class Worker:
+        config = None
+        status = "STOPPED"
+        writes = []
+        unavailable = False
+
+        def request(self, method, path, payload=None, missing=False):
+            action = path.split("/")[-1]
+            if method == "GET":
+                if action == "config":
+                    return self.config
+                assert action == "status"
+                return {"connector": {"state": self.status}, "tasks": [{"state": self.status}]}
+            self.writes.append(action)
+            if action == "config":
+                self.config = payload
+                if self.unavailable:
+                    raise RuntimeBlocked("private_http_uncertain")
+            elif action == "stop":
+                self.status = "STOPPED"
+            else:
+                assert action == "resume"
+                self.status = "RUNNING"
+
+        def close(self):
+            pass
+
+    worker = Worker()
+    clients = []
+    def connect_http(private, site):
+        clients.append(private)
+        return worker
+
+    def profile(source, tables, *args):
+        return SimpleNamespace(scope={"tables": tables}, engine_code="postgresql",
+                               configuration=lambda command, src, refs: {"database.password": refs["password"]})
+
+    monkeypatch.setattr(entrypoint, "connect_http", connect_http)
+    monkeypatch.setattr(entrypoint, "build_profile", profile)
+    monkeypatch.setattr(entrypoint, "compose_mirrors", lambda *_: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(entrypoint, "Streams", lambda *_: SimpleNamespace(close=lambda: None))
+    fences = []
+    def open_delivery(source, profile, streams, adapters):
+        target = SimpleNamespace(prepare=lambda **request: fences.append(request) or "receipt")
+        delivery = delivery_composition.SourceDelivery(
+            source_id=source.id, profile=profile, streams=streams, target=target, application=None, source=source)
+        delivery.poll_once = lambda: "live"
+        return delivery
+
+    monkeypatch.setattr(entrypoint, "open_standard_delivery", open_delivery)
+
+    def poll():
+        return runtime.poll_once(SOURCE)
+
+    def delivery():
+        return setup_store.snapshot(SOURCE)["credential_delivery"]
+
+    def rotate():
+        with control.source_control_transaction(SOURCE) as (session, source):
+            updated = replace(source, capture_revision=source.capture_revision + 1,
+                              capture_credential_ciphertext=encrypt_secret(json.dumps(
+                                  {"username": "capture", "password": "rotated"})))
+            get_source_store().save_source_on(session, updated)
+            control.record_source_intent(session, source, updated, actor_user_id=None, actor_token_id=None)
+
+    with closing(CommandJournal(private)) as journal, entrypoint.CaptureRuntime(
+        journal=journal, instance="test", directory=private, credentials=credentials
+    ) as runtime:
+        assert poll() == "live"
+        assert delivery()["state"] == "applied"
+        worker.status = "FAILED"
+        with pytest.raises(RuntimeBlocked, match="connector_failed"):
+            poll()
+        assert delivery()["state"] == "failed"
+        worker.status = "RUNNING"
+        assert poll() == "live"
+        assert delivery()["state"] == "applied"
+        first, = credentials.root.iterdir()
+        assert first.name in worker.config["database.password"]
+        assert poll() == "live" and worker.writes == ["config", "resume"]
+        with transaction() as session:
+            session.get(SetupRow, "site").revision += 1
+        assert delivery()["state"] == "pending"
+        assert poll() == "live" and len(clients) == 2
+        assert not clients[0].exists()
+        assert first.exists()
+        rotate()
+        worker.unavailable = True
+        with pytest.raises(RuntimeBlocked, match="private_http_uncertain"):
+            poll()
+        assert delivery()["state"] == "unknown"
+        assert delivery()["error_code"] == "unconfirmed"
+        assert len(list(credentials.root.iterdir())) == 2 and first.exists()
+        assert worker.writes[-2:] == ["stop", "config"]
+    worker.unavailable = False
+    with closing(CommandJournal(private)) as journal, entrypoint.CaptureRuntime(
+        journal=journal, instance="test", directory=private, credentials=credentials
+    ) as runtime:
+        assert poll() == "live"
+        assert not first.exists()
+        assert worker.writes == ["config", "resume", "stop", "config", "resume"]
+        assert delivery()["state"] == "applied"
+        with transaction() as session:
+            before = control.load_binding(session, SOURCE)
+            session.get(SetupRow, SOURCE).revision += 1
+        assert poll() == "live"
+        with control.source_control_transaction(SOURCE) as (session, source):
+            after = control.load_binding(session, SOURCE)
+            assert before["capture_generation"] == after["capture_generation"]
+            assert before["binding_id"] == after["binding_id"]
+            assert after["control_revision"] > before["control_revision"]
+            assert fences[-1]["authority"] == delivery_composition.target_authority(after)
+            assert fences[-1]["mirror_id"] == fences[0]["mirror_id"]
+            assert fences[-1]["operation_id"] != fences[0]["operation_id"]
+            cleared = replace(source, capture_revision=source.capture_revision + 1, capture_credential_ciphertext=None)
+            get_source_store().save_source_on(session, cleared)
+            control.record_source_intent(session, source, cleared, actor_user_id=None, actor_token_id=None)
+        assert delivery()["state"] == "pending"
+        assert poll() == "applied"
+        assert not list(credentials.root.iterdir()) and worker.status == "STOPPED"
+        assert delivery()["state"] == "saved"
+
+
+def test_rejected_configuration_replays_after_backoff_and_stale_authority_does_not(management, tmp_path, monkeypatch):
+    import os
+    from backend.metadata.capture import setup_store
+    from backend.metadata.capture.credential_store import CredentialStore
+    from backend.metadata.capture.faults import ConnectFault
+
+    transaction, _ = management
+    monkeypatch.setattr(setup_store, "session_scope", transaction)
+    service.enable_for_object("orders", actor_user_id="operator")
+    volume = tmp_path / "volume"
+    volume.mkdir()
+    volume.chmod(0o755)
+    credentials = CredentialStore(volume, os.getgid() or 19042)
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    settings = dict(configured=True, bootstrap_servers="broker:9093", connect_origin="https://connect.test",
+                    cluster_id="cluster", identities={"connect": {}})
+    with transaction() as session:
+        session.get(SetupRow, "site").ciphertext = encrypt_secret(json.dumps(settings))
+    setup_store.heartbeat_runtime(credential_store=credentials.probe())
+
+    class Worker:
+        config = None
+        status = "STOPPED"
+        writes = []
+        reject = True
+
+        def request(self, method, path, payload=None, missing=False):
+            action = path.split("/")[-1]
+            if method == "GET":
+                if action == "config":
+                    return self.config
+                return {"connector": {"state": self.status}, "tasks": [{"state": self.status}]}
+            self.writes.append(action)
+            if action == "config":
+                if self.reject:
+                    raise ConnectFault("source_tls_hostname", 400)
+                self.config = payload
+            elif action == "stop":
+                self.status = "STOPPED"
+            else:
+                self.status = "RUNNING"
+
+        def close(self):
+            pass
+
+    worker = Worker()
+    monkeypatch.setattr(entrypoint, "connect_http", lambda *_: worker)
+    monkeypatch.setattr(entrypoint, "build_profile", lambda source, tables, *args: SimpleNamespace(
+        scope={"tables": tables}, engine_code="postgresql",
+        configuration=lambda command, src, refs: {"database.password": refs["password"]}))
+    monkeypatch.setattr(entrypoint, "compose_mirrors", lambda *_: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(entrypoint, "Streams", lambda *_: SimpleNamespace(close=lambda: None))
+
+    def open_delivery(source, profile, streams, adapters):
+        delivery = delivery_composition.SourceDelivery(
+            source_id=source.id, profile=profile, streams=streams,
+            target=SimpleNamespace(prepare=lambda **request: "receipt"), application=None, source=source)
+        delivery.poll_once = lambda: "live"
+        return delivery
+
+    monkeypatch.setattr(entrypoint, "open_standard_delivery", open_delivery)
+
+    def delivery():
+        return setup_store.snapshot(SOURCE)["credential_delivery"]
+
+    with closing(CommandJournal(private)) as journal, entrypoint.CaptureRuntime(
+        journal=journal, instance="test", directory=private, credentials=credentials
+    ) as runtime:
+        with pytest.raises(RuntimeBlocked, match="source_tls_hostname"):
+            runtime.poll_once(SOURCE)
+        assert delivery()["state"] == "failed" and delivery()["error_code"] == "source_tls_hostname"
+        assert worker.writes == ["config"]
+        with pytest.raises(RuntimeBlocked, match="source_tls_hostname"):
+            runtime.poll_once(SOURCE)
+        assert worker.writes == ["config"]
+        held = journal.db.execute("SELECT operation_id FROM commands").fetchone()[0]
+        journal.db.execute("UPDATE commands SET retry_at = 0 WHERE operation_id = ?", (held,))
+        journal.db.commit()
+        worker.reject = False
+        assert runtime.poll_once(SOURCE) == "live"
+        assert worker.writes == ["config", "config", "resume"]
+        assert delivery()["state"] == "applied"
+
+        worker.status = "FAILED"
+        with pytest.raises(RuntimeBlocked, match="connector_failed"):
+            runtime.poll_once(SOURCE)
+        worker.status = "RUNNING"
+        runtime.live[SOURCE]["delivery"].poll_once = lambda: (_ for _ in ()).throw(
+            RuntimeBlocked("capture_delivery_blocked"))
+        with pytest.raises(RuntimeBlocked, match="capture_delivery_blocked"):
+            runtime.poll_once(SOURCE)
+        snap = setup_store.snapshot(SOURCE)
+        assert snap["credential_delivery"]["state"] == "applied"
+        assert snap["capture_fault"]["error_code"] == "delivery_blocked"
+
+        with transaction() as session:
+            session.get(SetupRow, SOURCE).revision += 1
+        worker.reject = True
+        worker.config = None
+        worker.status = "STOPPED"
+        writes = list(worker.writes)
+        with pytest.raises(RuntimeBlocked):
+            runtime.poll_once(SOURCE)
+        # A new authority stamp starts a new command; the previous hold does not replay the old one.
+        assert worker.writes[len(writes):] in ([], ["config"])

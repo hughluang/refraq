@@ -8,7 +8,7 @@ import { DisplayField } from "@/components/display/DisplayField";
 import { Instant } from "@/components/display/Instant";
 import { ConfirmActionModal } from "@/components/feedback/ConfirmActionModal";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
-import { readinessAction, readinessLabel, SetupStepLink } from "./MirrorEvidence";
+import { readinessAction, readinessLabel, SetupStepLink, waitingPhase } from "./MirrorEvidence";
 import { MirrorCopySummary, MirrorStatusFreshness } from "./MirrorCopySummary";
 import { useMirrorStatus } from "./useMirrorStatus";
 import { mirrorReturnHref, restoreMirrorPosition } from "./mirrorNavigation";
@@ -24,8 +24,8 @@ import { presentConsoleNotification } from "@/providers/notification-provider";
 import { engineLabel } from "@/features/metadata/sources/engineLabel";
 import { deleteMirror, requestRecovery, setMirrorEnabled } from "./api";
 import { MirrorDelete } from "./MirrorDelete";
-import { MirrorMeasurements } from "./MirrorMeasurements";
 import { MirrorJournal, Receipt } from "./MirrorJournal";
+import { syncProgressText } from "./syncView";
 import type { PendingOperation, RecoveryAction } from "./types";
 
 function Evidence({ value }: { value: unknown }) {
@@ -45,12 +45,6 @@ function MirrorRecord({ id }: { id: string }) {
   const navigation = useConsoleNavigation();
   const { href: current, search } = useConsoleLocation();
   const origin = mirrorReturnHref(search?.get("from") ?? null);
-  const originPath = new URL(origin, "http://console.local");
-  let backKey = "fleet.backToOverview";
-  if (originPath.pathname === "/console/mirrors/inventory") backKey = "fleet.backToInventory";
-  else if (originPath.pathname === "/console/mirrors/diagnostics") backKey = "diagnostics.back";
-  else if (originPath.pathname.startsWith("/console/mirrors/")) backKey = "mirrors.backToWaiting";
-  else if (originPath.searchParams.has("mirrorTable")) backKey = "mirrors.backToTable";
   const { data: permission } = useCan({ resource: "mirrors", action: "edit" });
   const live = useMirrorStatus(id);
   const { mirror, canEnable, status, refresh } = live;
@@ -136,6 +130,10 @@ function MirrorRecord({ id }: { id: string }) {
       }
     }
   }
+  const wait = mirror && !stopPending ? waitingPhase(mirror, t) : undefined;
+  const problem = mirror && (mirror.blocker || mirror.sync?.source_stalled || mirror.status === "needs_attention" || stopPending || wait);
+  const pendingOperation = Boolean(mirror?.operations?.some(operation => operation.state === "pending"));
+  const showRecovery = Boolean(canWrite && mirror && !deletePending && (mirror.can_retry || mirror.blocker || mirror.sync?.source_stalled || stopPending || pendingOperation || mirror.status === "needs_attention"));
   const originDescription = mirror ? t("mirrors.sourceToStorage", {
     source: mirror.source_name,
     engine: engineLabel(t, mirror.source_engine),
@@ -144,9 +142,9 @@ function MirrorRecord({ id }: { id: string }) {
   }) : undefined;
   return <PageChrome title={mirror?.qualified_table ?? t("mirrors.title")} status={status}
     description={originDescription} onRetry={() => void refresh()}
-    titleExtra={mirror && <Text size="sm">{t(`mirrors.status.${stopPending ? "disable_pending" : mirror.status}`)}</Text>}
+    titleExtra={mirror && <Text size="sm">{syncProgressText(mirror.sync, t)}</Text>}
     actions={<HeaderActions navigation={<>
-      <Button component={ConsoleLink} href={origin} size="sm" variant="light">{t(backKey)}</Button>
+      <Button component={ConsoleLink} href={origin} size="sm" variant="light">{t("sync.back")}</Button>
       <Button size="sm" variant="light" disabled={submitting} onClick={() => void refresh()}>{t("common.refresh")}</Button>
     </>}
       standard={mirror && canWrite && <MirrorDelete key={mirror.control.control_revision} table={mirror.qualified_table}
@@ -160,6 +158,17 @@ function MirrorRecord({ id }: { id: string }) {
     {mirror ? <Stack gap="lg">
       <MirrorStatusFreshness {...live} />
       {deletePending && <Text role="status">{t("mirrors.deletePending", { table: mirror.qualified_table })}</Text>}
+      <Text size="sm">{t(`mirrors.status.${stopPending ? "disable_pending" : mirror.status}`)}</Text>
+      <MirrorCopySummary mirror={mirror} origin={current} />
+      {problem && <FormSection title={t("sync.problem")} columns={1}>
+        {mirror.sync?.source_stalled && <Text size="sm">{t(mirror.sync.source_stall_reason === "agent_stopped" ? "sync.agentStopped"
+          : mirror.sync.source_stall_reason === "clock_unavailable" ? "sync.clockUnavailable" : "sync.logIdle")} · {t("sync.dba")}</Text>}
+        {mirror.blocker && <Text size="sm">{t(`fleet.cause.${mirror.blocker.cause}`)}</Text>}
+        {wait && <Text size="sm">{wait.status} · {wait.label}</Text>}
+        {wait && mirror.readiness.find(item => item.key === wait.key) &&
+          <Text size="sm">{readinessAction(mirror.readiness.find(item => item.key === wait.key)!, t)}</Text>}
+        {wait && !wait.queued && canWrite && <SetupStepLink sourceId={mirror.source_id} readinessKey={wait.key} />}
+      </FormSection>}
       <FormSection title={t("mirrors.synchronization")} columns={1}>
         <MirrorSwitch enabled={enabled}
           disabled={deletePending || submitting || !canWrite || (!enabled && !canEnable)}
@@ -167,13 +176,11 @@ function MirrorRecord({ id }: { id: string }) {
         {!deletePending && !enabled && canWrite && <Text size="sm">{t("mirrors.resumePlan")}</Text>}
       </FormSection>
       <PublishedPreview mirror={mirror} />
-      <MirrorCopySummary mirror={mirror} origin={current} />
-      <MirrorMeasurements id={id} origin={current} />
       {pending && mirror.latest_request?.operation_id !== pending.operation_id &&
         <DisplayField label={t("mirrors.operation")} value={`${pending.operation_id}: ${t("mirrors.pending")}`} />}
       <MirrorJournal key={mirror.journal?.next_cursor} mirror={mirror} />
       <details>
-        <summary>{t("mirrors.requestsAndReceipts")}</summary>
+        <summary>{t("sync.technical")}</summary>
         <Stack gap="md" mt="md">
           <FormSection title={t("mirrors.receiptSummary")}>
             <DisplayField label={t("mirrors.latestRequest")} value={<Receipt event={mirror.latest_request} />} />
@@ -181,8 +188,6 @@ function MirrorRecord({ id }: { id: string }) {
             <DisplayField label={t("mirrors.continuity")} value={<Receipt event={mirror.continuity_check} />} />
             <DisplayField label={t("mirrors.allocatedGeneration")} value={mirror.allocated_generation_id} />
             <DisplayField label={t("mirrors.publishedAt")} value={<Instant value={mirror.published_at} />} />
-            {mirror.snapshot_slot_holder && <DisplayField label={t("mirrors.wait.snapshot_slot_busy")} value={mirror.snapshot_slot_holder.qualified_table} />}
-            {mirror.publication_wait && <DisplayField label={t("mirrors.wait.publication_pending")} value={mirror.publication_wait.qualified_table} />}
           </FormSection>
           <FormSection title={t("mirrors.identity")}>
             <DisplayField label={t("mirrors.rowEstimate")} value={mirror.estimated_rows?.toLocaleString() ?? t("mirrors.unmeasured")} />
@@ -201,10 +206,9 @@ function MirrorRecord({ id }: { id: string }) {
             </FormSection>) : <Text>{t("mirrors.unknownEvidence")}</Text>}
           </FormSection>
           {(["profile", "control", "progress", "fault", "operations"] as const).map(key => <FormSection key={key} title={t(`mirrors.${key}`)} columns={1}><Evidence value={mirror[key]} /></FormSection>)}
-          <FormSection title={t("mirrors.bounds")}><DisplayField label={t("mirrors.lower")} value={<Evidence value={mirror.retained_lower_bound} />} /><DisplayField label={t("mirrors.upper")} value={<Evidence value={mirror.committed_upper_bound} />} /></FormSection>
         </Stack>
       </details>
-      {canWrite && !deletePending && <FormSection title={t("mirrors.controls")}>
+      {showRecovery && <FormSection title={t("mirrors.controls")}>
         {(["retry", "run_now", "postpone", "manual"] as const).filter(action => action !== "retry" || mirror.can_retry)
           .map(action => <Button key={action} size="sm" variant="light" disabled={submitting || mirror.history_epoch == null} onClick={() => { if (mirror.history_epoch == null) return; setReason(""); setRecovery({ action, epoch: mirror.history_epoch, revision: mirror.control.control_revision }); }}>{t(`mirrors.recovery.${action}`)}</Button>)}
       </FormSection>}

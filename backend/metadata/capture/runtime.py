@@ -1,47 +1,56 @@
 """Independent capture runtime for the site-level standard CDC installation."""
 
 import argparse
+from contextlib import ExitStack, closing
+from datetime import timedelta
 import os
 from hashlib import sha256
 from pathlib import Path
 import signal
+from tempfile import TemporaryDirectory
 from threading import Event
+from time import monotonic
 
 from sqlalchemy.engine import make_url
 
 from backend.core.config import get_settings
-from backend.core.time import utc_now
+from backend.core.time import format_instant, utc_now
 from backend.metadata.capture.control import (
     assign_runtime_owner, reconcile_published_scope, record_applied_evidence, source_control_transaction,
 )
 from backend.metadata.capture.delivery_composition import open_standard_delivery
 from backend.metadata.capture.engines import _REGISTRY
+from backend.metadata.capture.faults import RETRY_SECONDS, observe_fault
 from backend.metadata.capture.installation import provider_files, rewrite_connect_config
 from backend.metadata.capture.material import client_files, kafka_settings
-from backend.metadata.capture.pairing import stage
 from backend.metadata.capture.runtime_adapters import ConnectLifecycle, PrivateHTTP
-from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
+from backend.metadata.capture.runtime_store import RuntimeBlocked
 from backend.metadata.capture.scope import AUTHORITY_KEYS, included_tables
-from backend.metadata.capture.setup_store import read, save, site_setup, transaction, transport_for, unseal
+from backend.metadata.capture.setup_store import read, save, site_setup, transport_for, unseal
 from backend.metadata.capture.standard_profile import build_profile
 from backend.metadata.capture.store import list_operations, load_binding
 from backend.metadata.capture.stream import Streams
 from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.mirrors.composition import compose_mirrors
 from backend.metadata.mirrors.service import read_dispatch_scope
-from backend.metadata.sources.store import get_source_store
+from backend.metadata.mirrors.standard_target import configured_directory, runtime_directory
 
 
 STATE_DIRECTORY = Path("/var/lib/refraq/capture")
 INSTANCE = "capture-runtime"
 HEARTBEAT_SECONDS = 45
+DRAIN_SECONDS = 15
+
+
+def state_directory():
+    return configured_directory("REFRAQ_CAPTURE_STATE_DIR", STATE_DIRECTORY)
 
 
 def _ref(kind, payload):
     return "sha256:" + sha256(f"{kind}:{payload}".encode()).hexdigest()
 
 
-def _evidence(command, *, stopped=False):
+def _evidence(command, *, stopped=False, revision=None):
     observed = utc_now().isoformat()
     evidence = {key: command[key] for key in AUTHORITY_KEYS}
     evidence.update(operation_id=command["operation_id"], observed_at=observed,
@@ -53,13 +62,15 @@ def _evidence(command, *, stopped=False):
                         source_session_stopped_ref=_ref("session", command["operation_id"]),
                         inflight_drained_ref=_ref("drain", command["operation_id"]))
     else:
-        evidence.update(credential_installed_ref=_ref("installed", command["operation_id"]),
-                        credential_revoked_ref=_ref("revoked", command["operation_id"]))
+        receipt = f"{command['operation_id']}:{revision}"
+        evidence.update(credential_installed_ref=_ref("installed", receipt),
+                        credential_revoked_ref=_ref("retired", receipt))
     return evidence
 
 
 class CaptureRuntime:
-    def __init__(self, *, journal, instance, directory):
+    def __init__(self, *, journal, instance, directory, credentials):
+        self.credentials = credentials
         self.journal = journal
         self.instance = instance
         self.directory = Path(directory)
@@ -78,9 +89,7 @@ class CaptureRuntime:
     def _drop(self, source_id):
         current = self.live.pop(source_id, None)
         if current:
-            current["delivery"].close()
-            current["http"].close()
-            current["adapters"].close()
+            current["resources"].close()
 
     def poll_once(self, source_id):
         return self.poll_source(source_id)
@@ -88,89 +97,176 @@ class CaptureRuntime:
     def poll_source(self, source_id, *, containment_only=False):
         with self.journal.source_lock(source_id):
             reconcile_published_scope(source_id)
-            _, site = site_setup(preview=True)
-            if not site.get("enabled"):
+            site_revision, site = site_setup(preview=True)
+            if not site.get("configured"):
                 self._drop(source_id)
                 return "idle"
             with source_control_transaction(source_id) as (session, source):
                 state = load_binding(session, source_id)
                 if state is None:
                     return "idle"
+                row = read(session, source_id)
+                setup = unseal(row)
+                stamp = [source.capture_revision, row.revision, site_revision, state["control_revision"]]
                 tables = [entry["qualified_table"] for entry in included_tables(
                     read_dispatch_scope(session, source_id, state=state))]
-                enabled = (source.status == "active" and source.capture_credential_ciphertext and tables)
-            if not enabled or state.get("desired") == "stopped":
-                return self._stop(source_id)
-            if containment_only:
-                return "idle"
-            return self._run(source_id, site, tables)
+                enabled = source.status == "active" and source.capture_credential_ciphertext and tables
+            try:
+                if not enabled or state["desired"] == "stopped":
+                    return self._stop(source_id, site, stamp)
+                if containment_only:
+                    return "idle"
+                delivery = self._run(source, site, setup, tables, stamp)
+            except Exception as exc:
+                self._observe_fault(source_id, stamp, exc)
+                raise
+            # Downstream delivery faults are separate from credential installation.
+            try:
+                result = drain(delivery, revision_check=lambda: require_current(source_id, stamp))
+            except Exception as exc:
+                self._observe_fault(source_id, stamp, exc, field="apply")
+                raise
+            observe(source_id, stamp, "applied", field="apply", clear=True)
+            return result
 
-    def _run(self, source_id, site, tables):
-        source = get_source_store().get_source(source_id)
+    def _clients(self, source, profile, site, work, transport, version):
+        current = self.live.get(source.id)
+        if current and current["version"] == version:
+            return current
+        with ExitStack() as resources:
+            private = Path(resources.enter_context(TemporaryDirectory(dir=work)))
+            http = resources.enter_context(closing(connect_http(private, site)))
+            connect = ConnectLifecycle(http, transport["connector_name"])
+            adapters = compose_mirrors(get_settings())
+            if adapters is None:
+                raise RuntimeBlocked("recovery_target_unavailable")
+            resources.callback(adapters.close)
+            kafka = kafka_settings(private, site["bootstrap_servers"], site["identities"].get("kafka", {}))
+            streams = Streams(kafka, "refraq-" + source.id, site["cluster_id"])
+            resources.callback(streams.close)
+            delivery = open_standard_delivery(source=source, profile=profile, streams=streams, adapters=adapters)
+            self._drop(source.id)
+            current = dict(version=version, connect=connect, delivery=delivery, resources=resources.pop_all())
+            self.live[source.id] = current
+            return current
+
+    def _run(self, source, site, setup, tables, stamp):
+        source_id = source.id
         engine = _REGISTRY[source.engine]
         transport = transport_for(site, source_id)
         work = self.directory / source_id
         work.mkdir(mode=0o700, exist_ok=True)
+        history = site.get("history_revision", 0) if source.engine != "postgresql" else 0
         revision = transport["connector_name"] + "_" + sha256(
-            f"{source.capture_revision}:{read_revision(source_id)}".encode()).hexdigest()[:32]
+            f"{stamp[0]}:{stamp[1]}:{history}".encode()).hexdigest()[:32]
         bundle = work / revision
         bundle.mkdir(mode=0o700, exist_ok=True)
-        setup = source_setup(source_id)
         tls, schema, refs, dest = provider_files(bundle, source, engine, site, setup, transport, revision)
         profile = build_profile(source, tables, transport, tls, schema, {"partition": 0})
         command = assign_runtime_owner(source_id=source_id, runtime_instance_id=self.instance,
-                                       profile_scope=profile.scope)
-        staged = stage_revision(source_id, bundle, revision)
-        if not staged:
-            return "pending"
-        config = rewrite_connect_config(profile.configuration(command, source, refs), engine, dest)
-        current = self.live.get(source_id)
-        if current is None or current["revision"] != revision:
-            self._drop(source_id)
-            http = connect_http(work, site)
-            connect = ConnectLifecycle(http, transport["connector_name"])
-            adapters = compose_mirrors(get_settings())
-            if adapters is None:
-                http.close()
-                raise RuntimeBlocked("recovery_target_unavailable")
-            kafka = kafka_settings(work, site["bootstrap_servers"], site["identities"]["kafka"])
-            streams = Streams(kafka, "refraq-" + source_id, site["cluster_id"])
-            delivery = open_standard_delivery(source=source, profile=profile, streams=streams, adapters=adapters)
-            self.live[source_id] = dict(revision=revision, http=http, connect=connect, adapters=adapters,
-                                        delivery=delivery, profile=profile)
-            current = self.live[source_id]
-        connect = current["connect"]
+                                       profile_scope=profile.scope, material_revision=revision, setup_stamp=stamp)
+        stamp[3] = command["control_revision"]
+        require_current(source_id, stamp)
         phase = self.journal.accept(command)
-        if not connect.configured(config):
-            if phase != "pending":
-                raise RuntimeBlocked("configuration_outcome_uncertain")
-            self.journal.mark(command, "uncertain")
-            connect.configure(config)
-            if not connect.configured(config):
-                raise RuntimeBlocked("configuration_outcome_uncertain")
-        if not connect.running():
-            if phase in {"resume_uncertain", "observed", "applied"}:
-                raise RuntimeBlocked("resume_outcome_uncertain")
-            self.journal.mark(command, "resume_uncertain")
-            connect.resume()
-            if not connect.running():
-                raise RuntimeBlocked("resume_outcome_uncertain")
-        mark_live(source_id, revision)
-        try:
-            record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
-                                    evidence=_evidence(command))
-        except SourceCaptureControlConflict:
-            with source_control_transaction(source_id) as (session, _):
-                state = load_binding(session, source_id)
-                if state.get("applied_revision") != command["control_revision"]:
-                    raise RuntimeBlocked("capture_evidence_rejected") from None
-        self.journal.mark(command, "applied")
+        config = rewrite_connect_config(profile.configuration(command, source, refs), engine, dest)
+        self.credentials.publish(bundle)
+        current = self._clients(source, profile, site, work, transport, (revision, stamp[2]))
+        connect = current["connect"]
+        require_current(source_id, stamp)
+        self._apply(connect, config, command, phase, stamp)
+        require_current(source_id, stamp)
+        fence = current["delivery"].prepare_authority(command)
+        require_current(source_id, stamp)
+        if phase != "applied":
+            self.credentials.retire(work, transport["connector_name"], keep=revision)
+            evidence = _evidence(command, revision=revision)
+            evidence["target_fence_ref"] = fence
+            self._ack(command, stamp, evidence)
+        observe(source_id, stamp, "applied")
         current["delivery"].source = source
         current["delivery"].profile = profile
-        return current["delivery"].poll_once()
+        return current["delivery"]
 
-    def _stop(self, source_id):
-        with source_control_transaction(source_id) as (session, source):
+    def _due(self, command):
+        retry_at, code = self.journal.held(command)
+        return retry_at is None or retry_at <= utc_now().timestamp(), code
+
+    def _hold(self, command, exc):
+        code, _ = observe_fault(exc)
+        self.journal.hold(command, code or "unconfirmed", utc_now().timestamp() + RETRY_SECONDS)
+
+    def _observe_fault(self, source_id, stamp, exc, *, field="delivery"):
+        code, status = observe_fault(exc)
+        if code is None:
+            return
+        observe(source_id, stamp, "unknown" if code == "unconfirmed" else "failed", code, field=field, http_status=status)
+
+    def _apply(self, connect, config, command, phase, stamp):
+        # Observe the old task stopped before rotating its file reference. A RUNNING
+        # response immediately after PUT could otherwise describe the previous task.
+        existing = connect.configuration()
+        if existing != config and existing != {**config, "name": connect.name}:
+            due, held = self._due(command)
+            if not due:
+                raise RuntimeBlocked(held or "configuration_outcome_uncertain")
+            if existing is not None and existing.get("database.password") != config["database.password"]:
+                if not connect.stopped():
+                    if phase in {"pending", "uncertain", "stopping"}:
+                        require_current(command["source_id"], stamp)
+                        self.journal.mark(command, "stopping")
+                        connect.stop()
+                    if not connect.stopped():
+                        raise RuntimeBlocked("stop_outcome_uncertain")
+            require_current(command["source_id"], stamp)
+            self.journal.mark(command, "uncertain")
+            try:
+                connect.configure(config)
+            except Exception as exc:
+                self._hold(command, exc)
+                raise
+            if not connect.configured(config):
+                self.journal.hold(command, "unconfirmed", utc_now().timestamp() + RETRY_SECONDS)
+                raise RuntimeBlocked("configuration_outcome_uncertain")
+            self.journal.release(command)
+        if not connect.running():
+            # A connector that already reached applied stays stopped until an operator resumes it.
+            if phase in {"observed", "applied"}:
+                raise RuntimeBlocked("resume_outcome_uncertain")
+            due, held = self._due(command)
+            if phase == "resume_uncertain" and not due:
+                raise RuntimeBlocked(held or "resume_outcome_uncertain")
+            if not connect.stopped():
+                raise RuntimeBlocked("resume_outcome_uncertain")
+            require_current(command["source_id"], stamp)
+            self.journal.mark(command, "resume_uncertain")
+            try:
+                connect.resume()
+            except Exception as exc:
+                self._hold(command, exc)
+                raise
+            if not connect.running():
+                self.journal.hold(command, "unconfirmed", utc_now().timestamp() + RETRY_SECONDS)
+                raise RuntimeBlocked("resume_outcome_uncertain")
+            self.journal.release(command)
+        if not connect.configured(config):
+            raise RuntimeBlocked("configuration_outcome_uncertain")
+
+    def _ack(self, command, stamp, evidence):
+        source_id = command["source_id"]
+        try:
+            record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
+                                    evidence=evidence, setup_stamp=stamp)
+        except SourceCaptureControlConflict:
+            # Restart after committing evidence but before marking the local journal.
+            with source_control_transaction(source_id) as (session, _):
+                state = load_binding(session, source_id)
+                if not state or state.get("applied_revision") != command["control_revision"]:
+                    raise RuntimeBlocked("capture_evidence_rejected") from None
+            require_current(source_id, stamp)
+        self.journal.mark(command, "applied")
+
+    def _stop(self, source_id, site, stamp):
+        with source_control_transaction(source_id) as (session, _):
             state = load_binding(session, source_id)
             if state is None:
                 return "idle"
@@ -180,70 +276,80 @@ class CaptureRuntime:
         if command is None or command["kind"] != "stop":
             self._drop(source_id)
             return "idle"
-        current = self.live.get(source_id)
-        if current is None:
-            _, site = site_setup(preview=True)
-            transport = transport_for(site, source_id)
-            http = connect_http(self.directory / source_id, site)
-            connect = ConnectLifecycle(http, transport["connector_name"])
-        else:
-            connect, http = current["connect"], current["http"]
+        work = self.directory / source_id
+        work.mkdir(mode=0o700, exist_ok=True)
+        connector = transport_for(site, source_id)["connector_name"]
         phase = self.journal.accept(command)
-        if connect.exists() and not connect.stopped():
-            if phase in {"uncertain", "observed", "applied"}:
-                raise RuntimeBlocked("stop_outcome_uncertain")
-            self.journal.mark(command, "uncertain")
-            connect.stop()
-            if not connect.stopped():
-                if current is None:
-                    http.close()
-                return "pending"
-        try:
-            record_applied_evidence(source_id=source_id, operation_id=command["operation_id"],
-                                    evidence=_evidence(command, stopped=True))
-        except SourceCaptureControlConflict:
-            raise RuntimeBlocked("capture_evidence_rejected") from None
-        self.journal.mark(command, "applied")
-        clear_live(source_id)
+        with TemporaryDirectory(dir=work) as private, closing(connect_http(private, site)) as http:
+            connect = ConnectLifecycle(http, connector)
+            if connect.exists() and not connect.stopped():
+                due, held = self._due(command)
+                if phase != "pending" and not due:
+                    raise RuntimeBlocked(held or "stop_outcome_uncertain")
+                require_current(source_id, stamp)
+                self.journal.mark(command, "uncertain")
+                try:
+                    connect.stop()
+                except Exception as exc:
+                    self._hold(command, exc)
+                    raise
+                if not connect.stopped():
+                    self.journal.hold(command, "unconfirmed", utc_now().timestamp() + RETRY_SECONDS)
+                    return "pending"
+                self.journal.release(command)
+        require_current(source_id, stamp)
         self._drop(source_id)
-        if current is None:
-            http.close()
+        self.credentials.retire(work, connector)
+        self._ack(command, stamp, _evidence(command, stopped=True))
         return "applied"
 
 
-def read_revision(source_id):
-    with transaction() as session:
-        return read(session, source_id).revision
+def drain(delivery, *, revision_check, seconds=DRAIN_SECONDS):
+    """Apply further batches while messages are waiting, then yield to other Sources."""
+    result = delivery.poll_once()
+    deadline = monotonic() + seconds
+    while getattr(delivery, "backlog", False) and monotonic() < deadline:
+        revision_check()
+        result = delivery.poll_once()
+    return result
 
 
-def source_setup(source_id):
-    with transaction() as session:
-        return unseal(read(session, source_id))
+def require_current(source_id, stamp):
+    with source_control_transaction(source_id) as (session, source):
+        binding = load_binding(session, source_id)
+        if not binding or stamp != [source.capture_revision, read(session, source_id).revision,
+                                    read(session, "site").revision, binding["control_revision"]]:
+            raise RuntimeBlocked("stale_authority")
 
 
-def stage_revision(source_id, directory, name):
-    with transaction() as session:
+def observe(source_id, stamp, state, error_code=None, *, field="delivery", http_status=None, clear=False):
+    with source_control_transaction(source_id) as (session, source):
         row = read(session, source_id, lock=True)
-        if row.status.get("installed") == name and row.status.get("staged") == name:
-            return True
-        stage(row, directory, name)
-        save(session, row)
-        return row.status.get("installed") == name
-
-
-def mark_live(source_id, name):
-    with transaction() as session:
-        row = read(session, source_id, lock=True)
-        row.status = dict(row.status, live=name)
-        save(session, row)
-
-
-def clear_live(source_id):
-    with transaction() as session:
-        row = read(session, source_id, lock=True)
-        status = dict(row.status)
-        status.pop("live", None)
-        row.status = status
+        binding = load_binding(session, source_id)
+        site = read(session, "site")
+        if not binding or stamp != [source.capture_revision, row.revision, site.revision,
+                                    binding["control_revision"]]:
+            raise RuntimeBlocked("stale_authority")
+        now = utc_now()
+        if clear:
+            status = dict(row.status)
+            status.pop(field, None)
+            row.status = status
+            save(session, row)
+            return
+        previous = row.status.get(field) or {}
+        same = (previous.get("stamp") == stamp and previous.get("state") == state
+                and previous.get("error_code") == error_code)
+        first_at = previous.get("first_at") if same and previous.get("first_at") else format_instant(now)
+        retry_at = None
+        if state in {"failed", "unknown"} and error_code:
+            retry_at = previous.get("retry_at") if same and previous.get("retry_at") else format_instant(
+                now + timedelta(seconds=RETRY_SECONDS))
+        payload = dict(stamp=stamp, scope=":".join(str(part) for part in stamp), state=state,
+                       error_code=error_code, observed_at=format_instant(now),
+                       until=now.timestamp() + HEARTBEAT_SECONDS, first_at=first_at, retry_at=retry_at,
+                       http_status=http_status if http_status is not None else previous.get("http_status") if same else None)
+        row.status = dict(row.status, **{field: payload})
         save(session, row)
 
 
@@ -264,7 +370,7 @@ def build_parser():
 def load_management_url():
     value = os.environ.get("DATABASE_URL")
     if not value:
-        path = Path("/run/refraq-capture/management.url")
+        path = runtime_directory() / "management.url"
         value = path.read_text().strip()
     url = make_url(value)
     if url.get_backend_name() != "postgresql":
@@ -281,6 +387,9 @@ def main():
     try:
         for signum in (signal.SIGTERM, signal.SIGINT):
             handlers[signum] = signal.signal(signum, lambda *_: stopping.set())
+        login = runtime_directory() / "management.url"
+        if login.exists():
+            os.environ.pop("DATABASE_URL", None)
         os.environ["DATABASE_URL"] = load_management_url()
         os.environ.setdefault("REFRAQ_STORE_BACKEND", "persistent")
         get_settings.cache_clear()

@@ -1,0 +1,58 @@
+.map {
+  container-type: inline-size;
+  font-size: var(--mantine-font-size-sm);
+}
+.stream, .upstream, .node, .node small, .edge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+}
+.stream { padding-block: .25rem; color: var(--mantine-color-dimmed); }
+.stream svg { flex-shrink: 0; }
+.upstream, .node, .edge { flex-direction: column; text-align: center; }
+.upstream { flex: .7; }
+.node {
+  flex: 1;
+  align-self: stretch;
+  justify-content: flex-start;
+  padding: .75rem .45rem;
+  color: var(--mantine-color-text);
+  font: inherit;
+  border-radius: var(--mantine-radius-md);
+  border: 1px solid var(--mantine-color-default-border);
+  background: var(--mantine-color-body);
+  cursor: pointer;
+}
+.count {
+  min-width: 1.4em;
+  border-radius: var(--mantine-radius-xl);
+  background: var(--mantine-color-gray-light);
+}
+[data-state="fail"] .count { background: var(--mantine-color-red-light); }
+.issue {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-text);
+}
+.node strong { font-weight: 550; }
+.node small, .edge small { font-size: var(--mantine-font-size-xs); }
+.node small { color: var(--mantine-color-dimmed); }
+.node:hover { background: var(--mantine-color-default-hover); }
+.node[aria-pressed="true"] {
+  color: var(--mantine-primary-color-light-color);
+  background: var(--mantine-primary-color-light);
+  border-color: currentColor;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.node:focus-visible { outline: 2px solid var(--mantine-primary-color-filled); outline-offset: 2px; }
+.map [data-state="pass"] { color: var(--mantine-color-teal-light-color); }
+.map [data-state="fail"] { color: var(--mantine-color-red-light-color); }
+.edge { max-width: 5rem; }
+@container (max-width: 700px) {
+  .stream { flex-direction: column; gap: .15rem; }
+  .node { flex-direction: row; flex-wrap: wrap; padding: .5rem .75rem; }
+  .issue { flex-basis: 100%; text-align: start; }
+  .node small { margin-inline-start: auto; }
+  .upstream, .edge { flex-direction: row; max-width: none; }
+  .stream > svg, .edge svg { transform: rotate(90deg); }
+}

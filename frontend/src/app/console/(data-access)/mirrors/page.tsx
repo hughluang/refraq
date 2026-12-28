@@ -2,8 +2,8 @@
 
 import { Suspense } from "react";
 import { PageBodySkeleton } from "@/components/feedback/PageBodySkeleton";
-import { FleetOverview } from "@/features/metadata/mirrors/FleetOverview";
+import { MirrorInventory } from "@/features/metadata/mirrors/MirrorInventory";
 
 export default function MirrorsPage() {
-  return <Suspense fallback={<PageBodySkeleton />}><FleetOverview /></Suspense>;
+  return <Suspense fallback={<PageBodySkeleton />}><MirrorInventory /></Suspense>;
 }

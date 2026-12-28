@@ -13,6 +13,7 @@ export type UseLiveStatusOptions<T> = {
   key?: string | number | null;
   /** Fires for `refresh` only. Interval polls do not call it. */
   onRefreshResult?: (result: LiveRefreshResult) => void;
+  intervalMs?: number;
 };
 
 export type LiveRefreshResult =
@@ -132,7 +133,7 @@ export function useLiveStatus<T>(options: UseLiveStatusOptions<T>): LiveStatusSt
       if (!alive || pausedRef.current) return;
       if (terminal() && (!options.terminalIntervalMs || Date.now() - lastAttemptAt < options.terminalIntervalMs)) return;
       automatic();
-    }, LIVE_STATUS_INTERVAL_MS);
+    }, options.intervalMs ?? LIVE_STATUS_INTERVAL_MS);
 
     const onVisibility = () => {
       const hidden = document.hidden;

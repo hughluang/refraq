@@ -43,6 +43,7 @@ from backend.metadata.sources.store import (  # noqa: E402
     reset_source_store,
 )
 from backend.metadata.structure_diffs.store import reset_structure_diff_store  # noqa: E402
+from backend.metadata.capture.setup_store import read, save, transaction  # noqa: E402
 from backend.tests.problem import assert_problem  # noqa: E402
 
 PASSWORD = "secret"
@@ -220,6 +221,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         target="src_a",
         level="maintainer",
     )
+    with transaction() as session:
+        row = read(session, "site", lock=True)
+        row.status = dict(row.status, configured=True)
+        save(session, row)
     built = _World(
         client=TestClient(app),
         source_a="src_a",
@@ -771,10 +776,10 @@ def test_catalog_enable_mirror_is_scoped_and_idempotent(world):
     assert mirror["operations"][0]["id"] == accepted["operation_id"]
     assert mirror["operations"][0]["state"] == "pending"
     assert mirror["published_generation_id"] is None
-    assert world.client.get(path).json()["object"]["mirror"] == {"enabled": True, "can_enable": False, "can_disable": True, "mirror_id": mirror["id"]}
+    assert world.client.get(path).json()["object"]["mirror"] == {"enabled": True, "status": "waiting", "can_enable": False, "can_disable": True, "mirror_id": mirror["id"]}
 
     world.login("reader")
-    assert world.client.get(path).json()["object"]["mirror"] == dict(enabled=True, can_enable=False, can_disable=False, mirror_id=mirror["id"])
+    assert world.client.get(path).json()["object"]["mirror"] == dict(enabled=True, status="waiting", can_enable=False, can_disable=False, mirror_id=mirror["id"])
 
     world.login("maintainer")
     source = require_source(world.source_a)
@@ -783,12 +788,12 @@ def test_catalog_enable_mirror_is_scoped_and_idempotent(world):
     apply_structure_snapshot(
         source=source, job_id="job_after_drop", collected=surviving, schema_scope=None,
     )
-    assert world.client.get(path).json()["object"]["mirror"] == {"enabled": True, "can_enable": False, "can_disable": True, "mirror_id": mirror["id"]}
+    assert world.client.get(path).json()["object"]["mirror"] == {"enabled": True, "status": "waiting", "can_enable": False, "can_disable": True, "mirror_id": mirror["id"]}
     assert_problem(world.client.post(f"{path}/mirror"), status=404, code="MIRROR_NOT_FOUND")
 
     off = world.client.put(f"{path}/mirror", json={"enabled": False})
     assert off.status_code == 200
-    assert off.json()["mirror"] == {"enabled": False, "can_enable": False, "can_disable": False,
+    assert off.json()["mirror"] == {"enabled": False, "status": "disable_pending", "can_enable": False, "can_disable": False,
                                    "mirror_id": mirror["id"], "delete_token": off.json()["mirror"]["delete_token"]}
     assert world.client.put(f"{path}/mirror", json={"enabled": False}).json() == off.json()
     assert world.client.get(f"/mirrors/{mirror['id']}").json()["can_enable"] is False
@@ -892,7 +897,7 @@ def test_mirror_table_picker_filters_visible_catalog_before_paging(world, monkey
                              collected=[], schema_scope="public")
     rows = world.client.get(path).json()
     retained, = rows["items"]
-    assert retained["mirror"] == dict(enabled=False, can_enable=False, can_disable=False,
+    assert retained["mirror"] == dict(enabled=False, status="disable_pending", can_enable=False, can_disable=False,
                                      delete_token=retained["mirror"]["delete_token"], mirror_id=enabled["mirror"]["mirror_id"])
     world.login("reader")
     visible, = world.client.get(path).json()["items"]
@@ -943,39 +948,9 @@ def test_catalog_mirror_routes_use_the_request_role_store(world):
         assert accepted.json()["mirror"]["enabled"]
         table, = world.client.get("/catalog/mirror-tables", params={"object_id": world.object_a}).json()["items"]
         assert table["mirror"]["enabled"] and table["mirror"]["mirror_id"] is not None
-        assert table["snapshot_holder"] is None
         detail = world.client.get(f"/objects/{world.object_a}").json()["object"]
         assert detail["mirror"] == table["mirror"]
         stopped = world.client.put(path, json={"enabled": False})
         assert stopped.status_code == 200 and stopped.json()["mirror"]["mirror_id"] is not None
     finally:
         app.dependency_overrides.pop(get_role_store)
-
-
-def test_catalog_names_the_snapshot_holder_for_a_reopened_retained_copy(world, monkeypatch):
-    from backend.metadata.mirrors import service
-    from backend.metadata.mirrors.store import MemoryMirrorStore
-
-    store = MemoryMirrorStore()
-    monkeypatch.setattr(service, "_store", store)
-    world.login("maintainer")
-    holder = world.client.put(f"/objects/{world.object_a}/mirror", json={"enabled": True}).json()["mirror"]
-    path = f"/objects/{world.object_a2}/mirror"
-    retained = world.client.put(path, json={"enabled": True}).json()["mirror"]
-    store.mirrors[retained["mirror_id"]]["published_generation_id"] = "retained-copy"
-    world.client.put(path, json={"enabled": False}).raise_for_status()
-    world.client.put(path, json={"enabled": True}).raise_for_status()
-    holder_row = store.mirrors[holder["mirror_id"]]
-    holder_operation = next(op for op in store.operations.values() if op["mirror_id"] == holder_row["id"])
-    get_source_store().capture_bindings[world.source_a] = dict(incremental_snapshots=dict(
-        active="active-copy", generations={"active-copy": dict(binding=dict(
-            allocation_operation_id=holder_operation["id"], generation_id="active-copy",
-            authority=dict(source_id=world.source_a), mirror_id=holder_row["id"],
-            table_identity=holder_row["table_identity"], qualified_table=holder_row["qualified_table"],
-        ))},
-    ))
-    table, = world.client.get("/catalog/mirror-tables", params={"object_id": world.object_a2}).json()["items"]
-    expected = dict(mirror_id=holder_row["id"], qualified_table=holder_row["qualified_table"])
-    assert table["snapshot_holder"] == expected
-    detail = world.client.get(f"/mirrors/{retained['mirror_id']}").json()["mirror"]
-    assert detail["snapshot_slot_holder"] == expected

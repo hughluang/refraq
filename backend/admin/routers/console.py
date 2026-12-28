@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends
 
 from backend.admin.audit import persist_audit_event
 from backend.admin.console import CONSOLE_MODULE_CATALOG, build_navigation
-from backend.metadata.capture.setup_store import enabled as cdc_enabled
 from backend.admin.dashboard import (
     SCHEMA_VERSION,
     catalog_for_permissions,
@@ -40,16 +39,7 @@ def get_navigation(
 ) -> NavigationResponse:
     principal.require("console:access")
     permissions = list(principal.effective_permissions)
-    response=NavigationResponse.model_validate(build_navigation(permissions), from_attributes=True)
-    if not cdc_enabled():
-        for section in response.sections:
-            for workspace in section.workspaces:
-                workspace.modules=[m for m in workspace.modules if m.id!="mirrors"]
-                if workspace.modules:
-                    workspace.route=workspace.modules[0].route
-            section.workspaces=[w for w in section.workspaces if w.modules]
-        response.sections=[s for s in response.sections if s.workspaces]
-    return response
+    return NavigationResponse.model_validate(build_navigation(permissions), from_attributes=True)
 
 
 @router.get("/module-identities", response_model=ModuleIdentitiesResponse)

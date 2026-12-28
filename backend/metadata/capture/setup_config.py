@@ -80,15 +80,31 @@ class SourcePatch(Strict):
         return self
 
 
+class CaSelection(Strict):
+    ca_id: CaId | None = None
+    ca: Pem | None = None
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if bool(self.ca_id) == bool(self.ca):
+            raise ValueError("Choose a CA")
+        if self.ca:
+            _certificate(self.ca.get_secret_value())
+        return self
+
+
 class SitePatch(Strict):
     revision: int = Field(ge=0)
-    enabled: bool | None = None
+    configured: bool | None = None
     bootstrap_servers: str | None = Field(default=None,max_length=4096)
     connect_origin: str | None = Field(default=None,max_length=512)
+    rotate_ca: dict[CaRole, CaSelection] = Field(default_factory=dict)
     identities: dict[CaRole, Identity | None] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_site(self):
+        if self.rotate_ca.keys() & self.identities.keys():
+            raise ValueError("Conflicting identity changes")
         if self.bootstrap_servers is not None:
             self.bootstrap_servers = CaptureTransport.brokers(self.bootstrap_servers.strip())
         if self.connect_origin is not None:
@@ -118,13 +134,20 @@ def merge_setup(old, patch):
         for key, roles in (("bootstrap_servers", ("kafka", "history")), ("connect_origin", ("connect",))):
             if key not in patch.model_fields_set or data.get(key) == getattr(patch, key):
                 continue
-            if old.get("enabled") or old.get("bound"):
+            if old.get("configured") or old.get("bound"):
                 reject("SOURCE_CAPTURE_SCOPE_LOCKED")
             if data.get(key) and any(role in identities and role not in patch.identities for role in roles):
                 reject("MIRROR_REPLACE_IDENTITY", 422)
             data[key] = getattr(patch, key)
-        if patch.enabled is not None:
-            data["enabled"] = patch.enabled
+        for role, selection in patch.rotate_ca.items():
+            if role not in identities:
+                reject("REQUEST_INVALID", 422)
+            prior = {k: v for k, v in identities[role].items() if k not in ("ca_id", "ca")}
+            identities[role] = {**prior, **private_values(selection.model_dump())}
+        if patch.configured is False:
+            reject("REQUEST_INVALID", 422)
+        if patch.configured is True:
+            data["configured"] = True
     for role, identity in patch.identities.items():
         if identity:
             identities[role] = private_values(identity.model_dump())

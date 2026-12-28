@@ -1,9 +1,19 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { PageBodySkeleton } from "@/components/feedback/PageBodySkeleton";
-import { MirrorInventory } from "@/features/metadata/mirrors/MirrorInventory";
+
+function Redirect() {
+  const router = useRouter();
+  const search = useSearchParams();
+  useEffect(() => {
+    const query = search.toString();
+    router.replace("/console/mirrors" + (query ? `?${query}` : ""));
+  }, [router, search]);
+  return <PageBodySkeleton />;
+}
 
 export default function InventoryPage() {
-  return <Suspense fallback={<PageBodySkeleton />}><MirrorInventory /></Suspense>;
+  return <Suspense fallback={<PageBodySkeleton />}><Redirect /></Suspense>;
 }

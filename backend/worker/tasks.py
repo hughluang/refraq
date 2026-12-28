@@ -41,6 +41,7 @@ from backend.entity.tasks import (
 )
 from backend.jobs.admission import sweep_admitted_jobs
 from backend.jobs.store import get_job_store, reap_stuck_running_jobs
+from backend.metadata.mirrors.alerts import check_alerts
 from backend.worker.due import consume_due_tick
 from backend.worker.duties import execute_system_duty, register_duty_effect
 from backend.worker.models import (
@@ -115,6 +116,9 @@ def _sweep_job_admission() -> dict[str, int]:
 
 register_duty_effect(REAPER_SCHEDULE_KEY, _reap_stuck_jobs)
 register_duty_effect(ADMISSION_SWEEP_SCHEDULE_KEY, _sweep_job_admission)
+
+
+register_duty_effect("cdc_sync_alerts", check_alerts)
 register_duty_effect(ACCESS_LOG_SCHEDULE_KEY, _purge_access_logs)
 register_duty_effect(ENTITY_ACCESS_ROLLUP_SCHEDULE_KEY, _rollup_entity_access_hourly)
 register_duty_effect(CHANGE_LOG_SCHEDULE_KEY, _purge_change_logs)
@@ -141,6 +145,11 @@ def reap_stuck_jobs() -> dict[str, object]:
 @shared_task(name=ADMISSION_SWEEP_TASK_NAME)
 def sweep_job_admission() -> dict[str, object]:
     return execute_system_duty(ADMISSION_SWEEP_SCHEDULE_KEY)
+
+
+@shared_task(name="backend.worker.tasks.check_cdc_alerts")
+def check_cdc_alerts() -> dict[str, object]:
+    return execute_system_duty("cdc_sync_alerts")
 
 
 @shared_task(name="backend.worker.tasks.purge_access_logs")

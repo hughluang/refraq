@@ -969,11 +969,6 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
             assert mutations == ["configure", "resume"] and len(submissions) == 1
             if case == "snapshot_loss_open_publication_observation":
                 sibling = service.enable_for_object("orders", actor_user_id="operator")
-                holder = dict(mirror_id=mirror_id, qualified_table="public.items")
-                assert sibling["mirror"]["snapshot_slot_holder"] == holder
-                page = service.list_catalog_mirror_tables(visible_ids={SOURCE}, object_id="orders", q=None,
-                                                          can_write=False, limit=1, offset=0)
-                assert page["items"][0]["snapshot_holder"] == holder
                 with transaction() as session:
                     assert len(service.read_published_scope(session, SOURCE)) == 2
                     state = control.load_binding(session, SOURCE)
@@ -1159,18 +1154,10 @@ def test_protected_executable_prepares_current_open(case, native_target, managem
                             assert mutations == ["configure", "resume", "stop"] and snapshot_reads == reads_before_stop
                             assert control.capture_status(SOURCE)["control"]["stop_ack"] is not None
 
-                    if case == "snapshot_loss_open_publication_observation":
-                        waiting = service.get_mirror_detail(sibling["mirror"]["id"])["mirror"]
-                        assert waiting["snapshot_slot_holder"] is None and waiting["publication_wait"] == holder
-                        page = service.list_catalog_mirror_tables(visible_ids={SOURCE}, object_id="orders", q=None,
-                                                                  can_write=False, limit=1, offset=0)
-                        assert page["items"][0]["publication_wait"] == holder
                     reconcile_open_publication_observation(transaction, target_dsn, restricted, tmp_path, mirror_id,
                                                            attempts[-1], wrong_terminal=case.endswith("wrong_terminal"),
                                                            rehydrate=recover, checkpoint_fault=checkpoint_fault)
                     if case == "snapshot_loss_open_publication_observation":
-                        waiting = service.get_mirror_detail(sibling["mirror"]["id"])["mirror"]
-                        assert waiting["snapshot_slot_holder"] is None and waiting["publication_wait"] is None
                         control.reconcile_published_scope(SOURCE)
                         next_command, = pending_capture_commands()
                         assert {entry["mirror_id"] for entry in next_command["published_scope"]} == {

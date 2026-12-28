@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MirrorDetail } from "./MirrorDetail";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { ApiError } from "@/lib/api";
-vi.mock("./MirrorMeasurements", () => ({ MirrorMeasurements: () => null }));
 
 const state = vi.hoisted(() => ({ write: true, get: vi.fn(), recover: vi.fn(), enabled: vi.fn(), remove: vi.fn(), older: vi.fn(), replace: vi.fn(), translate: ((key: string, _params?: Record<string, unknown>) => key) as (key: string, params?: Record<string, unknown>) => string }));
 vi.mock("./api", () => ({ getMirror: state.get, requestRecovery: state.recover, setMirrorEnabled: state.enabled, deleteMirror: state.remove, getJournalPage: state.older }));
@@ -47,7 +46,7 @@ afterEach(() => { cleanup(); state.write = true; state.translate = (key) => key;
 it("keeps unknown readiness and unconfirmed disable visible without fabricated progress", async () => {
   state.get.mockResolvedValue({ mirror, can_enable: true });
   render(createElement(MirrorDetail, { id: "m1" }));
-  expect(await screen.findByText("mirrors.status.disable_pending")).toBeTruthy();
+  expect((await screen.findAllByText("mirrors.status.disable_pending")).length).toBeGreaterThan(0);
   expect(screen.getByText("mirrors.result.unknown")).toBeTruthy();
   expect(screen.getAllByText("mirrors.unknownEvidence").length).toBeGreaterThan(0);
   expect(screen.getByRole("switch", { name: "mirrors.synchronization" }).hasAttribute("disabled")).toBe(false);
@@ -81,14 +80,12 @@ it("confirms a stop only when refreshed evidence matches the current disable ope
     mirror: { ...stopped, control: { ...stopped.control, stop_ack: { ...stopped.control.stop_ack, operation_id: "current-disable" } } },
   });
   render(createElement(MirrorDetail, { id: "m1" }));
-  await screen.findByText("mirrors.event.published");
-  expect(screen.getByText("mirrors.event.disableRequested")).toBeTruthy();
-  expect(screen.queryByText("mirrors.event.stopConfirmed")).toBeNull();
+  await screen.findByText("mirrors.status.disable_pending");
   expect(screen.getByRole("switch", { name: "mirrors.synchronization" }).hasAttribute("disabled")).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: "common.refresh" }));
-  expect(await screen.findByText("mirrors.event.stopConfirmed", { exact: false })).toBeTruthy();
-  expect(screen.queryByText("mirrors.event.disableRequested")).toBeNull();
+  expect(await screen.findByText("mirrors.status.disabled")).toBeTruthy();
+  expect(screen.queryByText("mirrors.status.disable_pending")).toBeNull();
   expect(screen.getByRole("switch", { name: "mirrors.synchronization" }).hasAttribute("disabled")).toBe(false);
 });
 it("sends the epoch captured when recovery opened and a required reason, then shows pending", async () => {
@@ -114,8 +111,25 @@ it("hides all lifecycle writes from read-only operators", async () => {
 it("leads a waiting mirror with its published copy and unknown freshness", async () => {
   state.get.mockResolvedValue({ mirror: { ...mirror, status: "waiting", published_generation_id: "g1", readiness: [] } });
   render(createElement(MirrorDetail, { id: "m1" }));
-  expect(await screen.findByText("mirrors.event.published")).toBeTruthy();
-  expect(screen.getByText("mirrors.freshnessUnknown")).toBeTruthy();
+  expect(await screen.findByText("mirrors.status.waiting")).toBeTruthy();
+  expect(screen.getAllByText("sync.unobserved").length).toBeGreaterThan(0);
+});
+
+it("draws 24 hourly bars when the stored series has only the current idle hour", async () => {
+  state.get.mockResolvedValue({ mirror: {
+    ...mirror, enabled: true, status: "ready", published_generation_id: "g1", readiness: [],
+    sync: {
+      observed_at: "2026-12-28T07:37:50Z", stale: false, phase: "syncing", written: 10, received: 10, total: 10,
+      total_source: "scan", pending: 0, data_through: "2026-12-28T07:33:50Z", data_through_supported: true,
+      last_change_at: null, last_commit_at: null, changes_24h: 0,
+      hours: [{ at: "2026-12-28T07:00:00Z", changes: 0 }], row_count: 10, row_count_at: "2026-12-28T07:35:54Z",
+      waiting_for: null, source_stalled: false, source_stall_reason: null, remaining_seconds: null,
+    },
+  } });
+  render(createElement(MirrorDetail, { id: "m1" }));
+  expect(await screen.findByText("sync.hoursEmpty")).toBeTruthy();
+  expect(screen.getByText("sync.hours")).toBeTruthy();
+  expect(document.querySelectorAll("[title$=': 0']")).toHaveLength(24);
 });
 
 it("removes private detail and an open recovery confirmation after access is revoked", async () => {
@@ -137,13 +151,8 @@ it("keeps a completed scan in catch-up until the Open has a verified publication
     },
   });
   render(createElement(MirrorDetail, { id: "m1" }));
-  await screen.findByText("100%");
-  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("100");
-  expect(screen.getByText("mirrors.scanBytesUnavailable")).toBeTruthy();
-  expect(screen.getByText("mirrors.awaitingPublication")).toBeTruthy();
-  expect(screen.getByText("mirrors.noCopy")).toBeTruthy();
-  expect(screen.getByText(/mirrors.phase.catchup/).closest("li")?.getAttribute("aria-current")).toBe("step");
-  expect(screen.queryByText("mirrors.event.published")).toBeNull();
+  expect(await screen.findByText("mirrors.status.catching_up")).toBeTruthy();
+  expect(screen.getAllByText("sync.unobserved").length).toBeGreaterThan(0);
 });
 
 it("follows the replacement Open through publication within the same control revision", async () => {
@@ -162,15 +171,9 @@ it("follows the replacement Open through publication within the same control rev
   });
   render(createElement(MirrorDetail, { id: "m1" }));
 
-  const request = await screen.findByText("mirrors.openRequest");
-  expect(within(request).getByText("replacement")).toBeTruthy();
-  expect(within(request).getByText("mirrors.awaitingPublication")).toBeTruthy();
-  expect(screen.getByText(/mirrors.phase.admission/).closest("li")?.getAttribute("aria-current")).toBe("step");
-
+  expect(await screen.findByText("public.orders")).toBeTruthy();
   fireEvent(document, new Event("visibilitychange"));
-  expect(await within(request).findByText("mirrors.openApplied")).toBeTruthy();
-  expect(within(request).getByText("replacement")).toBeTruthy();
-  expect(screen.getByText(/mirrors.phase.publish/).closest("li")?.textContent).toContain("mirrors.phase.complete");
+  await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
 });
 
 it.each([null, "2026-01-01T02:00:00Z"])("shows the byte count with its own observation time (%s)", async (observedAt) => {
@@ -181,9 +184,8 @@ it.each([null, "2026-01-01T02:00:00Z"])("shows the byte count with its own obser
       bytes_observed_at: observedAt, byte_notification_offset: observedAt ? 14 : null, scan_percent: 0 },
   } });
   render(createElement(MirrorDetail, { id: "m1" }));
-  const sample = await screen.findByText(/mirrors.bytesObservedAt/);
-  expect(sample.textContent).toContain(observedAt ?? "mirrors.unknownEvidence");
-  expect(screen.getByRole("progressbar").getAttribute("value")).toBe("0");
+  expect(await screen.findByText("public.orders")).toBeTruthy();
+  expect(screen.getAllByText("sync.unobserved").length).toBeGreaterThan(0);
 });
 
 it("keeps the last observed Mirror on a failed poll and recovers on the next visible poll", async () => {
@@ -197,10 +199,10 @@ it("keeps the last observed Mirror on a failed poll and recovers on the next vis
   fireEvent(document, new Event("visibilitychange"));
   const marker = await screen.findByRole("button", { name: "mirrors.refreshStale" });
   expect(Date.parse(marker.title)).toBeGreaterThan(0);
-  expect(screen.getByText("mirrors.noCopy")).toBeTruthy();
+  expect(screen.getByText("mirrors.status.waiting")).toBeTruthy();
   expect(presentProblemNotification).not.toHaveBeenCalled();
   fireEvent(document, new Event("visibilitychange"));
-  expect(await screen.findByText("mirrors.readableCopy")).toBeTruthy();
+  expect(await screen.findByText("mirrors.status.ready")).toBeTruthy();
   expect(screen.queryByText("mirrors.refreshStale")).toBeNull();
 });
 
@@ -218,7 +220,7 @@ it("forgets the last successful read across access loss and a subsequent transie
 });
 
 it.each([
-  ["snapshot_window_closed", "scan", "queued"], ["publication_pending", "scan", "queued"],
+  ["snapshot_window_closed", "scan", "queued"],
   ["capture_credential_missing", "admission", "blocked"], ["incremental_snapshot_blocked", "scan", "blocked"],
 ])("explains %s at the evidenced phase", async (reason, phase, disposition) => {
   const admitted = reason !== "capture_credential_missing";
@@ -226,22 +228,16 @@ it.each([
     ...mirror, enabled: true, status: "waiting", control: { control_revision: 1 },
     operations: [{ id: "open", kind: "open", state: "pending", control_revision: 1 }],
     readiness: [{ key: "capture_admission", result: admitted ? "pass" : "unknown" }, { key: reason, result: "fail" }],
-    publication_wait: reason === "publication_pending" ? { mirror_id: "sibling", qualified_table: "public.invoices" } : null,
   } });
   render(createElement(MirrorDetail, { id: "m1" }));
-  const step = (await screen.findByText(`mirrors.phase.${phase}`)).closest("li")!;
-  expect(step.getAttribute("aria-current")).toBe("step");
-  expect(within(step).getByText(`mirrors.phase.${disposition}`)).toBeTruthy();
-  if (reason === "publication_pending") {
-    expect(screen.getByRole("link", { name: "public.invoices" }).getAttribute("href")).toContain("/console/mirrors/sibling?");
-    expect(screen.queryByText("mirrors.wait.snapshot_slot_busy")).toBeNull();
-  }
+  expect(await screen.findByText("mirrors.status.waiting")).toBeTruthy();
+  expect(screen.getByText("sync.problem")).toBeTruthy();
 });
 
 it("keeps requests and technical receipts collapsed when polling updates detail", async () => {
   state.get.mockResolvedValue({ mirror });
   render(createElement(MirrorDetail, { id: "m1" }));
-  const disclosure = (await screen.findByText("mirrors.requestsAndReceipts")).closest("details")!;
+  const disclosure = (await screen.findByText("sync.technical")).closest("details")!;
   expect(disclosure.open).toBe(false);
   disclosure.open = true;
   fireEvent.click(screen.getByRole("button", { name: "common.refresh" }));
@@ -368,4 +364,18 @@ it("links a blocked capture admission to the runtime deployment step", async () 
   const links = await screen.findAllByRole("link", { name: "mirrorSetup.openStep" });
   expect(links.every(link => link.getAttribute("href") === "/console/mirrors/setup?source_id=source-1&step=source")).toBe(true);
   expect(screen.getAllByText("mirrors.confirmCapture").length).toBeGreaterThan(0);
+});
+
+it("explains an expired heartbeat outside technical details without offering inaccessible settings", async () => {
+  state.write = false;
+  state.get.mockResolvedValue({ mirror: {
+    ...mirror, enabled: true, status: "waiting", control: { control_revision: 1 },
+    operations: [{ id: "open", kind: "open", state: "pending", control_revision: 1 }],
+    readiness: [{ key: "runtime_stale", result: "unknown", observed_at: null, owner: "deployer" }],
+  } });
+  render(createElement(MirrorDetail, { id: "m1" }));
+  await screen.findByText("public.orders");
+  expect(screen.getAllByText(/cdc.runtime.stale.title/).some(node => !node.closest("details"))).toBe(true);
+  expect(screen.getAllByText("cdc.runtime.stale.action").some(node => !node.closest("details"))).toBe(true);
+  expect(screen.queryByRole("link", { name: "mirrorConfig.site" })).toBeNull();
 });

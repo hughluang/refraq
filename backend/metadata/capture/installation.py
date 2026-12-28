@@ -77,7 +77,7 @@ def provider_files(directory,source,engine,site,data,transport,name):
     login=json.loads(decrypt_secret(source.capture_credential_ciphertext))
     contents="".join(k+"="+property_value(login[k])+"\n" for k in ("username","password"))
     install(directory,"login.properties",contents)
-    dest="/etc/connect/secrets/refraq/"+name
+    dest="/etc/connect/secrets/refraq/published/"+name
     refs={k:"${file:"+dest+"/login.properties:"+k+"}" for k in ("username","password")}
     source_ca=data.get("identities",{}).get("source",{}).get("ca")
     if not source_ca and source.engine=="postgresql":

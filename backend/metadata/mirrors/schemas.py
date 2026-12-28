@@ -73,9 +73,32 @@ class SnapshotProgress(StrictModel):
     scan_complete: bool = False
 
 
-class SnapshotSlotHolder(StrictModel):
-    mirror_id: str
-    qualified_table: str
+class SyncHour(StrictModel):
+    at: Instant
+    changes: int = Field(ge=0)
+
+
+class MirrorSync(StrictModel):
+    observed_at: Instant | None = None
+    stale: bool = True
+    phase: Literal["waiting", "copying", "syncing"] | None = None
+    written: int | None = None
+    received: int | None = None
+    total: int | None = None
+    total_source: Literal["scan", "catalog"] | None = None
+    pending: int | None = None
+    data_through: Instant | None = None
+    data_through_supported: bool = False
+    last_change_at: Instant | None = None
+    last_commit_at: Instant | None = None
+    changes_24h: int | None = None
+    hours: list[SyncHour] = []
+    row_count: int | None = None
+    row_count_at: Instant | None = None
+    waiting_for: str | None = None
+    source_stalled: bool = False
+    source_stall_reason: Literal["agent_stopped", "log_idle", "clock_unavailable"] | None = None
+    remaining_seconds: int | None = None
 
 
 class Mirror(StrictModel):
@@ -97,12 +120,11 @@ class Mirror(StrictModel):
     committed_upper_bound: HistoryPosition | None = None
     control: Control
     progress: SnapshotProgress | None = None
-    snapshot_slot_holder: SnapshotSlotHolder | None = None
-    publication_wait: SnapshotSlotHolder | None = None
     profile: Profile
     readiness: list[Readiness]
     fault: None = None
     operations: list[Operation]
+    sync: MirrorSync | None = None
 
 
 class MirrorResponse(StrictModel):

@@ -32,6 +32,7 @@ type Props = {
   credentialActions?: ReactNode;
   disabled: boolean;
   autoCheck?: boolean;
+  onReady?: (ready: boolean) => void;
 };
 
 const TONE: Record<CaptureCheckItem["result"], Tone> = {
@@ -49,6 +50,7 @@ export function SourceCapturePrecheck({
   credentialActions,
   disabled,
   autoCheck,
+  onReady,
 }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -61,6 +63,10 @@ export function SourceCapturePrecheck({
     return () => { generation.current += 1; };
   }, [sourceId, draft?.credential.username, draft?.credential.password]);
 
+  const sourceReady = result?.ok === true && result.credential === "stored" && !result.code &&
+    ["connectivity", "privileges", "changelog"].every(key =>
+      result.stages.some(stage => stage.key === key && stage.status === "pass"));
+  useEffect(() => { onReady?.(sourceReady); }, [onReady, sourceReady]);
   const runInitial = useEffectEvent(() => { if (!disabled && !draft) void check(); });
   useEffect(() => {
     if (autoCheck) runInitial();
@@ -152,6 +158,7 @@ function CaptureCheckReport(props: PrecheckBriefInput & { onClose: () => void })
         )}
       </Stack>
       <Text size="sm" c="dimmed">{t("sources.precheck.advisory")}</Text>
+      <Text size="sm" c="dimmed">{t("cdc.precheckScope")}</Text>
       <Group gap="xs" wrap="wrap" role="group" aria-label={t("mirrorSetup.precheck.summaryLabel")}>
         <Text size="xs" c="dimmed">{t("mirrorSetup.precheck.summaryLabel")}</Text>
         {(["pass", "fail", "blocked"] as const).map(status => (

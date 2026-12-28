@@ -1,7 +1,5 @@
 "use client";
 
-import { useMirrorService } from "@/features/metadata/mirrors/ServiceStatus";
-
 import {
   Badge,
   Button,
@@ -67,7 +65,6 @@ function CatalogObjectRecord({ objectId }: CatalogObjectDetailProps) {
     resource: ModuleId.catalog,
     action: ModuleAction.sample,
   });
-  const { enabled: cdcEnabled } = useMirrorService();
   const { data: canReadMirror } = useCan({
     resource: ModuleId.mirrors,
     action: ModuleAction.show,
@@ -346,7 +343,7 @@ function CatalogObjectRecord({ objectId }: CatalogObjectDetailProps) {
                 </Group>
               }
               lifecycle={
-                cdcEnabled && object.mirror &&
+                object.mirror &&
                 (canReadMirror?.can || canWriteMirror?.can) ? (
                   <MirrorTableDrawer
                     objectId={object.id}

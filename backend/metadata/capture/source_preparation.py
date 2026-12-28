@@ -191,11 +191,13 @@ def _plan(connection, source, tables, signal, admin):
     engine = source.engine
     new = not source.capture_credential_ciphertext
     actions = []
+    impacts = []
     relations = [*tables, signal]
     for table in tables:
         inspect_table(connection, engine, table)
     missing = signal if not relation_id(connection, engine, signal) else None
     if missing:
+        impacts.append("signal")
         actions.append(f"CREATE TABLE {quoted_table(engine, signal)} {_CREATE_SIGNAL[engine]}")
     else:
         layout = inspect_table(connection, engine, signal)
@@ -203,20 +205,27 @@ def _plan(connection, source, tables, signal, admin):
         if (list(layout["columns"]) != expected or set(layout["columns"].values()) != {"text"}
                 or layout["key_columns"] != expected[:1]):
             raise _Manual(f"Existing signal table {signal} has a conflicting definition. Have the DBA inspect it.")
+    before = len(actions)
     if engine == "postgresql":
         actions.extend(_postgresql(connection, source, relations))
     elif engine == "mssql":
         actions.extend(_mssql(connection, relations, missing))
     elif engine == "oracle":
         actions.extend(_oracle(connection, relations))
+    if len(actions) > before:
+        impacts.append(engine)
     if admin:
         if new:
+            impacts.append("login")
             login = resource_name(source, "cdc")
             actions.append(_new_account(connection, engine, login))
         else:
             login = json.loads(decrypt_secret(source.capture_credential_ciphertext))["username"]
-        actions.extend(_grants(connection, source, login, relations, new, missing))
-    return actions
+        grants = _grants(connection, source, login, relations, new, missing)
+        if grants:
+            impacts.append("grants")
+            actions.extend(grants)
+    return actions, impacts
 
 
 def _digest(*values):
@@ -294,8 +303,8 @@ def _run(source, data, request, actor, session, result):
         if source.engine == "postgresql":
             tls = {"sslmode": "verify-full", "sslrootcert": path or ssl.get_default_verify_paths().cafile or "system"}
         with source_connection(source, tls, admin) as connection:
-            actions = _plan(connection, source, tables, signal, admin)
-            result["actions"] = actions
+            actions, impacts = _plan(connection, source, tables, signal, admin)
+            result.update(actions=actions, impacts=impacts, table_count=len(tables))
             if not actions:
                 result["status"] = "ready"
                 return

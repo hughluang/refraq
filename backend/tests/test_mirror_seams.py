@@ -7,6 +7,7 @@ import pytest
 
 from backend.metadata.mirrors import service
 from backend.metadata.mirrors.errors import MirrorError
+from backend.metadata.capture.setup_store import read, save, transaction
 from backend.metadata.mirrors.store import MemoryMirrorStore
 
 
@@ -18,6 +19,10 @@ def test_standalone_open_rejects_changed_table_binding(monkeypatch):
     )
     monkeypatch.setattr(service, "_store", store)
     monkeypatch.setattr(service, "persist_audit_event", lambda **kwargs: None)
+    with transaction() as session:
+        row = read(session, "site", lock=True)
+        row.status = dict(row.status, configured=True)
+        save(session, row)
 
     opened = service.enable_for_object("o1", actor_user_id="operator")
     store.bindings["o1"]["qualified_table"] = "other.orders"

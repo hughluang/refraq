@@ -35,7 +35,7 @@ export function ClientFields({ value, change }: {
   return <>
     {["cert", "key"].map(field =>
       <PemInput key={field} label={t("mirrorConfig." + field)} onValue={text => change(field, text)} />)}
-    <TextField editable label={t("mirrorConfig.keyPassword")} type="password" autoComplete="new-password"
-      value={value.key_password ?? ""} onChange={e => change("key_password", e.currentTarget.value)} />
+    {/ENCRYPTED PRIVATE KEY|Proc-Type:\s*4,ENCRYPTED/i.test(value.key ?? "") && <TextField editable required label={t("mirrorConfig.keyPassword")} type="password" autoComplete="new-password"
+      value={value.key_password ?? ""} onChange={e => change("key_password", e.currentTarget.value)} />}
   </>;
 }

@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 
+from backend.metadata.capture.faults import ConnectFault, classify_connect_reply
 from backend.metadata.capture.profile_support import CONNECTOR_NAME
 from backend.metadata.capture.runtime_store import RuntimeBlocked, protected_read
 
@@ -52,8 +53,19 @@ class PrivateHTTP:
                 if missing and response.status_code == 404:
                     return None
                 if response.status_code not in {200, 201, 202, 204}:
+                    raise classify_connect_reply(response.status_code, bytes(body))
+                result = json.loads(body) if body else None
+                if missing and result is None:
                     raise RuntimeBlocked("private_http_unconfirmed")
-                return json.loads(body) if body else None
+                return result
+        except ConnectFault:
+            raise
+        except RuntimeBlocked:
+            raise
+        except httpx.TimeoutException:
+            raise RuntimeBlocked("private_http_uncertain") from None
+        except httpx.ConnectError:
+            raise ConnectFault("connect_unreachable") from None
         except (httpx.HTTPError, ValueError):
             raise RuntimeBlocked("private_http_uncertain") from None
 
@@ -76,8 +88,14 @@ class ConnectLifecycle:
     def configure(self, config):
         self.http.request("PUT", self.path + "/config", config)
 
-    def configured(self, config):
+    def configuration(self):
         observed = self.http.request("GET", self.path + "/config", missing=True)
+        if observed is not None and not isinstance(observed, dict):
+            raise RuntimeBlocked("configuration_outcome_uncertain")
+        return observed
+
+    def configured(self, config):
+        observed = self.configuration()
         return observed == config or observed == {**config, "name": self.name}
 
     def resume(self):
@@ -85,11 +103,14 @@ class ConnectLifecycle:
 
     def running(self):
         status = self.http.request("GET", self.path + "/status")
-        return (isinstance(status, dict) and isinstance(status.get("connector"), dict)
-                and status["connector"].get("state") == "RUNNING"
-                and isinstance(status.get("tasks"), list) and bool(status["tasks"])
-                and all(isinstance(task, dict) and task.get("state") == "RUNNING"
-                        for task in status["tasks"]))
+        if (not isinstance(status, dict) or not isinstance(status.get("connector"), dict)
+                or not isinstance(status.get("tasks"), list)
+                or not all(isinstance(task, dict) for task in status["tasks"])):
+            raise RuntimeBlocked("configuration_outcome_uncertain")
+        states = [status["connector"].get("state"), *(task.get("state") for task in status["tasks"])]
+        if "FAILED" in states:
+            raise RuntimeBlocked("connector_failed")
+        return len(states) > 1 and all(state == "RUNNING" for state in states)
 
     def stopped(self):
         status = self.http.request("GET", self.path + "/status")

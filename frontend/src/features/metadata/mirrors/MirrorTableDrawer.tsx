@@ -20,10 +20,12 @@ import { useListQuery } from "@/hooks/useListQuery";
 import { SEARCH_DEBOUNCE_MS } from "@/hooks/useSearchDebounce";
 import type { PageQuery } from "@/lib/pagination";
 import { presentConsoleNotification } from "@/providers/notification-provider";
-import { MirrorCopySummary, MirrorWaitDependency, MirrorStatusFreshness } from "./MirrorCopySummary";
+import { MirrorCopySummary, MirrorStatusFreshness } from "./MirrorCopySummary";
 import { PublishedPreview } from "./PublishedPreview";
 import { MirrorSwitch } from "./MirrorSwitch";
 import { MirrorDelete } from "./MirrorDelete";
+import { SiteReadyHint } from "./SiteReadyHint";
+import { useMirrorService } from "./ServiceStatus";
 import { mirrorDetailHref, rememberMirrorPosition, restoreMirrorPosition } from "./mirrorNavigation";
 import { useMirrorStatus } from "./useMirrorStatus";
 
@@ -129,6 +131,7 @@ function TableSetting({ objectId, canRead, canWrite }: {
   objectId: string; canRead: boolean; canWrite: boolean;
 }) {
   const t = useTranslate();
+  const { configured, failed } = useMirrorService();
   const { pathname, search } = useConsoleLocation();
   const originParams = new URLSearchParams(search.toString());
   originParams.set("mirrorTable", objectId);
@@ -206,8 +209,6 @@ function TableSetting({ objectId, canRead, canWrite }: {
   if (!table) return <Text>{t("mirrors.tableUnavailable")}</Text>;
   const setting = table.mirror;
   const existing = Boolean(setting?.mirror_id || setting?.delete_token);
-  const holder = canRead ? table.snapshot_holder : null;
-  const publicationWait = canRead ? table.publication_wait : null;
   const unavailable = t("mirrors.unmeasured");
   return <Stack gap="lg">
     <Title order={3}>{table.qualified_table}</Title>
@@ -223,10 +224,10 @@ function TableSetting({ objectId, canRead, canWrite }: {
         <Text size="sm">{t(existing ? "mirrors.resumePlan" : "mirrors.enablePlan")}</Text>
         <Text size="sm" mt="xs">{t("mirrors.admissionPlan")}</Text>
       </Callout>}
-      {holder && !setting.mirror_id && <MirrorWaitDependency kind="slot" dependency={holder} origin={origin} />}
-      {publicationWait && !setting.mirror_id && <MirrorWaitDependency kind="publication" dependency={publicationWait} origin={origin} />}
+      {!setting.enabled && <SiteReadyHint />}
       <MirrorSwitch enabled={setting.enabled}
-        disabled={Boolean(setting.deletion_pending) || saving || !canWrite || !(setting.enabled ? setting.can_disable : setting.can_enable)}
+        disabled={Boolean(setting.deletion_pending) || saving || !canWrite || (!setting.enabled && (!configured || failed))
+          || !(setting.enabled ? setting.can_disable : setting.can_enable)}
         table={table.qualified_table} onChange={enabled => void save(enabled)} />
       {canWrite && (setting.delete_token || setting.enabled) && <MirrorDelete key={setting.delete_token ?? "enabled"}
         source={table.source_name} table={table.qualified_table} enabled={setting.enabled} disabled={saving}
@@ -237,15 +238,12 @@ function TableSetting({ objectId, canRead, canWrite }: {
           setReload(value => value + 1);
         }} />}
       {receipt && !saving && <div role="status"><Text fw={600}>{t("mirrors.accepted")}</Text><Text size="sm">{receipt}</Text></div>}
-      {canRead && setting.mirror_id && <TableCopyState key={receipt} id={setting.mirror_id} origin={origin}
-        initialHolder={holder} initialPublicationWait={publicationWait} />}
+      {canRead && setting.mirror_id && <TableCopyState key={receipt} id={setting.mirror_id} origin={origin} />}
     </>}
   </Stack>;
 }
 
-function TableCopyState({ id, origin, initialHolder, initialPublicationWait }: {
-  id: string; origin: string; initialHolder: MirrorTable["snapshot_holder"]; initialPublicationWait: MirrorTable["publication_wait"];
-}) {
+function TableCopyState({ id, origin }: { id: string; origin: string }) {
   const t = useTranslate();
   const live = useMirrorStatus(id);
   useEffect(() => {
@@ -259,11 +257,7 @@ function TableCopyState({ id, origin, initialHolder, initialPublicationWait }: {
       <MirrorCopySummary mirror={live.mirror} origin={origin} />
     </> : live.status === "unloaded" ?
       <UnstyledButton onClick={() => void live.refresh()}><StatusBadge tone="danger" labelKey="status.unloaded" /></UnstyledButton> :
-      <>
-        {initialHolder && <MirrorWaitDependency kind="slot" dependency={initialHolder} origin={origin} />}
-        {initialPublicationWait && <MirrorWaitDependency kind="publication" dependency={initialPublicationWait} origin={origin} />}
-        <PageBodySkeleton rows={2} />
-      </>}
+      <PageBodySkeleton rows={2} />}
     <Button w="fit-content" component={ConsoleLink} data-mirror-return="detail"
       onClick={e => rememberMirrorPosition(origin, e.currentTarget)} href={mirrorDetailHref(id, origin)}>
       {t("catalog.mirror.view")}

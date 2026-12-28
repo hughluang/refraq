@@ -3,7 +3,8 @@
 import pytest
 
 from backend.core.errors import AppError
-from backend.metadata.mirrors import presentation, reconciliation, service
+from backend.metadata.mirrors import reconciliation, service
+from backend.metadata.capture.setup_store import read, save, transaction
 from backend.metadata.mirrors.store import MemoryMirrorStore
 from backend.tests.mirror_inventory import inventory, inventory_dependencies
 
@@ -12,6 +13,10 @@ from backend.tests.mirror_inventory import inventory, inventory_dependencies
 def opened():
     store = MemoryMirrorStore()
     service.bind_management(store=store)
+    with transaction() as session:
+        row = read(session, "site", lock=True)
+        row.status = dict(row.status, configured=True)
+        save(session, row)
     store.bindings["o1"] = dict(
         source_id="s1",
         object_id="o1",
@@ -322,6 +327,30 @@ def test_progress_projects_only_current_correlated_notifications(snapshotting):
     assert service.get_mirror(mid)["progress"] is None
 
 
+def test_standard_catching_up_ledger_keeps_inventory_readable(opened, monkeypatch):
+    from backend.metadata.capture.store import get_source_store
+
+    store, mid = opened
+    op = next(iter(store.operations.values()))
+    snapshot = dict(id="signal", state="catching_up", cursor=4,
+                    binding=dict(mirror_id=mid, generation_id="generation", qualified_table="public.orders"),
+                    scan=dict(offset=2, timestamp=1700000000123, status="SUCCEEDED", rows=3),
+                    completion=dict(offset=3, timestamp=1700000000456),
+                    progress_sample=dict(offset=2, timestamp=1700000000123))
+    state = dict(source_id="s1", desired="configured", binding_id="binding", applied_revision=1,
+                 published_scope=service.read_published_scope(store, "s1"),
+                 incremental_snapshots=dict(active=op["id"], generations={op["id"]: snapshot}))
+    monkeypatch.setitem(get_source_store().capture_bindings, "s1", state)
+    listed, = inventory()["items"]
+    detail = service.get_mirror(mid)
+    assert listed["status"] == detail["status"] == "catching_up"
+    assert listed["progress"]["stage"] == detail["progress"]["stage"] == "catching_up"
+    assert listed["progress"]["scan_complete"] and listed["published_generation_id"] is None
+    snapshot["binding"]["qualified_table"] = "public.other"
+    assert service.get_mirror(mid)["status"] == "waiting"
+    assert inventory()["items"][0]["progress"] is None
+
+
 def test_inventory_filters_the_same_observed_status_as_detail(snapshotting):
     store, mid, _, snapshot = snapshotting
     snapshot.update(state="catching_up", scan=dict(offset=1, timestamp=1700000000123),
@@ -454,32 +483,27 @@ def test_partial_table_preparation_keeps_sibling_admission_unknown(snapshotting)
     assert all(item["result"] != "pass" for item in items["readiness"])
 
 
-def test_catching_up_sibling_waits_for_publication_after_slot_release(snapshotting):
-    store, mid, state, scan = snapshotting
-    store.bindings["items"] = dict(store.bindings["o1"], object_id="items", table_identity="items",
-                                   qualified_table="public.items")
-    sibling = service.enable_for_object("items", actor_user_id="u")
-    state["incremental_snapshots"]["active"] = None
-    scan.update(state="catching_up", scan=dict(offset=1, timestamp=1), completion=dict(offset=2, timestamp=2))
-    detail = service.get_mirror(sibling["mirror"]["id"])
-    assert detail["snapshot_slot_holder"] is None
-    assert detail["publication_wait"] == dict(mirror_id=mid, qualified_table="public.orders")
-    assert [item["key"] for item in detail["readiness"]] == ["publication_pending"]
-    assert service.get_mirror(mid)["publication_wait"] is None
+def test_batch_progress_is_bound_to_source_object_and_publication_receipt(opened):
+    from backend.metadata.routers.mirror_setup import BatchReference
 
+    store, mid = opened
+    op, = store.operations.values()
+    ref = BatchReference(operation_id=op["id"], mirror_id=mid, object_id="o1")
 
-def test_diagnostics_reads_enrolled_registry_without_capture_or_target(opened):
-    from functools import partial
-    from backend.metadata.mirrors import diagnostics
-    from backend.metadata.mirrors.diagnostic_store import DiagnosticStore
-    from backend.metadata.sources.store import get_source_store
+    def observe():
+        return service.batch_progress("s1", [ref])["items"][0]
 
-    mirror_store, mid = opened
-    store = DiagnosticStore(memory=True, transaction=None)
-    read_scope = partial(presentation.diagnostic_scope, mirror_store=mirror_store, source_store=get_source_store())
-    rows, bindings = read_scope()
-    assert rows[0]["id"] == mid and rows[0]["allocated_generation_id"] is None
-    view = diagnostics.read_diagnostics(store=store, read_scope=read_scope, source_id="s1")
-    assert view["mirror_count"] == 1 and view["link_counts"]["unobserved"] == 4
-    detail = diagnostics.mirror_measurements(mid, store=store, read_scope=read_scope, read_detail=service.get_mirror_detail)
-    assert detail["sample"] is None and detail["row_sample"] is None
+    assert observe()["state"] == "pending"
+    with pytest.raises(AppError, match="MIRROR_NOT_FOUND"):
+        service.batch_progress("s2", [ref])
+    with pytest.raises(AppError, match="MIRROR_NOT_FOUND"):
+        service.batch_progress("s1", [ref.model_copy(update={"object_id": "other"})])
+    store.mirrors[mid]["published_generation_id"] = "old"
+    assert not observe()["published"]
+    store.operations[ref.operation_id].update(state="applied", publication_receipt={"generation_id": "new"})
+    assert not observe()["published"]
+    store.mirrors[mid]["published_generation_id"] = "new"
+    assert observe()["published"]
+    store.mirrors[mid]["control"]["control_revision"] += 1
+    assert observe()["state"] == "superseded"
+    assert not observe()["published"]

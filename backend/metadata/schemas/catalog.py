@@ -5,7 +5,6 @@ from __future__ import annotations
 from backend.core.pagination import OffsetPage
 from backend.core.time import Instant
 from backend.metadata.catalog.object_category import ObjectCategory
-from backend.metadata.mirrors.schemas import SnapshotSlotHolder
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -122,8 +121,6 @@ class CatalogMirrorTable(BaseModel):
     source_size_bytes: int | None
     estimated_rows: int | None
     mirror: CatalogMirrorOut | None
-    snapshot_holder: SnapshotSlotHolder | None
-    publication_wait: SnapshotSlotHolder | None = None
 
 
 class CatalogMirrorTableListResponse(OffsetPage[CatalogMirrorTable]):

@@ -18,10 +18,12 @@ type Props = {
   sourceName: string;
   access: SourceAccess | null;
   credentialSet: boolean;
+  syncing?: boolean;
   credentialUpdatedAt: string | null;
   onSaved: () => void;
   onEditing: (editing: boolean) => void;
   autoCheck?: boolean;
+  onReady?: (ready: boolean) => void;
 };
 
 type CredentialErrors = {
@@ -34,10 +36,12 @@ export function SetupSourcePrecheck({
   sourceName,
   access,
   credentialSet,
+  syncing,
   credentialUpdatedAt,
   onSaved,
   onEditing,
   autoCheck,
+  onReady,
 }: Props) {
   const t = useTranslate();
   const { open } = useNotification();
@@ -46,6 +50,7 @@ export function SetupSourcePrecheck({
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<CredentialErrors>({});
   const [saving, setSaving] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
   const [checkResetKey, setCheckResetKey] = useState(0);
 
@@ -134,6 +139,7 @@ export function SetupSourcePrecheck({
           <Stack gap={2}>
             <Text fw={600} size="sm">{t("mirrorSetup.precheck.title")}</Text>
             <Text size="xs" c="dimmed">{t("mirrorSetup.precheck.help")}</Text>
+            <Text size="xs" c="dimmed">{t("cdc.precheckScope")}</Text>
           </Stack>
 
           <Group gap="md" role="group" aria-label={t("sources.capture.credential")}>
@@ -168,7 +174,7 @@ export function SetupSourcePrecheck({
             )}
           </Group>
 
-          <Text size="sm">{t(loginHint)}</Text>
+          {(!autoCheck || intent === "replace") && <Text size="sm">{t(loginHint)}</Text>}
           {intent === "replace" && (
             <SimpleGrid cols={{ base: 1, sm: 2 }}>
               <TextField
@@ -201,6 +207,7 @@ export function SetupSourcePrecheck({
           <SourceCapturePrecheck
             key={checkResetKey}
             autoCheck={autoCheck}
+            onReady={onReady}
             sourceId={sourceId}
             sourceName={sourceName}
             endpointAccess={access}
@@ -212,7 +219,10 @@ export function SetupSourcePrecheck({
                   size="xs"
                   variant="default"
                   loading={saving}
-                  onClick={() => void saveCredential()}
+                  onClick={() => {
+                    if (!syncing) void saveCredential();
+                    else if (validateEntered()) setReplaceOpen(true);
+                  }}
                 >
                   {t("mirrorSetup.precheck.saveCredential")}
                 </Button>
@@ -232,6 +242,9 @@ export function SetupSourcePrecheck({
         </Stack>
       </Paper>
 
+      <ConfirmActionModal opened={replaceOpen} title={t("cdc.applyTitle")}
+        body={t("cdc.applySource", { name: sourceName })} onClose={() => setReplaceOpen(false)}
+        onConfirm={() => { setReplaceOpen(false); void saveCredential(); }} />
       <ConfirmActionModal
         opened={clearOpen}
         onClose={() => setClearOpen(false)}

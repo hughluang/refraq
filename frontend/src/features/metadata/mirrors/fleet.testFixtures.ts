@@ -1,12 +1,8 @@
-import type { Health, Link } from "./diagnosticTypes";
-import { LINKS } from "./diagnosticTypes";
-import type { FleetOverview, FleetSearch, FleetState, FleetThroughput, InventoryMirror, InventoryPage, InventoryQuery, OperationsScope, RuntimeFleet, SourceFleet, ThroughputRate } from "./fleetTypes";
+import type { FleetOverview, FleetSearch, FleetState, InventoryMirror, InventoryPage, InventoryQuery, OperationsScope, SourceFleet } from "./fleetTypes";
 import { ATTENTION_CAUSES, FLEET_STATES } from "./fleetTypes";
 
 export const fleetObservedAt = "2026-11-24T12:00:00Z";
-const healthOrder: Health[] = ["failed", "stale", "unobserved", "healthy"];
 const measure = (value: number | null, count = 1) => ({ value, sampled: value == null ? 0 : count, missing: value == null ? count : 0 });
-const emptyHealth = () => ({ failed: 0, stale: 0, unobserved: 0, healthy: 0 });
 
 /** Deterministic synthetic browser data. Every Source has three Mirrors, including retained stopped copies. */
 export function createFleetFixture(count = 1024) {
@@ -15,9 +11,6 @@ export function createFleetFixture(count = 1024) {
   for (let index = 0; index < count; index++) {
     const id = `source-${String(index + 1).padStart(4, "0")}`;
     const runtime = `capture-${String(Math.floor(index / 32) + 1).padStart(2, "0")}`;
-    const health: Health = index % 11 === 0 ? "failed" : index % 13 === 0 ? "stale" : index % 17 === 0 ? "unobserved" : "healthy";
-    const segment_health: Record<Link, Health> = { replication: "healthy", production: "healthy", consumption: "healthy", storage: "healthy" };
-    segment_health[LINKS[index % LINKS.length]] = health;
     for (let table = 0; table < 3; table++) {
       const number = index * 3 + table;
       const state: FleetState = FLEET_STATES[number % 4];
@@ -40,17 +33,14 @@ export function createFleetFixture(count = 1024) {
       });
     }
     const own = mirrors.slice(-3);
-    sources.push({ id, name: `PostgreSQL ${String(index + 1).padStart(4, "0")}`, runtime_instance_id: runtime, health, segment_health,
+    sources.push({ id, name: `PostgreSQL ${String(index + 1).padStart(4, "0")}`, runtime_instance_id: runtime,
       mirror_count: own.length, attention_count: own.filter(row => row.grouped_state === "attention").length,
       source_size: measure(own.reduce((sum, row) => sum + row.source_size_bytes!, 0), 3), estimated_rows: measure(own.reduce((sum, row) => sum + row.estimated_rows!, 0), 3) });
   }
   const scopedSources = (scope: OperationsScope) => sources.filter(source => (!scope.source_id || source.id === scope.source_id) && (!scope.runtime_id || source.runtime_instance_id === scope.runtime_id));
   const scopedMirrors = (scope: OperationsScope) => { const ids = new Set(scopedSources(scope).map(source => source.id)); return mirrors.filter(mirror => ids.has(mirror.source_id)); };
-  const overview = (scope: OperationsScope = {}, rank = "size"): FleetOverview => {
+  const overview = (scope: OperationsScope = {}): FleetOverview => {
     const selected = scopedSources(scope), rows = scopedMirrors(scope);
-    const health = emptyHealth();
-    const segments = { replication: emptyHealth(), production: emptyHealth(), consumption: emptyHealth(), storage: emptyHealth() };
-    selected.forEach(source => { health[source.health]++; LINKS.forEach(link => { segments[link][source.segment_health[link]]++; }); });
     const state = (key: FleetState) => { const count = rows.filter(row => row.grouped_state === key).length; return { count, percent: rows.length ? count / rows.length * 100 : null }; };
     const scanning = rows.filter(row => row.progress?.scanned_bytes != null);
     const published = rows.filter(row => row.published_generation_id).length;
@@ -61,7 +51,7 @@ export function createFleetFixture(count = 1024) {
       snapshot: { scanned_bytes: scanning.length ? scanning.reduce((sum, row) => sum + row.progress!.scanned_bytes!, 0) : null,
         source_size_bytes: scanning.length ? scanning.reduce((sum, row) => sum + row.source_size_bytes!, 0) : null,
         sampled: scanning.length, missing: 0, queued: rows.filter(row => row.status === "waiting").length },
-      health, segments, ranking: [...selected].sort((a, b) => rank === "attention" ? b.attention_count - a.attention_count || a.id.localeCompare(b.id) : b.source_size.value! - a.source_size.value!).slice(0, 8), ranking_total: selected.length };
+      runtime: { online: true, valid_until: fleetObservedAt, reason: null } };
   };
   const inventory = (query: InventoryQuery): InventoryPage => {
     const q = query.q?.toLowerCase() ?? "";
@@ -77,30 +67,9 @@ export function createFleetFixture(count = 1024) {
     return { items: rows.slice(query.offset, query.offset + query.limit), total: rows.length, limit: query.limit, offset: query.offset, cause_counts };
   };
   const sourcePage = (query: FleetSearch) => {
-    const rows = scopedSources(query).filter(source => (!query.q || `${source.name} ${source.id}`.toLowerCase().includes(query.q.toLowerCase()))
-      && (!query.health || (query.segment ? source.segment_health[query.segment as Link] : source.health) === query.health));
-    rows.sort((a, b) => healthOrder.indexOf(query.segment ? a.segment_health[query.segment as Link] : a.health) - healthOrder.indexOf(query.segment ? b.segment_health[query.segment as Link] : b.health) || a.id.localeCompare(b.id));
+    const rows = scopedSources(query).filter(source => !query.q || `${source.name} ${source.id}`.toLowerCase().includes(query.q.toLowerCase()));
+    rows.sort((a, b) => a.id.localeCompare(b.id));
     return { items: rows.slice(query.offset, query.offset + query.limit), total: rows.length, limit: query.limit, offset: query.offset };
   };
-  const runtimePage = (query: FleetSearch) => {
-    const selected = scopedSources(query);
-    const runtimeIds = [...new Set(selected.map(source => source.runtime_instance_id!))];
-    const rows: RuntimeFleet[] = runtimeIds.filter(id => !query.q || id.toLowerCase().includes(query.q.toLowerCase())).map(id => {
-      const own = selected.filter(source => source.runtime_instance_id === id), health = emptyHealth();
-      own.forEach(source => { health[query.segment ? source.segment_health[query.segment as Link] : source.health]++; });
-      return { id, runtime_instance_id: id, source_count: own.length, affected_source_count: query.health ? health[query.health as Health] : own.length - health.healthy,
-        health: healthOrder.find(state => health[state] > 0) ?? "unobserved" };
-    }).filter(runtime => !query.health || runtime.affected_source_count > 0).sort((a, b) => b.affected_source_count - a.affected_source_count || a.id.localeCompare(b.id));
-    return { items: rows.slice(query.offset, query.offset + query.limit), total: rows.length, limit: query.limit, offset: query.offset };
-  };
-  const throughput = (scope: OperationsScope = {}, hours = 6): FleetThroughput => {
-    const selected = scopedSources(scope), rows = scopedMirrors(scope), end = Date.parse(fleetObservedAt), step = hours * 3_600_000 / 24;
-    const rate = (value: number | null, at: number): ThroughputRate => ({ value, sampled: value == null ? 0 : rows.length, missing: value == null ? rows.length : 0,
-      interval_start: value == null ? null : new Date(at - step).toISOString(), interval_end: value == null ? null : new Date(at).toISOString(),
-      oldest_observation: value == null ? null : new Date(at).toISOString(), newest_observation: value == null ? null : new Date(at).toISOString(), measured_seconds: value == null ? 0 : step / 1000 });
-    return { observed_at: fleetObservedAt, window_start: new Date(end - 24 * step).toISOString(), window_end: fleetObservedAt, hours, unit: "MB/s", mirror_count: rows.length, source_count: selected.length,
-      points: Array.from({ length: 24 }, (_, i) => { const at = end - (23 - i) * step, value = (0.8 + Math.sin(i / 3) * 0.2) * selected.length / 10;
-        return { at: new Date(at).toISOString(), bucket_start: new Date(at - step).toISOString(), received: rate(i === 6 || i === 7 ? null : i === 13 ? 0 : value, at), committed: rate(i === 7 ? null : i === 13 ? 0 : value * 0.85, at) }; }) };
-  };
-  return { sources, mirrors, overview, inventory, sourcePage, runtimePage, throughput };
+  return { sources, mirrors, overview, inventory, sourcePage };
 }

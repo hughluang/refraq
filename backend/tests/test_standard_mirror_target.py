@@ -34,6 +34,7 @@ def test_builtin_target_only_uses_installer_owned_connections(tmp_path, monkeypa
     settings = Settings(_env_file=None, REFRAQ_STORE_BACKEND="persistent",
                         DATABASE_URL="postgresql+psycopg://manager@internal/refraq",
                         REDIS_URL="redis://unused")
+    monkeypatch.delenv("REFRAQ_MIRROR_DIR", raising=False)
     monkeypatch.setattr(standard_target, "TARGET_DIRECTORY", tmp_path)
     for role in ("refraq_mirror_applier", "refraq_mirror_gateway"):
         path = tmp_path / f"{role}.url"
@@ -49,6 +50,21 @@ def test_builtin_target_only_uses_installer_owned_connections(tmp_path, monkeypa
     path.write_text("postgresql+psycopg://refraq_mirror_gateway:test@unrelated/refraq_entity")
     with pytest.raises(MirrorError):
         standard_target.standard_policy(settings)
+
+
+def test_local_mirror_directory_override(tmp_path, monkeypatch):
+    from backend.core.config import Settings
+
+    settings = Settings(_env_file=None, REFRAQ_STORE_BACKEND="persistent",
+                        DATABASE_URL="postgresql+psycopg://manager@internal/refraq",
+                        REDIS_URL="redis://unused")
+    monkeypatch.setenv("REFRAQ_MIRROR_DIR", str(tmp_path))
+    for role in ("refraq_mirror_applier", "refraq_mirror_gateway"):
+        path = tmp_path / f"{role}.url"
+        path.write_text(f"postgresql+psycopg://{role}:test@internal/refraq_entity")
+        path.chmod(0o600)
+    policy = standard_target.standard_policy(settings)
+    assert "refraq_mirror_gateway" in policy.gateway_url.get_secret_value()
 
 
 @pytest.fixture

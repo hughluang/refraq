@@ -15,6 +15,7 @@ from backend.metadata.capture.control import (
 )
 from backend.metadata.capture.engines import CONNECTOR_VERSION
 from backend.metadata.capture.setup_config import merge_setup, project
+from backend.metadata.capture.store import load_binding
 from backend.metadata.mirrors.errors import reject
 from backend.metadata.mirrors.service import read_published_scope
 from backend.metadata.sources.access import decrypt_access_blob
@@ -106,26 +107,78 @@ def snapshot(source_id, *, patch=None, actor=None):
             save(session, row)
             audit(session, actor, source_id, "save", {"revision":row.revision})
         access = decrypt_access_blob(source.access_ciphertext)
-        return dict(revision=row.revision, **project(data),
+        count = sum(t["included"] for t in read_published_scope(session, source_id))
+        site = read(session, "site")
+        binding = load_binding(session, source_id)
+        delivery = delivery_summary(source, row, site, binding, count)
+        fault = capture_fault(source, row, site, binding, count)
+        from hashlib import sha256
+        connector = "refraq_" + sha256(source_id.encode()).hexdigest()[:24]
+        return dict(revision=row.revision, **project(data), credential_delivery=delivery, capture_fault=fault,
+            connector_name=connector,
             access={k:access[k] for k in ("host","port","database","schema","service_name","owner") if k in access},
             capture_credential_updated_at=source.capture_credential_updated_at,
-            enabled_count=sum(t["included"] for t in read_published_scope(session, source_id)),
+            enabled_count=count,
             connector_version=CONNECTOR_VERSION, capture_revision=source.capture_revision,
             engine=source.engine, capture_credential_set=bool(source.capture_credential_ciphertext),
             snapshot_window=source.snapshot_window, name=source.name)
 
 
-def enabled():
+def configured():
     with transaction() as session:
-        return read(session,"site").status.get("enabled",False)
+        return bool(read(session, "site").status.get("configured", False))
 
 
-def heartbeat_runtime(*, valid_seconds=45):
+def progress(principal):
+    from backend.metadata.mirrors.models import MirrorRow
+    from backend.metadata.mirrors.service import storage
+    from backend.metadata.source_access import source_ids_for
+    from backend.metadata.sources.store import ALL_SOURCES
+
+    scope = source_ids_for(principal, "metadata:read")
+    visible = None if scope.all_sources else scope.source_ids
+    records, _ = get_source_store().list_sources(
+        visible_ids=ALL_SOURCES if visible is None else visible
+    )
+    capture_source_count = sum(1 for row in records if row.capture_credential_ciphertext)
+    store = storage()
+    sync_table_count = published_count = 0
+    with store.transaction() as session:
+        if store.database(session) is None:
+            rows = (
+                mirror for mirror in store.mirrors.values()
+                if visible is None or mirror["source_id"] in visible
+            )
+            for mirror in rows:
+                if mirror["enabled"]:
+                    sync_table_count += 1
+                if mirror.get("published_generation_id"):
+                    published_count += 1
+        else:
+            query = select(MirrorRow.enabled, MirrorRow.state)
+            if visible is not None:
+                query = query.where(MirrorRow.source_id.in_(visible or {"__none__"}))
+            for enabled, state in session.execute(query):
+                if enabled:
+                    sync_table_count += 1
+                if state.get("published_generation_id"):
+                    published_count += 1
+    return dict(
+        configured=configured(),
+        capture_source_count=capture_source_count,
+        sync_table_count=sync_table_count,
+        published_count=published_count,
+    )
+
+
+def heartbeat_runtime(*, valid_seconds=45, credential_store="unknown"):
+    if credential_store not in {"pass", "fail", "unknown"}:
+        raise ValueError("invalid_credential_store_status")
     if type(valid_seconds) is not int or not 0 < valid_seconds <= 86400:
         raise ValueError("explicit_heartbeat_bounds_required")
     with transaction() as session:
         row = read(session, "site", lock=True)
-        row.status = dict(row.status, runtime_until=utc_now().timestamp() + valid_seconds)
+        row.status = dict(row.status, credential_store=credential_store, runtime_until=utc_now().timestamp() + valid_seconds)
         save(session, row)
 
 
@@ -134,13 +187,11 @@ def runtime_sources():
     records, _ = store.list_sources()
     ids = []
     if get_settings().store_backend == "memory":
-        from backend.metadata.capture.store import load_binding
         for source in records:
             if load_binding(None, source.id) is not None:
                 ids.append(source.id)
         return ids
     from backend.core.db import session_scope
-    from backend.metadata.capture.store import load_binding
     with session_scope() as session:
         for source in records:
             if load_binding(session, source.id) is not None:
@@ -151,8 +202,59 @@ def runtime_sources():
 def health(row):
     now = utc_now().timestamp()
     status = row.status
-    return dict(agent=dict(paired=bool(status.get("device")),online=status.get("agent_until",0)>now),
-                runtime_online=status.get("runtime_until",0)>now)
+    until = status.get("runtime_until") or 0
+    online = until > now
+    result = dict(runtime_online=online,
+                  credential_store=status.get("credential_store", "unknown") if online else "unknown")
+    if not online:
+        result["runtime_reason"] = "never_seen" if until <= 0 else "stale"
+    return result
+
+
+def delivery_summary(source, row, site, binding, count):
+    result = dict(state="saved", observed_at=None, error_code=None)
+    if not binding:
+        return result
+    stopping = binding["desired"] == "stopped" and binding.get("owner_epoch") and not binding.get("stop_ack")
+    if not stopping and (not source.capture_credential_ciphertext or not count or source.status != "active"):
+        return result
+    observation = row.status.get("delivery", {})
+    stamp = [source.capture_revision, row.revision, site.revision, binding["control_revision"]]
+    if not health(site)["runtime_online"]:
+        return dict(result, state="unknown", error_code="runtime")
+    if observation.get("stamp") != stamp:
+        return dict(result, state="pending")
+    if observation["until"] <= utc_now().timestamp():
+        return dict(result, state="unknown", observed_at=observation["observed_at"])
+    return {key: observation.get(key) for key in (
+        "state", "observed_at", "error_code", "first_at", "retry_at", "http_status")}
+
+
+def _current_observation(source, row, site, binding, count, field):
+    if not binding:
+        return None
+    stopping = binding["desired"] == "stopped" and binding.get("owner_epoch") and not binding.get("stop_ack")
+    if not stopping and (not source.capture_credential_ciphertext or not count or source.status != "active"):
+        return None
+    observation = row.status.get(field, {})
+    stamp = [source.capture_revision, row.revision, site.revision, binding["control_revision"]]
+    if (not health(site)["runtime_online"] or observation.get("stamp") != stamp
+            or observation.get("until", 0) <= utc_now().timestamp()):
+        return None
+    return observation
+
+
+def capture_fault(source, row, site, binding, count):
+    """Return the current apply-stage fault, or a classified delivery fault."""
+    apply = _current_observation(source, row, site, binding, count, "apply")
+    if apply and apply.get("state") == "failed":
+        return {key: apply.get(key) for key in (
+            "state", "observed_at", "error_code", "first_at", "retry_at", "http_status")}
+    delivery = delivery_summary(source, row, site, binding, count)
+    if delivery.get("state") == "failed" or (
+            delivery.get("state") == "unknown" and delivery.get("error_code") not in {None, "runtime"}):
+        return delivery
+    return None
 
 
 def resolve_site(session, data):
@@ -166,10 +268,15 @@ def site_setup(patch=None, *, actor=None, preview=False, verified_cluster=None):
     with transaction() as session:
         row = read(session, "site", lock=patch is not None)
         data = unseal(row)
+        if data.get("configured") and not row.status.get("configured"):
+            data["configured"] = False
         if patch is not None:
             if patch.revision != row.revision:
                 reject("MIRROR_CONTROL_CONFLICT")
             data = merge_setup(data,patch)
+            changed = patch.identities.keys() | patch.rotate_ca.keys()
+            if "history" in changed or ("kafka" in changed and "history" not in data["identities"]):
+                data["history_revision"] = row.revision + 1
             for role, spec in data["identities"].items():
                 if spec.get("ca"):
                     key, info, _, _ = ca_library._parse(spec["ca"])
@@ -179,41 +286,28 @@ def site_setup(patch=None, *, actor=None, preview=False, verified_cluster=None):
                             ca_library.create(session,ca_library.ImportCa(name=info[0]["subject"][:128] or role,pem=spec["ca"]))
                         spec.pop("ca")
                         spec["ca_id"] = key
-                if role in patch.identities and spec.get("ca_id"):
+                if role in changed and spec.get("ca_id"):
                     ca=ca_library.get(session,spec["ca_id"],lock=True)
                     if not ca.enabled or ca.expires_at<=utc_now():
                         reject("MIRROR_CA_UNAVAILABLE",422)
             if not preview:
-                if data.get("enabled"):
+                if data.get("configured"):
                     if not verified_cluster or data.get("cluster_id",verified_cluster)!=verified_cluster:
                         reject("MIRROR_CONTROL_CONFLICT")
-                    if not health(row)["agent"]["online"] or not health(row)["runtime_online"]:
+                    if health(row)["credential_store"] != "pass":
                         reject("MIRROR_INSTANCE_REQUIRED",422)
                     data.update(cluster_id=verified_cluster,bound=True)
-                elif row.status.get("enabled"):
-                    assert_inactive(session)
                 row.ciphertext = encrypt_secret(json.dumps(data))
                 row.revision += 1
-                row.status=dict(row.status,enabled=bool(data.get("enabled")))
+                row.status=dict(row.status,configured=bool(data.get("configured")))
                 audit(session, actor,"site","save",{"revision":row.revision,"fields":sorted(patch.model_fields_set)})
                 save(session,row)
         if preview:
             return row.revision,resolve_site(session,data)
         selected={role:ca_library.describe(ca_library.get(session,spec["ca_id"]))
                   for role,spec in data.get("identities",{}).items() if spec.get("ca_id")}
-        return dict(revision=row.revision,enabled=data.get("enabled",False),**health(row),**project(data,selected))
-
-
-def assert_inactive(session):
-    from backend.metadata.mirrors.models import MirrorRow
-    from backend.metadata.mirrors.service import storage
-    if session is None:
-        active=any(m["enabled"] or m["status"]=="disable_pending" for m in storage().mirrors.values())
-    else:
-        active=session.scalar(select(MirrorRow.id).where(
-            MirrorRow.enabled | (MirrorRow.effective_status=="disable_pending")).limit(1))
-    if active:
-        reject("MIRROR_CONTROL_CONFLICT")
+        return dict(revision=row.revision, connector_version=CONNECTOR_VERSION, configured=bool(data.get("configured")),
+                    bound=bool(data.get("bound")), **health(row), **project(data, selected))
 
 
 def transport_for(site, source_id):
@@ -223,33 +317,183 @@ def transport_for(site, source_id):
                 connector_name=prefix,topic_prefix=prefix)
 
 
+def _client_principal(draft, role):
+    from cryptography import x509
+
+    cert = draft.get("identities", {}).get(role, {}).get("cert")
+    if not cert:
+        return None
+    try:
+        names = x509.load_pem_x509_certificate(cert.encode()).subject.get_attributes_for_oid(
+            x509.NameOID.COMMON_NAME)
+    except Exception:
+        return False
+    value = names[0].value if names else None
+    return "CN=" + value if isinstance(value, str) and value else None
+
+
+def _kafka_cause(transport, draft):
+    evidence = getattr(transport, "evidence", None)
+    kafka = getattr(evidence, "kafka", None) if evidence is not None else None
+    issue = getattr(kafka, "issue", None)
+    if transport.kafka == "timeout" or issue == "timeout":
+        return {"code": "timeout"}
+    if issue == "tls":
+        return {"code": "tls"}
+    if issue == "authentication":
+        return {"code": "authentication"}
+    if (transport.kafka == "denied" or issue == "authorization"
+            or getattr(kafka, "topic_access", None) == "denied"
+            or getattr(kafka, "group_access", None) == "denied"):
+        missing = [name for name, access in (("topic", getattr(kafka, "topic_access", None)),
+                                             ("group", getattr(kafka, "group_access", None)))
+                   if access == "denied"]
+        cause = {"code": "permission_denied", "missing": missing or ["topic", "group"],
+                 "topic_prefix": "refraq_", "group_prefix": "refraq-"}
+        principal = _client_principal(draft, "kafka")
+        if principal is False:
+            cause["principal_unreadable"] = True
+        elif principal:
+            cause["principal"] = principal
+        return cause
+    return {"code": "unreachable"}
+
+
+def _connect_cause(transport):
+    evidence = getattr(transport, "evidence", None)
+    connect = getattr(evidence, "connect", None) if evidence is not None else None
+    root = getattr(connect, "root", None)
+    issue = getattr(root, "issue", None)
+    if issue == "tls":
+        return {"code": "tls"}
+    if transport.connect == "timeout" or issue in ("timeout", "deadline"):
+        return {"code": "timeout"}
+    if getattr(root, "status", None) in (401, 403):
+        return {"code": "client_rejected", "status": root.status}
+    denied, statuses = [], set()
+    for name in ("status", "config", "offsets"):
+        status = getattr(getattr(connect, name, None), "status", None)
+        if status in (401, 403):
+            denied.append(name)
+            statuses.add(status)
+    if denied:
+        return {"code": "connector_paths_denied", "paths": denied,
+                "status": 403 if 403 in statuses else 401}
+    if transport.connect == "invalid" or issue in ("invalid", "invalidJson", "encoding", "tooLarge", "profileError"):
+        return {"code": "invalid_response"}
+    return {"code": "unreachable"}
+
+
 def probe_site(patch):
+    _, draft = site_setup(patch, preview=True)
+    report, cluster, transport = _probe_services(draft, "postgresql", "probe")
+    report["credential_read"] = "unverified"
+    if transport is not None:
+        report["unverified"] = [key for key in ("kafka", "connect", "cluster")
+                                if getattr(transport, key) in ("timeout", "unknown")]
+        if transport.plugin == "unknown" and not any(report["plugins"].values()):
+            report["unverified"].append("plugins")
+        causes = {}
+        if not report["kafka"]:
+            causes["kafka"] = _kafka_cause(transport, draft)
+        if transport.connect != "reachable":
+            causes["connect"] = _connect_cause(transport)
+        if causes:
+            report["causes"] = causes
+    return report, cluster
+
+
+def _probe_services(draft, engine, source_id):
     from contextlib import closing
     from backend.metadata.capture.transport_check import check_transport
     from backend.metadata.capture.transport_config import CaptureTransport
     from backend.metadata.capture.engines import CAPTURE_ENGINE_CODES
     from backend.metadata.mirrors.composition import compose_mirrors
-    _, draft=site_setup(patch,preview=True)
+    result = None
     with transaction() as session:
         current=health(read(session,"site"))
-    report=dict(agent=current["agent"]["online"],runtime=current["runtime_online"],storage=False,
+    report=dict(credential_store=current["credential_store"],runtime=current["runtime_online"],storage=False,
                 kafka=False,connect=False,cluster=False,plugins={engine:False for engine in CAPTURE_ENGINE_CODES})
+    if not current["runtime_online"]:
+        report["runtime_reason"] = current["runtime_reason"]
     try:
         target = compose_mirrors(get_settings())
         if target is None:
             report["storage"] = False
+            report["storage_reason"] = "not_provisioned"
         else:
             with closing(target):
                 report["storage"] = True
-    except Exception as exc:
+    except Exception:
         report["storage"]=False
-        report["storage_error"]=type(exc).__name__
+        report["storage_reason"]="unreachable"
     ids={}
     if draft.get("bootstrap_servers") and draft.get("connect_origin"):
-        result=check_transport("postgresql",CaptureTransport(**transport_for(draft,"probe")),
-            identities=draft.get("identities",{}),runtime=True,cluster_ids=ids,plugins=report["plugins"])
+        result=check_transport(engine,CaptureTransport(**transport_for(draft,source_id)),
+            identities=draft.get("identities",{}),runtime=True,cluster_ids=ids,plugins=report["plugins"],
+            group="refraq-" + source_id)
         report.update(kafka=result.kafka=="reachable",connect=result.connect=="reachable" and
             bool(draft.get("identities",{}).get("connect",{}).get("cert")),
             cluster=result.cluster=="match" and draft.get("cluster_id",ids.get("kafka"))==ids.get("kafka"))
-    report["ready"]=all(report.values()) and any(report["plugins"].values())
-    return report, ids.get("kafka")
+    report["ready"] = (all(report[k] for k in ("runtime", "storage", "kafka", "connect", "cluster"))
+                       and report["credential_store"] == "pass" and any(report["plugins"].values()))
+    return report, ids.get("kafka"), result
+
+
+def check_source_services(source):
+    """Project only actionable checks for a maintainer, never site connection details."""
+    from backend.metadata.capture.engines import CAPTURE_ENGINE_CODES
+    from backend.metadata.capture.transport_check import check_history_brokers
+    from backend.metadata.capture.transport_config import CaptureTransport
+
+    items = []
+
+    def check(key, status, reason, action="site"):
+        passed = status == "pass"
+        items.append(dict(key=key, status=status, reason=None if passed else reason,
+                          action=None if passed else action))
+
+    def finish():
+        return dict(checked_at=utc_now(), connector_version=CONNECTOR_VERSION, items=items,
+                    ready=all(item["status"] == "pass" for item in items))
+
+    if source.engine not in CAPTURE_ENGINE_CODES or source.status != "active":
+        check("source", "fail", "inactive" if source.status != "active" else "unsupported", "source")
+        return finish()
+    with transaction() as session:
+        site = read(session, "site")
+        revision = site.revision
+        if not site.status.get("configured"):
+            check("site", "fail", "unconfigured")
+            return finish()
+        draft = resolve_site(session, unseal(site))
+    report, cluster, transport = _probe_services(draft, source.engine, source.id)
+    if transport is None:
+        check("site", "unknown", "unavailable", "retry")
+        return finish()
+    for key in ("kafka", "connect", "cluster", "runtime", "storage"):
+        observed = getattr(transport, key, None)
+        status = "pass" if report[key] else "unknown" if observed in ("timeout", "unknown") else "fail"
+        check(key, status, "unavailable" if status == "unknown" else key, "retry" if status == "unknown" else "site")
+    check("credential_store", report["credential_store"], "credential_store")
+    plugin = transport.plugin
+    check("plugin", "pass" if plugin == "installed" else "unknown" if plugin == "unknown" else "fail",
+          plugin, "retry" if plugin == "unknown" else "site")
+    if source.engine != "postgresql":
+        identities = draft["identities"]
+        history = identities.get("history", identities.get("kafka", {}))
+        if history.get("mechanism"):
+            check("history", "fail", "history_tls_identity_required")
+        elif not report["cluster"]:
+            check("history", "unknown", "dependencies", "retry")
+        elif "history" in identities:
+            settings = CaptureTransport(**transport_for(draft, source.id))
+            status = check_history_brokers(settings, history, cluster)
+            check("history", status, "history_ssl", "retry" if status == "unknown" else "site")
+        else:
+            check("history", "pass", None)
+    with transaction() as session:
+        if read(session, "site").revision != revision:
+            items.clear()
+            check("site", "unknown", "changed", "retry")
+    return finish()

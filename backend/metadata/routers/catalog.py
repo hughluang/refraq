@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from fastapi.responses import JSONResponse
 
-from backend.metadata.capture.setup_store import enabled as cdc_enabled
 from backend.metadata.mirrors.service import list_settings, catalog_mirror, delete_mirror_for_object, enable_for_object, list_catalog_mirror_tables, set_enabled_for_object
 from backend.metadata.mirrors.schemas import PatchMirrorRequest, PatchMirrorResponse, RecoveryResponse
 from backend.metadata import source_access
@@ -144,8 +143,6 @@ def _object_out(view: catalog_views.ObjectView) -> CatalogObjectOut:
 
 def _object_list(views,user,principal):
     objects=[_object_out(o) for o in views]
-    if not cdc_enabled():
-        return objects
     writable=source_access.source_ids_for(user.id,"sources:write")
     ids=None if writable.all_sources else writable.source_ids
     if not permissions_include(principal.effective_permissions,"sources:write"):
@@ -172,7 +169,7 @@ def _object_detail_out(view: catalog_views.ObjectView, user: UserRecord, princip
         can_read_catalog = allows(user.id, view.source_id, "metadata:read")
     except AuthForbidden:
         can_read_catalog = False
-    if can_read_catalog and cdc_enabled():
+    if can_read_catalog:
         permissions = principal.effective_permissions
         payload["mirror"] = catalog_mirror(
             view.id, source_id=view.source_id,

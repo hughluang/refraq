@@ -19,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.core.errors import AppError
 from backend.core.time import utc_now
+from backend.metadata.capture.setup_store import SetupRow
 from backend.metadata.capture.store import load_binding, save_binding, save_operation
 from backend.metadata.models import CatalogObjectRow, SourceCaptureBindingRow, SourceCaptureOperationRow, SourceRow
 from backend.metadata.mirrors import reconciliation, service
@@ -52,7 +53,7 @@ def opened(target_dsn, monkeypatch):
     engine = create_engine("postgresql+psycopg://", creator=lambda: psycopg.connect(target_dsn, dbname=database))
     try:
         for model in (SourceRow, CatalogObjectRow, SourceCaptureBindingRow, SourceCaptureOperationRow, MirrorRow,
-                      MirrorOperationRow, HistoryGateRow, HistoryInvalidationRow, RecoveryRow, DiagnosticRow):
+                      MirrorOperationRow, HistoryGateRow, HistoryInvalidationRow, RecoveryRow, DiagnosticRow, SetupRow):
             model.__table__.create(engine)
         store = SqlMirrorStore()
         store.transaction = sessionmaker(engine).begin
@@ -68,6 +69,7 @@ def opened(target_dsn, monkeypatch):
             session.add(CatalogObjectRow(id="orders", source_id=source_id, locator_key="orders",
                                          object_type="table", schema_name="sales", name="orders",
                                          created_at=instant, updated_at=instant))
+            session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"configured": True}))
         opened = service.enable_for_object("orders", actor_user_id="operator")
         mirror_id = opened["mirror"]["id"]
         prepare_fence(target_dsn, mirror_id, authority)

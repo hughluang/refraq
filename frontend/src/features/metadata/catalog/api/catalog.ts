@@ -1,7 +1,6 @@
 import { ApiError, apiClient } from "@/lib/api";
 import type { CatalogObject, SemanticsChange, SemanticsChangeQuery } from "@/features/metadata/sources/types";
 import type { OffsetPage } from "@/lib/pagination";
-import type { MirrorReference } from "@/features/metadata/mirrors/types";
 
 type CatalogSource = { id: string; key: string; name: string; engine: string | null };
 
@@ -58,8 +57,6 @@ export type MirrorTable = {
   source_size_bytes: number | null;
   estimated_rows: number | null;
   mirror: CatalogObject["mirror"];
-  snapshot_holder: MirrorReference | null;
-  publication_wait: MirrorReference | null;
 };
 
 export function listMirrorTables(

@@ -14,7 +14,7 @@ from psycopg import sql
 from sqlalchemy import make_url
 
 from backend.metadata.capture.runtime_store import protected_read
-from backend.metadata.mirrors.standard_target import RUNTIME_DIRECTORY, RUNTIME_ROLE, TARGET_DIRECTORY
+from backend.metadata.mirrors.standard_target import RUNTIME_ROLE, runtime_directory, target_directory
 
 from backend.metadata.mirrors.types import AnchoredProfile, Authority, PartitionIdentity
 from dataclasses import asdict
@@ -340,8 +340,9 @@ def _provision_login(connection, directory, role, admin_url, filename):
         sql.Identifier(admin_url.database),sql.Identifier(role)))
 
 
-def provision_target(admin, *, directory=TARGET_DIRECTORY):
+def provision_target(admin, *, directory=None):
     """Called by the Entity database installer after it has revoked public access."""
+    directory = target_directory() if directory is None else directory
     url = make_url(admin)
     if url.database != "refraq_entity":
         raise ValueError("Built-in target requires the Entity database")
@@ -355,8 +356,9 @@ def provision_target(admin, *, directory=TARGET_DIRECTORY):
                 _provision_login(db, directory, role, url, f"{role}.url")
 
 
-def provision_runtime(admin, *, directory=RUNTIME_DIRECTORY):
+def provision_runtime(admin, *, directory=None):
     """Install Management grants only after Foundation Upgrade has created the tables."""
+    directory = runtime_directory() if directory is None else directory
     url = make_url(admin)
     if url.database == "refraq_entity":
         raise ValueError("Management and Entity databases must be distinct")
@@ -380,9 +382,20 @@ def provision_runtime(admin, *, directory=RUNTIME_DIRECTORY):
         db.execute("GRANT SELECT, INSERT, UPDATE ON public.mirror_setup, public.source_capture_bindings, "
                    "public.source_capture_operations, public.source_mirrors, public.source_mirror_operations, "
                    "public.source_mirror_history_gates, public.source_mirror_history_invalidations, "
-                   "public.source_mirror_diagnostics, public.source_mirror_throughput, public.source_mirror_recoveries "
+                   "public.source_mirror_diagnostics, public.source_mirror_recoveries "
                    "TO refraq_capture_runtime")
-        db.execute("GRANT DELETE ON public.source_mirror_throughput TO refraq_capture_runtime")
+        # The runtime records its own allocations but must never impersonate a user.
+        db.execute("""
+            CREATE OR REPLACE VIEW public.capture_owner_audit AS
+            SELECT id, created_at, resource_type, resource_id, action, result, detail
+            FROM public.audit_events
+            WHERE actor_user_id IS NULL AND actor_token_id IS NULL
+              AND resource_type = 'source' AND action = 'source.capture_owner_allocated'
+              AND result = 'success'
+            WITH CASCADED CHECK OPTION
+        """)
+        db.execute("REVOKE ALL ON public.capture_owner_audit FROM PUBLIC")
+        db.execute("GRANT INSERT ON public.capture_owner_audit TO refraq_capture_runtime")
 
 
 def build_parser():
@@ -394,8 +407,26 @@ def build_parser():
     return parser
 
 
+def _load_local_env():
+    """Fill missing process env from local dotenv files used by Settings."""
+    root = Path(__file__).resolve().parents[3]
+    preexisting = set(os.environ)
+    for path in (root / ".env", root / "backend" / ".env"):
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, raw = stripped.split("=", 1)
+            key = key.strip()
+            if key not in preexisting:
+                os.environ[key] = raw.strip().strip("'\"")
+
+
 def main():
     args = build_parser().parse_args()
+    _load_local_env()
     if args.provision_target or args.provision_runtime:
         try:
             if args.provision_target:

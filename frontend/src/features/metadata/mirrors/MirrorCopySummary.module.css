@@ -75,6 +75,32 @@
   .path li:not(:last-child)::after { inset-inline: .25rem auto; top: .8rem; bottom: -.65rem; border-inline-start: 1px solid var(--mantine-color-default-border); }
 }
 
+.hours {
+  display: flex;
+  align-items: end;
+  gap: 2px;
+  height: 72px;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+.hour {
+  flex: 1;
+  min-width: 0;
+  background: var(--mantine-color-blue-5);
+}
+.hour[data-empty] {
+  height: 3px;
+  background: var(--mantine-color-gray-4);
+}
+.hourLabels {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-sm);
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-xs);
+}
+.hourLabels span { min-width: 0; }
+.hourLabels span:last-child { text-align: end; }
+
 .journal { min-width: 0; overflow-wrap: anywhere; }
 .journal h2 { margin: 0 0 var(--mantine-spacing-md); font-size: var(--mantine-font-size-lg); }
 .journal h3 { margin: var(--mantine-spacing-md) 0 var(--mantine-spacing-xs); font-size: var(--mantine-font-size-sm); }

@@ -11,11 +11,13 @@ type Plan = {
   status: "ready" | "preview" | "blocked" | "applied";
   confirmation: string | null;
   actions: string[];
+  impacts?: string[];
+  table_count?: number;
   guidance: string[];
 };
 
-export function CapturePreparation({ sid, tables, onApplied, hasCredential, readyAction }: {
-  sid: string; tables: string[]; onApplied: () => void; hasCredential: boolean; readyAction: ReactNode;
+export function CapturePreparation({ sid, tables, onApplied, canCreate, hasCredential, readyAction }: {
+  sid: string; tables: string[]; onApplied: () => void; canCreate: boolean; hasCredential: boolean; readyAction: ReactNode;
 }) {
   const t = useTranslate();
   const [plan, setPlan] = useState<Plan>();
@@ -58,13 +60,14 @@ export function CapturePreparation({ sid, tables, onApplied, hasCredential, read
   }
   // A selection is immutable while the drawer is open. Only an explicit confirmation may write.
   useEffect(() => {
-    void prepare();
+    if (hasCredential) void prepare();
     return () => pending.current?.abort();
   }, []);
   if (plan?.status === "ready" && hasCredential) return <Group justify="space-between">
     <Text size="sm" c="teal">{t("cdc.sourceReady")}</Text>
     {readyAction}
   </Group>;
+  if (!canCreate && !hasCredential) return <Text size="sm">{t("cdc.oracleLogin")}</Text>;
   return <Paper withBorder p="md"><Stack gap="sm">
     <Text fw={600}>{t("cdc.prepare")}</Text>
     <Text size="sm">{t("cdc.prepareHelp")}</Text>
@@ -73,12 +76,20 @@ export function CapturePreparation({ sid, tables, onApplied, hasCredential, read
     {plan && <>
       {plan.guidance.map((item, i) => <Text key={i} size="sm">{item}</Text>)}
       {plan.actions.length > 0 && <>
-        <Text size="sm" fw={500}>{t("cdc.dba")}</Text>
-        <Code block style={{ whiteSpace: "pre-wrap" }}>{plan.actions.join("\n")}</Code>
+        <Text size="sm" fw={500}>{t("cdc.changes", { count: plan.actions.length })}</Text>
+        {plan.table_count != null && plan.table_count > tables.length &&
+          <Text size="sm">{t("cdc.sharedScope", { count: plan.table_count })}</Text>}
+        {plan.impacts?.map(impact => <Text size="sm" key={impact}>• {t("cdc.impact." + impact)}</Text>)}
+        <details>
+          <summary>{t("cdc.dba")}</summary>
+          <Code block style={{ whiteSpace: "pre-wrap" }}>{plan.actions.join("\n")}</Code>
+        </details>
       </>}
     </>}
     {!admin ? <Group>
-      <Button variant="default" size="sm" disabled={busy} onClick={() => void prepare()}>{t("cdc.recheck")}</Button>
+      {hasCredential && plan?.status === "preview" && plan.confirmation &&
+        <Button size="sm" disabled={busy} onClick={() => void prepare(false, plan.confirmation!)}>{t("cdc.apply")}</Button>}
+      {hasCredential && <Button variant="default" size="sm" disabled={busy} onClick={() => void prepare()}>{t("cdc.recheck")}</Button>}
       <Button variant="light" size="sm" disabled={busy} onClick={() => { setPlan(undefined); setAdmin(true); }}>
         {t("cdc.admin")}
       </Button>
@@ -95,7 +106,7 @@ export function CapturePreparation({ sid, tables, onApplied, hasCredential, read
           </Button>
           : <Button size="sm" variant="light" disabled={!username || !password || busy}
             onClick={() => void prepare(true)}>{t("cdc.review")}</Button>}
-        <Button size="sm" variant="subtle" disabled={busy} onClick={() => { clearCredentials(); void prepare(); }}>
+        <Button size="sm" variant="subtle" disabled={busy} onClick={() => { clearCredentials(); setPlan(undefined); if (hasCredential) void prepare(); }}>
           {t("common.cancel")}
         </Button>
       </Group>

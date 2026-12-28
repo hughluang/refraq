@@ -107,14 +107,40 @@ def _correlated_snapshot(mirror, pending, allocation, ledger):
     return snapshot
 
 
+def _standard_snapshot(mirror, pending, ledger):
+    """Correlate a standard CDC scan keyed by the pending Open operation."""
+    snapshot = ledger.get("generations", {}).get(pending["id"], {})
+    binding = snapshot.get("binding", {})
+    if (not snapshot.get("id") or snapshot.get("receipt") is True
+            or "authority" in binding
+            or binding.get("mirror_id") != mirror["id"]
+            or binding.get("qualified_table") != mirror["qualified_table"]
+            or not binding.get("generation_id")):
+        return None
+    return snapshot
+
+
+def _standard_scan(snapshot):
+    binding = snapshot.get("binding") or {}
+    return (snapshot.get("receipt") is not True and snapshot.get("id")
+            and binding.get("generation_id") and binding.get("mirror_id")
+            and "authority" not in binding)
+
+
 def _snapshot_stage(snapshot, ledger):
-    if not snapshot or snapshot.get("receipt") is not True:
+    if not snapshot:
+        return None
+    standard = _standard_scan(snapshot)
+    if snapshot.get("receipt") is not True and not standard:
         return None
     if snapshot["state"] == "catching_up" and snapshot.get("scan") and snapshot.get("completion"):
         return "catching_up"
-    if (snapshot["state"] == "snapshotting" and ledger.get("active") == snapshot["binding"]["generation_id"]
-            and (snapshot.get("scan") or snapshot.get("progress_sample"))):
-        return "scan"
+    if snapshot["state"] == "snapshotting" and (snapshot.get("scan") or snapshot.get("progress_sample")):
+        active = ledger.get("active")
+        generation_id = snapshot.get("binding", {}).get("generation_id")
+        active_scan = (ledger.get("generations") or {}).get(active, {})
+        if active == generation_id or (standard and active and active_scan.get("id") == snapshot.get("id")):
+            return "scan"
     return None
 
 
@@ -133,6 +159,8 @@ def open_evidence(mirror, operations, state, scope):
     allocation = _admitted_allocation(mirror, operation, state, scope)
     ledger = state.get("incremental_snapshots", {})
     snapshot = _correlated_snapshot(mirror, pending, allocation, ledger) if pending and allocation else None
+    if snapshot is None and pending:
+        snapshot = _standard_snapshot(mirror, pending, ledger)
     stage = _snapshot_stage(snapshot, ledger)
     status = mirror["status"]
     if mirror["enabled"] and mirror.get("blocker"):

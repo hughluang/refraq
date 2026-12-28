@@ -3,11 +3,10 @@
 from typing import Literal
 
 from backend.core.time import Instant
-from backend.metadata.mirrors.diagnostic_schemas import Health, Link
 from backend.metadata.mirrors.schemas import Mirror, StrictModel
 
 GroupedState = Literal["synchronizing", "copying", "attention", "stopped"]
-AttentionCause = Literal["schema", "permission", "continuity", "pending_stop", "source_prerequisite", "snapshot_evidence"]
+AttentionCause = Literal["schema", "permission", "continuity", "pending_stop", "source_prerequisite", "snapshot_evidence", "capture_apply"]
 InventorySort = Literal["priority", "size", "rows", "table"]
 
 
@@ -34,12 +33,16 @@ class SourceFleet(StrictModel):
     id: str
     name: str
     runtime_instance_id: str | None
-    health: Health
-    segment_health: dict[Link, Health]
     mirror_count: int
     attention_count: int
     source_size: ObservedTotal
     estimated_rows: ObservedTotal
+
+
+class RuntimeHeartbeat(StrictModel):
+    online: bool
+    valid_until: Instant | None = None
+    reason: str | None = None
 
 
 class FleetOverview(StrictModel):
@@ -53,29 +56,11 @@ class FleetOverview(StrictModel):
     attention_count: int
     states: dict[GroupedState, StateCount]
     snapshot: SnapshotTotal
-    health: dict[Health, int]
-    segments: dict[Link, dict[Health, int]]
-    ranking: list[SourceFleet]
-    ranking_total: int
+    runtime: RuntimeHeartbeat
 
 
 class SourceFleetPage(StrictModel):
     items: list[SourceFleet]
-    total: int
-    limit: int
-    offset: int
-
-
-class RuntimeFleet(StrictModel):
-    id: str
-    runtime_instance_id: str | None
-    source_count: int
-    affected_source_count: int
-    health: Health
-
-
-class RuntimeFleetPage(StrictModel):
-    items: list[RuntimeFleet]
     total: int
     limit: int
     offset: int

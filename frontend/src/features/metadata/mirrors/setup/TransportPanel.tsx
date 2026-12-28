@@ -12,23 +12,28 @@ import { AuthorityInfo, caLabel, type useCaOptions } from "./CaLibrary";
 import { ClientFields, PemInput } from "./ConnectionFields";
 import { canCopyTls, endpointChanged, transportRoles, validOrigin, validBrokers, type Addresses, type Draft,
   type Fields, type Site, type TransportRole } from "./setupModel";
+import type { NodeKey } from "./ServiceMap";
 import classes from "./MirrorSetup.module.css";
 
 const fields = {
   bootstrap_servers: "KAFKA_BOOTSTRAP_SERVERS", connect_origin: "CONNECT_ORIGIN",
 };
 type Props = {
+  active: NodeKey; historyOpen: boolean;
   options: ReturnType<typeof useCaOptions>; saved: Site; editable: boolean;
   values: Addresses; setValues: (next: Addresses) => void;
   draft: Draft; update: (role: TransportRole, change: (prev?: Fields | null) => Fields | undefined | null) => void;
   reuse: boolean; setReuse: (reuse: boolean) => void;
 };
 
-function Checklist() {
+export function Checklist({ active, version }: { active: "kafka" | "connect"; version: string }) {
   const t = useTranslate();
   const { open } = useNotification();
-  const lines = ["broker", "worker", "trust", "client", "access", "history", "provider"]
-    .map(k => t("mirrorGuide." + k));
+  const topics = {
+    kafka: ["broker", "trust", "client", "access", "history"],
+    connect: ["worker", "trust", "client", "rest", "provider"],
+  };
+  const lines = topics[active].map(k => t("mirrorGuide." + k, { version }));
   async function copy() {
     try {
       await copyText(lines.map((line, i) => (i + 1) + ". " + line).join("\n"));
@@ -49,6 +54,7 @@ function Credentials({ role, value, update }: Pick<Props, "update"> & { role: Tr
     update(role, previous => {
       const next = { ...previous, [key]: text };
       if (!text && key !== "cert") delete next[key];
+      if (key === "key") delete next.key_password;
       if (key === "mechanism" && !text) { delete next.username; delete next.password; }
       return next;
     });
@@ -76,30 +82,31 @@ function Credentials({ role, value, update }: Pick<Props, "update"> & { role: Tr
   </>;
 }
 
-export function TransportPanel({ options, saved, editable, values, setValues, draft, update, reuse, setReuse }: Props) {
+export function TransportPanel({ active, historyOpen, options, saved, editable, values, setValues, draft, update, reuse, setReuse }: Props) {
   const t = useTranslate();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [upload, setUpload] = useState<Partial<Record<TransportRole, boolean>>>({});
   const kafkaCa = draft.kafka === undefined ? saved.identities.kafka?.authority?.id : draft.kafka?.ca_id;
   const usingKafka = reuse && canCopyTls(draft.kafka);
   return <Stack gap="md">
-    {editable && <Checklist />}
-    <div className={classes.grid}>
+    <div>
       {(Object.keys(fields) as (keyof Addresses)[]).map(k =>
-        <TextField key={k} editable={editable} required label={t("mirrorSetup.input." + fields[k])}
+        <div key={k} hidden={active !== (k === "connect_origin" ? "connect" : "kafka")}>
+        <TextField editable={editable && !saved.configured && !saved.bound} required label={t("mirrorSetup.input." + fields[k])}
           helper={t("mirrorGuide." + k)} error={touched[k] && values[k] && !(k === "connect_origin" ? validOrigin(values[k]) : validBrokers(values[k]))
             ? t("mirrorGuide.invalid." + k) : undefined}
           value={values[k]} onBlur={() => setTouched(prev => ({...prev, [k]: true}))}
-          onChange={e => setValues({ ...values, [k]: e.currentTarget.value.trim() })} />)}
+          onChange={e => setValues({ ...values, [k]: e.currentTarget.value.trim() })} /></div>)}
     </div>
     {options.state === "failed" && <Group><Text role="alert">{t("mirrorConfig.loadFailed")}</Text>
       <Button variant="default" onClick={options.refresh}>{t("common.retry")}</Button></Group>}
     <Stack gap="sm">
       {transportRoles.map(role => {
         const summary = saved.identities[role];
-        const value = draft[role];
+        const creating = editable && role === "connect" && !summary && draft.connect === undefined;
+        const value: Fields | null | undefined = creating ? {} : draft[role];
         const changed = endpointChanged(role, saved, values);
-        const editing = value !== undefined;
+        const editing = draft[role] !== undefined;
         const copied = role === "connect" && usingKafka;
         const caId = copied ? kafkaCa : value?.ca_id;
         const selected = options.items.find(c => c.id === caId);
@@ -115,21 +122,25 @@ export function TransportPanel({ options, saved, editable, values, setValues, dr
         }
         const label = t("mirrorConfig." + role);
         const expired = summary?.expires_at && (InstantValue.epochMsOf(summary.expires_at) ?? Infinity) <= Date.now();
-        return <Paper key={role} role="group" aria-label={label} withBorder p="sm" radius="md">
+        const history = role === "history";
+        const sasl = draft.kafka === undefined || draft.kafka?.rotate ? saved.identities.kafka?.mechanism : draft.kafka?.mechanism;
+        const content = <Paper role="group" aria-label={label} withBorder p="sm" radius="md">
           <Stack gap="xs">
             <Group justify="space-between" gap="xs">
               <Group gap="xs">
                 <Text size="sm" fw={600}>{label} · {t("mirrorGuide.role." + role)}</Text>
                 <Badge color={value === null ? "red" : editing ? "blue" : summary ? "teal" : "gray"}>
                   {t(value === null ? "mirrorConfig.clearing" : editing ? "mirrorGuide.draft"
-                    : summary ? "mirrorConfig.set" : role === "history" ? "cdc.inherit" : "mirrorConfig.unset")}
+                    : summary ? "mirrorConfig.set" : role === "history" ? "cdc.inherit" : role === "kafka" ? "cdc.systemTrust" : "mirrorConfig.unset")}
                 </Badge>
               </Group>
-              {editable && <Group gap={4}>
+              {editable && !creating && <Group gap={4}>
                 <Button size="compact-xs" variant="light" onClick={() => {
                   update(role, () => editing ? undefined : {});
                   if (role === "connect") setReuse(false);
                 }}>{t(editing ? "mirrorConfig.undo" : summary ? "mirrorConfig.replace" : "mirrorConfig.add")}</Button>
+                {summary && !editing && !changed && <Button size="compact-xs" variant="default"
+                  onClick={() => update(role, () => ({ rotate: "ca" }))}>{t("cdc.rotateCa")}</Button>}
                 {summary && !editing && <Button size="compact-xs" variant="subtle" color="red"
                   onClick={() => update(role, () => null)}>{t("mirrorConfig.clear")}</Button>}
               </Group>}
@@ -144,10 +155,10 @@ export function TransportPanel({ options, saved, editable, values, setValues, dr
               </Text>
             </Stack>}
             {changed && value === undefined && <Text size="sm" c="red">{t("problems.MIRROR_REPLACE_IDENTITY")}</Text>}
-            {role === "connect" && value && canCopyTls(draft.kafka) &&
+            {role === "connect" && value && !value.rotate && canCopyTls(draft.kafka) &&
               <Checkbox checked={reuse} label={t("mirrorConfig.reuse")} onChange={e => setReuse(e.currentTarget.checked)} />}
             {value && <>
-              {summary && value && <Text size="sm">{t("mirrorGuide.replace")}</Text>}
+              {summary && value && <Text size="sm">{t(value.rotate ? "cdc.rotateHelp" : "mirrorGuide.replace")}</Text>}
               <Stack gap="xs" style={copied ? { display: "none" } : undefined}>
                 {uploading ? <PemInput label={t("mirrorConfig.ca")} caOnly onValue={pem => select(undefined, pem)} />
                   : <SelectField editable required searchable label={t("mirrorConfig.ca")} placeholder={t("mirrorCa.choose")}
@@ -159,14 +170,23 @@ export function TransportPanel({ options, saved, editable, values, setValues, dr
                 }}>{t(uploading ? "mirrorCa.choose" : "cdc.upload")}</Button>}
                 {role !== "kafka" && kafkaCa && options.items.some(c => c.id === kafkaCa) &&
                   <Group><Button size="compact-xs" variant="subtle" onClick={() => { setUpload(p => ({ ...p, [role]: false })); select(kafkaCa); }}>{t("mirrorCa.useKafka")}</Button></Group>}
-                {value && <Credentials role={role} value={value} update={update} />}
+                {!value.rotate && <Credentials role={role} value={value} update={update} />}
               </Stack>
               {selected && <AuthorityInfo ca={selected} />}
             </>}
           </Stack>
         </Paper>;
+        return <div key={role} hidden={active !== (history ? "kafka" : role)}>
+          {history ? <>
+            {sasl && !(editing ? value : summary) && <Text size="sm" c="orange">{t("cdc.historyWarning")}</Text>}
+            <details className={classes.caDetails} open={historyOpen}>
+              <summary>{label} · {t(editing ? value ? "mirrorGuide.draft" : "cdc.inherit" : summary ? "mirrorConfig.set" : "cdc.inherit")}</summary>
+              {content}
+            </details>
+          </> : content}
+        </div>;
       })}
     </Stack>
-    <Text size="xs" c="dimmed">{t("mirrorConfig.secretHint")}</Text>
+    {draft[active === "connect" ? "connect" : "kafka"] && <Text size="xs" c="dimmed">{t("mirrorConfig.secretHint")}</Text>}
   </Stack>;
 }

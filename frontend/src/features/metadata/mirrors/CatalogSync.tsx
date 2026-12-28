@@ -13,19 +13,20 @@ import { setCatalogMirrorEnabled } from "../catalog/api/catalog";
 import { SourceConnection } from "./setup/SourceConnection";
 import { mirrorDetailHref } from "./mirrorNavigation";
 import { operationsHref } from "./OperationsNavigation";
+import { SiteReadyHint } from "./SiteReadyHint";
 import { useMirrorService } from "./ServiceStatus";
 import { MIRROR_STATUSES } from "./types";
+import { SyncResults, type BatchResult, type Selection } from "./SyncResults";
 import classes from "./setup/MirrorSetup.module.css";
-
-type Selection = { id: string; name: string };
-type BatchResult = { object_id: string; ok: boolean; operation_id?: string | null; code?: string };
 
 function StartDrawer({ sid, selection, close, onAccepted }: {
   sid: string; selection: Selection[]; close: () => void; onAccepted: (ids: string[]) => void;
 }) {
   const t = useTranslate();
   const [busy, setBusy] = useState(false);
-  const [results, setResults] = useState<BatchResult[]>();
+  const [review, setReview] = useState(selection);
+  const [results, setResults] = useState<BatchResult[]>([]);
+  const [tracking, setTracking] = useState(false);
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
   async function start() {
@@ -36,10 +37,11 @@ function StartDrawer({ sid, selection, close, onAccepted }: {
     try {
       const { items } = await apiClient<{ items: BatchResult[] }>("/sources/" + encodeURIComponent(sid) + "/mirror-batch", {
         method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ object_ids: selection.map(row => row.id), enabled: true }),
+        body: JSON.stringify({ object_ids: review.map(row => row.id), enabled: true }),
       });
       if (controller.signal.aborted) return;
-      setResults(items);
+      setResults(prev => [...prev.filter(row => row.ok), ...items]);
+      setTracking(true);
       onAccepted(items.filter(row => row.ok).map(row => row.object_id));
     } catch (e) {
       if (!controller.signal.aborted) presentProblemNotification(t, e);
@@ -48,29 +50,24 @@ function StartDrawer({ sid, selection, close, onAccepted }: {
       pending.current = null;
     }
   }
-  return <Drawer opened position="right" size="lg" title={t("cdc.selection", { count: selection.length })}
+  return <Drawer opened position="right" size="lg" title={tracking ? t("cdc.guide.status") : t("cdc.selection", { count: review.length })}
     onClose={() => { if (!busy) close(); }} closeButtonProps={{ "aria-label": t("mirrors.closeDrawer") }}>
     <Stack gap="md" className={classes.setup}>
-      <Stack gap={4} mah={200} style={{ overflow: "auto" }}>
-        {selection.map(row => {
-          const result = results?.find(item => item.object_id === row.id);
-          return <Group key={row.id} gap="xs" justify="space-between">
-            <Text size="sm">{row.name}</Text>
-            {results && <Text size="sm" c={result?.ok ? "teal" : "red"}>
-              {result?.ok ? t("mirrors.accepted") : t("cdc.rejected")} {result?.code ?? result?.operation_id}
-            </Text>}
-          </Group>;
-        })}
-      </Stack>
-      {results ? <>
-        <Text role="status" size="sm">{t("cdc.batchResult", { count: results.filter(r => r.ok).length, total: selection.length })}</Text>
+      {tracking ? <>
+        <SyncResults sid={sid} selection={selection} results={results} retry={failed => { setReview(failed); setTracking(false); }} />
         <Group>
           <Button variant="default" onClick={close}>{t("form.dialog.close")}</Button>
-          <Button component={ConsoleLink} href={operationsHref("inventory", { source_id: sid })}>{t("fleet.inventory")}</Button>
+          <Button component={ConsoleLink} href={operationsHref("overview", { source_id: sid })}>{t("sync.title")}</Button>
         </Group>
       </> : <fieldset className={classes.fields} disabled={busy}>
-        <SourceConnection sid={sid} tables={selection.map(row => row.name)} readyAction={
-          <Button size="sm" loading={busy} onClick={() => void start()}>{t("cdc.start", { count: selection.length })}</Button>
+        <details open={review.length <= 3}>
+          <summary>{t("cdc.chosen", { count: review.length })}</summary>
+          <Stack gap={4} mah={200} style={{ overflow: "auto" }}>
+            {review.map(row => <Text size="sm" key={row.id}>{row.name}</Text>)}
+          </Stack>
+        </details>
+        <SourceConnection sid={sid} tables={review.map(row => row.name)} readyAction={
+          <Button size="sm" loading={busy} onClick={() => void start()}>{t("cdc.start", { count: review.length })}</Button>
         } />
       </fieldset>}
     </Stack>
@@ -80,7 +77,7 @@ function StartDrawer({ sid, selection, close, onAccepted }: {
 export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload: () => Promise<void>) {
   const t = useTranslate();
   const { href } = useConsoleLocation();
-  const { enabled } = useMirrorService();
+  const { configured, failed, refresh } = useMirrorService();
   const writer = useCan({ resource: "mirrors", action: "edit" }).data?.can;
   const [selected, setSelected] = useState<Selection[]>([]);
   const [starting, setStarting] = useState<Selection[]>();
@@ -93,9 +90,9 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
     setStop(undefined);
     setBusy(false);
     return () => pending.current?.abort();
-  }, [sid, enabled, writer]);
-  const writable = !!(enabled && sid && writer);
-  const canStart = (row: CatalogObject) => !!(writable && sid === row.source_id && row.mirror?.can_enable
+  }, [sid, configured, writer]);
+  const writable = !!(sid && writer);
+  const canStart = (row: CatalogObject) => !!(writable && configured && !failed && sid === row.source_id && row.mirror?.can_enable
     && !row.mirror.enabled && !row.mirror.deletion_pending);
   const entry = (row: CatalogObject) => ({ id: row.id, name: [row.schema_name, row.name].filter(Boolean).join(".") });
   const has = (id: string) => selected.some(item => item.id === id);
@@ -114,8 +111,7 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
     finally { if (!controller.signal.aborted) setBusy(false); }
   }
   return {
-    enabled,
-    header: enabled && <Table.Th>
+    header: <Table.Th>
       <Group gap="xs" wrap="nowrap">
         {eligible.length > 0 && <Checkbox size="xs" checked={all} indeterminate={some && !all} aria-label={t("cdc.selectPage")}
           onChange={() => setSelected(prev => all ? prev.filter(row => !eligible.some(r => r.id === row.id))
@@ -124,7 +120,6 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
       </Group>
     </Table.Th>,
     cell(row: CatalogObject) {
-      if (!enabled) return null;
       const setting = row.mirror;
       if (!setting || row.source_id !== sid) return <Table.Td>—</Table.Td>;
       const status = MIRROR_STATUSES.find(s => s === setting.status) ?? (setting.enabled ? "waiting" : "disabled");
@@ -135,20 +130,25 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
         {setting.mirror_id
           ? <Anchor size="sm" component={ConsoleLink} href={mirrorDetailHref(setting.mirror_id, href)}>{t("mirrors.status." + status)}</Anchor>
           : setting.enabled && <Text size="sm">{t("mirrors.status." + status)}</Text>}
-        {canStart(row) ? <Button size="compact-xs" variant="light" onClick={() => setStarting([entry(row)])}>
+        {writable && (!configured || failed) && setting.can_enable && !setting.enabled && !setting.deletion_pending
+          ? <Button size="compact-xs" variant="light" disabled>{t(setting.mirror_id ? "cdc.resume" : "cdc.sync")}</Button>
+          : canStart(row) ? <Button size="compact-xs" variant="light" onClick={() => setStarting([entry(row)])}>
           {t(setting.mirror_id ? "cdc.resume" : "cdc.sync")}
         </Button> : setting.enabled && writable && setting.can_disable
           ? <Button size="compact-xs" variant="subtle" onClick={() => setStop(entry(row))}>{t("mirrors.disable")}</Button>
           : !setting.mirror_id && !setting.enabled && <Text size="xs" c="dimmed">{t("mirrors.status.disabled")}</Text>}
       </Group></Table.Td>;
     },
-    action: writable && selected.length > 0 && <>
-      <Button size="sm" variant="light" onClick={() => setStarting(selected)}>{t("cdc.selection", { count: selected.length })}</Button>
-      <Button size="sm" variant="subtle" onClick={() => setSelected([])}>{t("cdc.clear")}</Button>
+    action: <>
+      {(!configured || failed) && writable && <SiteReadyHint />}
+      {writable && selected.length > 0 && <>
+        <Button size="sm" onClick={() => setStarting(selected)}>{t("cdc.reviewTables", { count: selected.length })}</Button>
+        <Button size="sm" variant="subtle" onClick={() => setSelected([])}>{t("cdc.clear")}</Button>
+      </>}
     </>,
     dialogs: writable && sid && <>
       {starting && <StartDrawer sid={sid} selection={starting} close={() => setStarting(undefined)}
-        onAccepted={ids => { setSelected(prev => prev.filter(item => !ids.includes(item.id))); void reload(); }} />}
+        onAccepted={ids => { refresh(); setSelected(prev => prev.filter(item => !ids.includes(item.id))); void reload(); }} />}
       <ConfirmActionModal opened={!!stop} onClose={() => setStop(undefined)} onConfirm={() => void disable()} loading={busy}
         title={t("mirrors.disable")} body={t("mirrors.impact.disable", { table: stop?.name })} />
     </>,

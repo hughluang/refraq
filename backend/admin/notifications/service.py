@@ -19,13 +19,15 @@ _EVENT_TYPES = frozenset({
     "cdc.prerequisite_blocked", "cdc.source_pressure", "cdc.buffer_blocked",
     "cdc.read_unavailable", "cdc.disable_unconfirmed", "cdc.history_gap",
     "cdc.recovery_blocked", "cdc.generation_published",
+    "cdc.sync_lag", "cdc.source_stall", "cdc.runtime_offline", "cdc.sync_attention",
 })
 _SCOPE_KEYS = frozenset({"source_id", "mirror_id", "profile_id"})
 _COUNTERS = frozenset({"owner_epoch", "control_revision", "capture_generation"})
 _SAFE_VALUES = frozenset({"pass", "fail", "unknown", "not_applicable", "pending", "blocked",
     "available", "unavailable", "published", "retained", "lost", "confirmed", "unconfirmed"})
 _ACTIONS = frozenset({"inspect_prerequisites", "inspect_source_pressure", "inspect_buffer",
-    "restore_target", "confirm_stop", "authorize_recovery", "inspect_recovery", "observe_publication"})
+    "restore_target", "confirm_stop", "authorize_recovery", "inspect_recovery", "observe_publication",
+    "inspect_sync_lag", "inspect_source_stall", "inspect_runtime", "inspect_attention"})
 
 
 def _identifier(value: object) -> bool:

@@ -7,10 +7,11 @@ import json
 import re
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from backend.admin.audit import persist_audit_event
+from backend.admin.audit_store import new_audit_id
 from backend.core.config import get_settings
 from backend.core.db import session_scope
 from backend.core.time import utc_now
@@ -200,17 +201,42 @@ def _allocation_context(session, source, state, profile_scope, *, ordinary_takeo
     return previous, {"profile": profile_scope, "published_scope": published_scope}
 
 
-def assign_runtime_owner(*, source_id, runtime_instance_id, profile_scope):
+def _runtime_audit(session, source_id, command):
+    detail = {key: command[key] for key in ("operation_id", "binding_id", "owner_epoch", "control_revision")}
+    if session is not None and session.get_bind().dialect.name == "postgresql":
+        session.execute(text("""
+            INSERT INTO public.capture_owner_audit
+                (id, created_at, resource_type, resource_id, action, result, detail)
+            VALUES (:id, :now, 'source', :source, 'source.capture_owner_allocated', 'success', CAST(:detail AS jsonb))
+        """), dict(id=new_audit_id(), now=utc_now(), source=source_id, detail=json.dumps(detail)))
+    else:
+        persist_audit_event(actor_user_id=None, actor_token_id=None, resource_type="source", resource_id=source_id,
+                            action="source.capture_owner_allocated", result="success", session=session, detail=detail)
+
+
+def _require_setup(session, source, state, stamp):
+    from backend.metadata.capture.setup_store import read
+
+    if not state or stamp != [
+        source.capture_revision, read(session, source.id, lock=True).revision,
+        read(session, "site", lock=True).revision, state["control_revision"]
+    ]:
+        raise SourceCaptureControlConflict()
+
+
+def assign_runtime_owner(*, source_id, runtime_instance_id, profile_scope, material_revision, setup_stamp):
     """Bind this capture runtime as the current owner of the Source."""
     if not isinstance(runtime_instance_id, str) or not runtime_instance_id:
         raise SourceCaptureControlConflict()
     with source_control_transaction(source_id) as (session, source):
         state = load_binding(session, source_id)
-        if state is None:
+        _require_setup(session, source, state, setup_stamp)
+        if state["desired"] != "configured":
             raise SourceCaptureControlConflict()
         allocation = state.get("allocation", {})
         command = allocation.get("command")
         if (state.get("runtime_instance_id") == runtime_instance_id and state.get("owner_epoch", 0) > 0
+                and allocation.get("material_revision") == material_revision
                 and allocation.get("scope", {}).get("profile") == profile_scope and command
                 and all(command.get(key) == state.get(key) for key in AUTHORITY_KEYS)):
             return command
@@ -223,17 +249,14 @@ def assign_runtime_owner(*, source_id, runtime_instance_id, profile_scope):
         desired = _desired(source, scope["published_scope"], scope)
         command = _command(dict(authority, desired=desired, published_scope=scope["published_scope"]),
                            source, f"cop_{uuid4().hex}")
-        persist_audit_event(
-            actor_user_id=None, actor_token_id=None, resource_type="source", resource_id=source_id,
-            action="source.capture_owner_allocated", result="success", session=session,
-            detail={key: command[key] for key in ("operation_id", "binding_id", "owner_epoch", "control_revision")},
-        )
+        _runtime_audit(session, source_id, command)
         save_operation(session, command)
         _retire_stop_evidence(session, state)
         state.update(authority, applied_revision=None, observed_at=None, stop_ack=None,
                      published_scope=scope["published_scope"],
                      desired="stopped" if command["kind"] == "stop" else "configured",
-                     allocation=dict(command=command, scope=scope, previous_authority=previous))
+                     allocation=dict(command=command, scope=scope, previous_authority=previous,
+                                     material_revision=material_revision))
         save_binding(session, state)
         return command
 
@@ -526,11 +549,12 @@ def capture_status(source_id: str) -> dict:
 
 
 def record_applied_evidence(
-    *, source_id: str, operation_id: str, evidence: dict, refresh_table_exclusions=False
+    *, source_id: str, operation_id: str, evidence: dict, setup_stamp, refresh_table_exclusions=False
 ) -> dict:
     """Accept only exact-authority independent stop/installation observations."""
     with source_control_transaction(source_id) as (session, source):
         state = load_binding(session, source_id)
+        _require_setup(session, source, state, setup_stamp)
         operation = load_operation(session, operation_id)
         if state is None or operation is None:
             raise SourceCaptureControlConflict()

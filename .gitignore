@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv
 .venv/
+.local/
 node_modules/
 .next/
 out/

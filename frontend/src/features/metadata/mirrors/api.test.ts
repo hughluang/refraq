@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { getFleetOverview, getFleetThroughput, listMirrorInventory, requestRecovery, setMirrorEnabled } from "./api";
+import { getFleetOverview, listMirrorInventory, requestRecovery, setMirrorEnabled } from "./api";
 
 const api = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api", () => ({ apiClient: api }));
@@ -12,10 +12,8 @@ it("binds recovery to the selected mirror and observed history epoch", async () 
 
 it("keeps the chart window out of fleet totals and applies Inventory filters before server paging", async () => {
   const controller = new AbortController();
-  await getFleetOverview({ runtime_id: "runtime/a", rank: "attention" }, controller.signal);
-  expect(api).toHaveBeenLastCalledWith("/mirror-fleet?runtime_id=runtime%2Fa&rank=attention", { signal: controller.signal });
-  await getFleetThroughput({ runtime_id: "runtime/a", hours: 24 }, controller.signal);
-  expect(api).toHaveBeenLastCalledWith("/mirror-throughput?runtime_id=runtime%2Fa&hours=24", { signal: controller.signal });
+  await getFleetOverview({ runtime_id: "runtime/a" }, controller.signal);
+  expect(api).toHaveBeenLastCalledWith("/mirror-fleet?runtime_id=runtime%2Fa", { signal: controller.signal });
   await listMirrorInventory({ source_id: "source/a", grouped_state: "attention", published_only: true, cause: "continuity", sort: "priority", q: "PUBLIC.Order", limit: 12, offset: 24 });
   expect(api).toHaveBeenLastCalledWith("/mirrors?source_id=source%2Fa&grouped_state=attention&published_only=true&cause=continuity&sort=priority&q=PUBLIC.Order&limit=12&offset=24");
 });

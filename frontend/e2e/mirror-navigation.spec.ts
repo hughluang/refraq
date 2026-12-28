@@ -3,9 +3,8 @@ import { expect, test } from "@playwright/test";
 import { createRole, createUser, stamp } from "./api";
 import { signIn } from "./auth";
 
-test("a Mirror reader restores the paged Catalog drawer and follows the Source snapshot slot", async ({ page }) => {
+test("a Mirror reader restores the paged Catalog drawer", async ({ page }) => {
   const source = { id: "source-1", key: "sales", name: "Sales", engine: "postgresql" };
-  const holder = { mirror_id: "m1", qualified_table: "public.orders_01" };
   const tables = Array.from({ length: 20 }, (_, index) => {
     const number = index + 1;
     return {
@@ -13,7 +12,6 @@ test("a Mirror reader restores the paged Catalog drawer and follows the Source s
       source_id: source.id, source_key: source.key, source_name: source.name,
       storage_destination: "source_mirror", source_size_bytes: 8192, estimated_rows: 50,
       mirror: { enabled: number !== 19, can_enable: false, can_disable: false, mirror_id: `m${number}` },
-      snapshot_holder: number === 20 ? holder : null,
     };
   });
   await page.route("**/api/auth/me", async route => {
@@ -39,7 +37,7 @@ test("a Mirror reader restores the paged Catalog drawer and follows the Source s
       ...table, id, enabled: table.mirror.enabled, status: table.mirror.enabled ? "waiting" : "disabled",
       published_generation_id: null, capture_generation: null, history_epoch: null, progress: null,
       control: { control_revision: 1, applied_revision: null, stop_ack: null }, readiness: [], operations: [],
-      profile: {}, fault: null, snapshot_slot_holder: table.snapshot_holder,
+      profile: {}, fault: null,
     } } });
   });
   await page.setViewportSize({ width: 1000, height: 530 });
@@ -62,16 +60,10 @@ test("a Mirror reader restores the paged Catalog drawer and follows the Source s
   await row.scrollIntoViewIfNeeded();
   const scroll = await drawer.evaluate(node => node.scrollTop);
   await row.click();
-  await expect(drawer.getByRole("link", { name: holder.qualified_table })).toBeVisible();
   const follow = drawer.getByRole("link", { name: "View mirror" });
   await follow.click();
   await expect(page).toHaveURL(/\/console\/mirrors\/m20\?/);
   await expect(drawer).toHaveCount(0);
-  const holderLink = page.getByRole("link", { name: holder.qualified_table });
-  await holderLink.click();
-  await expect(page).toHaveURL(/\/console\/mirrors\/m1\?/);
-  await page.getByRole("link", { name: "Back to waiting table" }).click();
-  await expect(holderLink).toBeFocused();
   await page.getByRole("link", { name: "Back to table" }).click();
   await expect(follow).toBeFocused();
   await drawer.getByRole("button", { name: "Back to tables" }).click();

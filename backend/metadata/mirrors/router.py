@@ -1,7 +1,5 @@
 """Source-authorized mirror Operations; no data-plane HTTP surface."""
 
-from typing import Literal
-
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 
@@ -11,11 +9,8 @@ from backend.admin.user_store import UserRecord
 from backend.metadata import source_access
 from backend.metadata.mirrors.errors import reject
 from backend.metadata.mirrors import recovery, service
-from backend.metadata.mirrors import diagnostics
-from backend.metadata.mirrors.diagnostic_schemas import DiagnosticsResponse, MeasurementResponse
-from backend.metadata.mirrors.diagnostic_schemas import Health, Link
 from backend.metadata.mirrors.fleet_schemas import (
-    AttentionCause, FleetOverview, GroupedState, InventoryPage, InventorySort, RuntimeFleetPage, SourceFleetPage,
+    AttentionCause, FleetOverview, GroupedState, InventoryPage, InventorySort, SourceFleetPage,
 )
 from backend.metadata.mirrors.recovery_schemas import RecoveryRequest
 from backend.metadata.mirrors.schemas import (
@@ -26,7 +21,6 @@ from backend.metadata.mirrors.schemas import (
     PatchMirrorResponse,
     RecoveryResponse,
 )
-from backend.metadata.mirrors.throughput import ThroughputResponse, read_throughput
 
 router = APIRouter(tags=["mirrors"])
 
@@ -34,18 +28,6 @@ router = APIRouter(tags=["mirrors"])
 def _visible(user):
     scope = source_access.source_ids_for(user.id, "metadata:read")
     return None if scope.all_sources else scope.source_ids
-
-
-def _scope(request, user):
-    ids = _visible(user)
-
-    def read():
-        mirrors, bindings = request.app.state.mirror_diagnostic_scope()
-        if ids is None:
-            return mirrors, bindings
-        return ([row for row in mirrors if row["source_id"] in ids],
-                {key: value for key, value in bindings.items() if key in ids})
-    return read
 
 
 def _reader(mirror_id: str, user: UserRecord = Depends(require_permission("metadata:read"))):
@@ -63,28 +45,13 @@ def _writer(user: UserRecord = Depends(require_permission("sources:write")), sid
     return user
 
 
-@router.get("/mirror-diagnostics", response_model=DiagnosticsResponse)
-def read_diagnostics(
-    request: Request,
-    user: UserRecord = Depends(require_permission("metadata:read")),
-    source_id: str | None = None, runtime_id: str | None = None, q: str | None = Query(default=None, max_length=256),
-    source_offset: int = Query(default=0, ge=0), runtime_offset: int = Query(default=0, ge=0),
-    assignment_offset: int = Query(default=0, ge=0),
-):
-    return diagnostics.read_diagnostics(store=request.app.state.mirror_diagnostics,
-                                        read_scope=_scope(request, user),
-                                        source_id=source_id, runtime_id=runtime_id, q=q,
-                                        source_offset=source_offset, runtime_offset=runtime_offset,
-                                        assignment_offset=assignment_offset)
-
-
 @router.get("/mirror-fleet", response_model=FleetOverview)
 def fleet_overview(
     request: Request,
     user: UserRecord = Depends(require_permission("metadata:read")),
-    source_id: str | None = None, runtime_id: str | None = None, rank: Literal["size", "attention"] = "size",
+    source_id: str | None = None, runtime_id: str | None = None,
 ):
-    return request.app.state.mirror_fleet_reads["overview"](visible_ids=_visible(user), source_id=source_id, runtime_id=runtime_id, rank=rank)
+    return request.app.state.mirror_fleet_reads["overview"](visible_ids=_visible(user), source_id=source_id, runtime_id=runtime_id)
 
 
 @router.get("/mirror-fleet/sources", response_model=SourceFleetPage)
@@ -92,33 +59,10 @@ def fleet_sources(
     request: Request,
     user: UserRecord = Depends(require_permission("metadata:read")),
     source_id: str | None = None, runtime_id: str | None = None, q: str | None = Query(default=None, max_length=256),
-    health: Health | None = None, segment: Link | None = None,
     limit: int = Query(default=12, ge=1, le=100), offset: int = Query(default=0, ge=0),
 ):
     return request.app.state.mirror_fleet_reads["sources"](visible_ids=_visible(user), source_id=source_id, runtime_id=runtime_id,
-                                                          q=q, health=health, segment=segment, limit=limit, offset=offset)
-
-
-@router.get("/mirror-fleet/runtimes", response_model=RuntimeFleetPage)
-def fleet_runtimes(
-    request: Request,
-    user: UserRecord = Depends(require_permission("metadata:read")),
-    source_id: str | None = None, runtime_id: str | None = None, q: str | None = Query(default=None, max_length=256),
-    health: Health | None = None, segment: Link | None = None,
-    limit: int = Query(default=12, ge=1, le=100), offset: int = Query(default=0, ge=0),
-):
-    return request.app.state.mirror_fleet_reads["runtimes"](visible_ids=_visible(user), source_id=source_id, runtime_id=runtime_id,
-                                                           q=q, health=health, segment=segment, limit=limit, offset=offset)
-
-
-@router.get("/mirror-throughput", response_model=ThroughputResponse)
-def fleet_throughput(
-    request: Request,
-    user: UserRecord = Depends(require_permission("metadata:read")),
-    source_id: str | None = None, runtime_id: str | None = None, hours: Literal["1", "6", "24"] = "6",
-):
-    return read_throughput(store=request.app.state.mirror_diagnostics,
-        read_scope=_scope(request, user), source_id=source_id, runtime_id=runtime_id, hours=int(hours))
+                                                          q=q, limit=limit, offset=offset)
 
 
 @router.get("/mirrors", response_model=InventoryPage)
@@ -161,14 +105,6 @@ def mirror_journal(
     sid: str = Depends(_reader),
 ):
     return service.get_mirror_journal(mirror_id, before=before, limit=limit)
-
-
-@router.get("/mirrors/{mirror_id}/measurements", response_model=MeasurementResponse)
-def mirror_measurements(mirror_id: str, request: Request, sid: str = Depends(_reader),
-                        user: UserRecord = Depends(require_permission("metadata:read"))):
-    return diagnostics.mirror_measurements(mirror_id, store=request.app.state.mirror_diagnostics,
-                                           read_scope=_scope(request, user),
-                                           read_detail=service.get_mirror_detail)
 
 
 @router.patch("/mirrors/{mirror_id}", response_model=PatchMirrorResponse)
@@ -232,13 +168,13 @@ def preview_mirror(mirror_id:str, response:Response, sid:str=Depends(_reader),
     from uuid import uuid4
     from sqlalchemy import text
     from backend.core.config import get_settings
-    from backend.metadata.capture.setup_store import enabled
+    from backend.metadata.capture.setup_store import configured
     from backend.metadata.mirrors.authorization import authorize_source_data
     from backend.metadata.mirrors.composition import compose_mirrors
     response.headers["Cache-Control"]="private, no-store"
     authorize_source_data(execution_user_id=user.id,source_id=sid)
     mirror=service.get_mirror(mirror_id)
-    if not enabled() or not mirror["published_generation_id"]:
+    if not configured() or not mirror["published_generation_id"]:
         reject("MIRROR_READ_UNAVAILABLE",409)
     adapters=compose_mirrors(get_settings())
     if not adapters:

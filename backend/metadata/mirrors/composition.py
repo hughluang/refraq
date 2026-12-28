@@ -13,25 +13,23 @@ from sqlalchemy.pool import NullPool
 
 from backend.core.config import Settings, database_target
 from backend.metadata.catalog.store import get_catalog_store
-from backend.metadata.mirrors import fleet
+from backend.metadata.mirrors import fleet, progress
 from backend.metadata.mirrors.bootstrap import validate_target
 from backend.metadata.mirrors.deletion import TargetDeletion
 from backend.metadata.mirrors.diagnostic_store import DiagnosticStore
 from backend.metadata.mirrors.history import SqlHistoryTarget
 from backend.metadata.mirrors.errors import MirrorError
-from backend.metadata.mirrors.presentation import diagnostic_scope
 from backend.metadata.mirrors.service import storage
 from backend.metadata.sources.store import get_source_store
 
 
 def compose_diagnostics(settings: Settings, *, transaction):
-    store = DiagnosticStore(memory=settings.store_backend == "memory", transaction=transaction)
+    store = progress.bind_store(DiagnosticStore(memory=settings.store_backend == "memory", transaction=transaction))
     mirror_store, source_store = storage(), get_source_store()
-    read_scope = partial(diagnostic_scope, mirror_store=mirror_store, source_store=source_store)
     dependencies = dict(store=store, mirror_store=mirror_store, source_store=source_store, catalog_store=get_catalog_store())
     fleet_reads = {name: partial(getattr(fleet, name), **dependencies)
-                   for name in ("inventory", "overview", "sources", "runtimes")}
-    return store, read_scope, fleet_reads
+                   for name in ("inventory", "overview", "sources")}
+    return store, fleet_reads
 
 
 def _unavailable():
@@ -76,7 +74,7 @@ def reload_site_target(settings, revision):
     current, data = site_setup(preview=True)
     if current == revision:
         return current, None
-    if not data.get("enabled"):
+    if not data.get("configured"):
         return current, None
     adapters = compose_mirrors(settings)
     if not adapters:

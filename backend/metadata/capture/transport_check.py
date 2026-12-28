@@ -39,6 +39,8 @@ class KafkaEvidence(VerificationSettings):
     brokers: int | None = None
     matches: int | None = None
     cluster_id_present: bool = False
+    topic_access: Literal["allowed", "denied", "unknown"] | None = None
+    group_access: Literal["allowed", "denied", "unknown"] | None = None
     issue: Literal["timeout", "tls", "unavailable", "authentication", "authorization", "empty"] | None = None
 
 
@@ -48,6 +50,8 @@ class ConnectEvidence(VerificationSettings):
     root: RequestEvidence = Field(default_factory=RequestEvidence)
     plugins: RequestEvidence = Field(default_factory=RequestEvidence)
     status: RequestEvidence = Field(default_factory=RequestEvidence)
+    config: RequestEvidence = Field(default_factory=RequestEvidence)
+    offsets: RequestEvidence = Field(default_factory=RequestEvidence)
     version: str | None = None
     cluster_id_present: bool = False
     versions: list[str] = Field(default_factory=list)
@@ -94,7 +98,52 @@ class TransportCheck(BaseModel):
         return self.kafka == self.connect == "reachable" and not self.cluster_mismatch
 
 
-def _kafka(settings, profile, evidence):
+def _kafka_error(exc, evidence):
+    code = exc.args[0].code() if exc.args and isinstance(exc.args[0], KafkaError) else None
+    if code in (KafkaError._TIMED_OUT, KafkaError.REQUEST_TIMED_OUT):
+        evidence.issue = "timeout"
+        return {"kafka": "timeout"}
+    if code in (KafkaError._AUTHENTICATION, KafkaError.SASL_AUTHENTICATION_FAILED,
+                KafkaError.CLUSTER_AUTHORIZATION_FAILED, KafkaError.TOPIC_AUTHORIZATION_FAILED,
+                KafkaError.GROUP_AUTHORIZATION_FAILED):
+        evidence.issue = ("authentication" if code in (KafkaError._AUTHENTICATION,
+                                                        KafkaError.SASL_AUTHENTICATION_FAILED)
+                          else "authorization")
+        return {"kafka": "denied"}
+    evidence.issue = "tls" if code == KafkaError._SSL else "unavailable"
+    return {"kafka": "unavailable"}
+
+
+def _topic_access(admin, name, evidence):
+    metadata = admin.list_topics(topic=name, timeout=5)
+    info = metadata.topics.get(name)
+    error = None if info is None else info.error
+    if error is None:
+        evidence.topic_access = "allowed"
+        return None
+    code = error.code()
+    if code == KafkaError.UNKNOWN_TOPIC_OR_PART:
+        evidence.topic_access = "allowed"
+        return None
+    if code in (KafkaError.TOPIC_AUTHORIZATION_FAILED, KafkaError.CLUSTER_AUTHORIZATION_FAILED):
+        evidence.topic_access = "denied"
+        evidence.issue = "authorization"
+        return {"kafka": "denied"}
+    if code in (KafkaError._TIMED_OUT, KafkaError.REQUEST_TIMED_OUT):
+        evidence.topic_access = "unknown"
+        evidence.issue = "timeout"
+        return {"kafka": "timeout"}
+    evidence.topic_access = "unknown"
+    evidence.issue = "unavailable"
+    return {"kafka": "unavailable"}
+
+
+def _group_access(admin, group, evidence):
+    admin.describe_consumer_groups([group], request_timeout=5)[group].result(6)
+    evidence.group_access = "allowed"
+
+
+def _kafka(settings, profile, evidence, group=None):
     config = profile["kafka"]
     try:
         options = {
@@ -115,20 +164,25 @@ def _kafka(settings, profile, evidence):
         evidence.matches = sum(1 for name, topic in metadata.topics.items()
                                if name.startswith(prefix) and not topic.error)
         evidence.cluster_id_present = bool(metadata.cluster_id)
+        denied = _topic_access(admin, prefix + "probe", evidence)
+        # Keep going after a topic denial so a missing group grant is reported in the same check.
+        if denied and denied.get("kafka") != "denied":
+            return denied
+        if group:
+            _group_access(admin, group, evidence)
+        if denied:
+            return denied
         return {"kafka": "reachable", "cluster_id": metadata.cluster_id}
     except KafkaException as exc:
-        code = exc.args[0].code() if exc.args and isinstance(exc.args[0], KafkaError) else None
-        if code in (KafkaError._TIMED_OUT, KafkaError.REQUEST_TIMED_OUT):
-            evidence.issue = "timeout"
-            return {"kafka": "timeout"}
-        if code in (KafkaError._AUTHENTICATION, KafkaError.SASL_AUTHENTICATION_FAILED,
-                    KafkaError.CLUSTER_AUTHORIZATION_FAILED, KafkaError.TOPIC_AUTHORIZATION_FAILED):
-            evidence.issue = ("authentication" if code in (KafkaError._AUTHENTICATION,
-                                                            KafkaError.SASL_AUTHENTICATION_FAILED)
-                              else "authorization")
+        if group and evidence.group_access is None:
+            evidence.group_access = "denied" if (
+                exc.args and isinstance(exc.args[0], KafkaError)
+                and exc.args[0].code() == KafkaError.GROUP_AUTHORIZATION_FAILED
+            ) else "unknown"
+        if evidence.topic_access == "denied":
+            evidence.issue = "authorization"
             return {"kafka": "denied"}
-        evidence.issue = "tls" if code == KafkaError._SSL else "unavailable"
-        return {"kafka": "unavailable"}
+        return _kafka_error(exc, evidence)
 
 
 def _read(client, path, deadline, observation):
@@ -256,11 +310,21 @@ def _connect(settings, profile, expected, evidence, installed=None):
                                else _connector_state(status, settings.connector_name, evidence))
         if evidence.status.status == 200 and not evidence.status.issue and result["connector"] == "unknown":
             evidence.status.issue = "invalid"
+        _read(client, f"/connectors/{settings.connector_name}/config", deadline, evidence.config)
+        _read(client, f"/connectors/{settings.connector_name}/offsets", deadline, evidence.offsets)
+        if result.get("connect") == "reachable":
+            observations = (evidence.status, evidence.config, evidence.offsets)
+            if any(item.status in (401, 403) for item in observations):
+                result["connect"] = "denied"
+            elif any(item.issue in ("timeout", "deadline") for item in observations):
+                result["connect"] = "timeout"
+            elif not all(item.status in (200, 404) and not item.issue for item in observations):
+                result["connect"] = "unavailable"
         return result
 
 
 def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
-                    runtime=False, cluster_ids=None, plugins=None) -> TransportCheck:
+                    runtime=False, cluster_ids=None, plugins=None, group=None) -> TransportCheck:
     expected = _REGISTRY[engine].profile.connector_class
     evidence = TransportEvidence(bootstrap_servers=settings.bootstrap_servers, connect_origin=settings.connect_origin,
                                  topic_prefix=settings.topic_prefix, connector_name=settings.connector_name,
@@ -274,7 +338,7 @@ def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
         # Keep the admission reservation and files until both drivers have closed.
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = {
-                pool.submit(_kafka, settings, profile, evidence.kafka): "kafka",
+                pool.submit(_kafka, settings, profile, evidence.kafka, group): "kafka",
                 pool.submit(_connect, settings, profile, expected, evidence.connect, plugins): "connect",
             }
             completed, _ = wait(futures, timeout=CHECK_TIMEOUT)
@@ -305,3 +369,13 @@ def check_transport(engine: str, settings: CaptureTransport, *, identities=None,
     return TransportCheck(evidence=evidence, checked_at=utc_now(), cluster_mismatch=mismatch,
                           cluster=("mismatch" if mismatch else "match") if broker_id and connect_id else "unknown",
                           **result)
+
+
+def check_history_brokers(settings, identity, expected_cluster):
+    """Use the history identity against the runtime's brokers without writing a topic."""
+    with tempfile.TemporaryDirectory() as directory:
+        config = kafka_settings(directory, settings.bootstrap_servers, identity)
+        result = _kafka(settings, {"kafka": config}, KafkaEvidence())
+    if result.get("kafka") == "timeout" or not expected_cluster:
+        return "unknown"
+    return "pass" if result.get("cluster_id") == expected_cluster else "fail"

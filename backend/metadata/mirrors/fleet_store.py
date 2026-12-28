@@ -2,18 +2,20 @@
 
 from copy import deepcopy
 
-from sqlalchemy import DateTime, String, Text, and_, case, cast, exists, func, literal, or_, select
+from sqlalchemy import String, Text, and_, case, cast, exists, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import aliased
 
 from backend.core.time import format_instant, parse_instant
+from backend.metadata.capture.faults import current_capture_fault
 from backend.metadata.mirrors.diagnostic_store import DiagnosticRow
-from backend.metadata.mirrors.diagnostics import LINKS, SEVERITY, matches, checks_at
 from backend.metadata.mirrors.lifecycle import current_open, dispatch_scope, open_evidence, registry_scope
+from backend.metadata.mirrors.progress import stalled
 from backend.metadata.mirrors.models import MirrorOperationRow, MirrorRow
 from backend.metadata.models import CatalogObjectRow, SourceCaptureBindingRow, SourceRow
 
 STATES = ("synchronizing", "copying", "attention", "stopped")
-CAUSES = ("schema", "permission", "continuity", "pending_stop", "source_prerequisite", "snapshot_evidence")
+CAUSES = ("schema", "permission", "continuity", "pending_stop", "source_prerequisite", "snapshot_evidence", "capture_apply")
 UNASSIGNED = "unassigned"
 
 
@@ -38,7 +40,7 @@ def _source_blocked(source, binding, mirror):
     )) and mirror["qualified_table"] not in approved)
 
 
-def _classification(mirror, status, source_blocked, operations):
+def _classification(mirror, status, source_blocked, operations, capture_fault=False):
     if not mirror["enabled"]:
         control = mirror["control"]
         ack = control.get("stop_ack") or {}
@@ -52,6 +54,8 @@ def _classification(mirror, status, source_blocked, operations):
         return "attention", blocker
     if source_blocked or status == "source_fault":
         return "attention", "source_prerequisite"
+    if capture_fault:
+        return "attention", "capture_apply"
     if status == "needs_attention":
         return "attention", "snapshot_evidence"
     if status == "ready" and mirror.get("published_generation_id"):
@@ -81,7 +85,6 @@ class MemoryFleetStore:
             return self._rows
         sources = {s.id: s for s in self.sources.list_sources()[0]}
         bindings = self.sources.capture_bindings
-        observations = self.diagnostics.all("source")
         operations = {}
         for operation in session.operations.values():
             operations.setdefault(operation["mirror_id"], []).append(operation)
@@ -94,16 +97,18 @@ class MemoryFleetStore:
                 continue
             binding = bindings.get(sid, {})
             source = sources.get(sid)
+            setup = self.sources.mirror_setup
+            source_setup = setup.get(sid) or type("Setup", (), {"revision": 0, "status": {}})()
+            site_setup = setup.get("site") or type("Setup", (), {"revision": 0, "status": {}})()
+            fault = current_capture_fault(source, source_setup, site_setup, binding, self.now)
             desired = registry_scope(mirrors)
             scope = dispatch_scope(desired, binding, operations)
-            observation = observations.get(sid)
-            checks = checks_at(observation if matches(observation, binding) else None, self.now)
-            segments = {c["link"]: c["health"] for c in checks}
-            health = min(segments.values(), key=SEVERITY.index)
             for mirror in mirrors:
                 ops = operations.get(mirror["id"], [])
                 status = open_evidence(mirror, ops, binding, scope).status
-                state, cause = _classification(mirror, status, _source_blocked(source, binding, mirror), ops)
+                state, cause = _classification(mirror, status, _source_blocked(source, binding, mirror), ops, fault)
+                if state != "attention" and mirror["enabled"] and stalled(self.diagnostics.read("progress", mirror["id"]), self.now):
+                    state, cause = "attention", "source_prerequisite"
                 requests = [op["requested_at"] for op in ops
                             if op["control_revision"] == mirror["control"]["control_revision"]]
                 since = (mirror.get("blocker") or {}).get("since")
@@ -120,8 +125,7 @@ class MemoryFleetStore:
                     grouped_state=state, attention_cause=cause, attention_since=since, queued_copy=queued_copy,
                     source_size_bytes=obj.source_size_bytes if obj else None,
                     estimated_rows=obj.estimated_rows if obj else None,
-                    published=mirror.get("published_generation_id") is not None, state=deepcopy(mirror),
-                    health=health, **segments))
+                    published=mirror.get("published_generation_id") is not None, state=deepcopy(mirror)))
         self._rows = result
         return result
 
@@ -159,48 +163,23 @@ class MemoryFleetStore:
         for row in self._scope(self._load(session), source_id=source_id, runtime_id=runtime_id):
             groups.setdefault(row["source_id"], []).append(row)
         return [dict(id=sid, name=rows[0]["source_name"], runtime_instance_id=rows[0]["runtime_instance_id"],
-            health=rows[0]["health"], segment_health={link: rows[0][link] for link in LINKS}, mirror_count=len(rows),
+            mirror_count=len(rows),
             attention_count=sum(r["grouped_state"] == "attention" for r in rows),
             source_size=_metric(rows, "source_size_bytes"), estimated_rows=_metric(rows, "estimated_rows"))
             for sid, rows in groups.items()]
 
-    def source_page(self, session, *, source_id=None, runtime_id=None, q=None, health=None, segment=None, limit=12, offset=0, rank=None):
+    def source_page(self, session, *, source_id=None, runtime_id=None, q=None, limit=12, offset=0):
         sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
-        rows = [s for s in sources if (not q or q.casefold() in (s["id"] + " " + s["name"]).casefold()) and
-                (health is None or (s["segment_health"][segment] if segment else s["health"]) == health)]
-        rows.sort(key=lambda s: (False if rank == "attention" else s["source_size"]["value"] is None,
-                                -(s["attention_count"] if rank == "attention" else s["source_size"]["value"] or 0), s["id"])
-                  if rank else (SEVERITY.index(s["segment_health"][segment] if segment else s["health"]), s["id"]))
+        rows = [s for s in sources if not q or q.casefold() in (s["id"] + " " + s["name"]).casefold()]
+        rows.sort(key=lambda s: s["id"])
         return rows[offset:offset + limit], len(rows)
-
-    def runtime_page(self, session, *, source_id=None, runtime_id=None, q=None, health=None, segment=None, limit=12, offset=0):
-        sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
-        groups = {}
-        for source in sources:
-            groups.setdefault(source["runtime_instance_id"] or UNASSIGNED, []).append(source)
-        result = []
-        for rid, rows in groups.items():
-            if q and q.casefold() not in rid.casefold():
-                continue
-            relevant = [r["segment_health"][segment] if segment else r["health"] for r in rows]
-            affected = sum(h == health for h in relevant) if health else sum(h != "healthy" for h in relevant)
-            if health and not affected:
-                continue
-            result.append(dict(id=rid, runtime_instance_id=None if rid == UNASSIGNED else rid,
-                source_count=len(rows), affected_source_count=affected, health=min(relevant, key=SEVERITY.index)))
-        result.sort(key=lambda r: (-r["affected_source_count"], r["id"]))
-        return result[offset:offset + limit], len(result)
 
     def totals(self, session, *, source_id=None, runtime_id=None):
         rows = self._scope(self._load(session), source_id=source_id, runtime_id=runtime_id)
-        return dict(mirror_count=len(rows), source_size=_metric(rows, "source_size_bytes"),
+        return dict(mirror_count=len(rows), source_count=len({r["source_id"] for r in rows}),
+            source_size=_metric(rows, "source_size_bytes"),
             estimated_rows=_metric(rows, "estimated_rows"), published_count=sum(r["published"] for r in rows),
             states={s: sum(r["grouped_state"] == s for r in rows) for s in STATES})
-
-    def health_totals(self, session, *, source_id=None, runtime_id=None):
-        sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
-        return dict(source_count=len(sources), health={h: sum(s["health"] == h for s in sources) for h in SEVERITY},
-            segments={link: {h: sum(s["segment_health"][link] == h for s in sources) for h in SEVERITY} for link in LINKS})
 
     def scans(self, session, *, source_id=None, runtime_id=None):
         rows = self._scope(self._load(session), source_id=source_id, runtime_id=runtime_id)
@@ -228,7 +207,7 @@ class SqlFleetStore:
         self.visible_ids = visible_ids
 
     def _relation(self, session):
-        mirror, binding, observation = MirrorRow.state, SourceCaptureBindingRow.state, DiagnosticRow.value
+        mirror, binding = MirrorRow.state, SourceCaptureBindingRow.state
         status = MirrorRow.effective_status
         control = mirror["control"]
         revision = control["control_revision"].as_integer()
@@ -250,10 +229,27 @@ class SqlFleetStore:
                           ~_array_contains(session, approved, mirror["qualified_table"].as_string()))
         prerequisite = or_(SourceRow.status == "disabled", SourceRow.capture_credential_ciphertext.is_(None),
                            SourceRow.capture_credential_ciphertext == "", unqualified, status == "source_fault")
+        from backend.metadata.capture.setup_store import SetupRow
+        source_setup = aliased(SetupRow)
+        site_setup = aliased(SetupRow)
+        sync_progress = aliased(DiagnosticRow, name="sync_progress")
+        current_scope = (cast(SourceRow.capture_revision, String) + literal(":") + cast(source_setup.revision, String)
+                         + literal(":") + cast(site_setup.revision, String) + literal(":")
+                         + binding["control_revision"].as_string())
+        def current_failed(field):
+            observation = source_setup.status[field]
+            return and_(observation["state"].as_string() == "failed",
+                        observation["scope"].as_string() == current_scope,
+                        observation["until"].as_float() > self.now.timestamp())
+        runtime_online = site_setup.status["runtime_until"].as_float() > self.now.timestamp()
+        capture_fault = and_(runtime_online, or_(current_failed("apply"), current_failed("delivery")))
         blocker = mirror["blocker"]["cause"].as_string()
+        progress_fresh = sync_progress.value["valid_until"].as_string() > format_instant(self.now)
+        source_stalled = and_(progress_fresh, sync_progress.value["source_stalled"].as_string().in_(("true", "1")))
         cause = case((and_(~MirrorRow.enabled, ~confirmed), literal("pending_stop")),
             (and_(MirrorRow.enabled, blocker.in_(("schema", "permission", "continuity"))), blocker),
-            (and_(MirrorRow.enabled, prerequisite), literal("source_prerequisite")),
+            (and_(MirrorRow.enabled, or_(prerequisite, source_stalled)), literal("source_prerequisite")),
+            (and_(MirrorRow.enabled, capture_fault), literal("capture_apply")),
             (and_(MirrorRow.enabled, status == "needs_attention"), literal("snapshot_evidence")), else_=None)
         grouped = case((cause.is_not(None), "attention"), (~MirrorRow.enabled, "stopped"),
             (and_(status == "ready", mirror["published_generation_id"].as_string().is_not(None)), "synchronizing"),
@@ -268,22 +264,6 @@ class SqlFleetStore:
             or_(mirror["published_generation_id"].as_string().is_(None), status == "rebuilding", replacement))
         since = case((cause.is_not(None), func.coalesce(mirror["blocker"]["since"].as_string(), requested,
                                                        control["observed_at"].as_string())), else_=None)
-        current = and_(*(observation["authority"][key].as_string() ==
-                         func.coalesce(cast(binding[key].as_string(), String), "") for key in (
-            "binding_id", "runtime_instance_id", "owner_epoch", "capture_generation", "control_revision", "credential_revision")))
-        checks = {}
-        for link in LINKS:
-            check = observation["checks"][link]
-            observed, valid = check["observed_at"].as_string(), check["valid_until"].as_string()
-            if session.get_bind().dialect.name == "postgresql":
-                fresh = and_(cast(observed, DateTime(timezone=True)) <= self.now,
-                             cast(valid, DateTime(timezone=True)) > self.now)
-            else:
-                fresh = and_(func.julianday(observed) <= func.julianday(format_instant(self.now)),
-                             func.julianday(valid) > func.julianday(format_instant(self.now)))
-            checks[link] = case((and_(current, check["outcome"].as_string().is_not(None)),
-                case((fresh, check["outcome"].as_string()), else_="stale")), else_="unobserved")
-        health = case(*[(or_(*(value == h for value in checks.values())), h) for h in SEVERITY[:-1]], else_="healthy")
         return select(MirrorRow.id, MirrorRow.source_id, mirror.label("state"),
             SourceRow.name.label("source_name"), SourceRow.key.label("source_key"),
             mirror["qualified_table"].as_string().label("qualified_table"),
@@ -291,12 +271,13 @@ class SqlFleetStore:
             status.label("status"), grouped.label("grouped_state"), cause.label("attention_cause"), since.label("attention_since"),
             queued_copy.label("queued_copy"),
             CatalogObjectRow.source_size_bytes, CatalogObjectRow.estimated_rows,
-            mirror["published_generation_id"].as_string().is_not(None).label("published"), health.label("health"),
-            *(value.label(link) for link, value in checks.items())
+            mirror["published_generation_id"].as_string().is_not(None).label("published")
         ).select_from(MirrorRow).join(SourceRow, SourceRow.id == MirrorRow.source_id).outerjoin(
             CatalogObjectRow, CatalogObjectRow.id == mirror["object_id"].as_string()).outerjoin(
             SourceCaptureBindingRow, SourceCaptureBindingRow.source_id == MirrorRow.source_id).outerjoin(
-            DiagnosticRow, and_(DiagnosticRow.kind == "source", DiagnosticRow.scope_id == MirrorRow.source_id)).cte("fleet_mirrors")
+            source_setup, source_setup.scope == MirrorRow.source_id).outerjoin(
+            site_setup, site_setup.scope == "site").outerjoin(
+            sync_progress, and_(sync_progress.kind == "progress", sync_progress.scope_id == MirrorRow.id)).cte("fleet_mirrors")
 
     def _scope(self, relation, *, source_id=None, runtime_id=None):
         conditions = [] if self.visible_ids is None else [relation.c.source_id.in_(self.visible_ids)]
@@ -348,8 +329,7 @@ class SqlFleetStore:
     def _sources(self, session, *, source_id=None, runtime_id=None):
         relation = self._relation(session)
         columns = relation.c
-        dimensions = (columns.source_id, columns.source_name, columns.runtime_instance_id, columns.health,
-                      *(columns[link] for link in LINKS))
+        dimensions = (columns.source_id, columns.source_name, columns.runtime_instance_id)
         return select(*dimensions, func.count().label("mirror_count"),
             func.sum(case((columns.grouped_state == "attention", 1), else_=0)).label("attention_count"),
             func.sum(columns.source_size_bytes).label("size_value"), func.count(columns.source_size_bytes).label("size_sampled"),
@@ -358,69 +338,40 @@ class SqlFleetStore:
 
     def _source_view(self, row):
         return dict(id=row["source_id"], name=row["source_name"], runtime_instance_id=row["runtime_instance_id"],
-            health=row["health"], segment_health={link: row[link] for link in LINKS}, mirror_count=row["mirror_count"],
+            mirror_count=row["mirror_count"],
             attention_count=row["attention_count"], source_size=dict(value=row["size_value"], sampled=row["size_sampled"],
                 missing=row["mirror_count"] - row["size_sampled"]), estimated_rows=dict(value=row["rows_value"],
                 sampled=row["rows_sampled"], missing=row["mirror_count"] - row["rows_sampled"]))
 
-    def source_page(self, session, *, source_id=None, runtime_id=None, q=None, health=None, segment=None, limit=12, offset=0, rank=None):
+    def source_page(self, session, *, source_id=None, runtime_id=None, q=None, limit=12, offset=0):
         sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
         columns = sources.c
-        relevant = columns[segment] if segment else columns.health
-        conditions = [relevant == health] if health else []
+        conditions = []
         if q:
             fields = (columns.source_id, columns.source_name)
             if session.get_bind().dialect.name == "postgresql":
                 conditions.append(or_(*(func.casefold(field.collate("pg_unicode_fast")).contains(q.casefold(), autoescape=True) for field in fields)))
             else:
                 conditions.append(or_(*(field.icontains(q, autoescape=True) for field in fields)))
-        order = ((columns.attention_count if rank == "attention" else columns.size_value).desc().nullslast(), columns.source_id) if rank else (
-            case(*[(relevant == value, index) for index, value in enumerate(SEVERITY)]), columns.source_id)
         total = session.scalar(select(func.count()).select_from(sources).where(*conditions))
-        rows = session.execute(select(sources).where(*conditions).order_by(*order).limit(limit).offset(offset)).mappings()
+        rows = session.execute(select(sources).where(*conditions).order_by(columns.source_id).limit(limit).offset(offset)).mappings()
         return [self._source_view(row) for row in rows], total
-
-    def runtime_page(self, session, *, source_id=None, runtime_id=None, q=None, health=None, segment=None, limit=12, offset=0):
-        sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
-        columns = sources.c
-        relevant = columns[segment] if segment else columns.health
-        rid = func.coalesce(columns.runtime_instance_id, UNASSIGNED)
-        affected = func.sum(case((relevant == health if health else relevant != "healthy", 1), else_=0))
-        severity = func.min(case(*[(relevant == value, index) for index, value in enumerate(SEVERITY)]))
-        conditions = [rid.icontains(q, autoescape=True)] if q else []
-        grouped = select(rid.label("id"), columns.runtime_instance_id, func.count().label("source_count"),
-            affected.label("affected_source_count"), severity.label("severity")).where(*conditions).group_by(
-                rid, columns.runtime_instance_id)
-        if health:
-            grouped = grouped.having(affected > 0)
-        grouped = grouped.cte("fleet_runtimes")
-        total = session.scalar(select(func.count()).select_from(grouped))
-        rows = session.execute(select(grouped).order_by(grouped.c.affected_source_count.desc(), grouped.c.id).limit(limit).offset(offset)).mappings()
-        return [dict(id=r["id"], runtime_instance_id=r["runtime_instance_id"], source_count=r["source_count"],
-                     affected_source_count=r["affected_source_count"], health=SEVERITY[r["severity"]]) for r in rows], total
 
     def totals(self, session, *, source_id=None, runtime_id=None):
         relation = self._relation(session)
         columns = relation.c
-        row = session.execute(select(func.count().label("count"), func.sum(columns.source_size_bytes).label("size"),
+        row = session.execute(select(func.count().label("count"), func.count(func.distinct(columns.source_id)).label("sources"),
+            func.sum(columns.source_size_bytes).label("size"),
             func.count(columns.source_size_bytes).label("size_sampled"), func.sum(columns.estimated_rows).label("rows"),
             func.count(columns.estimated_rows).label("rows_sampled"),
             func.sum(case((columns.published, 1), else_=0)).label("published"),
             *(func.sum(case((columns.grouped_state == state, 1), else_=0)).label(state) for state in STATES)
         ).where(*self._scope(relation, source_id=source_id, runtime_id=runtime_id))).mappings().one()
-        return dict(mirror_count=row["count"], source_size=dict(value=row["size"], sampled=row["size_sampled"],
+        return dict(mirror_count=row["count"], source_count=row["sources"] or 0,
+            source_size=dict(value=row["size"], sampled=row["size_sampled"],
             missing=row["count"] - row["size_sampled"]), estimated_rows=dict(value=row["rows"], sampled=row["rows_sampled"],
             missing=row["count"] - row["rows_sampled"]), published_count=row["published"] or 0,
             states={state: row[state] or 0 for state in STATES})
-
-    def health_totals(self, session, *, source_id=None, runtime_id=None):
-        sources = self._sources(session, source_id=source_id, runtime_id=runtime_id)
-        row = session.execute(select(func.count().label("count"),
-            *(func.sum(case((sources.c.health == health, 1), else_=0)).label(health) for health in SEVERITY),
-            *(func.sum(case((sources.c[link] == health, 1), else_=0)).label(link + "_" + health) for link in LINKS for health in SEVERITY)
-        )).mappings().one()
-        return dict(source_count=row["count"], health={h: row[h] or 0 for h in SEVERITY},
-            segments={link: {h: row[link + "_" + h] or 0 for h in SEVERITY} for link in LINKS})
 
     def scans(self, session, *, source_id=None, runtime_id=None):
         relation = self._relation(session)

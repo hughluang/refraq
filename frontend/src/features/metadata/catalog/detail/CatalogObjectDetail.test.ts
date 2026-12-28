@@ -28,7 +28,7 @@ function translate(key: string, options?: Record<string, unknown>) {
   );
 }
 
-vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ enabled: true }) }));
+vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ configured: true, loading: false }) }));
 vi.mock("@refinedev/core", () => ({
   matchResourceFromRoute: () => ({ found: false }),
   useTranslate: () => translate,
@@ -112,7 +112,7 @@ const orders = {
 const table = {
   object_id: orders.id, source_id: "source", source_key: "orders", source_name: "Orders DB",
   qualified_table: "public.orders", storage_destination: "source_mirror", source_size_bytes: 8192,
-  estimated_rows: 23, mirror: orders.mirror, snapshot_holder: null,
+  estimated_rows: 23, mirror: orders.mirror,
 };
 
 async function openTableSetting() {
@@ -181,16 +181,14 @@ describe("CatalogObjectDetail load", () => {
     expect(screen.getByRole("switch", { checked: true }).hasAttribute("disabled")).toBe(false);
   });
 
-  it("withdraws the detail link and holder evidence when the management read returns forbidden", async () => {
+  it("withdraws the detail link when the management read returns forbidden", async () => {
     mirrorGrants.add("show");
-    listMirrorTables.mockResolvedValue({ items: [{ ...table, mirror: { ...orders.mirror, mirror_id: "mirror_1" },
-      snapshot_holder: { mirror_id: "holder", qualified_table: "public.shipment" } }] });
+    listMirrorTables.mockResolvedValue({ items: [{ ...table, mirror: { ...orders.mirror, mirror_id: "mirror_1" } }] });
     vi.stubGlobal("fetch", async () => new Response('{"code":"AUTH_FORBIDDEN"}', { status: 403 }));
     render(shell(createElement(MirrorTableDrawer, { objectId: orders.id })));
     await openTableSetting();
     await screen.findByRole("alert");
     expect(screen.queryByRole("link", { name: "View mirror" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "public.shipment" })).toBeNull();
     expect(screen.queryByText(en["mirrors.copyAvailability"])).toBeNull();
   });
 
@@ -274,14 +272,16 @@ describe("CatalogObjectDetail load", () => {
     });
     render(shell(createElement(MirrorTableDrawer, { objectId: orders.id })));
     const control = await openTableSetting();
-    await screen.findByText(en["mirrors.event.stopConfirmed"], { exact: false });
+    expect(await screen.findByRole("link", { name: "View mirror" })).toBeTruthy();
+    await waitFor(() => expect(evidence).toHaveBeenCalledTimes(1));
 
     fireEvent.click(control);
-    expect(await screen.findByText(en["mirrors.event.retained"])).toBeTruthy();
+    expect(await screen.findByText(en["mirrors.accepted"])).toBeTruthy();
+    await waitFor(() => expect(evidence).toHaveBeenCalledTimes(2));
     fireEvent.click(control);
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
-    expect(await screen.findByText(en["mirrors.event.disableRequested"])).toBeTruthy();
-    expect(evidence).toHaveBeenCalledTimes(3);
+    expect(await screen.findByText(en["mirrors.accepted"])).toBeTruthy();
+    await waitFor(() => expect(evidence).toHaveBeenCalledTimes(3));
   });
 
   it("withdraws the stale enable action and reports the problem when the server denies it", async () => {
@@ -386,10 +386,10 @@ describe("CatalogObjectDetail load", () => {
     expect(screen.queryByRole("link", { name: "View mirror" })).toBeNull();
   });
 
-  it("returns a paged and filtered picker to the selected table and names its slot holder", async () => {
+  it("returns a paged and filtered picker to the selected table", async () => {
     mirrorGrants.add("show");
     window.history.replaceState(null, "", "/console/mirrors?mirrorTable=list&tableSource=source&tableQuery=sales%20order&tablePage=2");
-    const candidate = { ...table, qualified_table: "public.sales orders", mirror: { ...orders.mirror, mirror_id: "m1" }, snapshot_holder: { mirror_id: "other", qualified_table: "public.shipment" } };
+    const candidate = { ...table, qualified_table: "public.sales orders", mirror: { ...orders.mirror, mirror_id: "m1" } };
     listMirrorTables.mockResolvedValue({ items: [candidate], limit: 10, total: 11, offset: 10 });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"items":[]}')));
     render(shell(createElement(MirrorTableDrawer)));
@@ -401,11 +401,6 @@ describe("CatalogObjectDetail load", () => {
       .mockReturnValue([new DOMRect(0, 0, 120, 24)] as unknown as DOMRectList);
     fireEvent.click(await screen.findByRole("button", { name: candidate.qualified_table }));
     expect(listMirrorTables.mock.calls[0][0]).toEqual({ source_id: "source", q: "sales order", limit: 10, offset: 10 });
-    const holder = await screen.findByRole("link", { name: "public.shipment" });
-    const origin = new URL(holder.getAttribute("href")!, window.location.href).searchParams.get("from");
-    expect(origin).toBe(window.location.pathname + window.location.search);
-    expect(origin).toContain("mirrorTable=obj_1");
-    expect(origin).toContain("tablePage=2");
     drawer.scrollTop = 0;
     fireEvent.click(screen.getByRole("button", { name: "Back to tables" }));
     const row = await screen.findByRole("button", { name: candidate.qualified_table });

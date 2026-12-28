@@ -6,8 +6,6 @@ import { presentProblemNotification } from "@/components/feedback/presentProblem
 import { useLiveStatus } from "@/hooks/useLiveStatus";
 import { ApiError } from "@/lib/api";
 import { getMirror } from "./api";
-import { currentOpen } from "./MirrorEvidence";
-import { getMirrorStopEvidence } from "./stopEvidence";
 
 type MirrorRead =
   | { status: "ready"; result: Awaited<ReturnType<typeof getMirror>> }
@@ -32,12 +30,8 @@ export function useMirrorStatus(id: string) {
         throw error;
       }
     },
-    isTerminal: data => {
-      if (data.status !== "ready") return true;
-      const { mirror } = data.result;
-      return !mirror.deletion_operation_id && !mirror.blocker && mirror.latest_request?.outcome !== "awaiting_recheck"
-        && currentOpen(mirror)?.state !== "pending" && getMirrorStopEvidence(mirror)?.state !== "pending";
-    },
+    isTerminal: data => data.status !== "ready",
+    intervalMs: 5000,
   });
   retry.current = live.refresh;
   const result = live.data?.status === "ready" ? live.data.result : null;

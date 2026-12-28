@@ -1,25 +1,87 @@
-import { Badge, Group, SimpleGrid, Stack, Text } from "@mantine/core";
-import { useTranslate } from "@refinedev/core";
-import type { SiteCheck } from "./setupModel";
+"use client";
 
-export function Results({ report }: { report: SiteCheck }) {
+import { Badge, Button, Group, Stack, Text } from "@mantine/core";
+import { useNotification, useTranslate } from "@refinedev/core";
+import { copyText } from "@/lib/copy-text";
+import type { SiteCheck, SiteTodo } from "./setupModel";
+import type { NodeKey } from "./ServiceMap";
+import classes from "./MirrorSetup.module.css";
+
+export function formatIssue(t: (key: string, params?: Record<string, unknown>) => string, item: SiteTodo, version: string) {
+  const missing = item.params?.missing;
+  const paths = item.params?.paths;
+  const params = {
+    version, ...item.params,
+    missing: missing ? t(missing) : undefined,
+    paths: paths ? paths.split("|").join(t("cdc.todo.pathSep")) : undefined,
+  };
+  return {
+    key: item.key, node: item.node, owner: item.owner,
+    title: t(item.title, params),
+    reason: t(item.reason, params),
+    action: t(item.action, params),
+    ownerLabel: t("cdc.owner." + item.owner),
+  };
+}
+
+export function Results({ id, active, status, items, report, version }: {
+  id: string; active: NodeKey; status: string; items: ReturnType<typeof formatIssue>[]; report?: SiteCheck; version: string;
+}) {
   const t = useTranslate();
-  const checks = ["kafka", "connect", "cluster", "agent", "runtime", "storage"] as const;
-  return <Stack gap="sm" aria-live="polite">
-    <Text fw={600} c={report.ready ? "teal" : "orange"}>{t(report.ready ? "cdc.ready" : "cdc.failed")}</Text>
-    <SimpleGrid cols={{ base: 1, sm: 2, md: 3 }} spacing="xs">
-      {checks.map(key => <Group key={key} gap="xs">
-        <Badge color={report[key] ? "teal" : "red"}>{t(report[key] ? "cdc.pass" : "cdc.fail")}</Badge>
-        <Text size="sm">{t("cdc.check." + key)}</Text>
-      </Group>)}
-    </SimpleGrid>
-    <Group gap="xs">
-      <Text size="sm">{t("cdc.plugins")}</Text>
-      {Object.entries(report.plugins).map(([name, installed]) => <Badge key={name} color={installed ? "teal" : "gray"}>
-        {name} · {t(installed ? "cdc.available" : "cdc.unavailable")}
-      </Badge>)}
-    </Group>
-    {checks.filter(key => !report[key]).map(key => <Text key={key} size="sm">{t("cdc.fix." + key)}</Text>)}
-    {report.storage_error && <Text size="sm">{t("cdc.storageError", { reason: report.storage_error })}</Text>}
+  const { open } = useNotification();
+  const selected = items.filter(item => item.node === active);
+  const plugins = report?.connect && active === "connect" ? Object.entries(report.plugins) : [];
+  const deployer = items.filter(item => item.owner === "deployer");
+  async function copy() {
+    const lines = [
+      t("cdc.todo.copyHeading", { count: deployer.length }),
+      ...deployer.flatMap((item, index) => [
+        "",
+        (index + 1) + ". " + item.title,
+        t("cdc.todo.owner") + ": " + item.ownerLabel,
+        t("cdc.todo.reason") + ": " + item.reason,
+        t("cdc.todo.action") + ": " + item.action,
+      ]),
+      "",
+      t("cdc.todo.recheck") + ": " + t("cdc.todo.recheckHint"),
+    ];
+    try {
+      await copyText(lines.join("\n"));
+      open?.({ type: "success", message: t("cdc.todo.copied") });
+    } catch {
+      open?.({ type: "error", message: t("cdc.todo.copyFailed") });
+    }
+  }
+  const name = t("cdc.check." + active);
+  return <Stack gap="xs" mt="sm" aria-live="polite">
+    <section id={id} aria-label={name} className={classes.details}>
+      <Group gap="xs">
+        <Text size="sm" fw={600}>{name}</Text>
+        <Text size="sm" c="dimmed">{status}</Text>
+      </Group>
+      {selected.map(item => (
+        <div key={item.key} className={classes.todo}>
+          <Group gap="xs">
+            {item.title !== name && <strong>{item.title}</strong>}
+            <Badge variant="light" color="gray">{item.ownerLabel}</Badge>
+          </Group>
+          {item.reason !== item.action && <div>{t("cdc.todo.reason")} · {item.reason}</div>}
+          <div>{t("cdc.todo.action")} · {item.action}</div>
+        </div>
+      ))}
+      {version && plugins.length > 0 && report?.ready && <Group gap="xs">
+        <Text size="sm">{t("cdc.map.worker")} · {version}</Text>
+        {plugins.map(([name, installed]) => <Badge key={name} color={installed ? "teal" : "gray"}>
+          {name} · {t(installed ? "cdc.available" : "cdc.unavailable")}
+        </Badge>)}
+      </Group>}
+    </section>
+    {report?.ready && <Text size="sm" fw={600} c="teal">{t("cdc.ready")}</Text>}
+    {items.length > 0 && <Group justify="space-between" gap="xs">
+      <Text size="sm" fw={600}>{t(report ? "cdc.blockedFocus" : "cdc.blockedKnown", { count: items.length })}</Text>
+      {deployer.length > 0 && <Button size="xs" variant="light" onClick={() => void copy()}>{t("cdc.todo.copy")}</Button>}
+    </Group>}
+    {report && <Text size="xs" c="dimmed">{t("cdc.credentialReadUnverified")}</Text>}
+    {items.length > 0 && <Text size="xs" c="dimmed">{t("cdc.todo.recheckHint")}</Text>}
   </Stack>;
 }

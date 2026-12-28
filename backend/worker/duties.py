@@ -94,6 +94,12 @@ SYSTEM_DUTIES: tuple[SystemDuty, ...] = (
         60,
     ),
     SystemDuty(
+        "cdc_sync_alerts",
+        "Check CDC sync alerts",
+        "backend.worker.tasks.check_cdc_alerts",
+        60,
+    ),
+    SystemDuty(
         ACCESS_LOG_SCHEDULE_KEY,
         "Purge Entity access logs",
         ACCESS_LOG_TASK_NAME,

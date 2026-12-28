@@ -1,5 +1,6 @@
-"""Fleet reads reconcile real filtered totals, triage and independent Source health."""
+"""Fleet reads reconcile real filtered totals and triage."""
 
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -10,9 +11,10 @@ import pytest
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
-from backend.metadata.mirrors import diagnostics, fleet, service
+from backend.metadata.capture import setup_store
+from backend.metadata.mirrors import fleet, service
 from backend.metadata.mirrors.diagnostic_store import DiagnosticRow, DiagnosticStore
-from backend.metadata.mirrors.fleet_schemas import FleetOverview, InventoryPage, RuntimeFleetPage, SourceFleetPage
+from backend.metadata.mirrors.fleet_schemas import FleetOverview, InventoryPage, SourceFleetPage
 from backend.metadata.mirrors.history_models import HistoryGateRow
 from backend.metadata.mirrors.models import MirrorOperationRow, MirrorRow
 from backend.metadata.mirrors.store import MemoryMirrorStore, SqlMirrorStore
@@ -39,12 +41,15 @@ def operation(value, *, kind="open", state="pending", age=1):
 @pytest.fixture(params=["memory", "sql"])
 def data(request, monkeypatch):
     from backend.metadata.mirrors import store as mirror_store
+    from backend.metadata.capture import store as capture_store
 
     sources, objects, bindings = {}, {}, {}
-    source_store = SimpleNamespace(capture_lock=RLock(), capture_bindings=bindings,
+    source_store = SimpleNamespace(capture_lock=RLock(), capture_bindings=bindings, mirror_setup={},
         list_sources=lambda: (list(sources.values()), len(sources)), get_source=sources.get)
     catalog = SimpleNamespace(get_object=objects.get)
     monkeypatch.setattr(mirror_store, "get_source_store", lambda: source_store)
+    monkeypatch.setattr(setup_store, "get_source_store", lambda: source_store)
+    monkeypatch.setattr(capture_store, "get_source_store", lambda: source_store)
     monkeypatch.setattr(mirror_store, "get_catalog_store", lambda: catalog)
     engine = None
     if request.param == "memory":
@@ -52,7 +57,7 @@ def data(request, monkeypatch):
         telemetry = DiagnosticStore(memory=True, transaction=storage.transaction)
     else:
         engine = create_engine("sqlite://")
-        for model in (SourceRow, CatalogObjectRow, MirrorRow, MirrorOperationRow, SourceCaptureBindingRow, DiagnosticRow, HistoryGateRow):
+        for model in (SourceRow, setup_store.SetupRow, CatalogObjectRow, MirrorRow, MirrorOperationRow, SourceCaptureBindingRow, DiagnosticRow, HistoryGateRow):
             model.__table__.create(engine)
         factory = sessionmaker(engine, expire_on_commit=False)
         storage = SqlMirrorStore()
@@ -60,11 +65,11 @@ def data(request, monkeypatch):
         telemetry = DiagnosticStore(memory=False, transaction=factory.begin)
     service.bind_management(store=storage)
 
-    def add_source(sid, runtime=None, *, credential=True, health="unobserved"):
-        source = SimpleNamespace(id=sid, key=sid, name="Source " + sid, status="active",
+    def add_source(sid, runtime=None, *, credential=True):
+        source = SimpleNamespace(id=sid, key=sid, name="Source " + sid, status="active", capture_revision=0,
             capture_credential_ciphertext="test-only" if credential else None, snapshot_window=None)
         sources[sid] = source
-        authority = dict(source_id=sid, binding_id="b-" + sid, runtime_instance_id=runtime, owner_epoch=1,
+        authority = dict(desired="configured", source_id=sid, binding_id="b-" + sid, runtime_instance_id=runtime, owner_epoch=1,
             capture_generation="capture", control_revision=1, credential_revision=1)
         if runtime:
             bindings[sid] = authority
@@ -74,12 +79,6 @@ def data(request, monkeypatch):
                     capture_credential_ciphertext=source.capture_credential_ciphertext, created_at=NOW, updated_at=NOW))
                 if runtime:
                     session.add(SourceCaptureBindingRow(source_id=sid, binding_id="b-" + sid, state=authority))
-        if health != "unobserved":
-            window = dict(observed_at=NOW.isoformat(), valid_until=(NOW + timedelta(minutes=5)).isoformat())
-            checks = {link: dict(outcome="healthy", **window) for link in diagnostics.LINKS}
-            if health == "failed":
-                checks["replication"].update(outcome="failed", error_code="REPLICATION_UNAVAILABLE")
-            telemetry.update("source", sid, lambda _: dict(authority=diagnostics._identity(authority), checks=checks, history=[]))
 
     def add(value, *, size=100, rows=10, op=None):
         obj = SimpleNamespace(source_size_bytes=size, estimated_rows=rows)
@@ -106,8 +105,45 @@ def data(request, monkeypatch):
         engine.dispose()
 
 
+def test_waiting_inventory_and_detail_show_current_capture_prerequisite(data, monkeypatch):
+    monkeypatch.setattr(setup_store, "utc_now", lambda: NOW)
+    data.add_source("s1", "runtime")
+    data.add(mirror("waiting"))
+    if not data.engine:
+        data.storage.bindings["o-waiting"] = dict(source_id="s1", object_id="o-waiting")
+
+    def update(scope, status, revision):
+        with data.storage.transaction() as session:
+            db = data.storage.database(session)
+            row = setup_store.read(db, scope)
+            row.status, row.revision = status, revision
+            setup_store.save(db, row)
+
+    def reasons():
+        page = fleet.inventory(**data.dependencies, now=NOW)
+        InventoryPage.model_validate(page)
+        item, = page["items"]
+        assert item["status"] == "waiting" and item["progress"] is None
+        assert item["readiness"] == service.get_mirror_detail("waiting")["mirror"]["readiness"]
+        return [(check["key"], check["result"]) for check in item["readiness"]]
+
+    update("site", dict(configured=False), 3)
+    assert reasons() == [("site_unconfigured", "fail")]
+    update("site", dict(configured=True, runtime_until=NOW.timestamp() - 1), 4)
+    assert reasons() == [("runtime_stale", "unknown")]
+    update("site", dict(configured=True, runtime_until=NOW.timestamp() + 45, credential_store="pass"), 4)
+    delivery = dict(state="failed", stamp=[0, 5, 4, 1], observed_at=NOW.isoformat(),
+                    until=NOW.timestamp() + 45, error_code="capture_profile_unavailable")
+    update("s1", dict(delivery=delivery), 5)
+    assert reasons() == [("capture_profile_unavailable", "fail")]
+    update("s1", dict(delivery=delivery), 6)
+    assert reasons() == [("capture_admission", "unknown")]
+    update("s1", dict(delivery=dict(delivery, until=NOW.timestamp() - 1)), 5)
+    assert reasons() == [("capture_admission", "unknown")]
+
+
 def test_totals_and_inventory_share_four_evidence_based_buckets(data):
-    data.add_source("s1", "runtime", health="failed")
+    data.add_source("s1", "runtime")
     data.add_source("s2", credential=False)
     data.add_source("zero", "runtime")
     data.add(mirror("ready", published=True, status="ready"), op=operation(mirror("ready"), state="applied"))
@@ -126,9 +162,6 @@ def test_totals_and_inventory_share_four_evidence_based_buckets(data):
     assert (overview["mirror_count"], overview["source_count"], overview["published_count"]) == (6, 2, 3)
     assert overview["source_size"] == dict(value=500, sampled=5, missing=1)
     assert {key: value["count"] for key, value in overview["states"].items()} == dict(synchronizing=1, copying=1, attention=3, stopped=1)
-    assert overview["health"] == dict(failed=1, stale=0, unobserved=1, healthy=0)
-    assert sum(overview["segments"]["replication"].values()) == 2
-    assert overview["segments"]["storage"]["healthy"] == 1
     for state, value in overview["states"].items():
         result = fleet.inventory(**data.dependencies, now=NOW, grouped_state=state, limit=12)
         InventoryPage.model_validate(result)
@@ -157,31 +190,20 @@ def test_search_facets_and_triage_apply_before_paging(data):
     assert fleet.inventory(**data.dependencies, now=NOW, sort="size", limit=1)["items"][0]["id"] == "mirror_15"
 
 
-def test_source_and_runtime_health_filters_use_selected_segment(data):
-    data.add_source("s1", "runtime-A", health="failed")
-    data.add_source("s2", "runtime-A", health="healthy")
+def test_source_picker_filters_by_scope_and_search(data):
+    data.add_source("s1", "runtime-A")
+    data.add_source("s2", "runtime-A")
     data.add_source("s3")
-    data.add_source("zero", "runtime-B", health="healthy")
+    data.add_source("zero", "runtime-B")
     for sid in ("s1", "s2", "s3"):
         data.add(mirror("m-" + sid, source=sid))
-    failed = fleet.sources(**data.dependencies, now=NOW, health="failed")
-    SourceFleetPage.model_validate(failed)
-    assert [s["id"] for s in failed["items"]] == ["s1"]
-    storage = fleet.sources(**data.dependencies, now=NOW, segment="storage", health="healthy")
-    assert [s["id"] for s in storage["items"]] == ["s1", "s2"]
-    runtime = fleet.runtimes(**data.dependencies, now=NOW, health="failed", q="RUNTIME-a")
-    RuntimeFleetPage.model_validate(runtime)
-    assert runtime["items"] == [dict(id="runtime-A", runtime_instance_id="runtime-A", source_count=2, affected_source_count=1, health="failed")]
+    page = fleet.sources(**data.dependencies, now=NOW)
+    SourceFleetPage.model_validate(page)
+    assert [s["id"] for s in page["items"]] == ["s1", "s2", "s3"]
     unassigned = fleet.sources(**data.dependencies, now=NOW, runtime_id="unassigned")
     assert [s["id"] for s in unassigned["items"]] == ["s3"]
     assert fleet.sources(**data.dependencies, now=NOW, q="SOURCE S2")["total"] == 1
     assert fleet.sources(**data.dependencies, now=NOW, offset=20)["items"] == []
-    groups = fleet.runtimes(**data.dependencies, now=NOW, segment="storage")
-    assert groups["items"][0]["id"] == "unassigned"
-    healthy_group = next(r for r in groups["items"] if r["id"] == "runtime-A")
-    assert healthy_group["source_count"] == 2 and healthy_group["affected_source_count"] == 0
-    healthy_filter = fleet.runtimes(**data.dependencies, now=NOW, segment="storage", health="healthy")
-    assert healthy_filter["items"][0]["affected_source_count"] == 2
 
 
 def test_priority_orders_copying_by_size_independently_of_retained_publication(data):
@@ -233,31 +255,13 @@ def test_1024_source_picker_pages_and_attention_totals_reconcile(data):
         sid = "s%04d" % index
         data.add_source(sid, "runtime-%02d" % (index % 16))
         data.add(mirror("mirror-%04d" % index, source=sid, blocker="continuity" if index % 37 == 0 else None))
-    overview = fleet.overview(**data.dependencies, now=NOW, rank="attention")
+    overview = fleet.overview(**data.dependencies, now=NOW)
     assert overview["source_count"] == 1024
-    assert len(overview["ranking"]) == 8 and overview["ranking_total"] == 1024
     attention = fleet.inventory(**data.dependencies, now=NOW, grouped_state="attention", offset=12, limit=12, sort="priority")
     assert attention["total"] == overview["attention_count"] == 28
     assert len(attention["items"]) == 12
     assert fleet.sources(**data.dependencies, now=NOW, limit=12, offset=1020)["total"] == 1024
     assert len(fleet.sources(**data.dependencies, now=NOW, limit=12, offset=1020)["items"]) == 4
-
-
-def test_fleet_diagnostics_batches_observation_reads(data, monkeypatch):
-    if data.engine:
-        pytest.skip("Diagnostic adapter call bound is independent of SQL fleet projection")
-    bindings, mirrors = {}, []
-    for index in range(1024):
-        sid = "s%04d" % index
-        bindings[sid] = dict(runtime_instance_id="runtime", source_id=sid)
-        mirrors.append(mirror("m" + sid, source=sid))
-    calls = []
-    original = data.telemetry.all
-    monkeypatch.setattr(data.telemetry, "all", lambda kind: (calls.append(kind), original(kind))[1])
-    monkeypatch.setattr(data.telemetry, "read", lambda *_: pytest.fail("Fleet diagnostics must batch telemetry"))
-    response = diagnostics.read_diagnostics(store=data.telemetry, read_scope=lambda: (mirrors, bindings), now=NOW)
-    assert response["source_count"] == 1024 and len(response["sources"]) == 8
-    assert len(calls) == 5
 
 
 def test_fleet_routes_validate_filters_and_authorize_operations_reader(data, monkeypatch):
@@ -277,10 +281,8 @@ def test_fleet_routes_validate_filters_and_authorize_operations_reader(data, mon
     async def domain_error(_, error):
         return JSONResponse({"code": error.code}, status_code=error.http_status)
     app.add_exception_handler(AppError, domain_error)
-    app.state.mirror_diagnostics = data.telemetry
-    app.state.mirror_diagnostic_scope = lambda: ([*data.storage.mirrors.values()], {})
     app.state.mirror_fleet_reads = {name: partial(getattr(fleet, name), **data.dependencies)
-                                  for name in ("overview", "inventory", "sources", "runtimes")}
+                                  for name in ("overview", "inventory", "sources")}
     app.include_router(router)
     from backend.metadata import source_access
     permissions = ["metadata:read"]
@@ -303,13 +305,10 @@ def test_fleet_routes_validate_filters_and_authorize_operations_reader(data, mon
             assert result.status_code == 200 and result.json()["total"] == 1
             assert result.json()["items"][0]["attention_cause"] == "schema"
             assert (await client.get("/mirror-fleet/sources")).json()["total"] == 1
-            assert (await client.get("/mirror-fleet/runtimes")).json()["items"][0]["id"] == "runtime"
-            assert (await client.get("/mirror-throughput")).status_code == 200
-            assert (await client.get("/mirror-throughput?hours=24")).status_code == 200
             assert (await client.get("/mirrors?grouped_state=invalid")).status_code == 422
             assert (await client.get("/mirror-fleet/sources?limit=101")).status_code == 422
             permissions.clear()
-            for endpoint in ("/mirror-fleet", "/mirror-fleet/sources", "/mirror-fleet/runtimes", "/mirrors", "/mirror-throughput"):
+            for endpoint in ("/mirror-fleet", "/mirror-fleet/sources", "/mirrors"):
                 assert (await client.get(endpoint)).status_code == 403
         ticker.cancel()
     asyncio.run(run())
@@ -328,4 +327,61 @@ def test_membership_filters_apply_before_aggregation_and_paging(data):
     assert result["total"] == 1 and result["items"][0]["id"] == "visible"
     assert fleet.inventory(**context, cause="schema")["total"] == 0
     assert fleet.sources(**context, runtime_id="shared")["total"] == 1
-    assert fleet.runtimes(**data.dependencies, now=NOW, visible_ids=set())["total"] == 0
+    assert fleet.sources(**data.dependencies, now=NOW, visible_ids=set())["total"] == 0
+
+
+def test_current_capture_fault_counts_as_attention_on_both_paths(data, monkeypatch):
+    monkeypatch.setattr(setup_store, "utc_now", lambda: NOW)
+    data.add_source("s1", "runtime")
+    data.add(mirror("waiting"))
+    data.add(mirror("published", published=True, status="ready"),
+             op=operation(mirror("published"), state="applied"))
+    stamp = [0, 1, 1, 1]
+    delivery = dict(stamp=stamp, scope="0:1:1:1", state="failed", error_code="source_tls_hostname",
+                    observed_at=NOW.isoformat(), until=NOW.timestamp() + 45, first_at=NOW.isoformat(),
+                    retry_at=NOW.isoformat(), http_status=400)
+    site = setup_store.SetupRow(scope="site", source_id=None, revision=1, status=dict(
+        configured=True, runtime_until=NOW.timestamp() + 45, credential_store="pass"))
+    source = setup_store.SetupRow(scope="s1", source_id="s1", revision=1, status=dict(delivery=delivery))
+    if data.engine:
+        with data.storage.transaction() as session:
+            session.add(site)
+            session.add(source)
+    else:
+        data.source_store.mirror_setup["site"] = site
+        data.source_store.mirror_setup["s1"] = source
+    overview = fleet.overview(**data.dependencies, now=NOW)
+    assert overview["states"]["attention"]["count"] == 2
+    page = fleet.inventory(**data.dependencies, now=NOW, grouped_state="attention", cause="capture_apply")
+    assert page["total"] == 2
+    assert {item["attention_cause"] for item in page["items"]} == {"capture_apply"}
+    waiting = next(item for item in page["items"] if item["id"] == "waiting")
+    assert any(check["key"] == "source_tls_hostname" and check["result"] == "fail" for check in waiting["readiness"])
+
+
+def test_runtime_heartbeat_survives_session_commit(monkeypatch):
+    from backend.core.time import utc_now
+
+    engine = create_engine("sqlite://")
+    setup_store.SetupRow.__table__.create(engine)
+    factory = sessionmaker(engine)
+
+    @contextmanager
+    def sql_transaction():
+        session = factory()
+        try:
+            yield session
+            session.commit()
+        finally:
+            session.close()
+
+    until = utc_now().timestamp() + 45
+    with sql_transaction() as session:
+        session.add(setup_store.SetupRow(
+            scope="site", source_id=None, revision=1,
+            status=dict(configured=True, runtime_until=until, credential_store="pass")))
+    monkeypatch.setattr(fleet, "transaction", sql_transaction)
+    runtime = fleet._runtime(NOW)
+    assert runtime["online"] is True
+    assert runtime["reason"] is None
+    engine.dispose()

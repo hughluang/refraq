@@ -37,7 +37,6 @@ const deleteSource = vi.hoisted(() => vi.fn());
 const listStructureDiffs = vi.hoisted(() => vi.fn());
 const notify = vi.hoisted(() => vi.fn());
 
-vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ enabled: true }) }));
 vi.mock("@/features/metadata/sources/api/sources", () => ({
   getSource: (...args: unknown[]) => getSource(...args),
   getSourceAccess: (...args: unknown[]) => getSourceAccess(...args),

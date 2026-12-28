@@ -21,6 +21,7 @@ import { catalogSourceAdapter } from "@/components/form/recordPickerAdapters";
 import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { listCatalogObjects, listCatalogSources } from "@/features/metadata/catalog/api/catalog";
+import { SyncSteps } from "@/features/metadata/mirrors/CdcGuide";
 import { useCatalogSync } from "@/features/metadata/mirrors/CatalogSync";
 import { MirrorTableDrawer } from "@/features/metadata/mirrors/MirrorTableDrawer";
 import { listSourceSchedules, runSchedule } from "@/features/operations/schedules/api";
@@ -128,12 +129,14 @@ export function CatalogBrowse() {
   const t = useTranslate();
   const query = useListQuery({
     filters: [
+      { key: "cdc", type: "select", defaultValue: "", accept: ["", "1"] },
       { key: "source", type: "select", defaultValue: "" },
       { key: "object_type", type: "select", defaultValue: "" },
       { key: "ready", type: "select", defaultValue: "" },
       { key: "absent", type: "select", defaultValue: "" },
     ],
   });
+  const guided = query.select("cdc") === "1";
   const ready = query.select("ready");
   const absent = query.select("absent");
   const objectType = query.select("object_type");
@@ -225,11 +228,11 @@ export function CatalogBrowse() {
   if (phase === "restricted" || list.errorStatus === 403) return <ForbiddenState reason="metadata:read" />;
   return (
     <PageChrome
-      title={t("catalog.title")}
-      description={t("catalog.description")}
+      title={t(guided ? "cdc.guide.tables" : "catalog.title")}
+      description={t(guided ? "cdc.selectHint" : "catalog.description")}
       actions={<Group gap="sm">
         {sync.action}
-        {sync.enabled && <MirrorTableDrawer sourceId={sourceId ?? undefined} />}
+        {!guided && <MirrorTableDrawer sourceId={sourceId ?? undefined} />}
         {refreshAction}
       </Group>}
       status={phase === "unloaded" ? "unloaded" : undefined}
@@ -289,6 +292,7 @@ export function CatalogBrowse() {
         ) : undefined
       }
     >
+      {guided && <SyncSteps current="tables" />}
       {sync.dialogs}
       {phase === "loading" ? (
         <PageBodySkeleton />
@@ -300,7 +304,7 @@ export function CatalogBrowse() {
         <>
           <ListTable
             list={list}
-            columnCount={COLUMN_COUNT + Number(sync.enabled)}
+            columnCount={COLUMN_COUNT + 1}
             emptyMessage={t("catalog.empty")}
             noMatchMessage={t("catalog.list.noMatch")}
             emptyAction={sourceId && <CollectStructure key={sourceId} sourceId={sourceId} />}

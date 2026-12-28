@@ -13,11 +13,15 @@
         "PYTHONPATH": "${workspaceFolder}",
         "VIRTUAL_ENV": "${workspaceFolder}/.venv",
         "PATH": "${workspaceFolder}/.venv/bin:${env:PATH}",
-        "REFRAQ_PROCESS_ROLE": "api"
+        "REFRAQ_PROCESS_ROLE": "api",
+        "REFRAQ_MIRROR_DIR": "${workspaceFolder}/.local/cdc/mirror",
+        "REFRAQ_CAPTURE_LOGIN_DIR": "${workspaceFolder}/.local/cdc/capture-login",
+        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state",
+        "REFRAQ_CONNECT_CREDENTIALS_DIR": "${workspaceFolder}/.local/cdc/connect-credentials"
       },
       "console": "integratedTerminal",
       "justMyCode": true,
-      "preLaunchTask": "free-port-8000"
+      "preLaunchTask": "api-local-prepare"
     },
     {
       "name": "FastAPI: Run Server (uvicorn)",
@@ -131,6 +135,29 @@
       "justMyCode": true
     },
     {
+      "name": "Capture: Runtime",
+      "type": "debugpy",
+      "request": "launch",
+      "python": "${workspaceFolder}/.venv/bin/python",
+      "module": "backend.metadata.capture.runtime",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/backend/.env",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}",
+        "VIRTUAL_ENV": "${workspaceFolder}/.venv",
+        "PATH": "${workspaceFolder}/.venv/bin:${env:PATH}",
+        "TZ": "UTC",
+        "REFRAQ_PROCESS_ROLE": "worker",
+        "REFRAQ_MIRROR_DIR": "${workspaceFolder}/.local/cdc/mirror",
+        "REFRAQ_CAPTURE_LOGIN_DIR": "${workspaceFolder}/.local/cdc/capture-login",
+        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state",
+        "REFRAQ_CONNECT_CREDENTIALS_DIR": "${workspaceFolder}/.local/cdc/connect-credentials"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "preLaunchTask": "cdc-local-prepare"
+    },
+    {
       "name": "Python: Current File",
       "type": "debugpy",
       "request": "launch",
@@ -185,7 +212,8 @@
         "MCP: HTTP (streamable)",
         "Entity MCP: HTTP (streamable)",
         "Celery: Worker",
-        "Celery: Beat"
+        "Celery: Beat",
+        "Capture: Runtime"
       ],
       "stopAll": true
     }

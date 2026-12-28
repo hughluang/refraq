@@ -107,6 +107,7 @@ services:
     environment:
       REFRAQ_ENV: prod
       REFRAQ_PROCESS_ROLE: worker
+      REFRAQ_CONNECT_GID: ${REFRAQ_CONNECT_GID:-19042}
       REFRAQ_STORE_BACKEND: persistent
       REFRAQ_SECRETS_MASTER_KEY: ${REFRAQ_SECRETS_MASTER_KEY}
       REDIS_URL: redis://redis:6379/0
@@ -115,6 +116,7 @@ services:
       - refraq_capture_login:/run/refraq-capture:ro
       - refraq_mirror:/run/refraq-mirror:ro
       - refraq_capture_state:/var/lib/refraq/capture
+      - refraq_connect_credentials:/var/lib/refraq/connect-credentials
     depends_on:
       ensure-capture-runtime:
         condition: service_completed_successfully
@@ -473,6 +475,7 @@ volumes:
   refraq_mirror:
   refraq_capture_login:
   refraq_capture_state:
+  refraq_connect_credentials:
   refraq_pg:
   refraq_redis:
   refraq_prometheus:

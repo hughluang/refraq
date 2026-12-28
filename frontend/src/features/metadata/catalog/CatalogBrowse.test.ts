@@ -20,7 +20,7 @@ const grants = vi.hoisted(() => ({ readMirror: true }));
 const schedules = vi.hoisted(() => ({ listSourceSchedules: vi.fn(), runSchedule: vi.fn() }));
 const mirrors = vi.hoisted(() => ({ getMirror: vi.fn() }));
 const location = vi.hoisted(() => ({ search: "" as string | null }));
-vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ enabled: true }) }));
+vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ configured: true, loading: false }) }));
 vi.mock("@/features/operations/schedules/api", () => schedules);
 vi.mock("@/features/metadata/mirrors/api", () => mirrors);
 configure({ asyncUtilTimeout: 7000 });
@@ -167,8 +167,7 @@ describe("Source and Operations discovery", () => {
     const source = { id: "s1", key: "sales", name: "Sales" };
     const row = { object_id: "orders", source_id: source.id, source_key: source.key, source_name: source.name,
       qualified_table: "public.orders_10", storage_destination: "source_mirror", estimated_rows: 0,
-      source_size_bytes: 8192, mirror: { enabled: false, can_enable: true, can_disable: false, mirror_id: null },
-      snapshot_holder: null };
+      source_size_bytes: 8192, mirror: { enabled: false, can_enable: true, can_disable: false, mirror_id: null } };
     listMirrorTables.mockResolvedValue({ items: [row], total: 1, offset: 0, limit: 10 });
     setCatalogMirrorEnabled.mockResolvedValue({
       operation_id: "accepted-open", mirror: { enabled: true, can_enable: false, can_disable: true, mirror_id: null },
