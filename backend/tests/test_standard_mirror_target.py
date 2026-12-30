@@ -155,6 +155,17 @@ def test_restricted_target_rejects_foreign_bindings_and_unsupported_types(target
         )).scalar_one()
 
 
+def test_published_generation_refuses_same_epoch_allocate(target):
+    target.prepare(**FENCE, operation_id="start")
+    target.allocate(**GENERATION)
+    _apply(target, AUTHORITY, 0, "baseline")
+    target.publish(**PUBLISH, end_exclusive=1)
+    new = replace(AUTHORITY, control_revision=2)
+    target.prepare(**dict(FENCE, authority=new), operation_id="resume")
+    with pytest.raises(DBAPIError):
+        target.allocate(**dict(GENERATION, authority=new, generation_id="d" * 32, operation_id="reopen"))
+
+
 def test_reopening_replaces_history_only_at_publication(target):
     target.prepare(**FENCE, operation_id="start")
     target.allocate(**GENERATION)

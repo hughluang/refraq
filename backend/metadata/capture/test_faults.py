@@ -10,6 +10,7 @@ from backend.metadata.capture.faults import (
 )
 from backend.metadata.capture.runtime_adapters import PrivateHTTP
 from backend.metadata.capture.runtime_store import RuntimeBlocked, TablePrerequisiteFailed
+from backend.metadata.mirrors.errors import MirrorError
 
 # Live Connect 500 bodies were 188 bytes. Paths stay in the fixture, never in the code.
 CONNECT_500_HISTORY = (
@@ -124,3 +125,4 @@ def test_observe_fault_maps_delivery_and_keeps_unknown_without_a_reply():
     assert observe_fault(RuntimeBlocked("private_http_uncertain")) == ("unconfirmed", None)
     assert observe_fault(RuntimeBlocked("stale_authority")) == (None, None)
     assert observe_fault(RuntimeError("boom")) == ("unconfirmed", None)
+    assert observe_fault(MirrorError("MIRROR_CONTROL_CONFLICT", 409)) == ("delivery_blocked", None)

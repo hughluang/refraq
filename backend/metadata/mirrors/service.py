@@ -69,6 +69,8 @@ def catalog_mirror(object_id, *, source_id, can_read, can_write):
     with store.transaction() as session:
         binding = store.preview_binding(session, object_id)
         mirror = store.get_by_object(session, source_id, object_id)
+        if mirror:
+            mirror = dict(mirror, status=_projected_status(store, session, mirror))
         return _catalog_setting(binding, mirror, can_read=can_read, can_write=can_write)
 
 
@@ -83,6 +85,8 @@ def list_catalog_mirror_tables(*, visible_ids, object_id, q, can_write, limit, o
         for obj, source, mirror in rows:
             qualified_table = f"{obj.schema_name}.{obj.name}"
             binding = catalog_binding(obj, source)
+            if mirror:
+                mirror = dict(mirror, status=_projected_status(store, session, mirror))
             setting = _catalog_setting(binding, mirror, can_read=True,
                                        can_write=can_write and (writable_ids is None or source.id in writable_ids))
             items.append(dict(object_id=obj.id, source_id=source.id, source_name=source.name,
@@ -94,6 +98,13 @@ def list_catalog_mirror_tables(*, visible_ids, object_id, q, can_write, limit, o
 
 def _delete_token(mirror):
     return uuid5(NAMESPACE_URL, f"delete:{mirror['id']}:{mirror['control']['control_revision']}").hex
+
+
+def _projected_status(store, session, mirror):
+    if not mirror:
+        return None
+    context = presentation.source_lifecycle(store, session, mirror["source_id"])
+    return lifecycle.open_evidence(mirror, store.ops(session, mirror["id"]), context.state, context.scope).status
 
 
 def _catalog_setting(binding, mirror, *, can_read, can_write):
@@ -612,7 +623,9 @@ def list_settings(objects, *, writable_ids):
         if store.database(session) is None:
             existing={m["object_id"]:m for m in store.mirrors.values() if m["object_id"] in ids}
         else:
-            existing={m["object_id"]:dict(m,status=status) for m,status in session.execute(
-                select(MirrorRow.state,MirrorRow.effective_status).where(MirrorRow.table_identity.in_(ids)))}
+            existing={m["object_id"]:m for m, _status in session.execute(
+                select(MirrorRow.state, MirrorRow.effective_status).where(MirrorRow.table_identity.in_(ids)))}
+        existing = {oid: dict(mirror, status=_projected_status(store, session, mirror))
+                    for oid, mirror in existing.items()}
         return {o.id:_catalog_setting(catalog_binding(o,sources.get(o.source_id)),existing.get(o.id),
             can_read=True,can_write=writable_ids is None or o.source_id in writable_ids) for o in objects}

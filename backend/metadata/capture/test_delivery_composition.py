@@ -142,6 +142,104 @@ def test_published_tables_move_while_a_new_table_copies(monkeypatch):
     assert delivery.backlog is True
 
 
+def _reopen_delivery(monkeypatch, *, result, history=None):
+    calls = []
+    delivery = SourceDelivery(source_id="src", profile=SimpleNamespace(
+        scope={"topic_prefix": "orders", "database": "shop"}, engine_code="postgresql", snapshot={}),
+        streams=SimpleNamespace(close=lambda: None), target=SimpleNamespace(allocate=lambda **kwargs: calls.append("allocate")),
+        application=None, source=None, history=history)
+    delivery.fence = ("command", "receipt")
+    state = {"desired": "configured", "applied_revision": 3, "control_revision": 3,
+             "source_id": "src", "binding_id": "cap", "owner_epoch": 1, "runtime_instance_id": "runtime",
+             "credential_revision": 1, "capture_generation": 1,
+             "allocation": {"command": {"operation_id": "command"}},
+             "published_scope": [{"included": True, "mirror_id": "published", "qualified_table": "public.orders",
+                                  "table_identity": "orders", "mirror_revision": 3}],
+             "incremental_snapshots": {}}
+    mirror = {"id": "published", "enabled": True, "published_generation_id": "generation",
+              "history_epoch": "epoch", "control": {"control_revision": 3}}
+    operations = [
+        {"kind": "open", "state": "applied", "control_revision": 1, "id": "open-published",
+         "publication_receipt": {"generation_id": "generation", "history_epoch": "epoch", "certificate_ref": "cert"},
+         "operator_intent": True},
+        {"kind": "open", "state": "pending", "control_revision": 3, "id": "reopen",
+         "requested_generation": "generation", "operator_intent": True},
+    ]
+
+    @contextmanager
+    def transaction(source_id):
+        yield None, SimpleNamespace()
+
+    class Store:
+        def transaction(self):
+            @contextmanager
+            def open_session():
+                yield None
+            return open_session()
+
+        def ops(self, session, mirror_id):
+            return operations
+
+    monkeypatch.setattr(delivery_composition, "table_metadata", lambda profile, source: {})
+    monkeypatch.setattr(delivery_composition, "source_control_transaction", transaction)
+    monkeypatch.setattr(delivery_composition, "load_binding", lambda session, source_id: state)
+    monkeypatch.setattr(delivery_composition, "storage", lambda: Store())
+    monkeypatch.setattr(delivery_composition, "find_mirror", lambda session, mirror_id: mirror)
+    monkeypatch.setattr(delivery_composition, "observe_reopen_continuity", lambda **kwargs: dict(
+        result=result, observed_at="2026-12-30T00:00:00Z", evidence_ref="sha256:" + "a" * 64,
+        partition_identity={"runtime_cluster_id": "cluster", "topic_incarnation_id": "topic", "partition": 0},
+        start_offset=11))
+    monkeypatch.setattr(delivery, "_record_progress", lambda *args, **kwargs: calls.append("progress"))
+    monkeypatch.setattr(delivery, "_live", lambda *args, **kwargs: calls.append("live") or False)
+    monkeypatch.setattr(delivery, "_snapshot", lambda *args, **kwargs: calls.append(("copy", args[3].get("reopen_baseline"))) or "pending")
+    return delivery, calls, operations
+
+
+def test_published_reopen_does_not_allocate_a_first_copy(monkeypatch):
+    recorded = []
+    delivery, calls, _ = _reopen_delivery(monkeypatch, result="unknown")
+    monkeypatch.setattr(delivery_composition, "record_continuity_receipt", lambda **kwargs: recorded.append(kwargs) or "recorded")
+    monkeypatch.setattr(delivery_composition, "confirm_retained_opens", lambda **kwargs: calls.append("confirm"))
+    monkeypatch.setattr(delivery_composition, "request_reopen_baseline", lambda **kwargs: calls.append("baseline"))
+    assert delivery.poll_once() == "pending"
+    assert recorded and recorded[0]["decision"]["result"] == "unknown"
+    assert "allocate" not in calls and "live" not in calls and not any(item[0] == "copy" for item in calls if isinstance(item, tuple))
+    assert "progress" in calls
+
+
+def test_continuous_reopen_confirms_retained_copy_then_lives(monkeypatch):
+    delivery, calls, operations = _reopen_delivery(monkeypatch, result="continuous")
+
+    def confirm(**kwargs):
+        calls.append("confirm")
+        operations[1]["state"] = "applied"
+        operations[1]["retained_open_id"] = "open-published"
+
+    monkeypatch.setattr(delivery_composition, "confirm_retained_opens", confirm)
+    monkeypatch.setattr(delivery_composition, "record_continuity_receipt", lambda **kwargs: calls.append("unknown"))
+    monkeypatch.setattr(delivery_composition, "request_reopen_baseline", lambda **kwargs: calls.append("baseline"))
+    assert delivery.poll_once() == "idle"
+    assert calls[:2] == ["confirm", "live"]
+    assert "allocate" not in calls and "unknown" not in calls
+
+
+def test_gap_reopen_requests_baseline_then_replacement_copy(monkeypatch):
+    delivery, calls, operations = _reopen_delivery(monkeypatch, result="gap", history=SimpleNamespace())
+
+    def baseline(**kwargs):
+        calls.append("baseline")
+        operations[1]["reopen_baseline"] = dict(history_epoch="fresh", start_offset=11,
+                                                partition_identity=kwargs["partition_identity"])
+
+    monkeypatch.setattr(delivery_composition, "request_reopen_baseline", baseline)
+    monkeypatch.setattr(delivery_composition, "confirm_retained_opens", lambda **kwargs: calls.append("confirm"))
+    monkeypatch.setattr(delivery_composition, "record_continuity_receipt", lambda **kwargs: calls.append("unknown"))
+    assert delivery.poll_once() == "pending"
+    assert calls[0] == "baseline"
+    assert calls[1][0] == "copy" and calls[1][1]["history_epoch"] == "fresh"
+    assert "allocate" not in calls and "confirm" not in calls
+
+
 def test_drain_continues_while_messages_wait_and_stops_when_revision_changes():
     calls = []
 

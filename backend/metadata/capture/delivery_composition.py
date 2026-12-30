@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 from hashlib import sha256
 import json
 from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
+from backend.metadata.capture.continuity import observe_reopen_continuity
 from backend.metadata.capture.control import source_control_transaction
 from backend.metadata.capture.engines import engine_for_entry
 from backend.metadata.capture.runtime_store import RuntimeBlocked
@@ -19,12 +21,17 @@ from backend.metadata.mirrors.application import Application
 from backend.metadata.mirrors.composition import compose_mirrors
 from backend.metadata.catalog.store import get_catalog_store
 from backend.metadata.mirrors.lifecycle import current_open
-from backend.metadata.mirrors import progress
-from backend.metadata.mirrors.reconciliation import initial_history_epoch, project_standard_publication
+from backend.metadata.mirrors import journal, progress
+from backend.metadata.mirrors.history import History
+from backend.metadata.mirrors.reconciliation import (
+    confirm_retained_opens, initial_history_epoch, project_standard_publication,
+    record_continuity_receipt, request_reopen_baseline,
+)
 from backend.metadata.mirrors.service import find_mirror, storage
 from backend.metadata.mirrors.standard_target import StandardTarget
 from backend.metadata.mirrors.types import Authority, PartitionIdentity
 from backend.core.config import get_settings
+from backend.core.db import get_session_factory
 from backend.core.time import format_instant, utc_now
 
 
@@ -98,7 +105,7 @@ def _topic(engine, profile, table):
 
 
 class SourceDelivery:
-    def __init__(self, *, source_id, profile, streams, target, application, source, catalog=None):
+    def __init__(self, *, source_id, profile, streams, target, application, source, catalog=None, history=None):
         self.source_id = source_id
         self.profile = profile
         self.streams = streams
@@ -106,6 +113,7 @@ class SourceDelivery:
         self.application = application
         self.source = source
         self.catalog = catalog
+        self.history = history
         self.engine = engine_for_entry({self.profile.engine_code + "_profile": {}})
         self.manifests = None
         self.fence = None
@@ -126,7 +134,8 @@ class SourceDelivery:
         if self.fence and self.fence[0] == operation:
             return self.fence[1]
         requests = []
-        with storage().transaction() as session:
+        store = storage()
+        with store.transaction() as session:
             for entry in command["published_scope"]:
                 if not entry["included"]:
                     continue
@@ -134,8 +143,10 @@ class SourceDelivery:
                 mirror = find_mirror(session, mid)
                 if not mirror["enabled"] or mirror["control"]["control_revision"] != entry["mirror_revision"]:
                     raise RuntimeBlocked("published_scope_changed")
+                pending = current_open(mirror, store.ops(session, mid))
+                epoch = ((pending or {}).get("reopen_baseline") or {}).get("history_epoch")
                 requests.append(dict(mirror_id=mid, table_identity=entry["table_identity"],
-                                     history_epoch=mirror.get("history_epoch") or initial_history_epoch(mid),
+                                     history_epoch=epoch or mirror.get("history_epoch") or initial_history_epoch(mid),
                                      operation_id=operation, authority=target_authority(command)))
         receipts = [self.target.prepare(**request) for request in requests]
         if not receipts or not all(receipts):
@@ -159,6 +170,7 @@ class SourceDelivery:
             ledger = dict(state.get("incremental_snapshots") or {})
         pending = []
         published = []
+        reopening = []
         store = storage()
         with store.transaction() as session:
             for entry in scope:
@@ -168,7 +180,10 @@ class SourceDelivery:
                 operation = current_open(mirror, store.ops(session, entry["mirror_id"]))
                 if operation is None:
                     continue
-                if operation["state"] == "pending" or not mirror.get("published_generation_id"):
+                if (operation["state"] == "pending" and mirror.get("published_generation_id")
+                        and not operation.get("reopen_baseline")):
+                    reopening.append((entry, mirror, operation))
+                elif operation["state"] == "pending" or not mirror.get("published_generation_id"):
                     pending.append((entry, mirror, operation))
                 else:
                     published.append((entry, mirror, operation))
@@ -177,25 +192,90 @@ class SourceDelivery:
         self.applies = {}
         self.last_apply = dict(messages=0, live_changes=0, last_source_ms=None, last_live_ms=None)
         self.backlog = any(self._live(state, entry, mirror) for entry, mirror, _ in published)
+        waiting = []
+        for entry, mirror, operation in reopening:
+            outcome = self._resume(state, scope, entry, mirror, operation)
+            if outcome == "retained":
+                published.append((entry, mirror, operation))
+                self.backlog = self._live(state, entry, mirror) or self.backlog
+            elif outcome == "baseline":
+                pending.append((entry, mirror, self._current_operation(mirror) or operation))
+            else:
+                waiting.append((entry, mirror, operation))
         result = "idle"
         if pending:
             entry, mirror, operation = pending[0]
             result = self._snapshot(state, entry, mirror, operation, ledger)
             result = "pending" if result == "pending" or self.backlog else result
-        elif self.backlog:
+        elif waiting or self.backlog:
             result = "pending"
-        self._record_progress(state, published, pending, ledger)
+        self._record_progress(state, published, pending, ledger, waiting)
         return result
+
+    def _published_open(self, mirror, operations):
+        generation = mirror.get("published_generation_id")
+        matches = [op for op in operations if op["kind"] == "open" and op["state"] == "applied"
+                   and op.get("publication_receipt", {}).get("generation_id") == generation]
+        return matches[0] if len(matches) == 1 else None
+
+    def _resume(self, state, scope, entry, mirror, operation):
+        store = storage()
+        with store.transaction() as session:
+            operations = store.ops(session, mirror["id"])
+            check = journal.recheck_request(operations, mirror)
+            published = self._published_open(mirror, operations)
+        if check is None or published is None:
+            return "unknown"
+        decision = observe_reopen_continuity(
+            streams=self.streams, target=self.target, source=self.source, profile=self.profile,
+            engine=self.engine, table=entry["qualified_table"], generation_id=mirror["published_generation_id"])
+        authority = _authority(state)
+        if decision["result"] == "unknown":
+            record_continuity_receipt(authority=authority, scope=scope, mirror_id=mirror["id"], check_id=check["id"],
+                                      decision=decision, published_operation_id=published["id"])
+            return "unknown"
+        if decision["result"] == "continuous":
+            receipt = published.get("publication_receipt") or {}
+            candidate = SimpleNamespace(
+                mirror_id=mirror["id"], operation_id=published["id"], generation_id=mirror["published_generation_id"],
+                certificate_ref=receipt.get("certificate_ref"),
+                binding=SimpleNamespace(authority=Authority(**(receipt.get("authority") or target_authority(state))),
+                                        history_epoch=mirror.get("history_epoch"),
+                                        table_identity=entry["table_identity"]))
+            confirm_retained_opens(authority=authority, published_scope=scope, candidates=[candidate],
+                                   decisions={mirror["id"]: decision}, checks={mirror["id"]: check["id"]})
+            return "retained"
+        if (self.history is None or not isinstance(decision.get("partition_identity"), dict)
+                or type(decision.get("start_offset")) is not int):
+            record_continuity_receipt(authority=authority, scope=scope, mirror_id=mirror["id"], check_id=check["id"],
+                                      decision=dict(decision, result="unknown"), published_operation_id=published["id"])
+            return "unknown"
+        request_reopen_baseline(
+            authority=authority, published_scope=scope, mirror_id=mirror["id"],
+            mirror_revision=mirror["control"]["control_revision"], operation_id=operation["id"],
+            evidence_ref=decision["evidence_ref"], partition_identity=decision["partition_identity"],
+            start_offset=decision["start_offset"], history=self.history, check_id=check["id"],
+            observed_at=decision["observed_at"])
+        return "baseline"
+
+    def _current_operation(self, mirror):
+        store = storage()
+        with store.transaction() as session:
+            current = find_mirror(session, mirror["id"])
+            return current_open(current, store.ops(session, mirror["id"]))
 
     def _snapshot(self, state, entry, mirror, operation, ledger):
         table = entry["qualified_table"]
         manifest = self.manifests[table]
         authority = target_authority(state)
-        epoch = mirror.get("history_epoch") or initial_history_epoch(entry["mirror_id"])
+        baseline = operation.get("reopen_baseline") or {}
+        epoch = baseline.get("history_epoch") or mirror.get("history_epoch") or initial_history_epoch(entry["mirror_id"])
         topic = _topic(self.engine, self.profile, table)
         identity = self.streams.identity(topic, create=True)
         low, end = self.streams.bounds(topic, identity)
-        start_offset = end - 1
+        start_offset = baseline.get("start_offset") if type(baseline.get("start_offset")) is int else end - 1
+        if baseline.get("partition_identity") and baseline["partition_identity"] != identity:
+            raise RuntimeBlocked("delivery_partition_identity_mismatch")
         scan = ledger.get("generations", {}).get(operation["id"])
         if scan is None:
             generation_id = uuid4().hex
@@ -307,7 +387,7 @@ class SourceDelivery:
         self.row_counts[mirror_id] = (monotonic(), sample.get("row_count"), observed)
         return sample.get("row_count"), observed
 
-    def _record_progress(self, state, published, pending, ledger):
+    def _record_progress(self, state, published, pending, ledger, waiting=()):
         try:
             clock = self._source_clock()
             now = format_instant(utc_now())
@@ -316,6 +396,8 @@ class SourceDelivery:
                 ledger = dict((load_binding(session, self.source_id) or {}).get("incremental_snapshots") or {})
             for entry, mirror, operation in published:
                 self._record_table(entry, mirror, operation, ledger, clock, now, phase="syncing")
+            for entry, mirror, operation in waiting:
+                self._record_table(entry, mirror, operation, ledger, clock, now, phase="copying")
             if pending:
                 entry, mirror, operation = pending[0]
                 self._record_table(entry, mirror, operation, ledger, clock, now, phase="copying")
@@ -444,6 +526,7 @@ class SourceDelivery:
 
 
 def open_standard_delivery(*, source, profile, streams, adapters):
+    history = History(session_factory=get_session_factory(), target=adapters.history_target)
     return SourceDelivery(source_id=source.id, profile=profile, streams=streams,
                           target=StandardTarget(adapters.applier), application=Application(adapters.applier),
-                          source=source, catalog=get_catalog_store())
+                          source=source, catalog=get_catalog_store(), history=history)

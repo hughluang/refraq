@@ -4,6 +4,7 @@ import json
 import re
 
 from backend.metadata.capture.runtime_store import RuntimeBlocked, TablePrerequisiteFailed
+from backend.metadata.mirrors.errors import MirrorError
 
 RETRY_SECONDS = 60
 
@@ -133,6 +134,8 @@ def observe_fault(exc):
     """Return (code, http_status) for a runtime exception, or (None, None) to skip."""
     if isinstance(exc, TablePrerequisiteFailed):
         return "table_prerequisite", None
+    if isinstance(exc, MirrorError):
+        return "delivery_blocked", None
     if isinstance(exc, ConnectFault):
         return exc.args[0], exc.status
     if isinstance(exc, RuntimeBlocked) and exc.args:

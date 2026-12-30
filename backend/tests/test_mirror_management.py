@@ -384,6 +384,20 @@ def test_current_blocked_snapshot_is_observable_and_keeps_its_slot(snapshotting,
     assert inventory(status="needs_attention")["total"] == 0
 
 
+def test_pending_published_reopen_reports_waiting_resume_check(opened):
+    store, mid = opened
+    opened_op = next(iter(store.operations.values()))
+    opened_op.update(state="applied", publication_receipt={"generation_id": "published", "history_epoch": "epoch"})
+    store.mirrors[mid].update(status="ready", published_generation_id="published", history_epoch="epoch")
+    service.set_enabled(mid, enabled=False, actor_user_id="u")
+    resumed = service.set_enabled(mid, enabled=True, actor_user_id="u")
+    assert store.mirrors[mid]["status"] == "unknown"
+    assert resumed["mirror"]["status"] == "waiting"
+    assert service.get_mirror_detail(mid)["mirror"]["status"] == "waiting"
+    assert inventory(status="waiting")["total"] == 1
+    assert inventory(status="unknown")["total"] == 0
+
+
 def test_retained_published_copy_reports_ready_after_open_confirmation(opened):
     store, mid = opened
     mirror = store.mirrors[mid]

@@ -171,4 +171,7 @@ def open_evidence(mirror, operations, state, scope):
         status = "snapshotting" if stage == "scan" else "catching_up"
     elif mirror["enabled"] and not pending and mirror["published_generation_id"] and status in {"waiting", "unknown"}:
         status = "ready"
+    elif (mirror["enabled"] and pending and mirror.get("published_generation_id")
+          and not pending.get("reopen_baseline") and status == "unknown"):
+        status = "waiting"
     return OpenEvidence(pending, allocation is not None, snapshot, stage, status)

@@ -245,7 +245,8 @@ def request_reopen_baseline(*, authority, published_scope, mirror_id, mirror_rev
                 reject("MIRROR_CONTROL_CONFLICT")
         elif previous is None:
             reject("MIRROR_CONTROL_CONFLICT")
-        expected_partition = interrupted or previous["allocation"]["binding"]["partition_identity"]
+        previous_partition = interrupted or ((previous or {}).get("allocation") or {}).get("binding", {}).get("partition_identity")
+        expected_partition = previous_partition or partition_identity
         if (type(start_offset) is not int or start_offset < -1 or not isinstance(partition_identity, dict)
                 or expected_partition != partition_identity):
             reject("MIRROR_CONTROL_CONFLICT")
@@ -508,8 +509,10 @@ def _check_retained_opens(session, authority, published_scope, candidates, selec
         current = [op for op in operations if op["kind"] == "open" and op["control_revision"] == revision
                    and op["state"] in {"applied", "pending"}]
         publisher = candidate.binding.authority
+        receipt_authority = receipt.get("authority")
         if (len(current) != 1 or opened["kind"] != "open" or opened["state"] != "applied"
-                or not _same_capture_stream(publisher, authority) or receipt.get("authority") != asdict(publisher)
+                or not _same_capture_stream(publisher, authority)
+                or (receipt_authority is not None and receipt_authority != asdict(publisher))
                 or receipt.get("generation_id") != candidate.generation_id
                 or receipt.get("certificate_ref") != candidate.certificate_ref
                 or receipt.get("history_epoch") != epoch or gate.history_epoch != epoch
@@ -942,6 +945,9 @@ def project_standard_publication(*, mirror_id, operation_id, generation_id, obse
         evidence = certificate.get("evidence") or {}
         receipt = dict(generation_id=generation_id, history_epoch=epoch,
                        certificate_ref="sha256:" + sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest())
+        authority = certificate.get("authority") or (observed.get("allocation") or {}).get("authority")
+        if isinstance(authority, dict):
+            receipt["authority"] = authority
         mirror_row = session.get(MirrorRow, mirror_id, with_for_update=True)
         gate = session.get(HistoryGateRow, mirror_id, with_for_update=True, populate_existing=True)
         if gate is not None and gate.history_epoch != epoch and gate.status == "available" and mirror.get("published_generation_id"):
