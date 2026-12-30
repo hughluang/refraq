@@ -57,7 +57,7 @@ def test_status_reports_unconfigured_site_progress(client):
     status = client.get("/mirror-setup/status")
     assert status.status_code == 200, status.text
     assert status.json() == {
-        "configured": False,
+        "configured": False, "sync_ready": False,
         "capture_source_count": 0,
         "sync_table_count": 0,
         "published_count": 0,
@@ -106,7 +106,7 @@ def test_source_checks_use_saved_site_and_do_not_disclose_it(client, monkeypatch
 
     def probe(draft, engine, source_id):
         assert source_id == sid and engine == "postgresql"
-        checks = dict(kafka=True, connect=True, cluster=True, credential_store="pass", runtime=True, storage=True)
+        checks = dict(kafka=True, connect=True, cluster=True, credential_store="pass", credential_read="pass", runtime=True, storage=True)
         return checks, "cluster", SimpleNamespace(plugin="wrongVersion")
 
     monkeypatch.setattr(setup_store, "_probe_services", probe)
@@ -127,7 +127,7 @@ def test_non_postgres_history_requires_ssl_and_checks_separate_identity(client, 
     site = dict(bootstrap_servers="broker:9093", connect_origin="https://connect.example",
                 identities={"kafka": {"mechanism": "PLAIN"}})
     monkeypatch.setattr(setup_store, "resolve_site", lambda *_: site)
-    checks = dict(kafka=True, connect=True, cluster=True, credential_store="pass", runtime=True, storage=True)
+    checks = dict(kafka=True, connect=True, cluster=True, credential_store="pass", credential_read="pass", runtime=True, storage=True)
     monkeypatch.setattr(setup_store, "_probe_services", lambda *_: (checks, "cluster", SimpleNamespace(plugin="installed")))
     for engine in ("mysql", "oracle", "mssql"):
         source = SimpleNamespace(engine=engine, id="sample", status="active")
@@ -160,11 +160,13 @@ def test_site_requires_fresh_publication_probe_and_rotates_ca_only(client, monke
                        "connect": cert, "kafka": dict(ca=cert["ca"], mechanism="PLAIN",
                                                     username="fixture", password="private-value")})
     for status in ("unknown", "fail", "pass"):
-        heartbeat_runtime(credential_store=status)
+        heartbeat_runtime()
+        monkeypatch.setattr(setup_store.credential_delivery, "probe",
+                            lambda *_: dict(credential_store=status, credential_read="unknown"))
         report = client.post(path + "/check", json=payload).json()
         assert report["ready"] == (status == "pass")
         assert report["credential_store"] == status and "agent" not in report
-        assert report["credential_read"] == "unverified"
+        assert report["credential_read"] == "unknown"
         response = client.patch(path, json=payload)
         assert response.status_code == (200 if status == "pass" else 409)
     ca = identity()["ca"]
@@ -243,7 +245,7 @@ def test_site_check_classifies_kafka_and_connect_causes(client, monkeypatch):
     monkeypatch.setattr(transport_check, "check_transport", check)
     report = client.post("/mirror-setup/site/check", json={"revision": 1}).json()
     assert report["ready"] is False
-    assert report["credential_read"] == "unverified"
+    assert report["credential_read"] == "unknown"
     assert report["causes"]["kafka"] == {
         "code": "permission_denied", "missing": ["topic", "group"],
         "topic_prefix": "refraq_", "group_prefix": "refraq-", "principal": "CN=fixture",

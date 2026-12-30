@@ -6,7 +6,8 @@ import { MirrorDetail } from "./MirrorDetail";
 import { presentProblemNotification } from "@/components/feedback/presentProblemNotification";
 import { ApiError } from "@/lib/api";
 
-const state = vi.hoisted(() => ({ write: true, get: vi.fn(), recover: vi.fn(), enabled: vi.fn(), remove: vi.fn(), older: vi.fn(), replace: vi.fn(), translate: ((key: string, _params?: Record<string, unknown>) => key) as (key: string, params?: Record<string, unknown>) => string }));
+const state = vi.hoisted(() => ({ syncReady: true, write: true, get: vi.fn(), recover: vi.fn(), enabled: vi.fn(), remove: vi.fn(), older: vi.fn(), replace: vi.fn(), translate: ((key: string, _params?: Record<string, unknown>) => key) as (key: string, params?: Record<string, unknown>) => string }));
+vi.mock("./ServiceStatus", () => ({ useMirrorService: () => ({ configured: true, sync_ready: state.syncReady }) }));
 vi.mock("./api", () => ({ getMirror: state.get, requestRecovery: state.recover, setMirrorEnabled: state.enabled, deleteMirror: state.remove, getJournalPage: state.older }));
 vi.mock("@/components/navigation/useConsoleNavigation", () => ({
   useConsoleLocation: () => ({ href: "/console/mirrors/m1", search: new URLSearchParams() }),
@@ -43,7 +44,7 @@ const mirror = {
     observed_at: null, owner: "deployer", action: "Confirm fence" }],
   control: { stop_ack: null }, progress: null, profile: { state: "unverified" }, fault: null, operations: [],
 };
-afterEach(() => { cleanup(); state.write = true; state.translate = (key) => key; vi.clearAllMocks(); });
+afterEach(() => { cleanup(); state.write = true; state.syncReady = true; state.translate = (key) => key; vi.clearAllMocks(); });
 it("keeps unknown readiness and unconfirmed disable visible without fabricated progress", async () => {
   state.get.mockResolvedValue({ mirror, can_enable: true });
   render(createElement(MirrorDetail, { id: "m1" }));
@@ -379,4 +380,12 @@ it("explains an expired heartbeat outside technical details without offering ina
   expect(screen.getAllByText(/cdc.runtime.stale.title/).some(node => !node.closest("details"))).toBe(true);
   expect(screen.getAllByText("cdc.runtime.stale.action").some(node => !node.closest("details"))).toBe(true);
   expect(screen.queryByRole("link", { name: "mirrorConfig.site" })).toBeNull();
+});
+
+it("blocks resume while the configured site has no worker read evidence", async () => {
+  state.syncReady = false;
+  state.get.mockResolvedValue({ mirror, can_enable: true });
+  render(createElement(MirrorDetail, { id: "m1" }));
+  expect((await screen.findByRole("switch")).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText("problems.MIRROR_CREDENTIALS_NOT_READY")).toBeTruthy();
 });

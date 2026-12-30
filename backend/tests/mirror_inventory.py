@@ -19,3 +19,10 @@ def inventory_dependencies():
 
 def inventory(**query):
     return fleet.inventory(**inventory_dependencies(), **query)
+
+
+def ready_site(revision):
+    from backend.core.time import utc_now
+    until = utc_now().timestamp() + 45
+    return dict(configured=True, runtime_until=until, credential_site_revision=revision,
+                credential_until=until, credential_store="pass", credential_read="pass")

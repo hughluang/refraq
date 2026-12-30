@@ -333,7 +333,7 @@ it("lets a settings writer inspect visible usage and retire an immutable CA", as
 
 
 const transport = { bootstrap_servers: "broker:9093", connect_origin: "https://connect.example" };
-const ready = { ready: true, credential_store: "pass", runtime: true, storage: true, kafka: true, connect: true, cluster: true,
+const ready = { ready: true, credential_read: "pass", credential_store: "pass", runtime: true, storage: true, kafka: true, connect: true, cluster: true,
   plugins: { postgresql: true, oracle: false } };
 
 it("keeps incomplete connection settings for writers and saves a partial site draft without applying", async () => {
@@ -378,7 +378,7 @@ it("requires checks on the current draft and saves using only supplied changes",
   expect(state.changed).toHaveBeenCalledWith(true);
 });
 
-it("checks publication on the capture node and recovers without pairing", async () => {
+it("checks publication on the Connect host and recovers without pairing", async () => {
   state.siteWrite = true;
   state.configured = false;
   location.search = "step=site&node=runtime";
@@ -389,10 +389,10 @@ it("checks publication on the capture node and recovers without pairing", async 
   expect(screen.queryByRole("button", { name: /Connect agent/ })).toBeNull();
   expect(screen.getAllByRole("button", { pressed: false })).toHaveLength(3);
   fireEvent.click(run);
-  expect(await screen.findByRole("button", { name: /Capture process.*Credential directory/, pressed: true })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /Connect.*Credential receiver/, pressed: true })).toBeTruthy();
   fireEvent.click(run);
   expect(await screen.findByText(en["cdc.ready"])).toBeTruthy();
-  expect(screen.getByText(en["cdc.credentialReadUnverified"])).toBeTruthy();
+  expect(screen.getByText(en["cdc.readVerified"])).toBeTruthy();
   expect(screen.queryByText(en["cdc.blockedFocus"].replace("{{count}}", "1"))).toBeNull();
 });
 
@@ -601,4 +601,16 @@ it("confirms site changes and submits a CA rotation without replacing the Connec
   await waitFor(() => expect(state.guide).toHaveBeenCalledWith({
     ...transport, revision: 3, configured: true, identities: {}, rotate_ca: { connect: { ca_id: ca.id } },
   }));
+});
+
+it("allows a site save with unknown reads and explains why new syncs are blocked", async () => {
+  state.siteWrite = true;
+  state.configured = false;
+  state.probe.mockResolvedValue({ ...ready, credential_read: "unknown", shared_history_identity: true });
+  renderSetup({ ...transport, identities: { connect: { client: true, ca: true } } });
+  fireEvent.click(await screen.findByRole("button", { name: en["mirrorSetup.check.run"] }));
+  expect(await screen.findByText(en["cdc.saveWithoutSync"])).toBeTruthy();
+  expect(screen.getByText(en["cdc.sharedIdentityWarning"])).toBeTruthy();
+  expect(screen.queryByText(en["cdc.ready"])).toBeNull();
+  expect(screen.getByRole("button", { name: en["cdc.testAndSave"] }).hasAttribute("disabled")).toBe(false);
 });

@@ -5,6 +5,7 @@ from secrets import token_hex
 import ssl
 from backend.core.secrets import decrypt_secret
 from backend.metadata.capture.credentials import property_value
+from backend.metadata.capture.credential_protocol import PROVIDER
 from backend.metadata.capture.material import install
 from backend.metadata.capture.runtime_store import protected_read
 from backend.metadata.sources.access import decrypt_access_blob
@@ -77,7 +78,7 @@ def provider_files(directory,source,engine,site,data,transport,name):
     login=json.loads(decrypt_secret(source.capture_credential_ciphertext))
     contents="".join(k+"="+property_value(login[k])+"\n" for k in ("username","password"))
     install(directory,"login.properties",contents)
-    dest="/etc/connect/secrets/refraq/published/"+name
+    dest=PROVIDER+"/"+name
     refs={k:"${file:"+dest+"/login.properties:"+k+"}" for k in ("username","password")}
     source_ca=data.get("identities",{}).get("source",{}).get("ca")
     if not source_ca and source.engine=="postgresql":

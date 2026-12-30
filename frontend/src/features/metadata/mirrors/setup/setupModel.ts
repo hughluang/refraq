@@ -40,6 +40,8 @@ export type Site = {
   revision: number; configured: boolean; bound?: boolean; bootstrap_servers?: string; connect_origin?: string;
   identities: Partial<Record<TransportRole, IdentitySummary>>;
   credential_store: "pass" | "fail" | "unknown";
+  credential_read?: "pass" | "fail" | "unknown";
+  credential_error?: "credential_store" | "credential_receiver_unavailable";
   runtime_online: boolean;
   runtime_reason?: "never_seen" | "stale";
 };
@@ -58,7 +60,9 @@ export type SiteCheck = {
   storage: boolean; plugins: Record<string, boolean>;
   runtime_reason?: Site["runtime_reason"];
   storage_reason?: "not_provisioned" | "unreachable";
-  credential_read?: "unverified";
+  credential_read?: Site["credential_store"];
+  credential_error?: "credential_store" | "credential_receiver_unavailable";
+  shared_history_identity?: boolean;
   causes?: { kafka?: SiteCause; connect?: SiteCause };
 };
 export type SiteTodo = {
@@ -130,7 +134,7 @@ function connectTodo(report: SiteCheck): SiteTodo {
 }
 
 export function siteTodos(
-  site: Pick<Site, "runtime_online" | "credential_store" | "runtime_reason">,
+  site: Pick<Site, "runtime_online" | "credential_store" | "credential_read" | "credential_error" | "runtime_reason" | "configured">,
   report?: SiteCheck,
 ): SiteTodo[] {
   const items: SiteTodo[] = [];
@@ -143,19 +147,34 @@ export function siteTodos(
       action: "cdc.runtime." + code + ".action",
     };
   };
-  const store = (status: Site["credential_store"]): SiteTodo => ({
-    key: "credential_store", node: "runtime", owner: "deployer",
+  const store = (status: Site["credential_store"]): SiteTodo =>
+    (report ?? site).credential_error === "credential_receiver_unavailable" ? {
+      key: "credential_store", node: "connect", owner: "deployer",
+      title: "cdc.fault.credential_receiver_unavailable.title",
+      reason: "cdc.fault.credential_receiver_unavailable.reason", action: "cdc.fix.credential_receiver_unavailable",
+    } : ({
+    key: "credential_store", node: "connect", owner: "deployer",
     title: "cdc.todo.store.title",
     reason: status === "fail" ? "cdc.fix.credential_store" : "cdc.storeUnknown",
     action: status === "fail" ? "cdc.todo.store.action" : "cdc.storeUnknown",
   });
+  const reader = (status: Site["credential_read"]): SiteTodo => ({
+    key: "credential_read", node: "connect", owner: "deployer",
+    title: "cdc.check.credential_read",
+    reason: status === "fail" ? "cdc.readFailed" : "cdc.credentialReadUnverified",
+    action: "cdc.fix.credential_read",
+  });
   if (!report) {
     if (!site.runtime_online) items.push(runtime(site.runtime_reason));
-    else if (site.credential_store !== "pass") items.push(store(site.credential_store));
+    else if (site.configured && site.credential_store !== "pass") items.push(store(site.credential_store));
+    else if (site.configured && site.credential_read !== "pass") items.push(reader(site.credential_read));
     return items;
   }
   if (!report.runtime) items.push(runtime(report.runtime_reason));
-  else if (report.credential_store !== "pass") items.push(store(report.credential_store));
+  else if (report.connect && report.cluster) {
+    if (report.credential_store !== "pass") items.push(store(report.credential_store));
+    else if (report.credential_read !== "pass") items.push(reader(report.credential_read));
+  }
   if (!report.storage) {
     const code = report.storage_reason;
     items.push(code === "not_provisioned" || code === "unreachable" ? {

@@ -9,7 +9,7 @@ from backend.core.config import get_settings
 from backend.core.db import Base, session_scope
 from backend.core.secrets import decrypt_secret, encrypt_secret
 from backend.core.time import utc_now
-from backend.metadata.capture import ca_library
+from backend.metadata.capture import ca_library, credential_delivery
 from backend.metadata.capture.control import (
     source_control_transaction,
 )
@@ -163,22 +163,35 @@ def progress(principal):
                     sync_table_count += 1
                 if state.get("published_generation_id"):
                     published_count += 1
+    with transaction() as session:
+        site = read(session, "site")
+        active = bool(site.status.get("configured"))
+        ready = health(site)["sync_ready"]
     return dict(
-        configured=configured(),
+        configured=active, sync_ready=ready,
         capture_source_count=capture_source_count,
         sync_table_count=sync_table_count,
         published_count=published_count,
     )
 
 
-def heartbeat_runtime(*, valid_seconds=45, credential_store="unknown"):
+def heartbeat_runtime(*, valid_seconds=45, revision=None, credential_store="unknown",
+                      credential_read="unknown", credential_error=None):
+    if credential_error not in {None, "credential_store", "credential_receiver_unavailable"}:
+        raise ValueError("invalid_credential_error")
+    if credential_read not in {"pass", "fail", "unknown"}:
+        raise ValueError("invalid_credential_read_status")
     if credential_store not in {"pass", "fail", "unknown"}:
         raise ValueError("invalid_credential_store_status")
     if type(valid_seconds) is not int or not 0 < valid_seconds <= 86400:
         raise ValueError("explicit_heartbeat_bounds_required")
     with transaction() as session:
         row = read(session, "site", lock=True)
-        row.status = dict(row.status, credential_store=credential_store, runtime_until=utc_now().timestamp() + valid_seconds)
+        until = utc_now().timestamp() + valid_seconds
+        row.status = dict(row.status, runtime_until=until)
+        if revision is not None and revision == row.revision:
+            row.status.update(credential_error=credential_error, credential_store=credential_store, credential_read=credential_read,
+                              credential_until=until, credential_site_revision=revision)
         save(session, row)
 
 
@@ -204,8 +217,13 @@ def health(row):
     status = row.status
     until = status.get("runtime_until") or 0
     online = until > now
-    result = dict(runtime_online=online,
-                  credential_store=status.get("credential_store", "unknown") if online else "unknown")
+    fresh = online and status.get("credential_until", 0) > now and status.get("credential_site_revision") == row.revision
+    writer = status.get("credential_store", "unknown") if fresh else "unknown"
+    reader = status.get("credential_read", "unknown") if fresh else "unknown"
+    result = dict(runtime_online=online, credential_store=writer, credential_read=reader,
+                  sync_ready=bool(status.get("configured")) and writer == reader == "pass")
+    if fresh and status.get("credential_error"):
+        result["credential_error"] = status["credential_error"]
     if not online:
         result["runtime_reason"] = "never_seen" if until <= 0 else "stale"
     return result
@@ -294,7 +312,7 @@ def site_setup(patch=None, *, actor=None, preview=False, verified_cluster=None):
                 if data.get("configured"):
                     if not verified_cluster or data.get("cluster_id",verified_cluster)!=verified_cluster:
                         reject("MIRROR_CONTROL_CONFLICT")
-                    if health(row)["credential_store"] != "pass":
+                    if not health(row)["runtime_online"]:
                         reject("MIRROR_INSTANCE_REQUIRED",422)
                     data.update(cluster_id=verified_cluster,bound=True)
                 row.ciphertext = encrypt_secret(json.dumps(data))
@@ -387,7 +405,15 @@ def _connect_cause(transport):
 def probe_site(patch):
     _, draft = site_setup(patch, preview=True)
     report, cluster, transport = _probe_services(draft, "postgresql", "probe")
-    report["credential_read"] = "unverified"
+
+    identities = draft.get("identities", {})
+    connect = identities.get("connect", {})
+    history = identities.get("history", identities.get("kafka", {}))
+    if connect.get("cert") and history.get("cert"):
+        from cryptography import x509
+        def key(identity):
+            return x509.load_pem_x509_certificate(identity["cert"].encode()).public_key()
+        report["shared_history_identity"] = key(connect) == key(history)
     if transport is not None:
         report["unverified"] = [key for key in ("kafka", "connect", "cluster")
                                 if getattr(transport, key) in ("timeout", "unknown")]
@@ -412,7 +438,7 @@ def _probe_services(draft, engine, source_id):
     result = None
     with transaction() as session:
         current=health(read(session,"site"))
-    report=dict(credential_store=current["credential_store"],runtime=current["runtime_online"],storage=False,
+    report=dict(credential_store="unknown", credential_read="unknown", runtime=current["runtime_online"],storage=False,
                 kafka=False,connect=False,cluster=False,plugins={engine:False for engine in CAPTURE_ENGINE_CODES})
     if not current["runtime_online"]:
         report["runtime_reason"] = current["runtime_reason"]
@@ -435,8 +461,11 @@ def _probe_services(draft, engine, source_id):
         report.update(kafka=result.kafka=="reachable",connect=result.connect=="reachable" and
             bool(draft.get("identities",{}).get("connect",{}).get("cert")),
             cluster=result.cluster=="match" and draft.get("cluster_id",ids.get("kafka"))==ids.get("kafka"))
+    if report["connect"] and report["cluster"]:
+        report.update(credential_delivery.probe(draft, ids["kafka"], credential_delivery.gateway))
     report["ready"] = (all(report[k] for k in ("runtime", "storage", "kafka", "connect", "cluster"))
                        and report["credential_store"] == "pass" and any(report["plugins"].values()))
+    report["sync_ready"] = report["ready"] and report["credential_read"] == "pass"
     return report, ids.get("kafka"), result
 
 
@@ -475,7 +504,8 @@ def check_source_services(source):
         observed = getattr(transport, key, None)
         status = "pass" if report[key] else "unknown" if observed in ("timeout", "unknown") else "fail"
         check(key, status, "unavailable" if status == "unknown" else key, "retry" if status == "unknown" else "site")
-    check("credential_store", report["credential_store"], "credential_store")
+    check("credential_store", report["credential_store"], report.get("credential_error", "credential_store"))
+    check("credential_read", report["credential_read"], "credential_read")
     plugin = transport.plugin
     check("plugin", "pass" if plugin == "installed" else "unknown" if plugin == "unknown" else "fail",
           plugin, "retry" if plugin == "unknown" else "site")

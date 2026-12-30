@@ -8,25 +8,32 @@ import stat
 import tempfile
 from uuid import uuid4
 
-from backend.metadata.capture.runtime_store import RuntimeBlocked, protected_read
-from backend.metadata.mirrors.standard_target import configured_directory
+from backend.metadata.capture.runtime_store import RuntimeBlocked
+
 
 VOLUME = Path("/var/lib/refraq/connect-credentials")
 
 
 def credential_volume():
-    return configured_directory("REFRAQ_CONNECT_CREDENTIALS_DIR", VOLUME)
+    return Path(os.environ.get("REFRAQ_CONNECT_CREDENTIALS_DIR") or VOLUME)
 
 
 BUNDLE = re.compile(r"refraq_[a-f0-9]{24}_[a-f0-9]{32}")
 
-PROVIDER_FILES = frozenset({
-    "login.properties", "source.ca", "source.properties", "source.p12",
-    "identity.p12", "history.properties", "history.p12",
-})
+PROVIDER_FILES = frozenset(
+    {
+        "login.properties",
+        "source.ca",
+        "source.properties",
+        "source.p12",
+        "identity.p12",
+        "history.properties",
+        "history.p12",
+    }
+)
 
 
-def _sync(directory):
+def sync_directory(directory):
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
@@ -36,10 +43,15 @@ def _sync(directory):
 
 def _verify(path, gid, *, directory):
     info = path.lstat()
-    if (info.st_uid != os.geteuid() or info.st_gid != gid
-            or (directory and (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o2750))
-            or (not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                                   or stat.S_IMODE(info.st_mode) != 0o640))):
+    if (
+        info.st_uid != os.geteuid()
+        or info.st_gid != gid
+        or (directory and (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o2750))
+        or (
+            not directory
+            and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o640)
+        )
+    ):
         raise RuntimeBlocked("credential_store")
 
 
@@ -51,17 +63,21 @@ class CredentialStore:
         if self.gid <= 0:
             raise RuntimeBlocked("credential_store")
 
-    def _prepare(self):
+    def prepare(self):
         info = self.volume.lstat()
         traverse = stat.S_IXGRP if info.st_gid == self.gid else stat.S_IXOTH
-        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o022 or not info.st_mode & traverse):
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022
+            or not info.st_mode & traverse
+        ):
             raise RuntimeBlocked("credential_store")
         if not self.root.exists():
             self.root.mkdir(mode=0o700)
             try:
                 self._grant(self.root, directory=True)
-                _sync(self.volume)
+                sync_directory(self.volume)
             except (OSError, RuntimeBlocked):
                 self.root.rmdir()
                 raise
@@ -85,18 +101,20 @@ class CredentialStore:
                     self._grant(path, directory=False)
                     os.fsync(stream.fileno())
             self._grant(pending, directory=True)
-            _sync(pending)
+            sync_directory(pending)
             pending.rename(self.root / name)
-            _sync(self.root)
+            sync_directory(self.root)
 
-    def probe(self):
+    def probe(self, verify):
         try:
-            self._prepare()
+            self.prepare()
             name = ".probe-" + uuid4().hex
             try:
-                self._publish(name, {"test": b"probe"})
-                if (self.root / name / "test").read_bytes() != b"probe":
+                content = b"valid=true\ninvalid=invalid\n"
+                self._publish(name, {"probe.properties": content})
+                if (self.root / name / "probe.properties").read_bytes() != content:
                     raise OSError("probe mismatch")
+                verify(name)
             finally:
                 if (self.root / name).exists():
                     shutil.rmtree(self.root / name)
@@ -104,40 +122,38 @@ class CredentialStore:
         except (OSError, RuntimeBlocked):
             return "fail"
 
-    def publish(self, bundle):
-        try:
-            self._prepare()
-            if not BUNDLE.fullmatch(bundle.name):
+    def inspect(self, name):
+        self.prepare()
+        dest = self.root / name
+        if not dest.exists():
+            return None
+        _verify(dest, self.gid, directory=True)
+        files = {}
+        for path in dest.iterdir():
+            _verify(path, self.gid, directory=False)
+            if path.name not in PROVIDER_FILES or path.stat().st_size > 1048576:
                 raise RuntimeBlocked("credential_store")
-            files = {path.name: protected_read(path) for path in bundle.iterdir()
-                     if path.name in PROVIDER_FILES}
-            if not {"login.properties", "source.ca"} <= files.keys():
-                raise RuntimeBlocked("credential_store")
-            dest = self.root / bundle.name
-            if not dest.exists():
-                self._publish(bundle.name, files)
-            _verify(dest, self.gid, directory=True)
-            if set(files) != {path.name for path in dest.iterdir()}:
-                raise RuntimeBlocked("credential_store")
-            for key, data in files.items():
-                path = dest / key
-                _verify(path, self.gid, directory=False)
-                if path.stat().st_size != len(data) or path.read_bytes() != data:
-                    raise RuntimeBlocked("credential_store")
-        except OSError:
-            raise RuntimeBlocked("credential_store") from None
+            files[path.name] = path.read_bytes()
+        return files
 
-    def retire(self, work, connector, *, keep=None):
-        """Only remove completed revisions belonging to this locked Source."""
-        try:
-            self._prepare()
-            for root in (self.root, work):
-                for path in root.iterdir():
-                    if (BUNDLE.fullmatch(path.name) and path.name.startswith(connector + "_")
-                            and path.name != keep):
-                        if root == self.root:
-                            _verify(path, self.gid, directory=True)
-                        shutil.rmtree(path)
-                        _sync(root)
-        except OSError:
-            raise RuntimeBlocked("credential_store") from None
+    def install(self, name, files, *, repair=False):
+        current = self.inspect(name)
+        if repair and current is not None and current.items() < files.items():
+            self.remove(name)
+            current = None
+        if current is None:
+            self._publish(name, files)
+        if self.inspect(name) != files:
+            raise RuntimeBlocked("credential_revision_conflict")
+
+    def remove(self, name):
+        present = self.inspect(name) is not None
+        # Retries can finish an interrupted removal before returning a receipt.
+        private = self.volume / (".retiring-" + name)
+        if present:
+            (self.root / name).rename(private)
+            sync_directory(self.root)
+            sync_directory(self.volume)
+        if private.exists():
+            shutil.rmtree(private)
+            sync_directory(self.volume)

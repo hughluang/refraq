@@ -6,6 +6,7 @@ import pytest
 
 from backend.core.config import get_settings
 from backend.core.time import utc_now
+from backend.metadata.capture.credential_protocol import bundle_files
 from backend.metadata.capture.credential_store import CredentialStore
 from backend.metadata.capture.runtime import CaptureRuntime, build_parser
 from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
@@ -76,10 +77,10 @@ def test_heartbeat_writes_runtime_until(monkeypatch):
 def test_publish_is_atomic_idempotent_and_scoped(tmp_path, monkeypatch):
     shared = tmp_path / "volume"
     store = CredentialStore(shared, os.getgid() or 19042)
-    assert store.probe() == "fail"
+    assert store.probe(lambda _: None) == "fail"
     shared.mkdir()
     shared.chmod(0o755)
-    assert store.probe() == "pass"
+    assert store.probe(lambda _: None) == "pass"
     connector = "refraq_" + "a" * 24
     private = tmp_path / "private"
     private.mkdir()
@@ -95,28 +96,28 @@ def test_publish_is_atomic_idempotent_and_scoped(tmp_path, monkeypatch):
     second = bundle(connector, "2")
     other = bundle("refraq_" + "b" * 24, "1")
     for path in (first, first, other):
-        store.publish(path)
+        store.install(path.name, bundle_files(path))
         dest = store.root / path.name
         assert {f.name for f in dest.iterdir()} == {"login.properties", "source.ca"}
         assert dest.stat().st_mode & 0o7777 == 0o2750
         assert (dest / "login.properties").stat().st_mode & 0o777 == 0o640
     with monkeypatch.context() as patch:
         patch.setattr(type(second), "rename", lambda *_: (_ for _ in ()).throw(OSError()))
-        with pytest.raises(RuntimeBlocked, match="credential_store"):
-            store.publish(second)
+        with pytest.raises(OSError):
+            store.install(second.name, bundle_files(second))
     assert not (store.root / second.name).exists()
     assert (store.root / first.name).exists()
-    store.publish(second)
-    store.retire(private, connector, keep=second.name)
-    assert not first.exists() and not (store.root / first.name).exists()
+    store.install(second.name, bundle_files(second))
+    store.remove(first.name)
+    assert first.exists() and not (store.root / first.name).exists()
     assert second.exists() and other.exists()
-    store.retire(private, connector)
+    store.remove(second.name)
     assert list(store.root.iterdir()) == [store.root / other.name]
     (store.root / other.name / "login.properties").write_text("changed")
-    with pytest.raises(RuntimeBlocked, match="credential_store"):
-        store.publish(other)
+    with pytest.raises(RuntimeBlocked, match="credential_revision_conflict"):
+        store.install(other.name, bundle_files(other))
     store.root.chmod(0o777)
-    assert store.probe() == "fail"
+    assert store.probe(lambda _: None) == "fail"
 
 
 def test_snapshot_notifications_advance_to_catching_up():

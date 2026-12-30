@@ -76,12 +76,15 @@ export function Results({ id, active, status, items, report, version }: {
         </Badge>)}
       </Group>}
     </section>
-    {report?.ready && <Text size="sm" fw={600} c="teal">{t("cdc.ready")}</Text>}
+    {report?.ready && <Text size="sm" fw={600} c={report.credential_read === "pass" ? "teal" : "orange"}>
+      {t(report.credential_read === "pass" ? "cdc.ready" : "cdc.saveWithoutSync")}
+    </Text>}
     {items.length > 0 && <Group justify="space-between" gap="xs">
       <Text size="sm" fw={600}>{t(report ? "cdc.blockedFocus" : "cdc.blockedKnown", { count: items.length })}</Text>
       {deployer.length > 0 && <Button size="xs" variant="light" onClick={() => void copy()}>{t("cdc.todo.copy")}</Button>}
     </Group>}
-    {report && <Text size="xs" c="dimmed">{t("cdc.credentialReadUnverified")}</Text>}
+    {report?.credential_read === "pass" && <Text size="xs" c="dimmed">{t("cdc.readVerified")}</Text>}
+    {report?.shared_history_identity && <Text size="sm" c="orange">{t("cdc.sharedIdentityWarning")}</Text>}
     {items.length > 0 && <Text size="xs" c="dimmed">{t("cdc.todo.recheckHint")}</Text>}
   </Stack>;
 }

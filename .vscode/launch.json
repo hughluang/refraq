@@ -16,8 +16,7 @@
         "REFRAQ_PROCESS_ROLE": "api",
         "REFRAQ_MIRROR_DIR": "${workspaceFolder}/.local/cdc/mirror",
         "REFRAQ_CAPTURE_LOGIN_DIR": "${workspaceFolder}/.local/cdc/capture-login",
-        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state",
-        "REFRAQ_CONNECT_CREDENTIALS_DIR": "${workspaceFolder}/.local/cdc/connect-credentials"
+        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state"
       },
       "console": "integratedTerminal",
       "justMyCode": true,
@@ -150,8 +149,7 @@
         "REFRAQ_PROCESS_ROLE": "worker",
         "REFRAQ_MIRROR_DIR": "${workspaceFolder}/.local/cdc/mirror",
         "REFRAQ_CAPTURE_LOGIN_DIR": "${workspaceFolder}/.local/cdc/capture-login",
-        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state",
-        "REFRAQ_CONNECT_CREDENTIALS_DIR": "${workspaceFolder}/.local/cdc/connect-credentials"
+        "REFRAQ_CAPTURE_STATE_DIR": "${workspaceFolder}/.local/cdc/capture-state"
       },
       "console": "integratedTerminal",
       "justMyCode": true,

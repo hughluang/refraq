@@ -220,23 +220,25 @@ def test_untrusted_tables_and_missing_admin_cannot_provision(catalog):
 
 @pytest.mark.parametrize("engine", SCOPES)
 def test_connect_references_only_published_provider_files(engine, tmp_path):
-    import os
-    from backend.metadata.capture.credential_store import CredentialStore
+    from backend.metadata.capture.credential_protocol import Authority
+    from backend.metadata.capture.test_credential_receiver import remote
+    from backend.metadata.capture.test_runtime import command
     from backend.metadata.capture.installation import provider_files, rewrite_connect_config
     from backend.tests.test_mirror_setup import identity
 
     shared = tmp_path / "shared"
     shared.mkdir()
     shared.chmod(0o755)
-    store = CredentialStore(shared, os.getgid() or 19042)
-    name = "refraq_" + "a" * 24 + "_" + "b" * 32
+    delivery, published = remote(shared)
+    cmd = dict(command(), kind="reconcile", source_id="test-source")
+    name = Authority.from_command(cmd).connector + "_" + "b" * 32
     bundle = tmp_path / name
     bundle.mkdir(mode=0o700)
     cert = identity()
     tls, history, refs, dest = provider_files(
         bundle, source(engine), _REGISTRY[engine], {"identities": {"history": cert}},
         {"identities": {"source": {"ca": cert["ca"]}}}, {"bootstrap_servers": "broker:9093"}, name)
-    store.publish(bundle)
+    delivery.publish({"cluster_id": "cluster"}, cmd, bundle, engine, 1, applied=False)
     assert dest == "/etc/connect/secrets/refraq/published/" + name
     config = {"database.user": refs["username"], "database.password": refs["password"]}
     if engine != "postgresql":
@@ -251,4 +253,4 @@ def test_connect_references_only_published_provider_files(engine, tmp_path):
     assert ("source.ca" if engine == "postgresql" else "source.p12") in paths
     if engine != "postgresql":
         assert {"history.p12", "identity.p12", "history.properties"} <= set(paths)
-    assert all((store.root / name / key).is_file() for key in paths)
+    assert all((published / name / key).is_file() for key in paths)

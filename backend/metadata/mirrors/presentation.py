@@ -92,8 +92,12 @@ def _admission_check(store, session, source_id, state):
     runtime = health(site)
     if not runtime["runtime_online"]:
         return check("runtime_" + runtime["runtime_reason"], "Check the capture process heartbeat.", result="unknown")
+    if runtime.get("credential_error") == "credential_receiver_unavailable":
+        return check("credential_receiver_unavailable", "Check receiver availability and gateway authorization.")
     if runtime["credential_store"] == "fail":
-        return check("credential_store", "Check the shared credential directory.")
+        return check("credential_store", "Check the credential receiver and its local storage.")
+    if runtime["credential_read"] == "fail":
+        return check("connect_credential_unreadable", "Check worker permissions and the file provider.")
     if state.get("desired") != "configured":
         return None
     source = store.source(session, source_id)
@@ -105,7 +109,8 @@ def _admission_check(store, session, source_id, state):
     delivery = delivery_summary(source, row, site, state, count=1)
     fault = capture_fault(source, row, site, state, count=1)
     actions = {
-        "credential_store": ("deployer", "Check the shared credential directory."),
+        "credential_receiver_unavailable": ("deployer", "Check receiver availability and gateway authorization."),
+        "credential_store": ("deployer", "Check the credential receiver and its local storage."),
         "connector_failed": ("deployer", "Check the connector task and its database and credential access."),
         "capture_profile_unavailable": ("admin", "Check the capture login, Source CA and database prerequisites."),
         "history_tls_identity_required": ("admin", "Configure the schema history TLS identity."),

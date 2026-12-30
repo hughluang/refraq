@@ -81,6 +81,8 @@ class CommandJournal:
             "(operation_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, "
             "command TEXT NOT NULL, state TEXT NOT NULL)"
         )
+        self.db.execute("CREATE TABLE IF NOT EXISTS materials "
+                        "(logical TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL)")
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(commands)")}
         if "retry_at" not in columns:
             self.db.execute("ALTER TABLE commands ADD COLUMN retry_at REAL")

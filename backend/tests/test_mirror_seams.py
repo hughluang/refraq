@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.tests.mirror_inventory import ready_site
 from backend.metadata.mirrors import service
 from backend.metadata.mirrors.errors import MirrorError
 from backend.metadata.capture.setup_store import read, save, transaction
@@ -21,7 +22,7 @@ def test_standalone_open_rejects_changed_table_binding(monkeypatch):
     monkeypatch.setattr(service, "persist_audit_event", lambda **kwargs: None)
     with transaction() as session:
         row = read(session, "site", lock=True)
-        row.status = dict(row.status, configured=True)
+        row.status = ready_site(row.revision)
         save(session, row)
 
     opened = service.enable_for_object("o1", actor_user_id="operator")

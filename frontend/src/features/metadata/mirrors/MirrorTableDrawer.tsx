@@ -131,7 +131,7 @@ function TableSetting({ objectId, canRead, canWrite }: {
   objectId: string; canRead: boolean; canWrite: boolean;
 }) {
   const t = useTranslate();
-  const { configured, failed } = useMirrorService();
+  const { sync_ready } = useMirrorService(canWrite);
   const { pathname, search } = useConsoleLocation();
   const originParams = new URLSearchParams(search.toString());
   originParams.set("mirrorTable", objectId);
@@ -180,7 +180,7 @@ function TableSetting({ objectId, canRead, canWrite }: {
 
   async function save(enabled: boolean) {
     if (pendingWrite.current || !table || !canWrite ||
-      !(enabled ? table.mirror?.can_enable : table.mirror?.can_disable)) return;
+      !(enabled ? sync_ready && table.mirror?.can_enable : table.mirror?.can_disable)) return;
     const controller = new AbortController();
     const { signal } = controller;
     pendingWrite.current = controller;
@@ -226,7 +226,7 @@ function TableSetting({ objectId, canRead, canWrite }: {
       </Callout>}
       {!setting.enabled && <SiteReadyHint />}
       <MirrorSwitch enabled={setting.enabled}
-        disabled={Boolean(setting.deletion_pending) || saving || !canWrite || (!setting.enabled && (!configured || failed))
+        disabled={Boolean(setting.deletion_pending) || saving || !canWrite || (!setting.enabled && !sync_ready)
           || !(setting.enabled ? setting.can_disable : setting.can_enable)}
         table={table.qualified_table} onChange={enabled => void save(enabled)} />
       {canWrite && (setting.delete_token || setting.enabled) && <MirrorDelete key={setting.delete_token ?? "enabled"}

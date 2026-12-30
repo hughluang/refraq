@@ -173,7 +173,7 @@ def test_site_check_uses_saved_kafka_identity(client, monkeypatch):
     assert "example-kafka" not in report.text
     assert report.json()["storage"] is False
     assert report.json()["storage_reason"] == "not_provisioned"
-    assert report.json()["credential_read"] == "unverified"
+    assert report.json()["credential_read"] == "unknown"
     assert "storage_error" not in report.json()
 
 

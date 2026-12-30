@@ -264,7 +264,8 @@ def _eligible_binding(binding, mirror):
 def _set_object_intent(session, binding, mirror, enabled, actor_user_id, actor_token_id):
     if enabled:
         _require_enable_binding(binding, mirror)
-        _require_site(session)
+        if mirror is None:
+            _require_site(session)
     if mirror is not None:
         return mirror, _apply_enabled(session, mirror, enabled, actor_user_id, actor_token_id)
     if binding is None:
@@ -438,13 +439,16 @@ def set_enabled(mirror_id, *, enabled, actor_user_id, actor_token_id=None):
 
 
 def _require_site(session):
-    from backend.metadata.capture.setup_store import read
-    if not read(storage().database(session),"site",lock=True).status.get("configured"):
-        reject("MIRROR_ENDPOINT_REQUIRED",422)
+    from backend.metadata.capture.setup_store import health, read
+    site = read(storage().database(session), "site", lock=True)
+    if not site.status.get("configured"):
+        reject("MIRROR_ENDPOINT_REQUIRED", 422)
+    if not health(site)["sync_ready"]:
+        reject("MIRROR_CREDENTIALS_NOT_READY", 422)
 
 
 def _apply_enabled(session, mirror, enabled, actor_user_id, actor_token_id):
-    if enabled:
+    if enabled and not mirror["enabled"]:
         _require_site(session)
     if mirror.get("deletion_operation_id") or mirror.get("deletion_reservation"):
         reject("MIRROR_CONTROL_CONFLICT")

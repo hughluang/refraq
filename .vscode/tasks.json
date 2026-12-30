@@ -93,7 +93,7 @@
     {
       "label": "cdc-local-prepare",
       "type": "shell",
-      "command": "mkdir -p .local/cdc && flock .local/cdc/prepare.lock bash -lc 'set -euo pipefail; root=\"$PWD\"; cdc=\"$root/.local/cdc\"; mkdir -p \"$cdc/mirror\" \"$cdc/capture-login\" \"$cdc/capture-state\" \"$cdc/connect-credentials\"; chmod 700 \"$cdc/mirror\" \"$cdc/capture-login\" \"$cdc/capture-state\"; chmod 755 \"$cdc/connect-credentials\"; export REFRAQ_MIRROR_DIR=\"$cdc/mirror\" REFRAQ_CAPTURE_LOGIN_DIR=\"$cdc/capture-login\" REFRAQ_CAPTURE_STATE_DIR=\"$cdc/capture-state\" REFRAQ_CONNECT_CREDENTIALS_DIR=\"$cdc/connect-credentials\" REFRAQ_CONNECT_GID=\"$(id -g)\"; \"$root/.venv/bin/python\" -m backend.core.upgrade; \"$root/.venv/bin/python\" -m backend.metadata.mirrors.bootstrap --provision-target; \"$root/.venv/bin/python\" -m backend.metadata.mirrors.bootstrap --provision-runtime'",
+      "command": "mkdir -p .local/cdc && flock .local/cdc/prepare.lock bash -lc 'set -euo pipefail; root=\"$PWD\"; cdc=\"$root/.local/cdc\"; mkdir -p \"$cdc/mirror\" \"$cdc/capture-login\" \"$cdc/capture-state\"; chmod 700 \"$cdc/mirror\" \"$cdc/capture-login\" \"$cdc/capture-state\"; export REFRAQ_MIRROR_DIR=\"$cdc/mirror\" REFRAQ_CAPTURE_LOGIN_DIR=\"$cdc/capture-login\" REFRAQ_CAPTURE_STATE_DIR=\"$cdc/capture-state\"; \"$root/.venv/bin/python\" -m backend.core.upgrade; \"$root/.venv/bin/python\" -m backend.metadata.mirrors.bootstrap --provision-target; \"$root/.venv/bin/python\" -m backend.metadata.mirrors.bootstrap --provision-runtime'",
       "options": {
         "cwd": "${workspaceFolder}"
       },

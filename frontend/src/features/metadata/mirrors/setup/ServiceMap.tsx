@@ -28,8 +28,8 @@ export function ServiceMap({ active, select, report, checking, kafka, connect, s
     if (checking) return "checking";
     const issues = issuesFor(key);
     if (issues.length) {
-      const unverified = issues.every(item => item.key === "credential_store"
-        ? (report ?? site).credential_store === "unknown"
+      const unverified = issues.every(item => item.key === "credential_store" || item.key === "credential_read"
+        ? (report ?? site)[item.key] === "unknown"
         : report?.unverified?.includes(item.key === "plugin" ? "plugins" : item.key));
       return unverified ? "unknown" : "fail";
     }

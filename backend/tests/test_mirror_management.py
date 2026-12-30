@@ -2,6 +2,7 @@
 
 import pytest
 
+from backend.tests.mirror_inventory import ready_site
 from backend.core.errors import AppError
 from backend.metadata.mirrors import reconciliation, service
 from backend.metadata.capture.setup_store import read, save, transaction
@@ -15,7 +16,7 @@ def opened():
     service.bind_management(store=store)
     with transaction() as session:
         row = read(session, "site", lock=True)
-        row.status = dict(row.status, configured=True)
+        row.status = ready_site(row.revision)
         save(session, row)
     store.bindings["o1"] = dict(
         source_id="s1",

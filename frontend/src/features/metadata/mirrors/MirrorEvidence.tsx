@@ -11,6 +11,7 @@ const setupReasons = new Map([
   ["runtime_stale", ["cdc.runtime.stale.title", "cdc.runtime.stale.action"]],
   ["runtime_never_seen", ["cdc.runtime.never_seen.title", "cdc.runtime.never_seen.action"]],
   ["site_unconfigured", ["mirrors.wait.site_unconfigured", "cdc.fix.unconfigured"]],
+  ["credential_receiver_unavailable", ["cdc.fault.credential_receiver_unavailable.title", "cdc.fix.credential_receiver_unavailable"]],
   ["credential_store", ["mirrors.wait.credential_store", "cdc.fix.credential_store"]],
   ["connector_failed", ["mirrors.wait.connector_failed", "cdc.fix.connector_failed"]],
   ["capture_profile_unavailable", ["mirrors.wait.capture_profile_unavailable", "cdc.fix.capture_profile_unavailable"]],

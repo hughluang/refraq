@@ -17,6 +17,7 @@ from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 
+from backend.tests.mirror_inventory import ready_site
 from backend.core.errors import AppError
 from backend.core.time import utc_now
 from backend.metadata.capture.setup_store import SetupRow
@@ -69,7 +70,7 @@ def opened(target_dsn, monkeypatch):
             session.add(CatalogObjectRow(id="orders", source_id=source_id, locator_key="orders",
                                          object_type="table", schema_name="sales", name="orders",
                                          created_at=instant, updated_at=instant))
-            session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"configured": True}))
+            session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status=ready_site(1)))
         opened = service.enable_for_object("orders", actor_user_id="operator")
         mirror_id = opened["mirror"]["id"]
         prepare_fence(target_dsn, mirror_id, authority)

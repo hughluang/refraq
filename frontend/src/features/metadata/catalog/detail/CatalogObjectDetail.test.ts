@@ -28,7 +28,7 @@ function translate(key: string, options?: Record<string, unknown>) {
   );
 }
 
-vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ configured: true, loading: false }) }));
+vi.mock("@/features/metadata/mirrors/ServiceStatus", () => ({ useMirrorService: () => ({ configured: true, sync_ready: true, loading: false }) }));
 vi.mock("@refinedev/core", () => ({
   matchResourceFromRoute: () => ({ found: false }),
   useTranslate: () => translate,

@@ -15,6 +15,7 @@ os.environ.pop("DATABASE_URL", None)
 os.environ.pop("REDIS_URL", None)
 os.environ.setdefault("CELERY_BROKER_URL", "memory://")
 
+from backend.tests.mirror_inventory import ready_site
 from backend.admin.roles import create_role, seed_roles  # noqa: E402
 from backend.admin.role_store import get_role_store, reset_role_store  # noqa: E402
 from backend.admin.security import hash_password  # noqa: E402
@@ -75,6 +76,9 @@ class _World:
 
 @pytest.fixture()
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    from backend.metadata.mirrors import service
+
+    service.bind_management()
     monkeypatch.setenv("REFRAQ_STORE_BACKEND", "memory")
     reset_settings_cache()
     reset_user_store()
@@ -223,7 +227,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     )
     with transaction() as session:
         row = read(session, "site", lock=True)
-        row.status = dict(row.status, configured=True)
+        row.status = ready_site(row.revision)
         save(session, row)
     built = _World(
         client=TestClient(app),
@@ -954,3 +958,26 @@ def test_catalog_mirror_routes_use_the_request_role_store(world):
         assert stopped.status_code == 200 and stopped.json()["mirror"]["mirror_id"] is not None
     finally:
         app.dependency_overrides.pop(get_role_store)
+
+
+def test_mirror_enable_requires_live_worker_evidence_but_disable_does_not(world):
+    from backend.metadata.capture.setup_store import heartbeat_runtime
+
+    world.login("maintainer")
+    path = f"/objects/{world.object_a}/mirror"
+    batch = f"/sources/{world.source_a}/mirror-batch"
+    row = read(None, "site")
+    rev = row.revision
+    row.status["credential_until"] = 0
+    save(None, row)
+    heartbeat_runtime(revision=rev + 1, credential_store="pass", credential_read="pass")
+    assert_problem(world.client.post(path), status=422, code="MIRROR_CREDENTIALS_NOT_READY")
+    heartbeat_runtime(revision=rev, credential_store="pass", credential_read="fail")
+    result = world.client.post(batch, json={"object_ids": [world.object_a], "enabled": True})
+    assert result.json()["items"][0]["code"] == "MIRROR_CREDENTIALS_NOT_READY"
+    heartbeat_runtime(revision=rev, credential_store="pass", credential_read="pass")
+    mid = world.client.post(path).json()["mirror"]["id"]
+    heartbeat_runtime(revision=rev, credential_store="pass", credential_read="unknown")
+    assert world.client.put(path, json={"enabled": False}).is_success
+    assert_problem(world.client.patch(f"/mirrors/{mid}", json={"enabled": True}),
+                   status=422, code="MIRROR_CREDENTIALS_NOT_READY")

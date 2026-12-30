@@ -96,7 +96,7 @@ function SiteForm({ initial, editable, nextAction }: {initial: Site; editable: b
         const failed = siteTodos(site, result)[0]?.node;
         if (failed) select(failed);
         setSite(prev => ({ ...prev, runtime_online: result.runtime, runtime_reason: result.runtime_reason,
-          credential_store: result.credential_store }));
+          credential_store: result.credential_store, credential_read: result.credential_read, credential_error: result.credential_error }));
         if (action === "check" || !result.ready) return;
       }
       const saved = await apiClient<Site>(url, { ...init, method: "PATCH" });

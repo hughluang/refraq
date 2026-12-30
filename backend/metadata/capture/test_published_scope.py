@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
+from backend.tests.mirror_inventory import ready_site
 from backend.core.config import get_settings
 from backend.core.secrets import encrypt_secret
 from backend.core.time import FixedClock, get_clock, set_clock, utc_now
@@ -25,7 +26,7 @@ from backend.metadata.capture.store import save_binding
 from backend.metadata.capture.test_delivery import KEY, SCHEMA
 from backend.metadata.errors import SourceCaptureControlConflict
 from backend.metadata.mirrors import reconciliation, service
-from backend.metadata.mirrors.diagnostic_store import DiagnosticRow
+from backend.metadata.mirrors.diagnostic_store import DiagnosticRow, DiagnosticStore
 from backend.metadata.mirrors.errors import MirrorError
 from backend.metadata.mirrors.history_models import HistoryGateRow
 from backend.metadata.mirrors.models import MirrorOperationRow, MirrorRow
@@ -85,6 +86,7 @@ def management(monkeypatch, request, management_engine):
     monkeypatch.setattr(control, "persist_audit_event", lambda **kwargs: None)
     monkeypatch.setattr(service, "persist_audit_event", lambda **kwargs: None)
     monkeypatch.setattr(service, "_store", Store())
+    monkeypatch.setattr(service.sync_progress, "diagnostic_store", lambda: DiagnosticStore(memory=False, transaction=transaction))
     monkeypatch.setattr(service, "_target", None)
     now = utc_now()
     source = SourceRecord(
@@ -104,7 +106,7 @@ def management(monkeypatch, request, management_engine):
             id=name, source_id=SOURCE, locator_key=name, object_type="table", schema_name="public",
             name=name, created_at=now, updated_at=now,
         ) for name in ("items", "orders")])
-        session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status={"configured": True}))
+        session.add(SetupRow(scope="site", source_id=None, revision=1, ciphertext=None, status=ready_site(1)))
     yield transaction, source
 
 
@@ -617,10 +619,9 @@ def test_batch_progress_uses_requested_sql_operations(management):
     assert all(not row["published"] and row["state"] == "pending" for row in rows)
 
 
-def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(management, tmp_path, monkeypatch):
-    import os
+def test_receiver_rotation_reconciles_after_restart_and_preserves_offsets(management, tmp_path, monkeypatch):
     from backend.metadata.capture import setup_store
-    from backend.metadata.capture.credential_store import CredentialStore
+    from backend.metadata.capture.test_credential_receiver import remote
 
     transaction, _ = management
     monkeypatch.setattr(setup_store, "session_scope", transaction)
@@ -628,14 +629,14 @@ def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(manageme
     volume = tmp_path / "volume"
     volume.mkdir()
     volume.chmod(0o755)
-    credentials = CredentialStore(volume, os.getgid() or 19042)
+    credentials, published = remote(volume)
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
     settings = dict(configured=True, bootstrap_servers="broker:9093", connect_origin="https://connect.test",
                     cluster_id="cluster", identities={"connect": {}})
     with transaction() as session:
         session.get(SetupRow, "site").ciphertext = encrypt_secret(json.dumps(settings))
-    setup_store.heartbeat_runtime(credential_store=credentials.probe())
+    setup_store.heartbeat_runtime(revision=1, credential_store="pass", credential_read="pass")
 
     class Worker:
         config = None
@@ -707,6 +708,14 @@ def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(manageme
     ) as runtime:
         assert poll() == "live"
         assert delivery()["state"] == "applied"
+        publish = credentials.publish
+        credentials.publish = lambda *_, **__: (_ for _ in ()).throw(RuntimeBlocked("private_http_uncertain"))
+        writes = list(worker.writes)
+        assert poll() == "live"
+        assert worker.writes == writes and worker.status == "RUNNING"
+        assert delivery()["state"] == "unknown" and delivery()["error_code"] == "unconfirmed"
+        credentials.publish = publish
+        assert poll() == "live" and delivery()["state"] == "applied"
         worker.status = "FAILED"
         with pytest.raises(RuntimeBlocked, match="connector_failed"):
             poll()
@@ -714,7 +723,7 @@ def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(manageme
         worker.status = "RUNNING"
         assert poll() == "live"
         assert delivery()["state"] == "applied"
-        first, = credentials.root.iterdir()
+        first, = published.iterdir()
         assert first.name in worker.config["database.password"]
         assert poll() == "live" and worker.writes == ["config", "resume"]
         with transaction() as session:
@@ -729,7 +738,7 @@ def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(manageme
             poll()
         assert delivery()["state"] == "unknown"
         assert delivery()["error_code"] == "unconfirmed"
-        assert len(list(credentials.root.iterdir())) == 2 and first.exists()
+        assert len(list(published.iterdir())) == 2 and first.exists()
         assert worker.writes[-2:] == ["stop", "config"]
     worker.unavailable = False
     with closing(CommandJournal(private)) as journal, entrypoint.CaptureRuntime(
@@ -755,15 +764,22 @@ def test_volume_rotation_reconciles_after_restart_and_preserves_offsets(manageme
             get_source_store().save_source_on(session, cleared)
             control.record_source_intent(session, source, cleared, actor_user_id=None, actor_token_id=None)
         assert delivery()["state"] == "pending"
+        with monkeypatch.context() as patch:
+            def unavailable(site):
+                raise RuntimeBlocked("credential_receiver_unavailable")
+            patch.setattr(credentials, "factory", unavailable)
+            with pytest.raises(RuntimeBlocked, match="credential_receiver_unavailable"):
+                poll()
+            assert worker.status == "STOPPED" and list(published.iterdir())
+            assert delivery()["error_code"] == "credential_receiver_unavailable"
         assert poll() == "applied"
-        assert not list(credentials.root.iterdir()) and worker.status == "STOPPED"
+        assert not list(published.iterdir()) and worker.status == "STOPPED"
         assert delivery()["state"] == "saved"
 
 
 def test_rejected_configuration_replays_after_backoff_and_stale_authority_does_not(management, tmp_path, monkeypatch):
-    import os
     from backend.metadata.capture import setup_store
-    from backend.metadata.capture.credential_store import CredentialStore
+    from backend.metadata.capture.test_credential_receiver import remote
     from backend.metadata.capture.faults import ConnectFault
 
     transaction, _ = management
@@ -772,14 +788,14 @@ def test_rejected_configuration_replays_after_backoff_and_stale_authority_does_n
     volume = tmp_path / "volume"
     volume.mkdir()
     volume.chmod(0o755)
-    credentials = CredentialStore(volume, os.getgid() or 19042)
+    credentials, published = remote(volume)
     private = tmp_path / "private"
     private.mkdir(mode=0o700)
     settings = dict(configured=True, bootstrap_servers="broker:9093", connect_origin="https://connect.test",
                     cluster_id="cluster", identities={"connect": {}})
     with transaction() as session:
         session.get(SetupRow, "site").ciphertext = encrypt_secret(json.dumps(settings))
-    setup_store.heartbeat_runtime(credential_store=credentials.probe())
+    setup_store.heartbeat_runtime(revision=1, credential_store="pass", credential_read="pass")
 
     class Worker:
         config = None

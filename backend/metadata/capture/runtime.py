@@ -18,6 +18,7 @@ from backend.core.time import format_instant, utc_now
 from backend.metadata.capture.control import (
     assign_runtime_owner, reconcile_published_scope, record_applied_evidence, source_control_transaction,
 )
+from backend.metadata.capture.credential_delivery import material_bundle
 from backend.metadata.capture.delivery_composition import open_standard_delivery
 from backend.metadata.capture.engines import _REGISTRY
 from backend.metadata.capture.faults import RETRY_SECONDS, observe_fault
@@ -50,21 +51,20 @@ def _ref(kind, payload):
     return "sha256:" + sha256(f"{kind}:{payload}".encode()).hexdigest()
 
 
-def _evidence(command, *, stopped=False, revision=None):
+def _evidence(command, *, stopped=False, installed=None, retired=None):
     observed = utc_now().isoformat()
     evidence = {key: command[key] for key in AUTHORITY_KEYS}
     evidence.update(operation_id=command["operation_id"], observed_at=observed,
                     target_fence_ref=_ref("fence", command["operation_id"]),
                     owner_exclusion_ref=_ref("owner", command["runtime_instance_id"]))
     if stopped:
-        evidence.update(retired_commands_rejected_ref=_ref("retired", command["operation_id"]),
+        evidence.update(retired_commands_rejected_ref=_ref("retired", retired),
                         task_stopped_ref=_ref("task", command["operation_id"]),
                         source_session_stopped_ref=_ref("session", command["operation_id"]),
                         inflight_drained_ref=_ref("drain", command["operation_id"]))
     else:
-        receipt = f"{command['operation_id']}:{revision}"
-        evidence.update(credential_installed_ref=_ref("installed", receipt),
-                        credential_revoked_ref=_ref("retired", receipt))
+        evidence.update(credential_installed_ref=_ref("installed", installed),
+                        credential_revoked_ref=_ref("retired", retired))
     return evidence
 
 
@@ -157,11 +157,11 @@ class CaptureRuntime:
         work = self.directory / source_id
         work.mkdir(mode=0o700, exist_ok=True)
         history = site.get("history_revision", 0) if source.engine != "postgresql" else 0
-        revision = transport["connector_name"] + "_" + sha256(
+        logical = transport["connector_name"] + "_" + sha256(
             f"{stamp[0]}:{stamp[1]}:{history}".encode()).hexdigest()[:32]
-        bundle = work / revision
-        bundle.mkdir(mode=0o700, exist_ok=True)
-        tls, schema, refs, dest = provider_files(bundle, source, engine, site, setup, transport, revision)
+        with material_bundle(self.journal, work, transport["connector_name"], logical) as bundle:
+            revision = bundle.name
+            tls, schema, refs, dest = provider_files(bundle, source, engine, site, setup, transport, revision)
         profile = build_profile(source, tables, transport, tls, schema, {"partition": 0})
         command = assign_runtime_owner(source_id=source_id, runtime_instance_id=self.instance,
                                        profile_scope=profile.scope, material_revision=revision, setup_stamp=stamp)
@@ -169,20 +169,35 @@ class CaptureRuntime:
         require_current(source_id, stamp)
         phase = self.journal.accept(command)
         config = rewrite_connect_config(profile.configuration(command, source, refs), engine, dest)
-        self.credentials.publish(bundle)
+        continued = None
+        try:
+            installed = self.credentials.publish(site, command, bundle, source.engine, stamp[2], applied=phase == "applied")
+        except RuntimeBlocked as exc:
+            # Do not reconfigure on uncertain delivery. Already-running tasks may continue
+            # only under the same command, observed configuration and target fence.
+            if phase != "applied" or not self.credentials.can_continue(command, revision, stamp[2], exc):
+                raise
+            installed = None
+            continued = exc
         current = self._clients(source, profile, site, work, transport, (revision, stamp[2]))
         connect = current["connect"]
         require_current(source_id, stamp)
-        self._apply(connect, config, command, phase, stamp)
+        if installed is None:
+            if not connect.configured(config) or not connect.running():
+                raise RuntimeBlocked("credential_store")
+            self._observe_fault(source_id, stamp, continued)
+        else:
+            self._apply(connect, config, command, phase, stamp)
         require_current(source_id, stamp)
         fence = current["delivery"].prepare_authority(command)
         require_current(source_id, stamp)
         if phase != "applied":
-            self.credentials.retire(work, transport["connector_name"], keep=revision)
-            evidence = _evidence(command, revision=revision)
+            retired = self.credentials.retire(site, command, work, keep=revision)
+            evidence = _evidence(command, installed=installed, retired=retired)
             evidence["target_fence_ref"] = fence
             self._ack(command, stamp, evidence)
-        observe(source_id, stamp, "applied")
+        if installed is not None:
+            observe(source_id, stamp, "applied")
         current["delivery"].source = source
         current["delivery"].profile = profile
         return current["delivery"]
@@ -299,8 +314,8 @@ class CaptureRuntime:
                 self.journal.release(command)
         require_current(source_id, stamp)
         self._drop(source_id)
-        self.credentials.retire(work, connector)
-        self._ack(command, stamp, _evidence(command, stopped=True))
+        retired = self.credentials.retire(site, command, work)
+        self._ack(command, stamp, _evidence(command, stopped=True, retired=retired))
         return "applied"
 
 

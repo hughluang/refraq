@@ -1,31 +1,34 @@
 """Discover Sources from Management and reconcile independently per Source."""
 
 from contextlib import closing
-import os
+from time import monotonic
 
 from backend.core.db import get_session_factory, session_scope
-from backend.metadata.capture.credential_store import CredentialStore, credential_volume
+from backend.metadata.capture.credential_delivery import CredentialDelivery, probe
 from backend.metadata.capture.recovery_dispatch import dispatch_recovery
 from backend.metadata.capture.runtime import HEARTBEAT_SECONDS, INSTANCE, CaptureRuntime, state_directory
 from backend.metadata.capture.runtime_store import CommandJournal, RuntimeBlocked
-from backend.metadata.capture.setup_store import configured, heartbeat_runtime, runtime_sources
+from backend.metadata.capture.setup_store import configured, heartbeat_runtime, runtime_sources, site_setup
 from backend.metadata.mirrors.recovery_store import RecoveryRow
-
-
-def connect_gid():
-    raw = os.environ.get("REFRAQ_CONNECT_GID", "").strip()
-    if raw:
-        return int(raw)
-    if os.environ.get("REFRAQ_ENV", "dev") == "prod":
-        return 19042
-    return os.getgid() or 19042
 
 
 def supervise(args, stopping):
     directory = state_directory()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.chmod(0o700)
-    credentials = CredentialStore(credential_volume(), connect_gid())
+    credentials = CredentialDelivery()
+    next_probe = 0
+
+    def heartbeat():
+        nonlocal next_probe
+        if monotonic() >= next_probe and configured():
+            revision, site = site_setup(preview=True)
+            observation = probe(site, site.get("cluster_id"), credentials.factory)
+            heartbeat_runtime(valid_seconds=HEARTBEAT_SECONDS, revision=revision, **observation)
+            next_probe = monotonic() + 15
+        else:
+            heartbeat_runtime(valid_seconds=HEARTBEAT_SECONDS)
+
     with (
         closing(CommandJournal(directory)) as journal,
         closing(CaptureRuntime(
@@ -35,7 +38,7 @@ def supervise(args, stopping):
         if not journal.directory.is_absolute():
             raise RuntimeBlocked("private_state_directory_required")
         while not stopping.is_set():
-            heartbeat_runtime(valid_seconds=HEARTBEAT_SECONDS, credential_store=runtime.credentials.probe())
+            heartbeat()
             if not configured():
                 runtime.close()
                 if args.once or args.dispatch_recovery:
@@ -51,7 +54,7 @@ def supervise(args, stopping):
                     assigned = [operation.source_id]
             blocked = False
             for sid in assigned:
-                heartbeat_runtime(valid_seconds=HEARTBEAT_SECONDS, credential_store=runtime.credentials.probe())
+                heartbeat()
                 try:
                     if args.dispatch_recovery:
                         dispatch_recovery(session_factory=get_session_factory(), operation_id=args.dispatch_recovery,

@@ -1,6 +1,5 @@
 """Minute checks for CDC delay, source stall, runtime loss and sustained attention."""
 
-from datetime import timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -10,6 +9,7 @@ from backend.core.db import session_scope
 from backend.core.time import format_instant, parse_instant, utc_now
 from backend.metadata.capture.setup_store import health, read
 from backend.metadata.mirrors.models import MirrorRow
+from backend.metadata.models import SourceCaptureBindingRow
 from backend.metadata.mirrors.progress import diagnostic_store, present
 
 LAG_SECONDS = 15 * 60
@@ -70,6 +70,26 @@ def check_alerts(*, now=None, store=None, session_factory=session_scope):
 
         _episode(store, "runtime", not online, threshold=RUNTIME_SECONDS, now=now,
                  fire=runtime_fire, recover=runtime_recover)
+
+        # A disabled last table no longer participates in per-Mirror alerts.
+        # Keep its Source stop visible until retirement is acknowledged.
+        for source_id, binding in session.execute(select(
+                SourceCaptureBindingRow.source_id, SourceCaptureBindingRow.state)):
+            stopping = (binding.get("desired") == "stopped" and binding.get("owner_epoch")
+                        and not binding.get("stop_ack"))
+            def stop_event(recovered_stop, sid=source_id):
+                nonlocal opened, recovered
+                _notify(session, event_type="cdc.disable_unconfirmed", scope={"source_id": sid},
+                        severity="info" if recovered_stop else "critical", action="confirm_stop",
+                        observed_at=observed, state="confirmed" if recovered_stop else "unconfirmed")
+                if recovered_stop:
+                    recovered += 1
+                else:
+                    opened += 1
+
+            if stopping or binding.get("stop_ack"):
+                _episode(store, "stop:" + source_id, stopping, threshold=0, now=now,
+                         fire=lambda: stop_event(False), recover=lambda: stop_event(True))
 
         mirrors = list(session.scalars(select(MirrorRow)))
         progress_rows = store.all("progress")

@@ -29,3 +29,25 @@ def test_alert_episode_notifies_once_then_recovers():
     assert events == []
     _episode(store, "attention:m1", True, threshold=300, now=now + timedelta(minutes=5), fire=fire, recover=recover)
     assert events == ["open"]
+
+
+def test_pending_stop_is_alerted_even_without_enabled_tables(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from backend.metadata.mirrors import alerts
+
+    binding = dict(desired="stopped", owner_epoch=1, stop_ack=None)
+    session = SimpleNamespace(execute=lambda _: [("s1", binding)], scalars=lambda _: [])
+    monkeypatch.setattr(alerts, "read", lambda *_: SimpleNamespace(revision=1, status={"runtime_until": 1e12}))
+    events = []
+    monkeypatch.setattr(alerts, "enqueue_notification", lambda _, **kw: events.append(kw))
+    store = DiagnosticStore(memory=True, transaction=None)
+    def check():
+        return alerts.check_alerts(store=store, session_factory=lambda: nullcontext(session))
+
+    assert check()["opened"] == 1
+    assert check()["opened"] == 0
+    binding["stop_ack"] = {"confirmed": True}
+    assert check()["recovered"] == 1
+    assert [e["severity"] for e in events] == ["critical", "info"]
+    assert all(e["event_type"] == "cdc.disable_unconfirmed" for e in events)

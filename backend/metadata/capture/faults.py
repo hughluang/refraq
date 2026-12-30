@@ -20,6 +20,7 @@ CLASSIFIED = frozenset({
     "source_tls_untrusted",
     "source_login_rejected",
     "source_unreachable",
+    "credential_receiver_unavailable",
     "connect_credential_unreadable",
     "connect_paths_denied",
     "connect_unreachable",

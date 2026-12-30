@@ -7,10 +7,10 @@ const sourceIssues = new Set([
 ]);
 
 const siteNodes = new Map([
-  ["runtime_stale", "runtime"], ["runtime_never_seen", "runtime"], ["credential_store", "runtime"],
+  ["runtime_stale", "runtime"], ["runtime_never_seen", "runtime"], ["credential_store", "connect"],
   ["credential_revision_conflict", "runtime"], ["connector_failed", "connect"],
   ["history_tls_identity_required", "history"], ["unconfirmed", "runtime"],
-  ["connect_credential_unreadable", "runtime"], ["connect_paths_denied", "connect"],
+  ["connect_credential_unreadable", "connect"], ["connect_paths_denied", "connect"],
   ["connect_unreachable", "connect"], ["connector_rejected", "connect"],
   ["delivery_blocked", "runtime"], ["mirror_storage_unavailable", "storage"],
 ]);

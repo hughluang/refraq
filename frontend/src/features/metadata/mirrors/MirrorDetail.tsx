@@ -22,6 +22,8 @@ import { PageChrome } from "@/components/layout/PageChrome";
 import { ConsoleLink } from "@/components/navigation/ConsoleLink";
 import { presentConsoleNotification } from "@/providers/notification-provider";
 import { engineLabel } from "@/features/metadata/sources/engineLabel";
+import { useMirrorService } from "./ServiceStatus";
+import { SiteReadyHint } from "./SiteReadyHint";
 import { deleteMirror, requestRecovery, setMirrorEnabled } from "./api";
 import { MirrorDelete } from "./MirrorDelete";
 import { MirrorJournal, Receipt } from "./MirrorJournal";
@@ -47,7 +49,9 @@ function MirrorRecord({ id }: { id: string }) {
   const origin = mirrorReturnHref(search?.get("from") ?? null);
   const { data: permission } = useCan({ resource: "mirrors", action: "edit" });
   const live = useMirrorStatus(id);
-  const { mirror, canEnable, status, refresh } = live;
+  const { mirror, status, refresh } = live;
+  const service = useMirrorService(Boolean(mirror && !mirror.enabled));
+  const canEnable = live.canEnable && service.sync_ready;
   const canWrite = permission?.can && mirror?.can_write;
   const [pending, setPending] = useState<PendingOperation | null>(null);
   const [recovery, setRecovery] = useState<{ action: RecoveryAction; epoch: string | number; revision: number } | null>(null);
@@ -170,6 +174,7 @@ function MirrorRecord({ id }: { id: string }) {
         {wait && !wait.queued && canWrite && <SetupStepLink sourceId={mirror.source_id} readinessKey={wait.key} />}
       </FormSection>}
       <FormSection title={t("mirrors.synchronization")} columns={1}>
+        {!enabled && canWrite && <SiteReadyHint />}
         <MirrorSwitch enabled={enabled}
           disabled={deletePending || submitting || !canWrite || (!enabled && !canEnable)}
           table={mirror.qualified_table} onChange={enabled => void toggle(enabled)} />

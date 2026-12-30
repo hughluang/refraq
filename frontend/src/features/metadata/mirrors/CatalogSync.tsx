@@ -77,7 +77,7 @@ function StartDrawer({ sid, selection, close, onAccepted }: {
 export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload: () => Promise<void>) {
   const t = useTranslate();
   const { href } = useConsoleLocation();
-  const { configured, failed, refresh } = useMirrorService();
+  const { sync_ready, refresh } = useMirrorService(Boolean(sid));
   const writer = useCan({ resource: "mirrors", action: "edit" }).data?.can;
   const [selected, setSelected] = useState<Selection[]>([]);
   const [starting, setStarting] = useState<Selection[]>();
@@ -90,9 +90,15 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
     setStop(undefined);
     setBusy(false);
     return () => pending.current?.abort();
-  }, [sid, configured, writer]);
+  }, [sid, writer]);
+  useEffect(() => {
+    if (!sync_ready) {
+      setSelected([]);
+      setStarting(undefined);
+    }
+  }, [sync_ready]);
   const writable = !!(sid && writer);
-  const canStart = (row: CatalogObject) => !!(writable && configured && !failed && sid === row.source_id && row.mirror?.can_enable
+  const canStart = (row: CatalogObject) => !!(writable && sync_ready && sid === row.source_id && row.mirror?.can_enable
     && !row.mirror.enabled && !row.mirror.deletion_pending);
   const entry = (row: CatalogObject) => ({ id: row.id, name: [row.schema_name, row.name].filter(Boolean).join(".") });
   const has = (id: string) => selected.some(item => item.id === id);
@@ -130,7 +136,7 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
         {setting.mirror_id
           ? <Anchor size="sm" component={ConsoleLink} href={mirrorDetailHref(setting.mirror_id, href)}>{t("mirrors.status." + status)}</Anchor>
           : setting.enabled && <Text size="sm">{t("mirrors.status." + status)}</Text>}
-        {writable && (!configured || failed) && setting.can_enable && !setting.enabled && !setting.deletion_pending
+        {writable && !sync_ready && setting.can_enable && !setting.enabled && !setting.deletion_pending
           ? <Button size="compact-xs" variant="light" disabled>{t(setting.mirror_id ? "cdc.resume" : "cdc.sync")}</Button>
           : canStart(row) ? <Button size="compact-xs" variant="light" onClick={() => setStarting([entry(row)])}>
           {t(setting.mirror_id ? "cdc.resume" : "cdc.sync")}
@@ -140,7 +146,7 @@ export function useCatalogSync(sid: string | null, rows: CatalogObject[], reload
       </Group></Table.Td>;
     },
     action: <>
-      {(!configured || failed) && writable && <SiteReadyHint />}
+      {!sync_ready && writable && <SiteReadyHint />}
       {writable && selected.length > 0 && <>
         <Button size="sm" onClick={() => setStarting(selected)}>{t("cdc.reviewTables", { count: selected.length })}</Button>
         <Button size="sm" variant="subtle" onClick={() => setSelected([])}>{t("cdc.clear")}</Button>

@@ -34,7 +34,7 @@ export function SourceServices({ sid, onReady }: { sid: string; onReady: (ready:
 
   const failures = report?.items.filter(item => item.status !== "pass") ?? [];
   const fixSite = failures.find(item => item.action === "site");
-  const node = fixSite?.key === "credential_store" ? "runtime"
+  const node = fixSite?.key === "credential_store" || fixSite?.key === "credential_read" ? "connect"
     : fixSite?.key === "plugin" || fixSite?.key === "cluster" ? "connect" : fixSite?.key;
   const primary = failures.filter(item => item.status === "fail");
   const issues = primary.length ? primary : failures;
