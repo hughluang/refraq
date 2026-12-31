@@ -295,6 +295,16 @@ ACCEPT = (
         _cols(("customers", "price")),
     ),
     (
+        "non-recursive cte body reads the shadowed entity",
+        "WITH orders AS (SELECT price FROM orders) SELECT price FROM orders",
+        (
+            "WITH orders AS "
+            f"(SELECT price FROM {_ORDERS} AS orders) SELECT price FROM orders"
+        ),
+        frozenset({"orders"}),
+        _cols(("orders", "price")),
+    ),
+    (
         "recursive cte",
         (
             "WITH RECURSIVE t AS ("
@@ -745,6 +755,10 @@ NOT_FOUND = (
     ('SELECT * FROM "Orders"', "Orders"),
     ('SELECT * FROM "nope"', "nope"),
     ("SELECT * FROM orders JOIN missing ON true", "missing"),
+    (
+        'WITH "X" AS (SELECT 1 AS n FROM x UNION ALL SELECT n FROM x) SELECT * FROM "X"',
+        "x",
+    ),
 )
 
 
@@ -841,3 +855,34 @@ def test_missing_row_varying_map_adds_no_columns() -> None:
     result = bind_entity_sql("SELECT * FROM orders", relations=RELATIONS)
     assert result.entities == frozenset({"orders"})
     assert result.partial_columns == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("sql", "name"),
+    (
+        (
+            "WITH x AS (SELECT 1 AS n UNION ALL SELECT n FROM x) SELECT * FROM x",
+            "x",
+        ),
+        (
+            "WITH reach(a, b) AS ("
+            "SELECT 1, 2 UNION ALL SELECT a, b FROM reach"
+            ") SELECT * FROM reach",
+            "reach",
+        ),
+        (
+            "WITH x AS ("
+            "WITH y AS (SELECT 1 AS n FROM x) SELECT n FROM y"
+            ") SELECT * FROM x",
+            "x",
+        ),
+    ),
+)
+def test_non_recursive_self_referencing_cte_requires_with_recursive(
+    sql: str, name: str
+) -> None:
+    with pytest.raises(EntitySqlInvalid) as caught:
+        bind_entity_sql(sql, relations=RELATIONS, row_varying_columns=VARYING)
+    message = f"Self-referencing CTE '{name}' requires WITH RECURSIVE"
+    assert caught.value.message == message
+    assert str(caught.value) == message

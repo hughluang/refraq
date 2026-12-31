@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Mapping
+from uuid import UUID
 
 from backend.admin.audit import persist_audit_event
 from backend.admin.user_store import SYSTEM_USER_ID
@@ -234,7 +235,7 @@ def _execute_readonly_audited(
 def _present_query(
     result: QueryResult, engine: str
 ) -> tuple[list[dict[str, Any]], list[list[Any]]]:
-    """Align column declarations and encode temporal, MySQL binary, and MySQL decimal cells."""
+    """Align column declarations and encode temporal, binary, decimal, and UUID cells."""
     infos = result.column_info or []
     declarations: list[dict[str, Any]] = []
     for index, name in enumerate(result.columns):
@@ -251,14 +252,15 @@ def _present_query(
             }
         )
     rows: list[list[Any]] = []
-    is_mysql = engine == "mysql"
     for row in result.rows:
         encoded: list[Any] = []
         for index, value in enumerate(row):
-            if is_mysql and isinstance(value, bytes):
-                data = b64encode(value).decode("ascii")
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                data = b64encode(bytes(value)).decode("ascii")
                 encoded.append({"encoding": "base64", "data": data})
-            elif is_mysql and isinstance(value, Decimal):
+            elif isinstance(value, Decimal):
+                encoded.append(format(value, "f"))
+            elif isinstance(value, UUID):
                 encoded.append(str(value))
             else:
                 kind = declarations[index]["temporal_kind"] if index < len(declarations) else None

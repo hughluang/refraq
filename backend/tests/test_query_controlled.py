@@ -625,3 +625,35 @@ def test_query_http_actor_share_and_cabin_full(
     assert cabin.headers.get("retry-after") == "1"
     hold_full.set()
     assert full_future.result(timeout=2) == "held"
+
+
+def test_present_query_encodes_decimal_binary_and_uuid_for_postgresql() -> None:
+    from decimal import Decimal
+    from uuid import UUID
+
+    ident = UUID("12345678-1234-5678-1234-567812345678")
+    result = QueryResult(
+        columns=["amount", "tiny", "payload", "buf", "view", "id"],
+        rows=[
+            [
+                Decimal("12.30"),
+                Decimal("0.0000001"),
+                b"\xff\x00",
+                bytearray(b"\x01"),
+                memoryview(b""),
+                ident,
+            ]
+        ],
+        truncated=False,
+    )
+    _declarations, rows = query_service._present_query(result, "postgresql")
+    assert rows == [
+        [
+            "12.30",
+            "0.0000001",
+            {"encoding": "base64", "data": "/wA="},
+            {"encoding": "base64", "data": "AQ=="},
+            {"encoding": "base64", "data": ""},
+            str(ident),
+        ]
+    ]

@@ -222,7 +222,7 @@ def bind_entity_sql(
     _reject_table_command(statement, source)
     _reject_statement(statement)
     _walk_reject(statement, source)
-    _bind_query(statement, None, set(), source, relations)
+    _bind_query(statement, None, set(), source, relations, frozenset())
     rendered = _BoundStream(source)(statement).strip()
     return EntitySqlBound(
         bound_sql=rendered,
@@ -381,6 +381,7 @@ def _bind_query(
     ctes: set[str],
     source: _SqlText,
     relations: Mapping[str, str],
+    defining: frozenset[str],
 ) -> None:
     if not isinstance(statement, ast.SelectStmt):
         raise EntitySqlInvalid(f"{_statement_label(statement)} is not allowed")
@@ -397,22 +398,25 @@ def _bind_query(
         running = set(ctes)
         for cte in statement.withClause.ctes:
             body = set(running)
+            body_defining = defining
             if statement.withClause.recursive:
                 body.add(cte.ctename)
-            _bind_query(cte.ctequery, parent, body, source, relations)
+            elif cte.ctename:
+                body_defining = defining | {cte.ctename}
+            _bind_query(cte.ctequery, parent, body, source, relations, body_defining)
             running.add(cte.ctename)
         visible = running
     if statement.op != SetOperation.SETOP_NONE:
-        _bind_query(statement.larg, parent, visible, source, relations)
-        _bind_query(statement.rarg, parent, visible, source, relations)
-        _walk_expr(statement.sortClause, parent, visible, source, relations)
-        _walk_expr(statement.limitOffset, parent, visible, source, relations)
-        _walk_expr(statement.limitCount, parent, visible, source, relations)
+        _bind_query(statement.larg, parent, visible, source, relations, defining)
+        _bind_query(statement.rarg, parent, visible, source, relations, defining)
+        _walk_expr(statement.sortClause, parent, visible, source, relations, defining)
+        _walk_expr(statement.limitOffset, parent, visible, source, relations, defining)
+        _walk_expr(statement.limitCount, parent, visible, source, relations, defining)
         return
     scope = _Scope(parent)
     if statement.fromClause:
         for item in statement.fromClause:
-            _register_from(item, scope, visible, source, relations)
+            _register_from(item, scope, visible, source, relations, defining)
     for clause in (
         statement.distinctClause,
         statement.targetList,
@@ -425,7 +429,7 @@ def _bind_query(
         statement.limitOffset,
         statement.limitCount,
     ):
-        _walk_expr(clause, scope, visible, source, relations)
+        _walk_expr(clause, scope, visible, source, relations, defining)
 
 
 def _lock_label(clause: ast.LockingClause) -> str:
@@ -449,15 +453,16 @@ def _register_from(
     ctes: set[str],
     source: _SqlText,
     relations: Mapping[str, str],
+    defining: frozenset[str],
 ) -> None:
     if isinstance(item, ast.JoinExpr):
-        _register_from(item.larg, scope, ctes, source, relations)
-        _register_from(item.rarg, scope, ctes, source, relations)
+        _register_from(item.larg, scope, ctes, source, relations, defining)
+        _register_from(item.rarg, scope, ctes, source, relations, defining)
         if item.alias is not None and item.alias.aliasname:
             scope.blockers.add(item.alias.aliasname)
         return
     if isinstance(item, ast.RangeTableSample):
-        _register_from(item.relation, scope, ctes, source, relations)
+        _register_from(item.relation, scope, ctes, source, relations, defining)
         return
     if isinstance(item, (ast.RangeSubselect, ast.RangeFunction)):
         if item.alias is not None and item.alias.aliasname:
@@ -465,7 +470,7 @@ def _register_from(
         return
     if not isinstance(item, ast.RangeVar):
         return
-    _classify_range(item, scope, ctes, source, relations)
+    _classify_range(item, scope, ctes, source, relations, defining)
 
 
 def _classify_range(
@@ -474,6 +479,7 @@ def _classify_range(
     ctes: set[str],
     source: _SqlText,
     relations: Mapping[str, str],
+    defining: frozenset[str],
 ) -> None:
     if table.schemaname or table.catalogname:
         raise EntitySqlInvalid(
@@ -488,7 +494,12 @@ def _classify_range(
         return
     relation = relations.get(folded)
     if relation is None:
-        raise EntitySqlNotFound(_written_name(source, table.location, folded))
+        written = _written_name(source, table.location, folded)
+        if folded in defining:
+            raise EntitySqlInvalid(
+                f"Self-referencing CTE '{written}' requires WITH RECURSIVE"
+            )
+        raise EntitySqlNotFound(written)
     _remember_relation(relation, source)
     if table.alias is None:
         spelling = _token_text(source, table.location) or folded
@@ -542,15 +553,16 @@ def _walk_expr(
     ctes: set[str],
     source: _SqlText,
     relations: Mapping[str, str],
+    defining: frozenset[str],
 ) -> None:
     if node is None or isinstance(node, (str, int, float, bool)):
         return
     if isinstance(node, (list, tuple)):
         for item in node:
-            _walk_expr(item, scope, ctes, source, relations)
+            _walk_expr(item, scope, ctes, source, relations, defining)
         return
     if isinstance(node, ast.SelectStmt):
-        _bind_query(node, scope, ctes, source, relations)
+        _bind_query(node, scope, ctes, source, relations, defining)
         return
     if isinstance(node, ast.ColumnRef):
         _attribute_column(node, scope, source)
@@ -561,7 +573,7 @@ def _walk_expr(
     if not isinstance(slots, dict):
         return
     for name in slots:
-        _walk_expr(getattr(node, name), scope, ctes, source, relations)
+        _walk_expr(getattr(node, name), scope, ctes, source, relations, defining)
 
 
 def _attribute_column(node: ast.ColumnRef, scope: _Scope | None, source: _SqlText) -> None:

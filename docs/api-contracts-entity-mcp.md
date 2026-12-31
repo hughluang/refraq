@@ -245,6 +245,7 @@ Rejected as `ENTITY_SQL_INVALID` with a message that names the construct:
 | Cast to `oid` or a `reg*` type, bare, quoted, or schema-qualified | `Cast to {label} is not allowed` |
 | Schema-qualified function call | `Schema-qualified function {schema}.{name} is not allowed` |
 | Blocked function | `Function {name} is not allowed` |
+| Non-recursive self-referencing CTE whose name is not a visible Entity | `Self-referencing CTE '{name}' requires WITH RECURSIVE` |
 
 Schema qualification is read from the submitted token at the call's source location. A catalog function the parser inserts for SQL syntax is not that call, including `EXTRACT`, `SUBSTRING`, `TRIM`, `OVERLAY`, `POSITION`, `NORMALIZE`, `AT TIME ZONE`, `LIKE` or `ILIKE` with `ESCAPE`, and `SIMILAR TO` with or without `ESCAPE`. A qualifier the text writes, including `pg_catalog.like_escape` and `pg_catalog.similar_to_escape`, is rejected.
 

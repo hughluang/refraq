@@ -480,3 +480,81 @@ def test_query_sqlserver_timestamp_is_not_a_clock(
     assert body["declarations"][0]["temporal_kind"] is None
     assert body["declarations"][0]["precision"] is None
     assert body["rows"] == [["00000000000007D1"]]
+
+
+def test_query_encodes_decimal_binary_and_uuid_for_postgresql(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+    from uuid import UUID
+
+    ident = UUID("12345678-1234-5678-1234-567812345678")
+    body = _query(
+        client,
+        monkeypatch,
+        key="pg-driver-cells",
+        engine="postgresql",
+        columns=["amount", "tiny", "payload", "buf", "view", "id"],
+        rows=[
+            [
+                Decimal("12.30"),
+                Decimal("0.0000001"),
+                b"\xff\x00",
+                bytearray(b"\x01"),
+                memoryview(b""),
+                ident,
+            ]
+        ],
+        native_types=["numeric", "numeric", "bytea", "bytea", "bytea", "uuid"],
+    )
+    assert body["rows"] == [
+        [
+            "12.30",
+            "0.0000001",
+            {"encoding": "base64", "data": "/wA="},
+            {"encoding": "base64", "data": "AQ=="},
+            {"encoding": "base64", "data": ""},
+            str(ident),
+        ]
+    ]
+
+
+def test_mcp_run_sql_encodes_decimal_binary_and_uuid(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+    from uuid import UUID
+
+    ident = UUID("12345678-1234-5678-1234-567812345678")
+    source = _make_source(client, key="mcp-driver-cells", engine="postgresql")
+    connector = _DriverConnector(
+        columns=["amount", "payload", "id"],
+        rows=[[Decimal("12.30"), b"\xff\x00", ident]],
+        native_types=["numeric", "bytea", "uuid"],
+    )
+    monkeypatch.setattr(
+        "backend.metadata.connectors.runtime.get_connector",
+        lambda engine_name: connector,
+    )
+    expires = format_instant(utc_now() + timedelta(days=7))
+    tok = client.post(
+        "/tokens", json={"name": "query-pat-cells", "expires_at": expires}
+    )
+    assert tok.status_code == 201, tok.text
+    with mcp_authorization(f"Bearer {tok.json()['secret']}"):
+        raw = asyncio.run(
+            run_sql(
+                source_locator_key=source["locator_key"],
+                sql="SELECT 1",
+                max_rows=10,
+            )
+        )
+    payload = json.loads(raw)
+    assert "error" not in payload
+    assert payload["rows"] == [
+        [
+            "12.30",
+            {"encoding": "base64", "data": "/wA="},
+            str(ident),
+        ]
+    ]
